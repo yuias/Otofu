@@ -655,8 +655,8 @@ impl eframe::App for App {
                 }
             }
         }
-        // After the actions, so that an edit made by one of them ends playback
-        // in the same frame.
+        // After the actions, so that an edit made by one of them reaches the
+        // music in the same frame.
         if let Some(playback) = &mut self.playback {
             let now = ctx.input(|input| input.time);
             let update = playback.update(self.editor.doc().session(), now);

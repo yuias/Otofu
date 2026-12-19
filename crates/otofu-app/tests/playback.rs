@@ -28,8 +28,8 @@ use otofu_drawlist::Point;
 use otofu_engrave::{EngraveOptions, layout::MarkRole};
 use otofu_model::{
     Barline, Beats, Chord, Command, Direction, DirectionKind, Duration as Length, Event as Note,
-    Grace, Lyric, LyricAlign, Measure, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind,
-    Staff, Step, Syllabic, Voice,
+    Grace, Id, Lyric, LyricAlign, Measure, NoteValue, Part, Pitch, Rest, Score, Spanner,
+    SpannerKind, Staff, Step, Syllabic, Voice,
 };
 use otofu_session::View;
 use reference::HarnessExt;
@@ -50,7 +50,11 @@ fn bar(events: Vec<Note>) -> Measure {
 
 /// A bar of quarter notes, so that a start anywhere in it is heard.
 fn notes() -> Vec<Note> {
-    (0..4)
+    quarters(4)
+}
+
+fn quarters(count: usize) -> Vec<Note> {
+    (0..count)
         .map(|_| {
             Note::Chord(Chord::single(
                 Pitch::new(Step::C, 0, 5),
@@ -101,11 +105,20 @@ fn long() -> Score {
 /// A bar of quarter notes that sets quarter = 1000, so that a bar lasts
 /// about a slice.
 fn fast_bar() -> Measure {
-    let mark = Direction {
+    let mut first = bar(notes());
+    first.voices[0].events[0]
+        .directions_mut()
+        .push(tempo_mark("1000"));
+    first
+}
+
+/// A metronome mark for the quarter note.
+fn tempo_mark(per_minute: &str) -> Direction {
+    Direction {
         kind: DirectionKind::Metronome {
             beat: NoteValue::Quarter,
             dots: 0,
-            per_minute: "1000".into(),
+            per_minute: per_minute.into(),
             parentheses: false,
         },
         placement: None,
@@ -113,10 +126,7 @@ fn fast_bar() -> Measure {
         offset: Beats::default(),
         shift: 0,
         align: None,
-    };
-    let mut first = bar(notes());
-    first.voices[0].events[0].directions_mut().push(mark);
-    first
+    }
 }
 
 /// Many fast bars, so that the score runs through its pages in the time of a
@@ -297,6 +307,32 @@ impl Rig {
         let ctx = self.ctx();
         self.harness.state_mut().perform(&ctx, action);
         self.harness.step();
+    }
+
+    /// One edit of the score, as a user's would be, seen by the next frame.
+    fn apply(&mut self, commands: Vec<Command>) {
+        self.harness
+            .state_mut()
+            .editor
+            .doc_mut()
+            .session_mut()
+            .apply(commands)
+            .unwrap();
+        self.harness.step();
+    }
+
+    /// The measure at `index` of the first staff of part `part`.
+    fn measure(&self, part: usize, index: usize) -> Id {
+        self.app().editor.doc().session().score().parts[part].staves[0].measures[index].id
+    }
+
+    /// The chord at `event` of the first voice of that measure.
+    fn chord(&self, part: usize, index: usize, event: usize) -> Id {
+        let score = self.app().editor.doc().session().score();
+        match &score.parts[part].staves[0].measures[index].voices[0].events[event] {
+            Note::Chord(chord) => chord.id,
+            other => panic!("not a chord: {other:?}"),
+        }
     }
 
     fn edit(&mut self) {
@@ -714,12 +750,12 @@ fn the_stopped_position_survives_another_view() {
     };
     rig.space();
     rig.listen(10);
-    assert_eq!(rig.playing(), Some(true));
+    rig.space();
+    assert_eq!(rig.playing(), Some(false));
 
-    // Switching the view ends the run, in the second bar.
+    // Stopped in the second bar, where the flute rests.
     let flute = rig.part(0);
     rig.perform(Action::ShowView(flute));
-    assert_eq!(rig.playing(), Some(false));
     rig.space();
     assert_eq!(rig.playing(), Some(true));
     let resumed = rig.listen(3);
@@ -736,27 +772,130 @@ fn the_stopped_position_survives_another_view() {
 }
 
 #[test]
-fn an_edit_undo_or_redo_stops_it() {
+fn a_view_change_keeps_playing() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.space();
+    rig.listen(3);
+
+    // The flute note that sounds goes on to its end, a slice from here. After
+    // it only the cello is heard: nothing in the first bar, and the second.
+    let cello = rig.part(1);
+    rig.perform(Action::ShowView(cello));
+    assert_eq!(rig.playing(), Some(true));
+    let peaks = rig.listen(13);
+    assert!(loud(&peaks[..1]), "{peaks:?}");
+    // The slice after it holds the note's release.
+    assert!(quiet(&peaks[2..5]), "{peaks:?}");
+    assert!(loud(&peaks[7..]), "{peaks:?}");
+    assert_eq!(rig.manual.opened(), 1, "nothing was opened again");
+
+    // The other way, in the middle of the first bar: the flute plays on, and
+    // the full score plays both again.
+    let flute = rig.part(0);
+    rig.perform(Action::ShowView(flute));
+    rig.shift_space();
+    rig.listen(3);
+    rig.perform(Action::ShowView(View::Score));
+    assert_eq!(rig.playing(), Some(true));
+    let peaks = rig.listen(13);
+    assert!(loud(&peaks[1..5]), "{peaks:?}");
+    assert!(loud(&peaks[7..]), "{peaks:?}");
+    assert_eq!(rig.manual.opened(), 1);
+}
+
+#[test]
+fn an_edit_ahead_is_heard() {
     let Some(mut rig) = rig(duet(), true) else {
         return;
     };
     rig.space();
     rig.listen(2);
     assert_eq!(rig.playing(), Some(true));
-    rig.edit();
-    assert_eq!(rig.playing(), Some(false));
 
-    rig.space();
-    assert_eq!(rig.playing(), Some(true));
-    rig.listen(2);
+    // The cello's notes in the second bar are made rests.
+    let second = rig.measure(1, 1);
+    rig.apply(vec![Command::SetVoices {
+        measure: second,
+        voices: bar(vec![rest()]).voices,
+    }]);
+    assert_eq!(rig.playing(), Some(true), "the edit does not stop it");
+    let peaks = rig.listen(14);
+    assert!(loud(&peaks[..5]), "the first bar goes on: {peaks:?}");
+    assert!(quiet(&peaks[7..13]), "the second is silent: {peaks:?}");
+    assert_eq!(rig.playing(), Some(false), "and the piece still ends");
+    assert_eq!(rig.manual.opened(), 1);
+
+    // And the other way: notes put where there were none are heard.
     rig.perform(Action::Undo);
-    assert_eq!(rig.playing(), Some(false));
-
-    rig.space();
+    rig.shift_space();
     rig.listen(2);
+    let first = rig.measure(0, 1);
+    rig.apply(vec![Command::SetVoices {
+        measure: first,
+        voices: bar(quarters(4)).voices,
+    }]);
+    let cello = rig.measure(1, 1);
+    rig.apply(vec![Command::SetVoices {
+        measure: cello,
+        voices: bar(vec![rest()]).voices,
+    }]);
+    let peaks = rig.listen(14);
+    assert!(loud(&peaks[7..13]), "the flute plays it now: {peaks:?}");
+}
+
+#[test]
+fn undo_while_playing_keeps_the_beat() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.space();
+    rig.listen(3);
+    let at = |rig: &Rig| rig.app().line().expect("playing").playhead.x;
+    let start = at(&rig);
+
+    // Each step leaves the line where it was, and the next slice moves it on.
+    let mut last = start;
+    for (what, action) in [
+        ("an edit", None),
+        ("undo", Some(Action::Undo)),
+        ("redo", Some(Action::Redo)),
+    ] {
+        match action {
+            None => rig.edit(),
+            Some(action) => rig.perform(action),
+        }
+        assert_eq!(rig.playing(), Some(true), "{what}");
+        assert!(at(&rig) >= last, "{what} did not move the line back");
+        let peaks = rig.listen(1);
+        assert!(loud(&peaks), "{what}: {peaks:?}");
+        assert!(at(&rig) > last, "{what}: the line goes on");
+        last = at(&rig);
+    }
+    assert_eq!(rig.manual.opened(), 1);
+}
+
+#[test]
+fn losing_the_bar_stops() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.space();
+    rig.listen(10);
     assert_eq!(rig.playing(), Some(true));
-    rig.perform(Action::Redo);
+
+    // The second bar, where the music is, is deleted.
+    rig.apply(vec![Command::RemoveMeasure { at: 1 }]);
     assert_eq!(rig.playing(), Some(false));
+    assert!(rig.app().line().is_none(), "nothing is left to resume");
+    let peaks = rig.listen(3);
+    assert!(quiet(&peaks[1..]), "{peaks:?}");
+
+    // Play starts at the beginning, of what is left.
+    rig.space();
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.line_at(0, Beats::default()));
 }
 
 #[test]
@@ -1385,8 +1524,9 @@ fn the_stopped_line_stays() {
     rig.perform(Action::ShowView(View::Score));
     assert_eq!(rig.app().line(), Some(stopped));
 
-    // An edit that moves the measure keeps the line at its index, drawn where
-    // the measure now stands.
+    // An edit that moves the measure takes the line along, drawn where the
+    // measure now stands.
+    let onset = onset_on(&rig, 1, stopped.playhead.x);
     rig.harness
         .state_mut()
         .editor
@@ -1402,11 +1542,7 @@ fn the_stopped_line_stays() {
     assert!(!moved.playing);
     assert_eq!(
         Some(moved.playhead),
-        rig.app()
-            .editor
-            .doc()
-            .session()
-            .playhead(1, stopped_onset(&rig, moved.playhead.x))
+        rig.app().editor.doc().session().playhead(2, onset)
     );
 
     // An edit that removes it takes the line away, and the next Play starts
@@ -1429,13 +1565,17 @@ fn the_stopped_line_stays() {
     assert!(rig.app().line().is_some());
 }
 
-/// The onset in measure 1 that stands at `x`, found by search: the stopped
-/// moment is private to the app.
-fn stopped_onset(rig: &Rig, x: f32) -> Beats {
+/// The onset in `measure` that stands at `x`, found by search: the moment of
+/// the line is private to the app.
+fn onset_on(rig: &Rig, measure: usize, x: f32) -> Beats {
     let session = rig.app().editor.doc().session();
     (0..=4 * 3840)
         .map(|tick| Beats::new(tick, 4 * 3840))
-        .find(|onset| session.playhead(1, *onset).is_some_and(|head| head.x == x))
+        .find(|onset| {
+            session
+                .playhead(measure, *onset)
+                .is_some_and(|head| head.x == x)
+        })
         .expect("the line stands at some onset of the measure")
 }
 
@@ -2132,4 +2272,292 @@ fn a_start_in_the_middle_is_followed() {
     rig.listen(1);
     assert_eq!(rig.app().editor.index(), 0);
     assert!(!rig.app().line().expect("playing").follow);
+}
+
+/// Plays the cello's part to a quarter and a half into its second bar, which
+/// is silent anywhere else, so that only the right place is heard. Returns
+/// the onset in that bar.
+fn in_the_cellos_second_bar(rig: &mut Rig) -> Beats {
+    let cello = rig.part(1);
+    rig.perform(Action::ShowView(cello));
+    rig.space();
+    rig.listen(11);
+    assert_eq!(rig.playing(), Some(true));
+    let line = rig.app().line().expect("playing");
+    onset_on(rig, 1, line.playhead.x)
+}
+
+/// What is heard after an edit that moved the moment: the note that sounded
+/// is cut, the next one starts, and the piece ends after the five slices it
+/// has left.
+fn goes_on_for_the_rest_of_the_bar(rig: &mut Rig) {
+    let peaks = rig.listen(5);
+    assert!(loud(&peaks[1..]), "{peaks:?}");
+    assert_eq!(rig.playing(), Some(false), "it ends where the bar does");
+}
+
+#[test]
+fn bars_put_in_before_the_moment_move_it_along() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    let onset = in_the_cellos_second_bar(&mut rig);
+    rig.apply(vec![Command::InsertMeasure {
+        at: 0,
+        measures: Vec::new(),
+    }]);
+    assert_eq!(rig.playing(), Some(true));
+    // By index it would be the flute's bar, which the cello view does not
+    // play, and the line would be there.
+    assert!(rig.line_at(2, onset));
+    goes_on_for_the_rest_of_the_bar(&mut rig);
+}
+
+#[test]
+fn bars_taken_out_before_the_moment_move_it_along() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    let onset = in_the_cellos_second_bar(&mut rig);
+    rig.apply(vec![Command::RemoveMeasure { at: 0 }]);
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.line_at(0, onset));
+    goes_on_for_the_rest_of_the_bar(&mut rig);
+}
+
+#[test]
+fn bars_made_longer_or_shorter_before_the_moment_move_it_along() {
+    for (what, quarters_in_the_bar) in [("longer", 6), ("shorter", 2)] {
+        let Some(mut rig) = rig(duet(), true) else {
+            return;
+        };
+        let onset = in_the_cellos_second_bar(&mut rig);
+        // The flute's first bar, which sets how long that bar is.
+        let first = rig.measure(0, 0);
+        rig.apply(vec![Command::SetVoices {
+            measure: first,
+            voices: bar(quarters(quarters_in_the_bar)).voices,
+        }]);
+        assert_eq!(rig.playing(), Some(true), "{what}");
+        assert!(rig.line_at(1, onset), "{what}");
+
+        // Undone, the bar is as it was and so is the moment.
+        rig.perform(Action::Undo);
+        assert_eq!(rig.playing(), Some(true), "undone {what}");
+        assert!(rig.line_at(1, onset), "undone {what}");
+        goes_on_for_the_rest_of_the_bar(&mut rig);
+    }
+}
+
+#[test]
+fn a_tempo_mark_before_or_at_the_moment_changes_the_pace() {
+    // The first chord of the flute's first bar, and the second chord of the
+    // cello's second bar, where the note that sounds began.
+    for (what, part, bar, chord) in [("before", 0, 0, 0), ("at", 1, 1, 1)] {
+        let Some(mut rig) = rig(duet(), true) else {
+            return;
+        };
+        rig.space();
+        rig.listen(11);
+        let event = rig.chord(part, bar, chord);
+        rig.apply(vec![Command::SetDirections {
+            event,
+            directions: vec![tempo_mark("240")],
+        }]);
+        assert_eq!(rig.playing(), Some(true), "{what}");
+        // Twice as fast: the five slices that are left take two and a half.
+        rig.listen(2);
+        assert_eq!(rig.playing(), Some(true), "{what}");
+        rig.listen(1);
+        assert_eq!(rig.playing(), Some(false), "{what}");
+    }
+
+    // Undone before a callback, it is the old pace.
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.space();
+    rig.listen(11);
+    let event = rig.chord(0, 0, 0);
+    rig.apply(vec![Command::SetDirections {
+        event,
+        directions: vec![tempo_mark("240")],
+    }]);
+    rig.perform(Action::Undo);
+    rig.listen(4);
+    assert_eq!(rig.playing(), Some(true));
+    rig.listen(2);
+    assert_eq!(rig.playing(), Some(false));
+}
+
+#[test]
+fn a_repeat_added_or_taken_out_keeps_the_moment() {
+    let Some(mut rig) = rig(looped(), true) else {
+        return;
+    };
+    // Without the repeat the four bars are heard once. In the fourth, a
+    // repeat over the first three is put in: the bar is still the one heard.
+    let end = rig.measure(0, 2);
+    rig.apply(vec![Command::SetRightBarline {
+        measure: end,
+        barline: Barline::Regular,
+    }]);
+    rig.space();
+    rig.listen(3 * BAR + 2);
+    let line = rig.app().line().expect("playing");
+    let onset = onset_on(&rig, 3, line.playhead.x);
+    rig.apply(vec![Command::SetRightBarline {
+        measure: end,
+        barline: Barline::RepeatEnd,
+    }]);
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.line_at(3, onset), "the fourth bar, in its only time");
+    // The repeat is behind it, so it still has the rest of the bar to play.
+    rig.listen(5);
+    assert_eq!(rig.playing(), Some(true));
+    rig.perform(Action::Undo);
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.app().line().is_some_and(|line| line.playing));
+    rig.listen(2);
+    assert_eq!(rig.playing(), Some(false));
+
+    // With it, the first bar's second time is the first bar: the repeat is
+    // taken out while in it, and the music goes on there.
+    rig.perform(Action::Redo);
+    rig.shift_space();
+    rig.listen(3 * BAR + 2);
+    let line = rig.app().line().expect("playing");
+    let onset = onset_on(&rig, 0, line.playhead.x);
+    rig.apply(vec![Command::SetRightBarline {
+        measure: end,
+        barline: Barline::Regular,
+    }]);
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.line_at(0, onset));
+    rig.listen(4 * BAR - 4);
+    assert_eq!(rig.playing(), Some(true));
+    rig.listen(4);
+    assert_eq!(rig.playing(), Some(false));
+}
+
+#[test]
+fn a_run_of_bars_goes_on_through_edits_and_ends_with_its_bars() {
+    // The second and third bars, from the beginning of the second.
+    let play = || -> Option<Rig> {
+        let mut rig = rig(looped(), true)?;
+        rig.select_bars((0, 1), (0, 2), false);
+        rig.space();
+        rig.listen(4);
+        assert_eq!(rig.playing(), Some(true));
+        Some(rig)
+    };
+
+    // A bar put in before them moves them, and they are all that is heard.
+    let Some(mut rig) = play() else { return };
+    let line = rig.app().line().expect("playing");
+    let onset = onset_on(&rig, 1, line.playhead.x);
+    rig.apply(vec![Command::InsertMeasure {
+        at: 0,
+        measures: Vec::new(),
+    }]);
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.line_at(2, onset));
+    rig.listen(2 * BAR - 4 - 2);
+    assert_eq!(rig.playing(), Some(true));
+    rig.listen(3);
+    assert_eq!(rig.playing(), Some(false), "it ends with the third bar");
+
+    // The last of them taken out: it ends with the first.
+    let Some(mut rig) = play() else { return };
+    rig.apply(vec![Command::RemoveMeasure { at: 2 }]);
+    assert_eq!(rig.playing(), Some(true));
+    rig.listen(2);
+    assert_eq!(rig.playing(), Some(true));
+    rig.listen(3);
+    assert_eq!(rig.playing(), Some(false));
+
+    // The one that is heard taken out: it stops, and nothing is left to
+    // resume.
+    let Some(mut rig) = play() else { return };
+    rig.apply(vec![Command::RemoveMeasure { at: 1 }]);
+    assert_eq!(rig.playing(), Some(false));
+    assert!(rig.app().line().is_none());
+
+    // Every bar of the run taken out: nothing plays.
+    let Some(mut rig) = play() else { return };
+    rig.apply(vec![
+        Command::RemoveMeasure { at: 2 },
+        Command::RemoveMeasure { at: 1 },
+    ]);
+    assert_eq!(rig.playing(), Some(false));
+}
+
+#[test]
+fn a_renamed_part_goes_on_with_its_instrument_until_the_next_play() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.space();
+    rig.listen(2);
+    let part = rig.app().editor.doc().session().part_views()[0].id;
+    rig.apply(vec![Command::SetPartNames {
+        part,
+        name: Some("Violin".to_owned()),
+        abbreviation: None,
+    }]);
+    assert_eq!(rig.playing(), Some(true));
+    assert!(loud(&rig.listen(3)));
+    assert_eq!(
+        rig.manual.opened(),
+        1,
+        "the instruments are not loaded again"
+    );
+
+    // The next Play sets them up for the new names, which opens them again
+    // only because the sounds differ.
+    rig.space();
+    rig.shift_space();
+    assert_eq!(rig.playing(), Some(true));
+    assert_eq!(rig.manual.opened(), 2);
+    assert!(loud(&rig.listen(3)[1..]));
+}
+
+#[test]
+fn the_notice_the_following_and_the_idle_stop_survive_an_edit() {
+    // The page keeps following the line through an edit.
+    let Some(mut rig) = rig(quick(), true) else {
+        return;
+    };
+    rig.space();
+    rig.listen(2);
+    rig.edit();
+    assert!(rig.app().line().expect("playing").follow);
+    rig.listen_until_on(1);
+    assert_eq!(rig.app().editor.index(), 1);
+    assert!(rig.app().line().expect("playing").follow);
+
+    // A device that stops calling is noticed after it.
+    rig.wait(10);
+    assert_eq!(rig.playing(), Some(false));
+    assert!(rig.noticed());
+    rig.harness.get_by_label(tr(Msg::VersionOk)).click();
+    rig.harness.step();
+    rig.harness.step();
+    assert_eq!(rig.manual.streams(), 0);
+
+    // And an idle stream is closed after the music has been edited.
+    let Some(mut second) = self::rig(duet(), true) else {
+        return;
+    };
+    let rig = &mut second;
+    rig.space();
+    rig.listen(2);
+    rig.edit();
+    rig.listen(1);
+    rig.space();
+    rig.listen(2);
+    assert!(rig.manual.running());
+    rig.wait(42);
+    assert!(!rig.manual.running(), "the idle stream stopped");
+    assert_eq!(rig.repaint_delay(), Duration::MAX);
 }

@@ -33,8 +33,20 @@ app on other systems have no playback and show no control for it.
   playback stopped. The page follows it until the page is scrolled or turned
   by hand, and again once the music reaches the page shown. A Play that starts
   elsewhere in the score shows that page at once.
-- An edit, an undo or another view stops playback. Opening another document
-  stops it and closes the sound device.
+- An edit, an undo or another view does not stop the music. It goes on at the
+  same bar and the same place in it. The bar is found again by itself, so bars
+  put in or taken out before it, a bar made longer or shorter, and another
+  tempo do not move it. A moment in a repeat goes on in the same time through
+  it, or in the last one that is left. What changed is heard from the next
+  note on: a note that sounds goes on to the end it was played with, also
+  where it was deleted, shortened or left out of the part view now shown, and
+  a note that already began is not started again. Only where the bars before
+  it changed length are the notes that sound ended at once. It stops where the
+  bar it is in is deleted and, for bars played from a selection, when none of
+  them is left. The line that marks where it stopped stays with its bar the
+  same way. A part that is renamed goes on with the instrument it has; the
+  next Play sets up the new one.
+- Opening another document stops it and closes the sound device.
 
 The sound device is opened at the first Play, with its current settings, and is
 the system's default output. A device that cannot be opened or goes away is

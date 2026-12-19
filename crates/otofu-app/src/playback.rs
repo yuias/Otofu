@@ -1,7 +1,10 @@
 //! Playing the score shown: what the player was started with, and where it
 //! stopped.
 
+use std::collections::HashMap;
+
 use otofu_audio::{Output, PlayError, Player, Start, State};
+use otofu_model::{Beats, Id, Score};
 use otofu_playback::{Moment, PartSound, Performance, Tick, part_sound, perform, played_order};
 use otofu_session::{BarsTaken, Playhead, Session, View};
 
@@ -24,8 +27,8 @@ pub enum Selected {
 }
 
 /// What plays now. The performance is only valid for the revision and view it
-/// was made for, so an edit, an undo or another view ends the run instead of
-/// each command having to.
+/// was made for; an edit, an undo or another view makes a new one under the
+/// music, at the moment that was heard.
 struct Run {
     performance: Performance,
     revision: u64,
@@ -33,6 +36,40 @@ struct Run {
     /// The last tick heard, for a device that is lost before it can be asked.
     heard: Tick,
     following: Following,
+    /// The first staff's measure at each index of the score the performance
+    /// was made from. Inserting, removing and undoing keep a measure's id, so
+    /// the moment heard is found again where the measure is now.
+    measures: Vec<Id>,
+    scope: Scope,
+}
+
+/// What a run plays, in ids so that it survives an edit.
+enum Scope {
+    /// The score in its played order.
+    Score,
+    /// The bars selected, once each in this order, on the staves (part, staff)
+    /// they took. An edit drops the bars that are gone.
+    Bars {
+        measures: Vec<Id>,
+        staves: Vec<(Id, Id)>,
+    },
+}
+
+impl Run {
+    /// The moment at `heard`, as what survives an edit.
+    fn stopped_at(&self, heard: Tick) -> Option<Stopped> {
+        let (near, moment) = self.performance.moment_at(heard)?;
+        // Which time the measure is played, for the one a repeat plays twice.
+        let pass = self.performance.bars[..near]
+            .iter()
+            .filter(|bar| bar.measure == moment.measure)
+            .count();
+        Some(Stopped {
+            measure: *self.measures.get(moment.measure)?,
+            onset: moment.onset,
+            pass,
+        })
+    }
 }
 
 /// Whether the page follows the playhead, and what it takes to tell the
@@ -59,11 +96,111 @@ pub struct Line {
 }
 
 /// Where the last run ended, as a moment of the score so that it survives an
-/// edit or another view. `near` is the played bar, which picks the pass of a
-/// repeated measure.
+/// edit or another view.
 struct Stopped {
-    moment: Moment,
-    near: usize,
+    measure: Id,
+    onset: Beats,
+    /// How many times the measure had been played before. A repeat that is
+    /// added or removed leaves the moment in the same time through it, or in
+    /// the last one there is.
+    pass: usize,
+}
+
+impl Stopped {
+    /// Where `score` has the measure now.
+    fn moment(&self, score: &Score) -> Option<Moment> {
+        Some(Moment {
+            measure: measure_index(score, self.measure)?,
+            onset: self.onset,
+        })
+    }
+}
+
+/// The first staff's measure at each index. A measure that is inserted or
+/// removed is so in every staff, and a staff that is shorter has no say.
+fn measure_ids(score: &Score) -> Vec<Id> {
+    let mut ids = Vec::new();
+    for staff in score.parts.iter().flat_map(|part| &part.staves) {
+        ids.extend(
+            staff
+                .measures
+                .iter()
+                .skip(ids.len())
+                .map(|measure| measure.id),
+        );
+    }
+    ids
+}
+
+/// The index of the measure with `id`, in whichever staff it stands.
+fn measure_index(score: &Score, id: Id) -> Option<usize> {
+    score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .find_map(|staff| staff.measures.iter().position(|measure| measure.id == id))
+}
+
+/// The tick of `moment` in the `pass`th time the performance plays its
+/// measure, or in the last one it has.
+fn place(performance: &Performance, moment: Moment, pass: usize) -> Option<Tick> {
+    let mut plays = performance
+        .bars
+        .iter()
+        .enumerate()
+        .filter(|(_, bar)| bar.measure == moment.measure)
+        .map(|(index, _)| index);
+    let near = plays.clone().nth(pass).or_else(|| plays.next_back())?;
+    performance.tick_of(moment, near)
+}
+
+/// The measures to play, in order. `None` when a run of bars has none left.
+fn order(score: &Score, measures: &[Id], scope: &Scope) -> Option<Vec<usize>> {
+    match scope {
+        Scope::Score => Some(played_order(score)),
+        Scope::Bars {
+            measures: wanted, ..
+        } => {
+            let at: HashMap<Id, usize> = measures
+                .iter()
+                .enumerate()
+                .map(|(index, id)| (*id, index))
+                .collect();
+            let order: Vec<usize> = wanted.iter().filter_map(|id| at.get(id).copied()).collect();
+            (!order.is_empty()).then_some(order)
+        }
+    }
+}
+
+/// Whether the staff `(part, staff)` is heard: a part view plays that part
+/// alone, and a run of bars only the staves it took.
+fn audible(score: &Score, view: View, scope: &Scope) -> impl Fn(usize, usize) -> bool + use<> {
+    let alone = match view {
+        View::Score => None,
+        View::Part(id) => score.parts.iter().position(|part| part.id == id),
+    };
+    let taken: Option<Vec<(usize, usize)>> = match scope {
+        Scope::Score => None,
+        Scope::Bars { staves, .. } => Some(
+            staves
+                .iter()
+                .filter_map(|&(part, staff)| {
+                    let part = score.parts.iter().position(|other| other.id == part)?;
+                    let staff = score.parts[part]
+                        .staves
+                        .iter()
+                        .position(|other| other.id == staff)?;
+                    Some((part, staff))
+                })
+                .collect(),
+        ),
+    };
+    move |part, staff| {
+        alone.is_none_or(|only| only == part)
+            && taken
+                .as_ref()
+                .is_none_or(|taken| taken.contains(&(part, staff)))
+    }
 }
 
 /// What `update` found.
@@ -110,18 +247,29 @@ impl Playback {
 
         let score = session.score();
         let selected = selected.filter(|_| !from_start);
-        let order = match &selected {
-            Some(Selected::Bars(taken)) => taken.measures.clone().collect(),
-            _ => played_order(score),
+        let measures = measure_ids(score);
+        let scope = match &selected {
+            Some(Selected::Bars(taken)) => Scope::Bars {
+                measures: measures
+                    .get(taken.measures.clone())
+                    .unwrap_or_default()
+                    .to_vec(),
+                staves: taken
+                    .staves
+                    .iter()
+                    .filter_map(|&(part, staff)| {
+                        let part = score.parts.get(part)?;
+                        Some((part.id, part.staves.get(staff)?.id))
+                    })
+                    .collect(),
+            },
+            _ => Scope::Score,
+        };
+        let Some(order) = order(score, &measures, &scope) else {
+            return Ok(());
         };
         let performance = perform(score, &order);
-        let sounds: Vec<PartSound> = (0..score.parts.len())
-            .map(|part| part_sound(score, part))
-            .collect();
-        let alone = match session.view() {
-            View::Score => None,
-            View::Part(id) => score.parts.iter().position(|part| part.id == id),
-        };
+        let sounds = sounds(score);
         let from = match &selected {
             // The first pass: a note is not in one pass more than another. A
             // measure that is never played leaves the choice to the rule below.
@@ -131,21 +279,14 @@ impl Playback {
         }
         .or_else(|| {
             let stopped = self.stopped.as_ref().filter(|_| !from_start)?;
-            performance.tick_of(stopped.moment.clone(), stopped.near)
+            place(&performance, stopped.moment(score)?, stopped.pass)
         })
         .unwrap_or(0);
-        let staves = match &selected {
-            Some(Selected::Bars(taken)) => Some(&taken.staves),
-            _ => None,
-        };
         self.player.play(
             Start {
                 performance: &performance,
                 sounds: &sounds,
-                audible: &|part, staff| {
-                    alone.is_none_or(|only| only == part)
-                        && staves.is_none_or(|taken| taken.contains(&(part, staff)))
-                },
+                audible: &audible(score, session.view(), &scope),
                 from,
                 speed: 1.0,
             },
@@ -161,18 +302,20 @@ impl Playback {
                 shown: None,
                 together: false,
             },
+            measures,
+            scope,
         });
         Ok(())
     }
 
     /// The moment the line stands at, and whether the music is playing there.
-    fn current(&self) -> Option<(Moment, bool)> {
+    fn current(&self, score: &Score) -> Option<(Moment, bool)> {
         match (&self.run, &self.stopped) {
             (Some(run), _) => run
                 .performance
                 .moment_at(run.heard)
                 .map(|(_, moment)| (moment, true)),
-            (None, Some(stopped)) => Some((stopped.moment.clone(), false)),
+            (None, Some(stopped)) => Some((stopped.moment(score)?, false)),
             (None, None) => None,
         }
     }
@@ -180,7 +323,7 @@ impl Playback {
     /// The line to draw: where the music is, or where it stopped. `None`
     /// where there is no such moment, or the view draws none of it.
     pub fn line(&self, session: &Session) -> Option<Line> {
-        let (moment, playing) = self.current()?;
+        let (moment, playing) = self.current(session.score())?;
         Some(Line {
             playhead: session.playhead(moment.measure, moment.onset)?,
             playing,
@@ -228,9 +371,7 @@ impl Playback {
                 State::Playing { heard } => Some(heard),
                 _ => Some(run.heard),
             };
-            self.stopped = heard
-                .and_then(|heard| run.performance.moment_at(heard))
-                .map(|(near, moment)| Stopped { moment, near });
+            self.stopped = heard.and_then(|heard| run.stopped_at(heard));
         }
         self.player.stop();
     }
@@ -246,21 +387,11 @@ impl Playback {
     /// Called every frame with the session shown.
     pub fn update(&mut self, session: &Session, now: f64) -> Update {
         let mut failed = None;
-        if self
-            .run
-            .as_ref()
-            .is_some_and(|run| run.revision != session.revision() || run.view != session.view())
-        {
-            self.stop(now);
-        }
         if let Some(run) = &mut self.run {
             match self.player.state(now) {
                 State::Playing { heard } => run.heard = heard,
                 State::Lost => {
-                    self.stopped = run
-                        .performance
-                        .moment_at(run.heard)
-                        .map(|(near, moment)| Stopped { moment, near });
+                    self.stopped = run.stopped_at(run.heard);
                     self.run = None;
                     // Lets the next Play open the device again.
                     self.player.stop();
@@ -272,9 +403,100 @@ impl Playback {
                 }
             }
         }
+        if self
+            .run
+            .as_ref()
+            .is_some_and(|run| run.revision != session.revision() || run.view != session.view())
+        {
+            failed = self.renew(session, now).err();
+        }
         Update {
             failed,
             repaint_after: self.player.poll(now),
         }
     }
+
+    /// Puts the score as it stands under the music, which goes on at the moment
+    /// that was heard. A view alone changes who sounds; an edit also makes a
+    /// new performance. The music stops, and the moment is kept for the next
+    /// Play, when the measure is gone, nothing is left to play, or the player
+    /// cannot go on with its instruments.
+    fn renew(&mut self, session: &Session, now: f64) -> Result<(), PlayError> {
+        let Some(run) = self.run.take() else {
+            return Ok(());
+        };
+        let score = session.score();
+        let here = run.stopped_at(run.heard);
+        let renewed = if run.revision == session.revision() {
+            Some((run.performance, run.measures, run.heard))
+        } else {
+            Self::perform_again(&run, session)
+        };
+        let Some((performance, measures, from)) = renewed else {
+            self.stopped = here;
+            self.player.stop();
+            return Ok(());
+        };
+
+        let sounds = sounds(score);
+        let kept = self.player.replace(
+            Start {
+                performance: &performance,
+                sounds: &sounds,
+                audible: &audible(score, session.view(), &run.scope),
+                from,
+                speed: 1.0,
+            },
+            run.heard,
+            now,
+        );
+        match kept {
+            Ok(true) => {
+                self.run = Some(Run {
+                    performance,
+                    revision: session.revision(),
+                    view: session.view(),
+                    heard: from,
+                    following: run.following,
+                    measures,
+                    scope: run.scope,
+                });
+                Ok(())
+            }
+            // The music is over, or the player had stopped it.
+            Ok(false) => {
+                self.stopped = match self.player.state(now) {
+                    State::Ended => None,
+                    _ => here,
+                };
+                Ok(())
+            }
+            Err(error) => {
+                self.stopped = here;
+                Err(error)
+            }
+        }
+    }
+
+    /// The score as it stands, performed, and the tick in it of the moment
+    /// that `run` hears. `None` where the music cannot go on.
+    fn perform_again(run: &Run, session: &Session) -> Option<(Performance, Vec<Id>, Tick)> {
+        let score = session.score();
+        let measures = measure_ids(score);
+        let performance = perform(score, &order(score, &measures, &run.scope)?);
+        let here = run.stopped_at(run.heard)?;
+        let measure = measures.iter().position(|id| *id == here.measure)?;
+        let moment = Moment {
+            measure,
+            onset: here.onset,
+        };
+        let from = place(&performance, moment, here.pass)?;
+        Some((performance, measures, from))
+    }
+}
+
+fn sounds(score: &Score) -> Vec<PartSound> {
+    (0..score.parts.len())
+        .map(|part| part_sound(score, part))
+        .collect()
 }

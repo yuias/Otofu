@@ -842,3 +842,281 @@ fn a_stream_that_fails_to_start_releases_everything_in_order() {
     player.play(start(&piece, 0), 0.0).unwrap();
     assert!(manual.running());
 }
+
+/// The peak of each of the next `callbacks` buffers.
+fn peaks(manual: &Manual, callbacks: usize) -> Vec<f32> {
+    (0..callbacks).map(|_| peak(&run(manual, BUFFER))).collect()
+}
+
+fn near(peaks: &[f32], level: f32) -> bool {
+    peaks.iter().all(|peak| (peak - level).abs() < level * 0.02)
+}
+
+fn silent(peaks: &[f32]) -> bool {
+    peaks.iter().all(|peak| *peak == 0.0)
+}
+
+/// What the player reports after `rendered` frames of a start at tick 0 and no
+/// latency but the buffer, at 6.25 samples a tick.
+fn heard_after(rendered: usize) -> Tick {
+    ((rendered - BUFFER) as f64 / 6.25).round() as Tick
+}
+
+fn heard(player: &mut Player) -> Tick {
+    match player.state(0.0) {
+        State::Playing { heard } => heard,
+        other => panic!("not playing: {other:?}"),
+    }
+}
+
+#[test]
+fn replace_keeps_the_position() {
+    let (mut player, manual, sines) = rig();
+    // A held note that the edit takes away, and a later one it puts in.
+    let old = performance(vec![note(69, 100, 0, 2 * PPQ)], 4 * PPQ);
+    let new = performance(vec![note(72, 60, 3 * PPQ, PPQ)], 4 * PPQ);
+    player.play(start(&old, 0), 0.0).unwrap();
+    run_many(&manual, 100);
+    let here = heard(&mut player);
+    assert_eq!(here, heard_after(100 * BUFFER));
+
+    assert!(player.replace(start(&new, here), here, 0.0).unwrap());
+    // Until the engine has the commands, the answer is where it was.
+    assert_eq!(player.state(0.0), State::Playing { heard: here });
+    let held = peaks(&manual, 80);
+    // The note that sounds is not cut or started again: it goes on to its old
+    // end, although the new music has no note there.
+    assert!(near(&held, unity(100) * 0.5), "{held:?}");
+    // The position went on, with no jump.
+    assert_eq!(heard(&mut player), heard_after(180 * BUFFER));
+
+    // The old end is at buffer 187.5, and the note leaves nothing behind.
+    peaks(&manual, 10);
+    let after = peaks(&manual, 88);
+    assert!(silent(&after), "{after:?}");
+    // The note that was put in sounds where the new music has it.
+    let added = peaks(&manual, 5);
+    assert!(near(&added[3..], unity(60) * 0.5), "{added:?}");
+    run_many(&manual, 85);
+    assert!(matches!(player.state(0.0), State::Playing { .. }));
+    run_many(&manual, 10);
+    assert_eq!(player.state(0.0), State::Ended);
+    // One stream, one load, however often it was replaced.
+    assert_eq!(
+        (manual.opened(), manual.streams(), sines.loads()),
+        (1, 1, 1)
+    );
+}
+
+#[test]
+fn replace_moves_with_a_longer_bar() {
+    let (mut player, manual, _) = rig();
+    let old = performance(
+        vec![note(60, 100, 0, 2 * PPQ), note(72, 120, 2 * PPQ, 2 * PPQ)],
+        4 * PPQ,
+    );
+    // A bar that is two quarters long is put in before the moment heard.
+    let new = performance(
+        vec![
+            note(50, 30, 0, 2 * PPQ),
+            note(60, 100, 2 * PPQ, 2 * PPQ),
+            note(72, 120, 4 * PPQ, 2 * PPQ),
+        ],
+        6 * PPQ,
+    );
+    player.play(start(&old, 0), 0.0).unwrap();
+    run_many(&manual, 60);
+    let was = heard(&mut player);
+    let from = was + 2 * PPQ;
+
+    assert!(player.replace(start(&new, from), was, 0.0).unwrap());
+    assert_eq!(player.state(0.0), State::Playing { heard: from });
+    // The first buffer holds the end of the note that was cut.
+    let cut = peaks(&manual, 2);
+    assert!(cut[0] > 0.0, "{cut:?}");
+    // The engine is a buffer ahead of what is heard.
+    assert!((from..=from + 84).contains(&heard(&mut player)));
+
+    // Nothing sounds until the next note: not the first bar's note, which is
+    // where the old position would have put the new music, and not the second
+    // bar's note, which began before the moment.
+    let to_go = (4 * PPQ - from) as f64 * 6.25 / BUFFER as f64;
+    let gap = peaks(&manual, to_go as usize - 6);
+    assert!(silent(&gap), "{gap:?}");
+    let next = peaks(&manual, 12);
+    assert!(near(&next[8..], unity(120) * 0.5), "{next:?}");
+}
+
+#[test]
+fn replace_ends_at_the_new_length() {
+    // A longer piece goes on past the old end, which it was about to reach.
+    let (mut player, manual, _) = rig();
+    let old = performance(vec![note(69, 100, 0, 2 * PPQ)], 2 * PPQ);
+    let new = performance(
+        vec![note(69, 100, 0, 2 * PPQ), note(72, 120, 2 * PPQ, PPQ)],
+        3 * PPQ,
+    );
+    player.play(start(&old, 0), 0.0).unwrap();
+    run_many(&manual, 180);
+    let here = heard(&mut player);
+    assert!(player.replace(start(&new, here), here, 0.0).unwrap());
+    run_many(&manual, 8);
+    assert!(matches!(player.state(0.0), State::Playing { .. }));
+    let added = peaks(&manual, 91);
+    assert!(near(&added[2..], unity(120) * 0.5), "{added:?}");
+    assert!(matches!(player.state(0.0), State::Playing { .. }));
+    run_many(&manual, 4);
+    assert_eq!(player.state(0.0), State::Ended);
+    run_many(&manual, 2);
+    assert!(silent(&peaks(&manual, 2)));
+
+    // A shorter one ends where the new music does, and the note that was
+    // sounding goes with it.
+    let (mut player, manual, _) = rig();
+    let old = performance(vec![note(69, 100, 0, 4 * PPQ)], 4 * PPQ);
+    let new = performance(vec![note(69, 100, 0, 2 * PPQ)], 2 * PPQ);
+    player.play(start(&old, 0), 0.0).unwrap();
+    run_many(&manual, 100);
+    let here = heard(&mut player);
+    assert!(player.replace(start(&new, here), here, 0.0).unwrap());
+    let held = peaks(&manual, 85);
+    assert!(near(&held, unity(100) * 0.5), "{held:?}");
+    assert!(matches!(player.state(0.0), State::Playing { .. }));
+    run_many(&manual, 5);
+    assert_eq!(player.state(0.0), State::Ended);
+    assert!(silent(&peaks(&manual, 3)));
+    assert!(silent(&peaks(&manual, 3)));
+}
+
+#[test]
+fn replace_ends_a_piece_that_is_already_behind_the_engine() {
+    let (mut player, manual, _) = rig();
+    // The engine renders 5256 frames ahead of what is heard.
+    manual.set_output_latency(5000);
+    let old = performance(vec![note(69, 100, 0, 4 * PPQ)], 4 * PPQ);
+    player.play(start(&old, 0), 0.0).unwrap();
+    run_many(&manual, 100);
+    let here = heard(&mut player);
+    assert_eq!(
+        here,
+        ((100 * BUFFER - BUFFER - 5000) as f64 / 6.25).round() as Tick
+    );
+
+    // The new end is 100 ticks (625 frames) after what is heard, which the
+    // engine has passed. It does not stop at a stop that is behind it.
+    let new = performance(vec![note(69, 100, 0, here + 100)], here + 100);
+    assert!(player.replace(start(&new, here), here, 0.0).unwrap());
+    run_many(&manual, 1);
+    assert_eq!(player.state(0.0), State::Ended);
+    run_many(&manual, 1);
+    assert!(silent(&peaks(&manual, 3)));
+    // It stays ended.
+    assert_eq!(player.state(1.0), State::Ended);
+}
+
+#[test]
+fn replace_at_or_after_the_new_end_has_ended() {
+    let (mut player, manual, _) = rig();
+    let old = performance(vec![note(69, 100, 0, 4 * PPQ)], 4 * PPQ);
+    let new = performance(vec![note(69, 100, 0, PPQ)], PPQ);
+    player.play(start(&old, 0), 0.0).unwrap();
+    run_many(&manual, 120);
+    let here = heard(&mut player);
+    assert!(here > PPQ);
+    assert!(!player.replace(start(&new, PPQ), here, 0.0).unwrap());
+    assert_eq!(player.state(0.0), State::Ended);
+    run_many(&manual, 1);
+    assert!(silent(&peaks(&manual, 3)));
+}
+
+#[test]
+fn replace_asks_nothing_of_a_player_that_does_not_play() {
+    let (mut player, manual, sines) = rig();
+    let piece = quarter();
+    assert!(!player.replace(start(&piece, 0), 0, 0.0).unwrap());
+    assert_eq!((manual.opened(), sines.loads()), (0, 0));
+
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 10);
+    player.stop();
+    assert!(!player.replace(start(&piece, 0), 0, 0.0).unwrap());
+    assert_eq!(player.state(0.0), State::Stopped);
+    run_many(&manual, 1);
+    assert!(silent(&peaks(&manual, 2)));
+
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 100);
+    assert_eq!(player.state(0.0), State::Ended);
+    assert!(!player.replace(start(&piece, 0), 0, 0.0).unwrap());
+    assert_eq!(player.state(0.0), State::Ended);
+}
+
+#[test]
+fn replace_goes_on_with_the_instruments_it_has_unless_their_number_changed() {
+    let (mut player, manual, sines) = rig();
+    let piece = performance(vec![note(69, 100, 0, 4 * PPQ)], 4 * PPQ);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 20);
+    let here = heard(&mut player);
+
+    // A renamed part: another program for the same parts.
+    let flute = [PartSound { program: 73 }];
+    let renamed = Start {
+        sounds: &flute,
+        ..start(&piece, here)
+    };
+    assert!(player.replace(renamed, here, 0.0).unwrap());
+    assert!(near(&peaks(&manual, 5), unity(100) * 0.5));
+    assert_eq!((manual.opened(), sines.loads()), (1, 1));
+
+    // Another number of parts would put them on other channels: it stops, as
+    // it does for a stop, and nothing is loaded.
+    let two = [PartSound { program: 0 }; 2];
+    let more = Start {
+        sounds: &two,
+        ..start(&piece, here)
+    };
+    assert!(!player.replace(more, here, 0.0).unwrap());
+    assert_eq!(player.state(0.0), State::Stopped);
+    peaks(&manual, 1);
+    assert!(silent(&peaks(&manual, 3)));
+    assert_eq!(
+        (manual.opened(), manual.streams(), sines.loads()),
+        (1, 1, 1)
+    );
+
+    // The next Play loads them.
+    player.play(more_start(&piece, &two), 0.0).unwrap();
+    assert_eq!((manual.opened(), sines.loads()), (2, 2));
+}
+
+fn more_start<'a>(piece: &'a Performance, sounds: &'a [PartSound]) -> Start<'a> {
+    Start {
+        sounds,
+        ..start(piece, 0)
+    }
+}
+
+#[test]
+fn replace_twice_before_a_callback_lands_where_the_last_one_says() {
+    let (mut player, manual, _) = rig();
+    let old = performance(vec![note(69, 100, 0, 4 * PPQ)], 4 * PPQ);
+    let moved = performance(vec![note(69, 100, 0, 8 * PPQ)], 8 * PPQ);
+    let longer = performance(vec![note(69, 100, 0, 9 * PPQ)], 9 * PPQ);
+    player.play(start(&old, 0), 0.0).unwrap();
+    run_many(&manual, 20);
+    let was = heard(&mut player);
+    let from = was + 2 * PPQ;
+
+    assert!(player.replace(start(&moved, from), was, 0.0).unwrap());
+    assert!(player.replace(start(&longer, from), from, 0.0).unwrap());
+    assert_eq!(player.state(0.0), State::Playing { heard: from });
+    run_many(&manual, 2);
+    let after = heard(&mut player);
+    assert!((from..=from + 84).contains(&after), "{after} from {from}");
+    // It ends at the last length.
+    run_many(&manual, 600);
+    assert!(matches!(player.state(0.0), State::Playing { .. }));
+    run_many(&manual, 40);
+    assert_eq!(player.state(0.0), State::Ended);
+}

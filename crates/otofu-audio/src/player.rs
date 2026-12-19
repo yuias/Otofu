@@ -6,7 +6,7 @@ use nod_audio_io::{
 };
 use nod_engine::{
     Command, EngineConfig, EngineController, EngineProcessor, GAIN_RAMP_SECONDS, GraphBuilder, Mix,
-    Node, NodeKey, TempoMap, engine,
+    Node, NodeKey, Sequence, TempoMap, engine,
 };
 use nod_plugin::PluginInstance;
 use otofu_playback::{PartSound, Performance, Tick};
@@ -265,25 +265,37 @@ impl Open {
         stopped && self.parked.is_some()
     }
 
-    /// Starts `sequence` at `from`. Returns the number of the last command.
-    fn launch(
-        &mut self,
-        sequence: nod_engine::Sequence,
-        from: Tick,
-        length: Tick,
-    ) -> Result<u64, PlayError> {
-        // A callback can fall between two of these commands. Were it still
-        // playing, it would play the new sequence at the old position.
-        self.send(Command::SetPlaying(false))?;
-        // The engine ignores `Locate` before its first sequence, and converts
-        // `StopAt` under the tempo map it has by then.
-        self.controller
-            .set_sequence(sequence)
-            .map_err(|_| PlayError::Stalled)?;
-        self.send(Command::Locate(from))?;
-        self.send(Command::StopAt(Some(length)))?;
-        self.send(Command::SetPlaying(true))?;
+    /// Sends `commands` in order. Returns the number of the last one.
+    fn send_all(&mut self, commands: Vec<Command>) -> Result<u64, PlayError> {
+        for command in commands {
+            self.send(command)?;
+        }
         Ok(self.controller.commands_sent())
+    }
+}
+
+/// The commands that put `sequence` under the engine, in an order that leaves
+/// no wrong moment for a callback that falls between any two of them. With
+/// `relocate` the song also moves to that tick; without it the song goes on
+/// from the tick it is at, and the notes that sound end where they were due.
+fn exchange(sequence: Sequence, length: Tick, relocate: Option<Tick>) -> Vec<Command> {
+    let swap = Command::SwapSequence(Box::new(sequence));
+    match relocate {
+        // Paused, so that a callback in between cannot play the new music at
+        // the old place or the old at the new. The engine ignores `Locate`
+        // before its first sequence, and converts `StopAt` under the tempo map
+        // it has by then.
+        Some(tick) => vec![
+            Command::SetPlaying(false),
+            swap,
+            Command::Locate(tick),
+            Command::StopAt(Some(length)),
+            Command::SetPlaying(true),
+        ],
+        // The old stop under the new tempo map would end a piece that has
+        // just become longer, were a callback to reach it in between, so the
+        // stop is lifted around the swap.
+        None => vec![Command::StopAt(None), swap, Command::StopAt(Some(length))],
     }
 }
 
@@ -352,7 +364,8 @@ impl Player {
             return Err(error);
         }
         let sequence = sequence(performance, start.audible, start.speed, rate);
-        let mark = match open.launch(sequence, start.from, performance.length) {
+        let commands = exchange(sequence, performance.length, Some(start.from));
+        let mark = match open.send_all(commands) {
             Ok(mark) => mark,
             Err(error) => {
                 self.open = None;
@@ -369,6 +382,77 @@ impl Player {
         });
         self.idle_since = None;
         Ok(())
+    }
+
+    /// Puts `start.performance` under what plays, without stopping it, and
+    /// returns whether the music goes on. `start.from` is where the moment
+    /// that is heard now stands in the new performance, and `was` where it
+    /// stood in the one that plays. The song keeps its tick when the two are
+    /// equal, so that the notes that sound go on to their ends; otherwise it
+    /// moves, and the notes that sound end at once.
+    ///
+    /// False, with the player stopped or ended, when the moment is at the end
+    /// of the new performance, when nothing plays, or when the number of
+    /// sounds differs, since the instruments cannot be set up again without
+    /// loading them. The same number with other programs keeps the
+    /// instruments it has until the next `play`.
+    pub fn replace(&mut self, start: Start, was: Tick, now: f64) -> Result<bool, PlayError> {
+        let result = self.swap(&start, was, now);
+        if result.is_err() {
+            self.mode = Mode::Stopped;
+        }
+        result
+    }
+
+    fn swap(&mut self, start: &Start, was: Tick, now: f64) -> Result<bool, PlayError> {
+        if !matches!(self.state(now), State::Playing { .. }) {
+            return Ok(false);
+        }
+        if self
+            .open
+            .as_ref()
+            .is_none_or(|open| open.sounds.len() != start.sounds.len())
+        {
+            self.stop();
+            return Ok(false);
+        }
+        let performance = start.performance;
+        let (Some(open), Mode::Playing(run)) = (&mut self.open, &mut self.mode) else {
+            return Ok(false);
+        };
+
+        let rate = open.info.sample_rate;
+        let tempo = tempo_map(performance, start.speed, rate);
+        let end = tempo.sample_at(performance.length as f64);
+        // The engine is ahead of what is heard by the latency, and it is where
+        // the engine stands that moves.
+        let latency =
+            u64::from(open.info.buffer_frames) + u64::from(open.info.output_latency_frames);
+        let relocate = (start.from != was).then(|| {
+            tempo
+                .tick_at(tempo.sample_at(start.from as f64) + latency)
+                .round() as Tick
+        });
+        // Past the end the engine would play on in silence.
+        let at = relocate.unwrap_or(start.from);
+        if tempo.sample_at(at as f64) >= end {
+            self.finish();
+            return Ok(false);
+        }
+
+        let sequence = sequence(performance, start.audible, start.speed, rate);
+        let mark = match open.send_all(exchange(sequence, performance.length, relocate)) {
+            Ok(mark) => mark,
+            Err(error) => {
+                self.open = None;
+                return Err(error);
+            }
+        };
+        run.from = start.from;
+        run.length = performance.length;
+        run.tempo = tempo;
+        run.mark = mark;
+        Ok(true)
     }
 
     /// Stops what sounds and reports the end.
@@ -412,6 +496,13 @@ impl Player {
         // before them: neither its position nor its playing flag is ours.
         let applied = snapshot.commands_applied >= run.mark;
         if applied && !snapshot.playing {
+            self.mode = Mode::Ended;
+            return State::Ended;
+        }
+        // The engine does not stop at a stop that lies behind it, which is
+        // where a replaced performance can leave it.
+        if applied && snapshot.position_sample >= run.tempo.sample_at(run.length as f64) {
+            let _ = open.send(Command::SetPlaying(false));
             self.mode = Mode::Ended;
             return State::Ended;
         }
@@ -474,5 +565,193 @@ impl Player {
         self.open = None;
         self.mode = Mode::Stopped;
         self.idle_since = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use nod_engine::{Block, BlockMut, EventKind, ProcessContext};
+    use otofu_model::Id;
+    use otofu_playback::{Key, PPQ, PlayedNote, Tempo};
+
+    use super::*;
+
+    const CONFIG: EngineConfig = EngineConfig {
+        sample_rate: 48_000,
+        channels: 2,
+        max_frames: 256,
+    };
+    const FRAMES: usize = 256;
+
+    /// The note-ons that reach the instrument, by key.
+    struct Recorder(Arc<Mutex<Vec<u8>>>);
+
+    impl Node for Recorder {
+        fn process(&mut self, ctx: &ProcessContext, _: &Block<'_>, output: &mut BlockMut<'_>) {
+            let mut seen = self.0.lock().unwrap();
+            for event in ctx.events {
+                if let EventKind::NoteOn { key, .. } = event.kind {
+                    seen.push(key);
+                }
+            }
+            for channel in 0..output.channels() {
+                output.channel_mut(channel).fill(0.0);
+            }
+        }
+    }
+
+    fn piece(notes: &[(u8, u64, u64)]) -> (Sequence, Tick) {
+        let notes: Vec<PlayedNote> = notes
+            .iter()
+            .map(|&(key, start, length)| PlayedNote {
+                id: Id::default(),
+                part: 0,
+                staff: 0,
+                key: Key::Pitch(key),
+                velocity: 80,
+                start,
+                length,
+            })
+            .collect();
+        let length = notes.iter().map(|note| note.start + note.length).max();
+        let performance = Performance {
+            bars: Vec::new(),
+            length: length.unwrap_or(0),
+            notes,
+            tempos: vec![Tempo {
+                at: 0,
+                quarters_per_minute: 120.0,
+            }],
+        };
+        (
+            sequence(&performance, &|_, _| true, 1.0, CONFIG.sample_rate),
+            performance.length,
+        )
+    }
+
+    struct Rig {
+        controller: EngineController,
+        processor: EngineProcessor,
+        seen: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let seen = Arc::default();
+            let mut graph = GraphBuilder::new();
+            let node = graph.add_keyed(NodeKey(0), Recorder(Arc::clone(&seen)), &[]);
+            let mix = graph.add(Mix, &[node]);
+            let (mut controller, processor) = engine(CONFIG);
+            let compiled = graph.compile(mix, CONFIG.channels, CONFIG.max_frames);
+            assert!(controller.set_graph(compiled).is_ok());
+            Self {
+                controller,
+                processor,
+                seen,
+            }
+        }
+
+        fn send(&mut self, commands: impl IntoIterator<Item = Command>) {
+            for command in commands {
+                assert!(self.controller.send(command).is_ok());
+            }
+        }
+
+        /// Runs `callbacks` buffers and returns the keys that started in them.
+        fn run(&mut self, callbacks: usize) -> Vec<u8> {
+            let mut output = vec![0.0; FRAMES * CONFIG.channels];
+            for _ in 0..callbacks {
+                self.processor
+                    .process(ProcessData::new(&mut output, FRAMES, CONFIG.channels));
+            }
+            std::mem::take(&mut *self.seen.lock().unwrap())
+        }
+
+        fn playing(&mut self) -> bool {
+            self.controller.snapshot().playing
+        }
+    }
+
+    /// A quarter note at 120 to the minute is 24 000 samples: 93.75 buffers.
+    const SHORT: u64 = 2 * PPQ;
+
+    #[test]
+    fn a_swap_never_stops_a_piece_that_became_longer() {
+        let (old, old_length) = piece(&[(60, 0, SHORT)]);
+        let (new, new_length) = piece(&[(60, 0, SHORT), (62, SHORT, PPQ)]);
+        assert_eq!((old_length, new_length), (SHORT, SHORT + PPQ));
+
+        // The old piece ends 128 samples into the 188th buffer. A callback
+        // there falls after the first, the second or the third command.
+        let commands = |sequence| exchange(sequence, new_length, None);
+        for applied in 1..=3 {
+            let (old, _) = piece(&[(60, 0, SHORT)]);
+            let mut rig = Rig::new();
+            rig.send(exchange(old, old_length, Some(0)));
+            rig.run(187);
+            assert!(rig.playing());
+
+            let (new, _) = piece(&[(60, 0, SHORT), (62, SHORT, PPQ)]);
+            let mut rest = commands(new);
+            let later = rest.split_off(applied);
+            rig.send(rest);
+            rig.run(1);
+            assert!(rig.playing(), "after {applied} of 3 commands");
+            rig.send(later);
+            rig.run(1);
+            assert!(rig.playing(), "after all of them");
+            // It ends at the new length, nowhere else.
+            rig.run(90);
+            assert!(rig.playing());
+            rig.run(4);
+            assert!(!rig.playing());
+        }
+
+        // The swap alone, with the old stop under the new tempo map, would
+        // have ended it, which is why the stop is lifted around the swap.
+        let mut rig = Rig::new();
+        rig.send(exchange(old, old_length, Some(0)));
+        rig.run(187);
+        rig.send([Command::SwapSequence(Box::new(new))]);
+        rig.run(1);
+        assert!(!rig.playing());
+    }
+
+    #[test]
+    fn a_callback_between_the_commands_of_a_move_hears_no_music() {
+        // A note on every quarter, in the old music with other keys than in
+        // the new, which has a quarter more before them.
+        let quarters = |first: u8, before: u64| -> Vec<(u8, u64, u64)> {
+            (0..8)
+                .map(|n| (first + n as u8, (before + n) * PPQ, PPQ))
+                .collect()
+        };
+        let moved = |applied: usize| {
+            let (old, old_length) = piece(&quarters(40, 0));
+            let (new, new_length) = piece(&quarters(80, 1));
+            let mut rig = Rig::new();
+            rig.send(exchange(old, old_length, Some(0)));
+            // Three quarters in, and then the edit puts a quarter before them.
+            rig.run(282);
+            let mut commands = exchange(new, new_length, Some(4 * PPQ));
+            let later = commands.split_off(applied);
+            rig.send(commands);
+            let gap = rig.run(1);
+            rig.send(later);
+            let after = rig.run(1);
+            (gap, after)
+        };
+        for applied in 1..=4 {
+            let (gap, _) = moved(applied);
+            assert!(gap.is_empty(), "after {applied} of 5 commands: {gap:?}");
+        }
+        let (gap, after) = moved(5);
+        assert!(
+            gap.is_empty() || gap.iter().all(|key| *key >= 80),
+            "{gap:?}"
+        );
+        assert!(after.iter().all(|key| *key >= 80), "{after:?}");
     }
 }
