@@ -2100,7 +2100,8 @@ fn reads_an_unpitched_note_instead_of_dropping_it() {
         placed,
         NotePlacement::Unpitched {
             display: Some((Step::C, 5)),
-            sound: None
+            // Written as 39: MusicXML counts the keys from 1.
+            sound: Some(38)
         }
     );
     assert_eq!(placed.pitch(), None, "a drum does not sound at a pitch");
@@ -2117,6 +2118,27 @@ fn reads_an_unpitched_note_instead_of_dropping_it() {
             sound: None
         }
     );
+}
+
+#[test]
+fn a_parts_only_instrument_is_its_notes_drum() {
+    let text = include_str!("fixtures/percussion.musicxml")
+        .replace("<instrument id=\"P1-I1\"/>", "")
+        .replace("<instrument id=\"P1-I2\"/>", "");
+    let sounds = |text: &str| {
+        let score = parse(text);
+        let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+        [0, 1].map(|event| match chord(&events[event]).notes[0].placement {
+            NotePlacement::Unpitched { sound, .. } => sound,
+            NotePlacement::Pitched(_) => panic!("expected a drum"),
+        })
+    };
+    assert_eq!(sounds(&text), [None, None], "one of two is not known");
+    let alone = text.replace(
+        "<score-instrument id=\"P1-I2\">",
+        "<score-instrument id=\"P1-I1\">",
+    );
+    assert_eq!(sounds(&alone), [Some(38), Some(38)]);
 }
 
 #[test]

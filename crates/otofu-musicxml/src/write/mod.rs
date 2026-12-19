@@ -10,14 +10,14 @@ mod layout;
 mod notations;
 mod note;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::{Cursor, Write};
 
 use otofu_format::SourceLayout;
 use otofu_model::{
     Accidental, Barline, Beats, Clef, ClefShape, EndingStop, Event, GroupSymbol, Key, Measure,
-    MeasureAttributes, Part, PartGroup, Score, ScoreInfo, SourceBreak, Staff, TimeSignature,
-    TimeSymbol, Transpose, Voice,
+    MeasureAttributes, NotePlacement, Part, PartGroup, Score, ScoreInfo, SourceBreak, Staff,
+    TimeSignature, TimeSymbol, Transpose, Voice,
 };
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event as XmlEvent};
@@ -319,7 +319,7 @@ fn score_part(xml: &mut Xml, part: &Part, id: &str) {
         abbreviation_display,
         print_name,
         print_abbreviation,
-        staves: _,
+        staves,
         spanners: _,
         transpose: _,
     } = part;
@@ -369,6 +369,49 @@ fn score_part(xml: &mut Xml, part: &Part, id: &str) {
             xml.text("display-text", &[], &run);
             xml.close(display_tag);
         }
+    }
+    let mut drums = BTreeSet::new();
+    let mut unknown = false;
+    for note in staves
+        .iter()
+        .flat_map(|staff| &staff.measures)
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord),
+            Event::Rest(_) => None,
+        })
+        .flat_map(|chord| {
+            let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+            chord.notes.iter().chain(graces)
+        })
+    {
+        match (&note.placement, note::drum_of(&note.placement)) {
+            (_, Some(key)) => {
+                drums.insert(key);
+            }
+            (NotePlacement::Unpitched { .. }, None) => unknown = true,
+            (NotePlacement::Pitched(_), None) => {}
+        }
+    }
+    // A reader takes a part's only instrument for that of every note, so a
+    // drum with no known sound needs a second one beside it.
+    if unknown && !drums.is_empty() {
+        xml.open("score-instrument", &[("id", &format!("{id}-I0"))]);
+        xml.text("instrument-name", &[], "Drum");
+        xml.close("score-instrument");
+    }
+    for &key in &drums {
+        xml.open("score-instrument", &[("id", &note::drum_id(id, key))]);
+        xml.text("instrument-name", &[], &format!("Drum {key}"));
+        xml.close("score-instrument");
+    }
+    for &key in &drums {
+        xml.open("midi-instrument", &[("id", &note::drum_id(id, key))]);
+        xml.text("midi-channel", &[], "10");
+        // MusicXML counts the keys from 1.
+        xml.text("midi-unpitched", &[], &(u16::from(key) + 1).to_string());
+        xml.close("midi-instrument");
     }
     xml.close("score-part");
 }
@@ -717,6 +760,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                     };
                     let slot = Slot {
                         layout,
+                        part: id,
                         staff: bar.staff,
                         voice: *number,
                         length,

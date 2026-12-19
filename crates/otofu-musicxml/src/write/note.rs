@@ -16,6 +16,8 @@ use crate::spanner::Place;
 /// which is what the ends of spanners are looked up by.
 pub(super) struct Slot<'a> {
     pub layout: &'a SourceLayout,
+    /// The id the part is written under.
+    pub part: &'a str,
     pub staff: usize,
     pub voice: u8,
     pub length: i64,
@@ -82,6 +84,26 @@ fn placement(xml: &mut Xml, placement: &NotePlacement) {
             position_element(xml, "unpitched", &[], *display);
         }
     }
+}
+
+/// Names the drum a note sounds as, which the part's list declares.
+fn instrument(xml: &mut Xml, part: &str, placement: &NotePlacement) {
+    if let Some(key) = drum_of(placement) {
+        xml.empty("instrument", &[("id", &drum_id(part, key))]);
+    }
+}
+
+/// The drum key to write for a placement. MusicXML has no more than 128.
+pub(super) fn drum_of(placement: &NotePlacement) -> Option<u8> {
+    match placement {
+        NotePlacement::Unpitched { sound, .. } => sound.filter(|key| *key <= 127),
+        NotePlacement::Pitched(_) => None,
+    }
+}
+
+/// The id of the instrument that stands for a drum key in a part.
+pub(super) fn drum_id(part: &str, key: u8) -> String {
+    format!("{part}-I{}", key + 1)
 }
 
 fn accidental(xml: &mut Xml, note: &Note) {
@@ -243,6 +265,7 @@ fn graces(xml: &mut Xml, at: &Slot, staff: usize, graces: &[Grace]) {
             });
             placement(xml, note_placement);
             ties(xml, ends);
+            instrument(xml, at.part, note_placement);
             xml.text("voice", &[], &at.voice.to_string());
             // Without a `<type>` the reader takes an eighth.
             type_and_dots(xml, *value, 0, false);
@@ -325,6 +348,7 @@ pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord, tremolo_stop: Optio
         if !silent_cue {
             ties(xml, note_ends);
         }
+        instrument(xml, at.part, note_placement);
         xml.text("voice", &[], &at.voice.to_string());
         if let Some((value, dots, _)) = written {
             type_and_dots(xml, value, dots, *cue && *cue_sounds);

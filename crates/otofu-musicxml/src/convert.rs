@@ -60,7 +60,8 @@ pub(crate) fn score_from_root(
                 parts.len() - 1
             }
         };
-        ends[index].extend(read_part(element, &mut parts[index], from_moment)?);
+        let drums = declared_drums(root, id);
+        ends[index].extend(read_part(element, &mut parts[index], drums, from_moment)?);
     }
 
     let score = Score {
@@ -202,6 +203,33 @@ fn declared_parts(root: &Element) -> Vec<Part> {
             transpose: None,
         })
         .collect()
+}
+
+/// The General MIDI drum key of each instrument the part `id` declares, by the
+/// instrument's own id; `None` for one that states no key.
+fn declared_drums(root: &Element, id: &str) -> BTreeMap<String, Option<u8>> {
+    let Some(part) = root.child("part-list").and_then(|list| {
+        list.children("score-part")
+            .find(|part| part.attribute("id") == Some(id))
+    }) else {
+        return BTreeMap::new();
+    };
+    let mut drums: BTreeMap<String, Option<u8>> = part
+        .children("score-instrument")
+        .filter_map(|instrument| Some((instrument.attribute("id")?.to_owned(), None)))
+        .collect();
+    for midi in part.children("midi-instrument") {
+        // MusicXML counts the keys from 1.
+        let key = midi
+            .child_text("midi-unpitched")
+            .and_then(|text| text.parse::<u8>().ok())
+            .filter(|key| (1..=128).contains(key))
+            .map(|key| key - 1);
+        if let (Some(instrument), Some(key)) = (midi.attribute("id"), key) {
+            drums.insert(instrument.to_owned(), Some(key));
+        }
+    }
+    drums
 }
 
 fn read_info(root: &Element) -> ScoreInfo {
@@ -485,9 +513,11 @@ fn join_credit_lines(lines: &[String]) -> String {
 fn read_part(
     element: &Element,
     part: &mut Part,
+    drums: BTreeMap<String, Option<u8>>,
     from_moment: bool,
 ) -> Result<Vec<SpannerEnd>, MusicXmlError> {
     let mut reader = PartReader::new(&part.source_id);
+    reader.drums = drums;
     reader.directions_from_moment = from_moment;
     for measure in element.children("measure") {
         reader.read_measure(measure)?;
@@ -751,6 +781,8 @@ impl SourceColumns {
 /// The per-part state that MusicXML carries implicitly from measure to measure.
 struct PartReader<'a> {
     id: &'a str,
+    /// See [`declared_drums`].
+    drums: BTreeMap<String, Option<u8>>,
     /// The first `<transpose>` the part declares. MusicXML allows it to change
     /// mid-part; the model says a part has one, so the rest are ignored.
     transpose: Option<Transpose>,
@@ -801,6 +833,7 @@ impl<'a> PartReader<'a> {
     fn new(id: &'a str) -> Self {
         Self {
             id,
+            drums: BTreeMap::new(),
             transpose: None,
             divisions: None,
             time: None,
@@ -818,6 +851,23 @@ impl<'a> PartReader<'a> {
             open_octaves: BTreeMap::new(),
             directions_from_moment: false,
         }
+    }
+
+    /// [`read_note`], with the drum an unpitched note's instrument sounds as. A
+    /// part with one instrument need not name it on its notes.
+    fn sounded_note(&self, element: &Element) -> Option<Note> {
+        let mut note = read_note(element)?;
+        if let NotePlacement::Unpitched { sound, .. } = &mut note.placement {
+            let named = element
+                .child("instrument")
+                .and_then(|instrument| instrument.attribute("id"));
+            *sound = match named {
+                Some(id) => self.drums.get(id).copied().flatten(),
+                None if self.drums.len() == 1 => self.drums.values().copied().next().flatten(),
+                None => None,
+            };
+        }
+        Some(note)
     }
 
     fn read_measure(&mut self, element: &Element) -> Result<(), MusicXmlError> {
@@ -1343,7 +1393,7 @@ impl<'a> PartReader<'a> {
         // voice whose events are addressed by duration. It waits here for the
         // note it ornaments instead, which folds it in.
         if let Some(grace) = element.child("grace") {
-            if let Some(note) = read_note(element) {
+            if let Some(note) = self.sounded_note(element) {
                 let (staff, staff_shift) = bar
                     .grace_places
                     .get(&ordinal)
@@ -1392,7 +1442,7 @@ impl<'a> PartReader<'a> {
         let rest = element.child("rest");
         let sounded = match rest {
             Some(_) => None,
-            None => read_note(element),
+            None => self.sounded_note(element),
         };
         let is_chord_continuation = element.child("chord").is_some();
 
