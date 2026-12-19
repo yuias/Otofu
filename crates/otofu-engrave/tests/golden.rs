@@ -20,8 +20,8 @@ use otofu_engrave::metrics::Metrics;
 use otofu_engrave::staffpos;
 use otofu_engrave::{
     BrokenWordHyphen, EndingStyle, EngraveOptions, GapFloors, HideEmptyStaves, Layout,
-    LeftOpenEnding, LyricStyle, Margins, MeasureWidthMode, PageStyle, PartNames, Parts, StaffStyle,
-    SystemBreaks, SystemStyle, SystemsPerPage, engrave, to_drawlist,
+    LeftOpenEnding, LyricStyle, Margins, MeasureNumbers, MeasureWidthMode, PageStyle, PartNames,
+    Parts, StaffStyle, SystemBreaks, SystemStyle, SystemsPerPage, engrave, to_drawlist,
 };
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
@@ -3923,6 +3923,55 @@ fn a_crowded_measure_keeps_its_natural_width_and_the_rest_split_evenly() {
 fn measure_numbers_engrave_as_expected() {
     let font = font_or_skip!();
     check("measure_numbers", &many_measure_score(), &font);
+}
+
+#[test]
+fn a_measure_number_rises_only_over_music_that_reaches_it() {
+    let font = font_or_skip!();
+    let mut score = many_measure_score();
+    let high = 6;
+    score.parts[0].staves[0].measures[high - 1].voices[0].events =
+        vec![note(Step::E, 6, NoteValue::Whole)];
+    let mut options = options();
+    options.measure_numbers.show = MeasureNumbers::Every(1);
+    // Wide enough to reach the note after the barline.
+    options.measure_numbers.size = 3.0;
+    let layout = engrave(&score, &font, &NominalText, &options);
+    let metrics = Metrics::new(&font, &NominalText);
+
+    let usual = -options.measure_numbers.gap;
+    let mut raised = Vec::new();
+    for system in layout.pages.iter().flat_map(|page| &page.systems) {
+        let heads: Vec<Rect> = system
+            .marks()
+            .filter(|mark| mark.role() == MarkRole::Notehead)
+            .map(|mark| bounds(mark, &metrics))
+            .collect();
+        for mark in system.marks() {
+            let MarkKind::Text(text) = &mark.kind else {
+                continue;
+            };
+            if text.role != MarkRole::MeasureNumber {
+                continue;
+            }
+            let number = Rect {
+                bottom: text.position.y,
+                ..bounds(mark, &metrics)
+            };
+            assert!(
+                !heads.iter().any(|head| head.left < number.right
+                    && head.right > number.left
+                    && head.top < number.bottom
+                    && head.bottom > number.top),
+                "the number {} stands on a note",
+                text.content
+            );
+            if (text.position.y - system.staves[0].top - usual).abs() > 0.01 {
+                raised.push(text.content.clone());
+            }
+        }
+    }
+    assert_eq!(raised, [high.to_string()]);
 }
 
 #[test]

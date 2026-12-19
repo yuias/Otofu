@@ -11,7 +11,8 @@ What the engraver draws today.
 - Brackets for instrument families, with barlines carried through when the
   score asks
 - Repeat barlines, and bracketed, numbered first- and second-time bars
-- Measure numbers at the start of each system after the first
+- Measure numbers at the start of each system after the first,
+  raised where the music under one reaches that high
 - Multi-measure rests
 
 ## Notes and rests

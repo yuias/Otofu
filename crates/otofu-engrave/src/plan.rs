@@ -8070,7 +8070,16 @@ fn emit_system(
         is_first,
         several,
     );
-    emit_measure_numbers(&mut system, score, staves, options, plans, &edges, top);
+    emit_measure_numbers(
+        &mut system,
+        metrics,
+        score,
+        staves,
+        options,
+        plans,
+        &edges,
+        top,
+    );
     emit_endings(
         &mut system,
         metrics,
@@ -9036,6 +9045,14 @@ fn emit_endings(
             let style = options.measure_numbers;
             ceiling = ceiling.min(top - style.gap - style.size);
         }
+        // A number raised off the music stands higher than that.
+        for mark in &system.marks {
+            if let MarkKind::Text(text) = &mark.kind
+                && text.role == MarkRole::MeasureNumber
+            {
+                ceiling = ceiling.min(text.position.y - text.size);
+            }
+        }
         // The bracket hangs its numbers and its hooks below its own line, so
         // it is that depth, not the line, that has to clear what is under it.
         ceiling - ENDING_GAP - (ENDING_TEXT_GAP + ENDING_SIZE).max(ENDING_HOOK)
@@ -9407,14 +9424,22 @@ fn emit_group_line(
 /// One staff high, which is the height a brace is drawn at before scaling.
 const BRACE_DESIGN_HEIGHT: f32 = 4.0;
 
+/// Between a raised measure number and the ink under it, in staff spaces.
+const MEASURE_NUMBER_CLEARANCE: f32 = 0.3;
+
 /// Numbers the measures of a system.
 ///
 /// The numbers sit above the topmost staff, on the system rather than on a
 /// staff, because they belong to the score as a whole and not to any one part.
 /// The very first measure of a score goes unnumbered: a reader knows where a
 /// piece starts, and the number would only crowd the title.
+///
+/// A number stands at one height over the staff, and is raised only where the
+/// music under it reaches that high.
+#[allow(clippy::too_many_arguments)]
 fn emit_measure_numbers(
     system: &mut SystemLayout,
+    metrics: &Metrics,
     score: &Score,
     staves: &[StaffKey],
     options: &EngraveOptions,
@@ -9426,7 +9451,7 @@ fn emit_measure_numbers(
     if style.show == MeasureNumbers::None {
         return;
     }
-    let mut marks = Marks::new(&mut system.marks);
+    let mut numbers = Vec::new();
     for (index, plan) in plans.iter().enumerate() {
         let wanted = index == 0
             || match style.show {
@@ -9448,7 +9473,7 @@ fn emit_measure_numbers(
             .first()
             .and_then(|key| measure_of(score, *key, plan.index))
             .map_or(plan.id, |measure| measure.id);
-        marks.on(Source::new(owner)).push(TextMark {
+        let mut number = TextMark {
             role: MarkRole::MeasureNumber,
             content: plan.number.to_string(),
             position: Point::new(x, top - style.gap),
@@ -9456,7 +9481,37 @@ fn emit_measure_numbers(
             align: TextAlign::Start,
             style: FontStyle::REGULAR,
             family: None,
-        });
+        };
+        let width = metrics.text.width(&number.content, false, false) * number.size;
+        let under: Vec<(f32, f32)> = system
+            .staves
+            .first()
+            .into_iter()
+            .flat_map(|staff| {
+                let measures = staff.measures.iter().flat_map(|measure| &measure.marks);
+                measures.chain(&staff.marks)
+            })
+            .chain(&system.marks)
+            .filter(|mark| mark.role() != MarkRole::Barline)
+            .filter_map(|mark| ink_in_x_range(mark, metrics, (x, x + width)))
+            .collect();
+        // Each step clears at least one piece of ink for good, since the
+        // number only rises.
+        while let Some(highest) = under
+            .iter()
+            .filter(|(above, below)| {
+                *above < number.position.y && *below > number.position.y - number.size
+            })
+            .map(|(above, _)| *above)
+            .min_by(f32::total_cmp)
+        {
+            number.position.y = highest - MEASURE_NUMBER_CLEARANCE;
+        }
+        numbers.push((Source::new(owner), number));
+    }
+    let mut marks = Marks::new(&mut system.marks);
+    for (source, number) in numbers {
+        marks.on(source).push(number);
     }
 }
 
