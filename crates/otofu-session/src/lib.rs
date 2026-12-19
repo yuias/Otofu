@@ -21,7 +21,7 @@
 //! pages: it is which page numbers now differ, so that the front end redraws
 //! those and leaves the rest alone.
 
-use otofu_document::{Document, part_options};
+use otofu_document::{Document, Sound, kept_sounds, part_options};
 use otofu_drawlist::{DrawList, Page, PageSize, Point, Rect};
 use otofu_engrave::beam;
 use otofu_engrave::hit::{self, Target};
@@ -409,6 +409,10 @@ pub struct Session {
     /// The score's own settings, whichever view is shown.
     options: EngraveOptions,
     part_layouts: Vec<EngraveOptions>,
+    /// The sounds chosen. Not pruned: an entry for a part the score has not is
+    /// kept, and [`Session::sounds`] and [`Session::document`] leave it out, so
+    /// it comes back with its part.
+    sounds: Vec<Sound>,
     view: View,
     /// What the shown view is engraved with: `options` for the score,
     /// [`part_options`] for a part.
@@ -423,16 +427,20 @@ pub struct Session {
     redo: Vec<Record>,
     /// Changes to the document since it was opened; see [`Session::revision`].
     revision: u64,
+    /// How many of those changes were of sounds.
+    sound_changes: u64,
 }
 
 impl Session {
     /// Opens a document for editing, engraving it once.
     pub fn open(document: Document, font: SmuflFont, text: Box<dyn TextMetrics>) -> Self {
+        let sounds = kept_sounds(&document.sounds, &document.score);
         let mut session = Self {
             score: document.score,
             engraved: document.options.clone(),
             options: document.options,
             part_layouts: document.part_layouts,
+            sounds,
             view: View::Score,
             font,
             text,
@@ -441,6 +449,7 @@ impl Session {
             undo: Vec::new(),
             redo: Vec::new(),
             revision: 0,
+            sound_changes: 0,
         };
         session.layout = session.engrave();
         session.drawing = to_drawlist(&session.layout, &session.font);
@@ -448,11 +457,62 @@ impl Session {
     }
 
     /// How many changes the document has had since it was opened: each applied
-    /// batch, undo, redo and settings change counts one; a view switch or a
-    /// refused batch counts none. Front ends compare it with the value they
-    /// last saved or kept a recovery copy at.
+    /// batch, undo, redo, settings change and change of a sound counts one; a
+    /// view switch or a refused batch counts none. Front ends compare it with
+    /// the value they last saved or kept a recovery copy at.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// [`Session::revision`] without the changes of sounds, which alter
+    /// neither the score nor what is drawn. What is made from the score, such
+    /// as a performance, is still right while this stays the same.
+    pub fn music_revision(&self) -> u64 {
+        self.revision - self.sound_changes
+    }
+
+    /// The sounds chosen for the parts as they would be saved: one entry for
+    /// each part that has a choice, in the order they were chosen.
+    pub fn sounds(&self) -> Vec<Sound> {
+        kept_sounds(&self.sounds, &self.score)
+    }
+
+    /// What sounds for the part `part`: its entry, or the default.
+    pub fn sound(&self, part: Id) -> Sound {
+        self.sounds
+            .iter()
+            .find(|sound| sound.part == part)
+            .copied()
+            .unwrap_or_else(|| Sound::new(part))
+    }
+
+    /// Sets the sound of `sound.part`, held to the range. Not an edit: it is
+    /// not on the undo stack, so undo and redo leave it, and a redo that is
+    /// waiting stays. It counts as a change of the document, which is then
+    /// unsaved. Whether anything changed: false for an id that is no part of
+    /// the score, and for a sound the part already has.
+    pub fn set_sound(&mut self, sound: Sound) -> bool {
+        let sound = sound.checked();
+        if !self.score.parts.iter().any(|part| part.id == sound.part)
+            || self.sound(sound.part) == sound
+        {
+            return false;
+        }
+        let at = self
+            .sounds
+            .iter()
+            .position(|entry| entry.part == sound.part);
+        match (at, sound.is_default()) {
+            (Some(at), true) => {
+                self.sounds.remove(at);
+            }
+            (Some(at), false) => self.sounds[at] = sound,
+            (None, false) => self.sounds.push(sound),
+            (None, true) => {}
+        }
+        self.revision += 1;
+        self.sound_changes += 1;
+        true
     }
 
     /// The music font the session engraves with, for a front end that draws
@@ -468,6 +528,7 @@ impl Session {
     pub fn document(&self) -> Document {
         let mut document = Document::new(self.score.clone(), self.options.clone());
         document.part_layouts = self.part_layouts.clone();
+        document.sounds = self.sounds();
         document
     }
 

@@ -1,12 +1,13 @@
 //! Saving and loading, and what a file is not allowed to get away with.
 
 use otofu_document::{
-    Document, DocumentError, Done, Problem, Trouble, lint, part_options, pointer, repair,
+    Document, DocumentError, Done, Problem, Sound, Trouble, kept_sounds, lint, part_options,
+    pointer, repair,
 };
 use otofu_engrave::{EngraveOptions, HideEmptyStaves, Parts};
 use otofu_model::{
-    Beats, Direction, DirectionAlign, DirectionKind, Event, Grace, Located, NoteValue, PartGroup,
-    Pitch, Score, SourceBreak, SpannerKind, Step,
+    Beats, Direction, DirectionAlign, DirectionKind, Event, Grace, Id, Located, NoteValue,
+    PartGroup, Pitch, Score, SourceBreak, SpannerKind, Step,
 };
 
 /// A real score, read from the importer's own fixture rather than built by
@@ -1147,4 +1148,170 @@ fn a_measure_without_a_staff_size_key_opens_as_none() {
 
     let read = Document::from_json(&json).expect("a file silent about staff sizes");
     assert_eq!(read.score.parts[0].staves[0].measures[0].staff_size, None);
+}
+
+/// Three parts, each with an id.
+fn three_parts() -> Score {
+    let mut score = otofu_musicxml::parse_score(include_str!(
+        "../../otofu-musicxml/tests/fixtures/part_name_display.musicxml"
+    ))
+    .expect("the fixture should be readable");
+    score.assign_ids();
+    assert_eq!(score.parts.len(), 3);
+    score
+}
+
+fn chosen(part: Id, program: Option<u8>, gain_db: f32) -> Sound {
+    Sound {
+        part,
+        program,
+        gain_db,
+    }
+}
+
+/// The document of `score` as JSON, with `sounds` written as `entries`.
+fn with_sounds(score: Score, entries: serde_json::Value) -> String {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(score)).expect("what was just written");
+    value["sounds"] = entries;
+    value.to_string()
+}
+
+#[test]
+fn sounds_round_trip() {
+    let score = three_parts();
+    let ids: Vec<Id> = score.parts.iter().map(|part| part.id).collect();
+    let mut document = Document::new(score, EngraveOptions::default());
+    document.sounds = vec![
+        chosen(ids[2], Some(40), -6.5),
+        chosen(ids[0], None, 3.0),
+        // A choice equal to what the name would give is still a choice, and
+        // so is the program 0.
+        chosen(ids[1], Some(0), 0.0),
+    ];
+
+    let text = Document::file_text(&document.to_file()).expect("the file decompresses");
+    let read = Document::open(&text).expect("the document opens");
+    assert_eq!(read.document.sounds, document.sounds);
+    let read = Document::from_json(&document.to_json()).expect("the indented text opens");
+    assert_eq!(read.sounds, document.sounds);
+
+    // An entry follows the part's id, not its place in the score.
+    document.score.parts.reverse();
+    let read = Document::from_json(&document.to_json()).expect("the document opens");
+    assert_eq!(read.sounds, document.sounds);
+}
+
+#[test]
+fn sounds_of_a_new_document_are_none_and_written_as_an_empty_list() {
+    let document = Document::new(three_parts(), EngraveOptions::default());
+    assert!(document.sounds.is_empty());
+    let value: serde_json::Value = serde_json::from_str(&document.to_json()).unwrap();
+    assert_eq!(value["sounds"], serde_json::json!([]));
+}
+
+#[test]
+fn sounds_of_a_missing_part_are_dropped() {
+    let score = three_parts();
+    let ids: Vec<Id> = score.parts.iter().map(|part| part.id).collect();
+    let gone = serde_json::to_value(Id::default()).unwrap();
+    let largest = serde_json::to_value(ids.iter().max().unwrap()).unwrap();
+    let past = largest.as_u64().unwrap() + 100;
+
+    let entries = serde_json::json!([
+        {"part": ids[1], "program": 24, "gain_db": -3.0},
+        {"part": past, "program": 24, "gain_db": -3.0},
+        {"part": gone, "program": 24, "gain_db": -3.0},
+    ]);
+    let read = Document::from_json(&with_sounds(score.clone(), entries)).expect("it opens");
+    assert_eq!(read.sounds, vec![chosen(ids[1], Some(24), -3.0)]);
+
+    // The same rule is what a session writes by: entries come back with the
+    // part that they belong to.
+    let sounds = vec![chosen(ids[0], Some(1), 0.0), chosen(ids[2], None, 1.0)];
+    let mut fewer = score.clone();
+    fewer.parts.remove(2);
+    assert_eq!(kept_sounds(&sounds, &fewer), vec![sounds[0]]);
+    assert_eq!(kept_sounds(&sounds, &score), sounds);
+}
+
+#[test]
+fn sounds_equal_to_the_default_are_not_kept() {
+    let score = three_parts();
+    let ids: Vec<Id> = score.parts.iter().map(|part| part.id).collect();
+    let entries = serde_json::json!([
+        {"part": ids[0], "program": null, "gain_db": 0.0},
+        {"part": ids[1]},
+        {"part": ids[2], "program": 5},
+    ]);
+    let read = Document::from_json(&with_sounds(score, entries)).expect("it opens");
+    assert_eq!(read.sounds, vec![chosen(ids[2], Some(5), 0.0)]);
+}
+
+#[test]
+fn sounds_from_a_file_are_checked_one_by_one() {
+    let score = three_parts();
+    let ids: Vec<Id> = score.parts.iter().map(|part| part.id).collect();
+    let entries = serde_json::json!([
+        // Not a program: it is not chosen, and the volume stays.
+        {"part": ids[0], "program": 128, "gain_db": -3.0},
+        {"part": ids[0], "program": 5},
+        // Does not fit a byte.
+        {"part": ids[1], "program": 300, "gain_db": 2.0},
+        // Not numbers: 0 dB.
+        {"part": ids[2], "program": "piano", "gain_db": "loud"},
+        {"program": 3, "gain_db": 1.0},
+        {"part": "flute", "program": 3},
+        "text",
+    ]);
+    let read = Document::from_json(&with_sounds(score.clone(), entries)).expect("it opens");
+    // The first entry of a part is the one that counts.
+    assert_eq!(
+        read.sounds,
+        vec![chosen(ids[0], None, -3.0), chosen(ids[1], None, 2.0)]
+    );
+
+    // A gain that has no number in JSON, or a number too large to hold, is held
+    // to the range, and the score opens either way.
+    let entries = serde_json::json!([
+        {"part": ids[0], "gain_db": null, "program": 1},
+        {"part": ids[1], "gain_db": 1e300},
+        {"part": ids[2], "gain_db": -1e300},
+    ]);
+    let read = Document::from_json(&with_sounds(score.clone(), entries)).expect("it opens");
+    assert_eq!(
+        read.sounds,
+        vec![
+            chosen(ids[0], Some(1), 0.0),
+            chosen(ids[1], None, Sound::MAX_GAIN_DB),
+            chosen(ids[2], None, Sound::MIN_GAIN_DB),
+        ]
+    );
+
+    for list in [
+        serde_json::json!("loud"),
+        serde_json::json!({"part": ids[0]}),
+        serde_json::json!(null),
+    ] {
+        let read = Document::from_json(&with_sounds(score.clone(), list)).expect("it opens");
+        assert!(read.sounds.is_empty());
+    }
+}
+
+#[test]
+fn sounds_checked_hold_a_program_and_a_gain_to_their_range() {
+    let part = three_parts().parts[0].id;
+    let wild = chosen(part, Some(200), f32::NAN).checked();
+    assert_eq!((wild.program, wild.gain_db), (None, 0.0));
+    let limits = [
+        (f32::INFINITY, Sound::MAX_GAIN_DB),
+        (f32::NEG_INFINITY, Sound::MIN_GAIN_DB),
+        (-6.0, -6.0),
+    ];
+    for (gain, held) in limits {
+        assert_eq!(chosen(part, Some(127), gain).checked().gain_db, held);
+    }
+    assert_eq!(chosen(part, Some(127), 0.0).checked().program, Some(127));
+    // The most that controller 7 can give, from 100 at 0 dB up to 127.
+    assert!(100.0 * 10f32.powf(Sound::MAX_GAIN_DB / 40.0) <= 127.0);
 }

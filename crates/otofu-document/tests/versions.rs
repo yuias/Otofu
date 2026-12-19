@@ -137,6 +137,18 @@ fn the_step_to_version_14_lists_the_first_verse_baseline() {
 }
 
 #[test]
+fn sounds_are_empty_in_version_14() {
+    let json = Document::file_text(
+        &fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14.otofu")).unwrap(),
+    )
+    .expect("the version 14 fixture");
+    assert!(!json.contains("\"sounds\""), "version 14 has no sounds");
+    let read = Document::open(&json).expect("the version 14 fixture should open");
+    assert_eq!(read.origin, Origin::Older { version: 14 });
+    assert!(read.document.sounds.is_empty());
+}
+
+#[test]
 fn a_current_document_opens_as_current() {
     let read = Document::open(&saved_as_version(VERSION)).expect("a current document");
     assert_eq!(read.origin, Origin::Current);
@@ -354,4 +366,36 @@ fn a_newer_metre_is_unreadable() {
     }));
 
     assert_eq!(at, "/score/parts/0/staves/0/measures/0/attributes/time");
+}
+
+#[test]
+fn sounds_in_a_newer_file_are_read_leniently() {
+    let part = |opened: &Opened, at: usize| opened.document.score.parts[at].id;
+    let plain = open_newer("clarinet", |_| {}).expect("a newer document opens");
+    let (first, second) = (part(&plain, 0), part(&plain, 1));
+
+    let opened = open_newer("clarinet", |value| {
+        value["sounds"] = json!([
+            {"part": first, "program": 40, "gain_db": -2.0, "pan": 0.5},
+            {"part": second, "program": {"Named": "Cello"}, "gain_db": -1.0},
+        ]);
+    })
+    .expect("a newer document opens");
+    let sounds = &opened.document.sounds;
+    assert_eq!(sounds.len(), 2);
+    assert_eq!((sounds[0].part, sounds[0].program), (first, Some(40)));
+    assert_eq!((sounds[1].part, sounds[1].program), (second, None));
+    assert_eq!(sounds[1].gain_db, -1.0);
+
+    // Saving it writes this version with the sounds that were read.
+    let saved = Document::open(&opened.document.to_json()).expect("what was written opens");
+    assert_eq!(saved.origin, Origin::Current);
+    assert_eq!(saved.document.sounds, opened.document.sounds);
+
+    // A list in a shape of its own is not a reason to refuse the music.
+    let opened = open_newer("clarinet", |value| {
+        value["sounds"] = json!({"by_part": {}});
+    })
+    .expect("a newer document opens");
+    assert!(opened.document.sounds.is_empty());
 }

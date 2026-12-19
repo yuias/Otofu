@@ -6,7 +6,7 @@ use otofu_app::{
     assets::Fonts,
     doc::{Doc, Opening},
 };
-use otofu_document::{Document, Origin, VERSION};
+use otofu_document::{Document, Origin, Sound, VERSION};
 use otofu_engrave::{engrave, to_drawlist};
 use otofu_font::{DEFAULT_TEXT_FAMILIES, FontLibrary, SmuflFont, choose_text_faces, text_fonts_in};
 use otofu_model::Command;
@@ -212,6 +212,46 @@ fn a_newer_file_reports_its_origin() {
         }
     );
     assert!(!doc.needs_older_confirmation());
+}
+
+#[test]
+fn sounds_mark_it_unsaved_only_when_they_change_and_are_saved_with_it() {
+    let Some(fonts) = fonts() else { return };
+    let dir = Scratch::new("sounds");
+    let mut doc = Doc::new_blank(&NewDocument::default(), &fonts);
+    let part = doc.session().score().parts[0].id;
+    let mut sound = Sound::new(part);
+    sound.program = Some(40);
+    sound.gain_db = -3.0;
+
+    // The default is what the part has already.
+    assert!(!doc.set_sound(Sound::new(part)));
+    assert!(!doc.unsaved());
+    assert!(doc.set_sound(sound));
+    assert!(doc.unsaved());
+
+    let path = dir.path("a.otofu");
+    doc.save_to(&path).unwrap();
+    assert!(!doc.unsaved());
+    assert!(!doc.set_sound(sound));
+    assert!(!doc.unsaved());
+
+    // Going back to the saved sound after a change is still a change, as it is
+    // for an edit that is undone.
+    assert!(doc.set_sound(Sound::new(part)));
+    assert!(doc.set_sound(sound));
+    assert!(doc.unsaved());
+    // An undo has no sound to take back, and cannot make it look saved.
+    assert!(doc.session_mut().undo().is_none());
+    assert!(doc.unsaved());
+
+    // The file and the recovery copy hold what was chosen.
+    let reopened = ready(Doc::open_path(&path, &fonts).unwrap());
+    assert_eq!(reopened.session().sounds(), vec![sound]);
+    assert!(!reopened.unsaved());
+    let copy = doc.session().document().to_file();
+    let recovered = Doc::recovered(&copy, "a.otofu", &fonts).unwrap();
+    assert_eq!(recovered.session().sounds(), vec![sound]);
 }
 
 #[test]

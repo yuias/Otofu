@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use otofu_document::{Document, DocumentError, Origin};
+use otofu_document::{Document, DocumentError, Origin, Sound};
 use otofu_engrave::EngraveOptions;
 use otofu_font::FontLibrary;
 use otofu_session::{Changed, NewDocument, Session, View};
@@ -215,6 +215,14 @@ impl Doc {
         let changed = self.session.set_options(options)?;
         self.unsaved = true;
         Some(changed)
+    }
+
+    /// Sets a part's sound, which is not an edit and not undoable. The
+    /// document is unsaved only when something changed.
+    pub fn set_sound(&mut self, sound: Sound) -> bool {
+        let changed = self.session.set_sound(sound);
+        self.unsaved |= changed;
+        changed
     }
 
     /// What the picker calls `view`: the full score, the part's name, or its

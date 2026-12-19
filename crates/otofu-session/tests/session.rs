@@ -1,6 +1,6 @@
 //! Editing a held document, and what each edit says to draw again.
 
-use otofu_document::Document;
+use otofu_document::{Document, Sound};
 use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::{Attached, MarkKind, MarkRole, Source};
 use otofu_engrave::place::Spot;
@@ -7099,4 +7099,141 @@ fn bars_taken_of_a_gathered_rest_are_all_its_measures() {
         .expect("drawn");
     assert_eq!(taken.measures, 0..4);
     assert_eq!(taken.staves, [(1, 0)]);
+}
+
+fn retitle(session: &Session, title: &str) -> Vec<Command> {
+    let mut info = session.score().info.clone();
+    info.title = Some(title.to_owned());
+    vec![Command::SetInfo { info }]
+}
+
+#[test]
+fn sounds_raise_the_revision_and_leave_undo() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let (clarinet, cello) = (score.parts[0].id, score.parts[1].id);
+    let mut session = opened(score, font);
+    assert!(session.sounds().is_empty());
+
+    session
+        .apply(retitle(&session, "First"))
+        .expect("an edit is accepted");
+    let (revision, music) = (session.revision(), session.music_revision());
+    let mut sound = Sound::new(cello);
+    sound.program = Some(42);
+    sound.gain_db = -4.0;
+    assert!(session.set_sound(sound));
+    assert_eq!(session.revision(), revision + 1);
+    // What a performance or a page is made from is the same.
+    assert_eq!(session.music_revision(), music);
+    assert_eq!(session.sound(cello), sound);
+    assert_eq!(session.sound(clarinet), Sound::new(clarinet));
+    assert_eq!(session.sounds(), vec![sound]);
+    assert_eq!(session.document().sounds, vec![sound]);
+
+    // It is not on the undo stack: undo takes the edit before it and leaves it.
+    assert!(session.undo().is_some());
+    assert_eq!(session.score().info.title, None);
+    assert!(!session.can_undo());
+    assert_eq!(session.sound(cello), sound);
+    // Undo and redo are changes of the music, as before.
+    assert_eq!(session.music_revision(), music + 1);
+    assert_eq!(session.revision(), revision + 2);
+
+    // A redo that waits stays, and a sound does not end it.
+    let mut louder = sound;
+    louder.gain_db = 3.0;
+    assert!(session.set_sound(louder));
+    assert!(session.can_redo());
+    assert!(session.redo().is_some());
+    assert_eq!(session.score().info.title.as_deref(), Some("First"));
+    assert_eq!(session.sound(cello), louder);
+}
+
+#[test]
+fn sounds_that_change_nothing_do_not_count() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let cello = score.parts[1].id;
+    let mut session = opened(score, font);
+
+    // The default of a part without an entry, and an id that is no part.
+    assert!(!session.set_sound(Sound::new(cello)));
+    let mut stranger = Sound::new(Id::default());
+    stranger.program = Some(3);
+    assert!(!session.set_sound(stranger));
+    assert_eq!(session.revision(), 0);
+
+    let mut sound = Sound::new(cello);
+    sound.program = Some(3);
+    assert!(session.set_sound(sound));
+    assert!(!session.set_sound(sound));
+    assert_eq!(session.revision(), 1);
+
+    // Going back to the default removes the entry, which is a change.
+    assert!(session.set_sound(Sound::new(cello)));
+    assert!(session.sounds().is_empty());
+    assert!(session.document().sounds.is_empty());
+    assert_eq!(session.revision(), 2);
+    assert_eq!(session.music_revision(), 0);
+}
+
+#[test]
+fn sounds_are_held_to_the_range_when_set() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let cello = score.parts[1].id;
+    let mut session = opened(score, font);
+
+    let mut sound = Sound::new(cello);
+    sound.program = Some(250);
+    sound.gain_db = 40.0;
+    assert!(session.set_sound(sound));
+    assert_eq!(session.sound(cello).program, None);
+    assert_eq!(session.sound(cello).gain_db, Sound::MAX_GAIN_DB);
+    sound.gain_db = f32::NAN;
+    // 0 dB with no program is the default, which takes the entry away.
+    assert!(session.set_sound(sound));
+    assert!(session.sounds().is_empty());
+}
+
+#[test]
+fn sounds_survive_open_and_save() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let (clarinet, cello) = (score.parts[0].id, score.parts[1].id);
+    let mut document = Document::new(score, EngraveOptions::default());
+    let chosen = Sound {
+        part: cello,
+        program: Some(42),
+        gain_db: -2.5,
+    };
+    // An entry for a part the score has not, and a second one for a part
+    // that has one, come with a document built by hand.
+    let stray = Sound {
+        part: Id::default(),
+        program: Some(1),
+        gain_db: 0.0,
+    };
+    let again = Sound {
+        part: cello,
+        program: Some(7),
+        gain_db: 0.0,
+    };
+    document.sounds = vec![chosen, stray, again];
+    let mut session = Session::open(document, font, Box::new(NominalText));
+    assert_eq!(session.sounds(), vec![chosen]);
+
+    // What the web and the recovery copy do: write the file, read it, open it.
+    let mut other = Sound::new(clarinet);
+    other.gain_db = 1.5;
+    assert!(session.set_sound(other));
+    let file = session.document().to_file();
+    let text = Document::file_text(&file).expect("the file decompresses");
+    let read = Document::open(&text).expect("the file opens");
+    assert_eq!(read.document.sounds, vec![chosen, other]);
+    let font = font_or_skip!();
+    let reopened = Session::open(read.document, font, Box::new(NominalText));
+    assert_eq!(reopened.document().sounds, vec![chosen, other]);
+    assert_eq!(reopened.revision(), 0);
 }

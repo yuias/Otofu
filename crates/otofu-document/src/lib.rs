@@ -69,7 +69,7 @@ pub use source::{apply_source_layout, source_layout_of};
 ///
 /// A file of an older version is migrated step by step when it is read, and one
 /// of a newer version is read as far as this build can.
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 
 /// `STEPS[n - 1]` rewrites a version-`n` document into version `n + 1`'s shape.
 ///
@@ -90,6 +90,7 @@ const STEPS: [fn(&mut serde_json::Value); (VERSION - 1) as usize] = [
     unchanged,
     unchanged,
     list_verse_baselines,
+    unchanged,
 ];
 
 /// Which version of the format a document was read from, against this build's.
@@ -128,6 +129,120 @@ pub struct Document {
     /// settings as they change.
     #[serde(default)]
     pub part_layouts: Vec<EngraveOptions>,
+    /// The instrument and volume the user chose for a part, where they differ
+    /// from the default. Each part has at most one entry, and a document read
+    /// from a file holds only entries of parts it has, as [`kept_sounds`] decides.
+    /// A hand-built document is written as it is.
+    #[serde(default, deserialize_with = "read_sounds")]
+    pub sounds: Vec<Sound>,
+}
+
+/// What the user chose for a part's sound.
+///
+/// Only a choice is stored: a part without an entry sounds as its name says
+/// (the General MIDI program the player picks from it) at 0 dB. An entry
+/// follows the part by its id, so it survives the parts being reordered.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Sound {
+    pub part: Id,
+    /// A General MIDI program, 0 to 127. `None` leaves it to the part's name,
+    /// which is not the same as choosing the program the name would give: that
+    /// choice stays when the part is renamed.
+    pub program: Option<u8>,
+    /// The volume against the default, in decibels, from [`Sound::MIN_GAIN_DB`]
+    /// to [`Sound::MAX_GAIN_DB`].
+    pub gain_db: f32,
+}
+
+impl Sound {
+    /// The last General MIDI program.
+    pub const MAX_PROGRAM: u8 = 127;
+    /// The volume is MIDI controller 7, which the default sets to 100 of at
+    /// most 127, so a part can be raised by 4.1 dB at most.
+    pub const MAX_GAIN_DB: f32 = 4.0;
+    /// Three of 127 on that controller. Further down a part is inaudible next
+    /// to the others, and silence is what mute is for.
+    pub const MIN_GAIN_DB: f32 = -60.0;
+
+    /// The default sound of `part`: what a part without an entry has.
+    pub fn new(part: Id) -> Self {
+        Self {
+            part,
+            program: None,
+            gain_db: 0.0,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.program.is_none() && self.gain_db == 0.0
+    }
+
+    /// This sound with a program above 127 taken as not chosen, a gain that is
+    /// not a number as 0 dB, and any other gain held to the range.
+    pub fn checked(self) -> Self {
+        Self {
+            program: self.program.filter(|&program| program <= Self::MAX_PROGRAM),
+            gain_db: if self.gain_db.is_nan() {
+                0.0
+            } else {
+                self.gain_db.clamp(Self::MIN_GAIN_DB, Self::MAX_GAIN_DB)
+            },
+            ..self
+        }
+    }
+}
+
+/// The entries of `sounds` that are worth keeping in a document of `score`: the
+/// first for each part, made to fit the range, and only for a part of the score
+/// and where it differs from the default.
+///
+/// This is where the entries of a part that has gone are dropped, when a file
+/// is read and when a document is written. An id is never handed out twice in
+/// a session, but the counter is rebuilt from the file, so an entry left for a
+/// part that is no longer there could be found by a new part after reopening.
+pub fn kept_sounds(sounds: &[Sound], score: &Score) -> Vec<Sound> {
+    let mut seen = Vec::new();
+    sounds
+        .iter()
+        .map(|sound| sound.checked())
+        .filter(|sound| {
+            let first = !seen.contains(&sound.part);
+            seen.push(sound.part);
+            first
+        })
+        .filter(|sound| !sound.is_default() && score.parts.iter().any(|p| p.id == sound.part))
+        .collect()
+}
+
+/// Reads the list one entry at a time, so that a value from a file that does not
+/// fit its type costs that value, not the score: an entry with no part is
+/// dropped, and a program that is not a byte or a gain that is not a number
+/// reads as not chosen. A list that is not a list is empty. Range and
+/// duplicates are for [`kept_sounds`], which reading ends with.
+fn read_sounds<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Sound>, D::Error> {
+    use serde_json::Value;
+
+    let value = Value::deserialize(deserializer)?;
+    Ok(value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            Some(Sound {
+                part: Id::deserialize(entry.get("part")?).ok()?,
+                program: entry
+                    .get("program")
+                    .and_then(Value::as_u64)
+                    .and_then(|program| u8::try_from(program).ok()),
+                // A gain that does not fit an `f32` reads as infinite, which
+                // `checked` holds to the range.
+                gain_db: entry
+                    .get("gain_db")
+                    .and_then(Value::as_f64)
+                    .map_or(0.0, |gain| gain as f32),
+            })
+        })
+        .collect())
 }
 
 /// The settings `part` is engraved with on its own: the first entry of
@@ -153,6 +268,7 @@ impl Document {
             score,
             options,
             part_layouts: Vec::new(),
+            sounds: Vec::new(),
         }
     }
 
@@ -243,10 +359,11 @@ impl Document {
         // What makes a re-saved older or newer file carry this build's number.
         // Indexing is safe: only an object has a `version` to have found.
         value["version"] = VERSION.into();
-        let document = match origin {
+        let mut document: Document = match origin {
             Origin::Newer { .. } => read_newer(value, found)?,
             _ => serde_json::from_value(value)?,
         };
+        document.sounds = kept_sounds(&document.sounds, &document.score);
         Ok(Opened { document, origin })
     }
 

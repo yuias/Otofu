@@ -117,6 +117,50 @@ It is `Unreadable`, with the pointer in the error, when it is:
 A newer file with many unreadable items costs one full deserialisation for each
 item plus one. That is accepted: newer files are rare.
 
+## Sounds
+
+Version 15 adds `sounds`, the instrument and volume the user chose for a part:
+a list of `{ "part": id, "program": 0-127 or null, "gain_db": number }`. Older
+files have none, and the step from 14 does nothing, since no choice is what
+they always meant. Mute, solo and the speed are not in the file.
+
+- **Only a choice is stored.** A part with no entry sounds as its name says,
+  at 0 dB. An entry with no program and 0 dB is the same thing, so it is not
+  kept, and a document nobody touched has an empty list. A program the name
+  would give is a choice once it is made, and stays when the part is renamed.
+- **One entry per part, named by id.** The first of two entries for a part
+  counts. Reordering or adding parts leaves the others where they are, because
+  an entry follows an id.
+- **Ranges.** The program is a General MIDI program, 0 to 127. The gain runs
+  from -60 to +4 dB. The volume is MIDI controller 7, which is 100 at 0 dB and
+  127 at most, so a part can be raised by 4.1 dB; -60 dB is controller value 3,
+  which is inaudible next to other parts, and silence is what mute is for.
+- **Reading is lenient.** `Document::read` reads the list one entry at a
+  time, so a bad value costs that value and never the score: an entry whose
+  part is not an id is dropped, a program that is not a byte reads as not
+  chosen, a gain that is not a number (JSON has no NaN, so a non-finite gain
+  is written as `null`) reads as 0 dB, and a number outside the range is moved
+  to the nearer end. A list that is not a list is empty. A newer file's `sounds`
+  therefore cannot make it unreadable, and needs no entry in the lists above.
+- **Entries of a part that is not in the score are dropped** by the same
+  routine, `kept_sounds`, when a file is read and when `Session::document`
+  builds the document to write (the file, the recovery copy and the web's
+  save). The counter that hands out ids is rebuilt from the file, so an entry
+  left for a part that is gone could otherwise be found by a part added later.
+  A session does not prune its own list: it applies the routine when it
+  reports and writes sounds, so an entry for a part the score lacks is kept in
+  memory and comes back with its part. No command removes a part today.
+- **A sound change is not an edit.** It is not on the undo stack and undo and
+  redo leave it. It raises `Session::revision`, which is what makes the
+  document unsaved and due for a recovery copy, but not
+  `Session::music_revision`, which playback compares to decide whether a
+  performance is out of date.
+
+A build that knows only version 14 opens a version 15 file as a newer one with
+the usual warning, ignores `sounds` and does not write them when it saves. The
+web editor and `otofu-wasm` have no sounds panel, but they open and save through
+`Session`, which keeps what the file held.
+
 ## Changing the format
 
 This applies to any change to the JSON a document is written as (`Document::to_json`; `Document::to_file` writes the same fields compact and compressed): a field or
@@ -156,4 +200,5 @@ field on its next save, and warns nobody.
 7. If the change adds a list to the model, add its key to the markings or the
    structural lists in `read_newer`, and to the lists above. A list in neither
    is treated as one value, which drops the whole field it belongs to rather
-   than an element.
+   than an element. A list that is read by hand and never fails, such as
+   `sounds`, needs neither.

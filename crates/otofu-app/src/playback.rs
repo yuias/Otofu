@@ -31,8 +31,8 @@ pub enum Selected {
     Bars(BarsTaken),
 }
 
-/// What plays now. The performance is only valid for the revision and view it
-/// was made for; an edit, an undo or another view makes a new one under the
+/// What plays now. The performance is only valid for the music revision and view
+/// it was made for; an edit, an undo or another view makes a new one under the
 /// music, at the moment that was heard.
 struct Run {
     performance: Performance,
@@ -316,7 +316,7 @@ impl Playback {
         )?;
         self.run = Some(Run {
             performance,
-            revision: session.revision(),
+            revision: session.music_revision(),
             view: session.view(),
             speed: self.speed,
             heard: from,
@@ -450,7 +450,7 @@ impl Playback {
             }
         }
         if self.run.as_ref().is_some_and(|run| {
-            run.revision != session.revision()
+            run.revision != session.music_revision()
                 || run.view != session.view()
                 || run.speed != self.speed
         }) {
@@ -473,7 +473,7 @@ impl Playback {
         };
         let score = session.score();
         let here = run.stopped_at(run.heard);
-        let renewed = if run.revision == session.revision() {
+        let renewed = if run.revision == session.music_revision() {
             Some((run.performance, run.measures, run.heard))
         } else {
             Self::perform_again(&run, session)
@@ -500,7 +500,7 @@ impl Playback {
             Ok(true) => {
                 self.run = Some(Run {
                     performance,
-                    revision: session.revision(),
+                    revision: session.music_revision(),
                     view: session.view(),
                     speed: self.speed,
                     heard: from,
