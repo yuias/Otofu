@@ -1,6 +1,6 @@
 //! The icons of `web/src/components/Icon.svelte`, drawn from the same path
-//! data on the same 20-unit grid. Play and Stop have no web counterpart, since
-//! the web editor does not play.
+//! data on the same 20-unit grid. Play, Stop and Sounds have no web counterpart,
+//! since the web editor does not play.
 //!
 //! Each icon is rasterised by tiny-skia at device pixel size into a white
 //! coverage texture and tinted with the ink, so one texture serves every
@@ -47,6 +47,7 @@ pub enum Icon {
     ThirtySecond,
     Play,
     Stop,
+    Sounds,
 }
 
 /// One part of an icon.
@@ -63,7 +64,7 @@ enum Part {
 use Part::{Disc, Head, Stroke as Line};
 
 impl Icon {
-    pub const ALL: [Icon; 27] = [
+    pub const ALL: [Icon; 28] = [
         Icon::Undo,
         Icon::Redo,
         Icon::Left,
@@ -91,6 +92,7 @@ impl Icon {
         Icon::ThirtySecond,
         Icon::Play,
         Icon::Stop,
+        Icon::Sounds,
     ];
 
     /// The name the web editor gives the icon.
@@ -123,6 +125,7 @@ impl Icon {
             Icon::ThirtySecond => "ThirtySecond",
             Icon::Play => "play",
             Icon::Stop => "stop",
+            Icon::Sounds => "sounds",
         }
     }
 
@@ -174,6 +177,12 @@ impl Icon {
             Icon::Overwrite => &[Line("M4 6.5h12v7H4z M7 15l6-10", STROKE)],
             Icon::Play => &[Line("M6.5 4.5v11l9-5.5z", STROKE)],
             Icon::Stop => &[Line("M5.5 5.5h9v9h-9z", STROKE)],
+            Icon::Sounds => &[
+                Line("M5 3v14M10 3v14M15 3v14", 1.2),
+                Disc(5.0, 7.5, 2.4),
+                Disc(10.0, 12.5, 2.4),
+                Disc(15.0, 9.0, 2.4),
+            ],
             Icon::Whole => &[Head(10.0, 10.0, 4.6, 3.1, 1.7, false)],
             Icon::Half => &[
                 Head(7.6, 14.2, 3.4, 2.4, STROKE, false),

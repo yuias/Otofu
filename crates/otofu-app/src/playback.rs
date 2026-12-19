@@ -1,9 +1,9 @@
 //! Playing the score shown: what the player was started with, and where it
 //! stopped.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use otofu_audio::{Output, PlayError, Player, Start, State};
+use otofu_audio::{Level, Output, PlayError, Player, Start, State};
 use otofu_model::{Beats, Id, Score};
 use otofu_playback::{
     Moment, PartSound, Performance, Tick, part_sound, perform, played_order, sound_of,
@@ -20,6 +20,10 @@ pub struct Playback {
     /// Percent of the written tempo. It outlasts a document and is not saved:
     /// it is how the user practises, not a property of the score.
     speed: u32,
+    /// Parts that are muted or soloed, by id. Not saved. Ids repeat from one
+    /// document to the next, so `close` forgets them.
+    muted: HashSet<Id>,
+    soloed: HashSet<Id>,
 }
 
 /// What the user selected that a Play starts from.
@@ -230,7 +234,58 @@ impl Playback {
             run: None,
             stopped: None,
             speed: 100,
+            muted: HashSet::new(),
+            soloed: HashSet::new(),
         }
+    }
+
+    pub fn muted(&self, part: Id) -> bool {
+        self.muted.contains(&part)
+    }
+
+    pub fn soloed(&self, part: Id) -> bool {
+        self.soloed.contains(&part)
+    }
+
+    /// Takes effect in the next `update`, which sets the levels.
+    pub fn set_muted(&mut self, part: Id, on: bool) {
+        if on {
+            self.muted.insert(part);
+        } else {
+            self.muted.remove(&part);
+        }
+    }
+
+    pub fn set_soloed(&mut self, part: Id, on: bool) {
+        if on {
+            self.soloed.insert(part);
+        } else {
+            self.soloed.remove(&part);
+        }
+    }
+
+    /// Whether a part of the score is muted or soloed, which leaves another
+    /// silent.
+    pub fn silenced(&self, score: &Score) -> bool {
+        score
+            .parts
+            .iter()
+            .any(|part| self.muted(part.id) || self.soloed(part.id))
+    }
+
+    /// The level of each part: the volume the document keeps, and mute and
+    /// solo from here.
+    fn levels(&self, session: &Session) -> Vec<Level> {
+        session
+            .score()
+            .parts
+            .iter()
+            .map(|part| Level {
+                gain_db: session.sound(part.id).gain_db,
+                mute: self.muted(part.id),
+                solo: self.soloed(part.id),
+            })
+            .collect()
     }
 
     pub fn speed(&self) -> u32 {
@@ -291,7 +346,8 @@ impl Playback {
             return Ok(());
         };
         let performance = perform(score, &order);
-        let sounds = sounds(score);
+        let sounds = sounds(session);
+        self.player.set_levels(&self.levels(session));
         let from = match &selected {
             // The first pass: a note is not in one pass more than another. A
             // measure that is never played leaves the choice to the rule below.
@@ -344,7 +400,8 @@ impl Playback {
         if notes.is_empty() {
             return;
         }
-        if let Err(error) = self.player.audition(&sounds(score), &notes, now) {
+        self.player.set_levels(&self.levels(session));
+        if let Err(error) = self.player.audition(&sounds(session), &notes, now) {
             eprintln!("Could not sound the note: {error}");
         }
     }
@@ -422,11 +479,13 @@ impl Playback {
         self.player.stop();
     }
 
-    /// Stops and closes the device, and forgets where it stopped. For a
-    /// document that is replaced and for the end of the app.
+    /// Stops and closes the device, and forgets where it stopped and what was
+    /// muted. For a document that is replaced and for the end of the app.
     pub fn close(&mut self) {
         self.run = None;
         self.stopped = None;
+        self.muted.clear();
+        self.soloed.clear();
         self.player.close();
     }
 
@@ -449,8 +508,14 @@ impl Playback {
                 }
             }
         }
+        // Before any `replace`, so that a volume that comes back is there
+        // before its notes. True where the music that plays has to be set up
+        // again: a drum part's volume is in its notes, and a part that is
+        // left out has none.
+        let stale = self.player.set_levels(&self.levels(session));
         if self.run.as_ref().is_some_and(|run| {
-            run.revision != session.music_revision()
+            stale
+                || run.revision != session.music_revision()
                 || run.view != session.view()
                 || run.speed != self.speed
         }) {
@@ -484,7 +549,7 @@ impl Playback {
             return Ok(());
         };
 
-        let sounds = sounds(score);
+        let sounds = sounds(session);
         let kept = self.player.replace(
             Start {
                 performance: &performance,
@@ -546,8 +611,17 @@ fn factor(percent: u32) -> f64 {
     f64::from(percent) / 100.0
 }
 
-fn sounds(score: &Score) -> Vec<PartSound> {
-    (0..score.parts.len())
-        .map(|part| part_sound(score, part))
+/// What plays each part: the instrument the document keeps for it, or the one
+/// its name gives.
+fn sounds(session: &Session) -> Vec<PartSound> {
+    let score = session.score();
+    score
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| match session.sound(part.id).program {
+            Some(program) => PartSound { program },
+            None => part_sound(score, index),
+        })
         .collect()
 }

@@ -1,16 +1,34 @@
 //! Generates the message tables from the web editor's catalogue, so that the
 //! two front ends share one set of strings and a misspelled key does not
-//! compile, and embeds the Windows icon.
+//! compile, and embeds the Windows icon. The messages only the app shows are
+//! in `messages/`: the web bundle keeps every message of its own catalogue,
+//! since a label is looked up there by a key built at run time.
 
 use std::{collections::BTreeMap, env, fs, path::Path};
 
 fn main() {
-    let messages = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../web/messages");
+    let manifest = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).to_path_buf();
     let read = |locale: &str| -> BTreeMap<String, serde_json::Value> {
-        let path = messages.join(format!("{locale}.json"));
-        println!("cargo:rerun-if-changed={}", path.display());
-        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        let mut catalogue = BTreeMap::new();
+        for dir in [
+            manifest.join("../../web/messages"),
+            manifest.join("messages"),
+        ] {
+            let path = dir.join(format!("{locale}.json"));
+            println!("cargo:rerun-if-changed={}", path.display());
+            let text =
+                fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let messages: BTreeMap<String, serde_json::Value> =
+                serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            for (key, value) in messages {
+                assert!(
+                    catalogue.insert(key.clone(), value).is_none() || key == "$schema",
+                    "{}: {key} is in both catalogues",
+                    path.display()
+                );
+            }
+        }
+        catalogue
     };
     let english = read("en");
     let japanese = read("ja");

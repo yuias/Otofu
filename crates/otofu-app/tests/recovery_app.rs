@@ -250,3 +250,43 @@ fn closing_without_saving_removes_the_copy() {
     harness.run_steps(12);
     assert!(scratch.copies().is_empty());
 }
+
+#[test]
+fn a_changed_sound_leaves_a_copy_and_restoring_it_keeps_the_sound() {
+    let scratch = Scratch::new("sound");
+    let chosen = |part| otofu_document::Sound {
+        program: Some(40),
+        gain_db: -6.0,
+        ..otofu_document::Sound::new(part)
+    };
+    let part = {
+        let Some(mut harness) = harness(&scratch.0) else {
+            return;
+        };
+        let doc = harness.state_mut().editor.doc_mut();
+        let part = doc.session().score().parts[0].id;
+        assert!(doc.set_sound(chosen(part)));
+        // A sound is no edit, but the document is unsaved and the copy is
+        // written for it.
+        assert!(doc.unsaved());
+        harness.run_steps(10);
+        assert_eq!(scratch.copies().len(), 1);
+        let copy = fs::read(scratch.0.join(&scratch.copies()[0])).unwrap();
+        let kept =
+            otofu_document::Document::open(&otofu_document::Document::file_text(&copy).unwrap())
+                .unwrap();
+        assert_eq!(kept.document.sounds, [chosen(part)]);
+        part
+    };
+
+    // The harness is gone without saving; the next start offers the copy.
+    let Some(mut harness) = harness(&scratch.0) else {
+        return;
+    };
+    harness.run();
+    harness.get_by_label(tr(Msg::RecoverRestore)).click();
+    harness.run();
+    let doc = harness.state().editor.doc();
+    assert!(doc.unsaved());
+    assert_eq!(doc.session().sound(part), chosen(part));
+}

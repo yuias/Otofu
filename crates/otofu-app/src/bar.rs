@@ -1,5 +1,5 @@
-//! The top bar: play and its speed, undo and redo, the view, the page, and the
-//! zoom.
+//! The top bar: play, its speed and the sounds of the parts, undo and redo, the
+//! view, the page, and the zoom.
 
 use eframe::egui::{
     self, Align, CornerRadius, Frame, Layout, Margin, Panel, Popup, RectAlign, Response, Sense, Ui,
@@ -13,6 +13,7 @@ use crate::{
     editor::{Editor, Fit},
     i18n::{Msg, tr, trf},
     icons::Icon,
+    sounds,
     style::{
         self, BAR_HEIGHT, CONTROL_HEIGHT, MenuItem, icon_button, menu_body, menu_item,
         menu_separator, palette_of,
@@ -27,17 +28,27 @@ const SPEEDS: [u32; 9] = [50, 60, 70, 80, 90, 100, 110, 125, 150];
 const NUMBER_WIDTH: f32 = 48.0;
 /// The widest the view's label is, so that a long part name does not push the
 /// controls off the bar. The label is cut short with an ellipsis beyond it, and
-/// sooner where the window is narrow.
+/// sooner where the window is narrow, down to `VIEW_LEAST`: it gives way first,
+/// as the other controls cannot be cut.
 const VIEW_WIDTH: f32 = 200.0;
+const VIEW_LEAST: f32 = 24.0;
 /// Space either side of a divider's rule, besides the bar's own gap.
 const DIVIDER_MARGIN: f32 = 6.0;
 /// `--radius-md`.
 const RADIUS: u8 = 8;
 
 /// Draws the bar and returns what the user asked for. `playing` is whether a
-/// score plays, or `None` where nothing can play, which leaves out the button
-/// and the menu of its `speed`.
-pub fn show(ui: &mut Ui, editor: &Editor, playing: Option<bool>, speed: u32) -> Option<Action> {
+/// score plays, or `None` where nothing can play, which leaves out the button,
+/// the menu of its `speed` and the button of the `sounds` panel, which is told
+/// whether a part is muted or soloed.
+pub fn show(
+    ui: &mut Ui,
+    editor: &Editor,
+    playing: Option<bool>,
+    speed: u32,
+    sounds: &mut sounds::Panel,
+    silenced: bool,
+) -> Option<Action> {
     let p = palette_of(ui);
     let frame = Frame::NONE.fill(p.surface).inner_margin(Margin {
         left: 12,
@@ -92,6 +103,7 @@ pub fn show(ui: &mut Ui, editor: &Editor, playing: Option<bool>, speed: u32) -> 
                 }
                 if let Some(playing) = playing {
                     divider(ui);
+                    sounds.button(ui, silenced);
                     if let Some(action) = speed_menu(ui, speed) {
                         asked = Some(action);
                     }
@@ -158,14 +170,17 @@ fn divider(ui: &mut Ui) {
 /// A number of the bar, in a box at least `NUMBER_WIDTH` and at most
 /// `max_width` wide, with `name` as what a screen reader says. With
 /// `Sense::click` it is a button that fills while it is hovered or its menu is
-/// open.
+/// open. A `max_width` below `NUMBER_WIDTH` is the box's width too.
 fn number(ui: &mut Ui, text: &str, name: &str, sense: Sense, max_width: f32) -> Response {
     let p = palette_of(ui);
     let mut job = LayoutJob::simple_singleline(text.to_owned(), style::regular(13.0), p.text);
     job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
     let galley = ui.painter().layout_job(job);
     let (rect, response) = ui.allocate_exact_size(
-        vec2(galley.size().x.max(NUMBER_WIDTH), CONTROL_HEIGHT),
+        vec2(
+            galley.size().x.max(NUMBER_WIDTH.min(max_width)),
+            CONTROL_HEIGHT,
+        ),
         sense,
     );
     let role = if sense == Sense::hover() {
@@ -196,7 +211,7 @@ fn view_menu(ui: &mut Ui, editor: &Editor) -> Option<Action> {
     let shown = session.view();
     // The label gives way in a narrow window, so that the controls laid out
     // before it stay in view.
-    let width = ui.available_width().clamp(NUMBER_WIDTH, VIEW_WIDTH);
+    let width = ui.available_width().clamp(VIEW_LEAST, VIEW_WIDTH);
     let response = number(
         ui,
         &doc.view_label(shown),

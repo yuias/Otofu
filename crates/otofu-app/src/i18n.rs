@@ -1,4 +1,5 @@
-//! The UI messages, read from the web editor's catalogue (`web/messages`).
+//! The UI messages: the web editor's catalogue (`web/messages`) and the ones
+//! only the app shows (`messages/`).
 
 use std::sync::atomic::{AtomicU8, Ordering};
 

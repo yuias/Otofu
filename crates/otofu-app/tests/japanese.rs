@@ -439,6 +439,126 @@ fn japanese_track_mapping() {
     }
 }
 
+/// Four parts with Japanese names: one with an instrument chosen whose name is
+/// long, one for drums and one with a name longer than its row.
+fn ensemble() -> otofu_document::Document {
+    use otofu_model::{
+        Chord, Duration, Event, Measure, NoteValue, Part, Pitch, Score, Staff, Voice,
+    };
+    let bar = |drums: bool| {
+        let mut voice = Voice::new(1);
+        voice.events = (0..4)
+            .map(|_| {
+                let mut chord =
+                    Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+                if drums {
+                    chord.notes[0].placement = NotePlacement::Unpitched { display: None };
+                }
+                Event::Chord(chord)
+            })
+            .collect();
+        let mut measure = Measure::default();
+        measure.voices.push(voice);
+        if drums {
+            measure.attributes.clef = Some(otofu_model::Clef::PERCUSSION);
+        }
+        measure
+    };
+    let part = |name: &str, drums: bool| Part {
+        name: Some(name.to_owned()),
+        staves: vec![Staff::new(vec![bar(drums)])],
+        ..Part::default()
+    };
+    let mut score = Score {
+        parts: vec![
+            part("フルート", false),
+            part("ギター", false),
+            part("ドラムセット", true),
+            part(
+                "コントラバスクラリネット（変ロ調）とその他の長い名前",
+                false,
+            ),
+        ],
+        ..Score::default()
+    };
+    score.assign_ids();
+    let ids: Vec<_> = score.parts.iter().map(|part| part.id).collect();
+    let mut document =
+        otofu_document::Document::new(score, otofu_engrave::EngraveOptions::default());
+    document.sounds = vec![
+        otofu_document::Sound {
+            program: Some(40),
+            gain_db: -6.0,
+            ..otofu_document::Sound::new(ids[0])
+        },
+        otofu_document::Sound {
+            program: Some(25),
+            gain_db: 3.0,
+            ..otofu_document::Sound::new(ids[1])
+        },
+    ];
+    document
+}
+
+/// The window of the sounds panel in Japanese, opened.
+fn sounds_window(theme: Theme, fonts: &Fonts, scratch: &Scratch) -> Harness<'static, App> {
+    let path = scratch.write("ensemble.otofu", ensemble().to_file().as_slice());
+    let mut harness = window(theme, PAGE, fonts, |app| {
+        app.open_path(&path).unwrap();
+        app.attach_playback(otofu_audio::manual::output().0);
+    });
+    harness.get_by_label(tr(Msg::SoundsButton)).click();
+    harness.run();
+    harness.get_by_label(tr(Msg::SoundsPanel));
+    // One part muted and another soloed.
+    for label in [
+        trf(Msg::SoundsMuteOf, &[("part", "ドラムセット")]),
+        trf(Msg::SoundsSoloOf, &[("part", "ギター")]),
+    ] {
+        harness.get_by_label(&label).click();
+        harness.run();
+    }
+    harness
+}
+
+#[test]
+fn japanese_sounds_panel() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let scratch = Scratch::new("japanese-sounds");
+    let mut results = SnapshotResults::new();
+    for (theme, name) in THEMES {
+        let mut harness = sounds_window(theme, &fonts, &scratch);
+        // Names of parts and instruments are in Japanese, and the long ones
+        // are cut to their rows.
+        harness.get_by_label(&trf(Msg::SoundsInstrumentOf, &[("part", "フルート")]));
+        harness.get_by_label(&trf(Msg::SoundsMuteOf, &[("part", "ドラムセット")]));
+        settle(&mut harness);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_sounds_panel_{name}"),
+        );
+    }
+}
+
+#[test]
+fn japanese_sounds_list() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let scratch = Scratch::new("japanese-sounds-list");
+    let mut results = SnapshotResults::new();
+    let mut harness = sounds_window(Theme::Light, &fonts, &scratch);
+    click_button(
+        &mut harness,
+        Role::ComboBox,
+        &trf(Msg::SoundsInstrumentOf, &[("part", "ギター")]),
+    );
+    harness.get_by_label(tr(Msg::GmProgram025));
+    settle(&mut harness);
+    snapshot(&mut harness, &mut results, "japanese_sounds_list_light");
+}
+
 /// A document file saved as `version`.
 fn saved_as_version(version: u32) -> String {
     let mut value: serde_json::Value =

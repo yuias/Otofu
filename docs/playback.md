@@ -47,7 +47,7 @@ app on other systems have no playback and show no control for it.
   bar it is in is deleted and, for bars played from a selection, when none of
   them is left. The line that marks where it stopped stays with its bar the
   same way. A part that is renamed goes on with the instrument it has; the
-  next Play sets up the new one.
+  next Play sets up the new one, unless an instrument was chosen for it.
 - A note sounds for half a second when it is entered, clicked or moved, with
   the instrument of its part. Entering sounds the note put in. A click on a
   notehead sounds that note alone and a click on a stem its chord. The arrow
@@ -63,7 +63,55 @@ app on other systems have no playback and show no control for it.
   on at the moment heard, and the notes that sound go on to their ends. The
   choice stays until the app is closed, also for the next document, and is not
   saved. A note sounded while editing lasts half a second at any speed.
-- Opening another document stops it and closes the sound device.
+- The button after the speed (instruments and volumes) opens the sounds panel:
+  one row for each part, with its name (its number where it has none), its
+  instrument, its volume, and M and S for mute and solo. It stays open while
+  you work in it. Escape, a click outside it or the button closes it; Escape
+  with an instrument list open closes only the list. Space plays and stops
+  while the panel is open, unless a control of it has the keyboard; the other
+  keys that the window handles, such as Delete and the arrows, wait until it
+  is closed (the shortcuts of the menu bar are not held back).
+  Many parts (30 and more) scroll, and the panel fits a small window.
+  - The instrument is "from the name" (the one the name gives, which the entry
+    shows) or one of the 128 General MIDI programs, in their 16 families. A
+    list shows the families, and the one of the instrument chosen is open. The
+    names are in English and in Japanese.
+  - The volume is a slider from -60 dB to +4 dB in steps of 1 dB, with the
+    number beside it. The arrow keys move it by a step when it has the
+    keyboard, and a double click puts it back to 0 dB. A part cannot go
+    louder than +4 dB, since a volume is MIDI controller 7, which is at 100 of
+    127 by default. Dragging it does not set the music up again, except for
+    drum parts (below).
+  - The instrument and the volume are saved with the document (not in undo, so
+    undoing an edit leaves them, and a change marks the document unsaved), and
+    a recovery copy has them. A document that is opened plays with them from
+    the first Play and sounds its notes with them. A new instrument is heard
+    from the next Play and in the next note that sounds for editing, which opens
+    the instruments again; the music that plays goes on with the one it has,
+    because loading the instruments again takes a moment and cuts the notes.
+  - Mute and solo are not saved, do not mark the document unsaved, and last
+    until another document is opened. The button of the panel shows a dot and
+    its accent colour while any part is muted or soloed, also with the panel
+    closed. While a part is soloed, the parts that are not are silent. Mute
+    wins over solo: a part that is both is silent. What plays is what the
+    view, the bars selected, and mute and solo all allow, so a part view of a
+    part that is not soloed is silent.
+  - A part that is left out, or muted, falls silent at the next audio buffer
+    (a few hundredths of a second after the click), with the notes that sound,
+    and its notes are taken out of the music at the moment heard. A volume is
+    heard in the same time. Two things ring on: the reverb of the instrument,
+    which fades in about a second, and a drum that was already struck, such as
+    a cymbal, which sounds to its own end.
+  - A drum part has no instrument to choose: its row says "Drums". A part is
+    a drum part when a staff of it has a percussion clef or it has a note
+    without a pitch; a part that mixes pitched and drum notes counts as one,
+    and its pitched notes keep the instrument they had. Drums share the
+    channel of the instrument, so their volume is in the strength of each note:
+    it acts on the notes that begin after the change, the music is set up
+    again at the moment heard for each step of the slider, and notes that
+    sound go on at the old level. For silence, use mute.
+- Opening another document stops it, closes the sound device, and forgets mute
+  and solo.
 
 The sound device is opened at the first Play or the first note that sounds,
 with its current settings, and is the system's default output. The first note
@@ -154,10 +202,10 @@ error output, and no note tries the device again for five seconds.
   hold, as long as the shortest event and of its shape, and of fermatas that end
   together only the shortest event counts; holds that still overlap use the
   largest divisor. The tempo does not go under 5.
-- An instrument for each part, chosen from its name, or from its group's name
-  where the part is only numbered. The names are recognised in English, Italian,
-  German and Japanese; a name that is not recognised is a piano. "Bass" is a
-  voice in a part with lyrics.
+- An instrument for each part: the one chosen in the sounds panel, or else the
+  one its name gives, or its group's name where the part is only numbered. The
+  names are recognised in English, Italian, German and Japanese; a name that is
+  not recognised is a piano. "Bass" is a voice in a part with lyrics.
 - Drums, by the line and the head they are drawn with, as the MIDI import draws
   them.
 - Dynamics and hairpins, as a note's strength. A note under no mark sounds at

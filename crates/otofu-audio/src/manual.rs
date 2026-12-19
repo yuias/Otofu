@@ -236,18 +236,38 @@ impl Instruments for Sines {
 
 type Seen = Arc<Mutex<Vec<(usize, bool, u8, u8)>>>;
 type Pedals = Arc<Mutex<Vec<(usize, u8, bool)>>>;
+type Levels = Arc<Mutex<Vec<(usize, u8, u8)>>>;
+type Starts = Arc<Mutex<Vec<(usize, u8, u8, u8)>>>;
 
 /// The controller of the sustain pedal.
 const SUSTAIN: u8 = 64;
+/// The controller of a channel's volume.
+const VOLUME: u8 = 7;
 
 /// A sine synth for every unit that also notes the note events it is given, as
 /// (unit, on, channel, key) in the order they came, so that a test can tell
-/// what was played and when it was ended. The sustain pedal is noted apart.
+/// what was played and when it was ended. The sustain pedal, the volumes and
+/// the velocities of the notes are noted apart.
 #[derive(Clone)]
 pub struct Notes {
     seen: Seen,
     pedals: Pedals,
+    volumes: Levels,
+    starts: Starts,
     loads: Arc<AtomicUsize>,
+    /// The programs each load was asked for, in order.
+    programs: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+/// A list with room for what a test gives it, locked once: the audio thread
+/// may not allocate, and a mutex does so on some systems when first locked.
+fn warmed<T>() -> Arc<Mutex<Vec<T>>> {
+    let list = Arc::new(Mutex::new(Vec::with_capacity(4096)));
+    drop(
+        list.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    list
 }
 
 impl Default for Notes {
@@ -274,8 +294,40 @@ impl Notes {
         Self {
             seen,
             pedals,
+            volumes: warmed(),
+            starts: warmed(),
             loads: Arc::default(),
+            programs: Arc::default(),
         }
+    }
+
+    /// The programs of the parts of each instrument loaded so far, in the
+    /// order they were loaded.
+    pub fn programs(&self) -> Vec<Vec<u8>> {
+        self.programs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The volume events since the last call, as (unit, channel, controller
+    /// 7 of 127) in the order they came.
+    pub fn take_volumes(&self) -> Vec<(usize, u8, u8)> {
+        let mut volumes = self
+            .volumes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        volumes.drain(..).collect()
+    }
+
+    /// The notes that began since the last call, as (unit, channel, key,
+    /// velocity of 127) in the order they came.
+    pub fn take_starts(&self) -> Vec<(usize, u8, u8, u8)> {
+        let mut starts = self
+            .starts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        starts.drain(..).collect()
     }
 
     /// The pedal events since the last call, as (unit, channel, down) in the
@@ -303,6 +355,8 @@ struct Noting {
     unit: usize,
     seen: Seen,
     pedals: Pedals,
+    volumes: Levels,
+    starts: Starts,
     sine: SineSynth,
 }
 
@@ -317,11 +371,29 @@ impl Node for Noting {
                 .pedals
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut volumes = self
+                .volumes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut starts = self
+                .starts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for event in ctx.events {
                 match event.kind {
-                    EventKind::NoteOn { channel, key, .. } => {
+                    EventKind::NoteOn {
+                        channel,
+                        key,
+                        velocity,
+                    } => {
                         seen.push((self.unit, true, channel, key));
+                        starts.push((self.unit, channel, key, (velocity >> 9) as u8));
                     }
+                    EventKind::Controller {
+                        channel,
+                        index: VOLUME,
+                        value,
+                    } => volumes.push((self.unit, channel, (value >> 25) as u8)),
                     EventKind::NoteOff { channel, key, .. } => {
                         seen.push((self.unit, false, channel, key));
                     }
@@ -339,13 +411,19 @@ impl Node for Noting {
 }
 
 impl Instruments for Notes {
-    fn load(&mut self, _parts: &[PartSound], _config: &EngineConfig) -> Result<Loaded, PlayError> {
+    fn load(&mut self, parts: &[PartSound], _config: &EngineConfig) -> Result<Loaded, PlayError> {
+        self.programs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(parts.iter().map(|part| part.program).collect());
         let unit = self.loads.fetch_add(1, Ordering::Relaxed);
         Ok(Loaded {
             node: Box::new(Noting {
                 unit,
                 seen: Arc::clone(&self.seen),
                 pedals: Arc::clone(&self.pedals),
+                volumes: Arc::clone(&self.volumes),
+                starts: Arc::clone(&self.starts),
                 sine: SineSynth::new(),
             }),
             instance: None,

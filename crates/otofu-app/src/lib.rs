@@ -35,6 +35,7 @@ pub mod print;
 mod quit;
 pub mod recovery;
 pub mod scene;
+pub mod sounds;
 pub mod status;
 pub mod style;
 pub mod typing;
@@ -139,6 +140,8 @@ pub struct App {
     /// Attached by `main` where there is a sound device to play through, so a
     /// test's `App` has none and the window shows no Play button.
     playback: Option<Playback>,
+    /// The panel of instruments and volumes, which has the bar's button.
+    sounds: sounds::Panel,
     schedule: Schedule,
     /// Copies left behind, newest last, offered one at a time.
     orphans: Vec<Orphan>,
@@ -177,6 +180,7 @@ impl App {
             closing: false,
             recovery: None,
             playback: None,
+            sounds: sounds::Panel::default(),
             schedule,
             orphans: Vec::new(),
             title: String::new(),
@@ -241,6 +245,44 @@ impl App {
         let now = ctx.input(|input| input.time);
         playback.audition(self.editor.doc().session(), &heard, now);
         true
+    }
+
+    /// Draws the sounds panel and applies what was changed in it. A change of
+    /// instrument or volume is the document's and marks it unsaved; mute and
+    /// solo are the player's and last until another document is opened.
+    fn show_sounds(&mut self, ctx: &egui::Context) {
+        let Some(playback) = &mut self.playback else {
+            return;
+        };
+        let was_open = self.sounds.is_open();
+        let changes = self.sounds.show(ctx, self.editor.doc(), playback);
+        for change in &changes {
+            match *change {
+                sounds::Change::Program(part, program) => {
+                    let doc = self.editor.doc_mut();
+                    let sound = otofu_document::Sound {
+                        program,
+                        ..doc.session().sound(part)
+                    };
+                    doc.set_sound(sound);
+                }
+                sounds::Change::Gain(part, gain_db) => {
+                    let doc = self.editor.doc_mut();
+                    let sound = otofu_document::Sound {
+                        gain_db,
+                        ..doc.session().sound(part)
+                    };
+                    doc.set_sound(sound);
+                }
+                sounds::Change::Mute(part, on) => playback.set_muted(part, on),
+                sounds::Change::Solo(part, on) => playback.set_soloed(part, on),
+            }
+        }
+        // The next frame sets the music up with the new sounds, or draws the
+        // window without the panel.
+        if !changes.is_empty() || was_open != self.sounds.is_open() {
+            ctx.request_repaint();
+        }
     }
 
     /// The line the page draws, where there is one.
@@ -318,11 +360,13 @@ impl App {
     }
 
     /// Stops the sound and closes the device. The performance belongs to the
-    /// document, and a new one may have the same revision as the old.
+    /// document, and a new one may have the same revision as the old, and the
+    /// same ids for its parts.
     fn close_playback(&mut self) {
         if let Some(playback) = &mut self.playback {
             playback.close();
         }
+        self.sounds.close();
     }
 
     /// Whether a notice or prompt is over the page.
@@ -658,7 +702,12 @@ impl eframe::App for App {
         // and an arrow does not move the note under it.
         let free = !asking && !ctx.egui_wants_keyboard_input();
         if free && !self.popup_open {
-            let actions = ctx.input(|input| actions::pressed(&input.events, MAC, NATIVE_MENU));
+            let mut actions = ctx.input(|input| actions::pressed(&input.events, MAC, NATIVE_MENU));
+            // The sounds panel is no menu: Space plays while it is open, but
+            // Escape and the arrows are for the panel, not the score behind it.
+            if self.sounds.is_open() {
+                actions.retain(|action| matches!(action, Action::Play | Action::PlayFromStart));
+            }
             for action in actions {
                 self.perform(ctx, action);
             }
@@ -762,11 +811,17 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let silenced = self
+            .playback
+            .as_ref()
+            .is_some_and(|playback| playback.silenced(self.editor.doc().session().score()));
         if let Some(action) = bar::show(
             ui,
             &self.editor,
             self.playing(),
             self.speed().unwrap_or(100),
+            &mut self.sounds,
+            silenced,
         ) {
             let ctx = ui.ctx().clone();
             self.perform(&ctx, action);
@@ -815,6 +870,7 @@ impl eframe::App for App {
         if self.sound_heard(ui.ctx()) {
             ui.ctx().request_repaint();
         }
+        self.show_sounds(ui.ctx());
 
         let ctx = ui.ctx().clone();
         // Drawn before the notices, so that a close request while a dialog is

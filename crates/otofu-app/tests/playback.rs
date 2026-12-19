@@ -21,12 +21,12 @@ use otofu_app::{
     App,
     actions::Action,
     assets::Fonts,
-    i18n::{Locale, Msg, tr},
+    i18n::{Locale, Msg, tr, trf},
     prefs::Prefs,
     style,
 };
 use otofu_audio::manual::{Manual, Notes, noting_output};
-use otofu_document::Document;
+use otofu_document::{Document, Sound};
 use otofu_drawlist::Point;
 use otofu_engrave::{EngraveOptions, layout::MarkRole};
 use otofu_model::{
@@ -198,6 +198,23 @@ fn rig_in(score: Score, attach: bool, dt: f32, theme: Theme) -> Option<Rig> {
 }
 
 fn rig_sized(score: Score, attach: bool, dt: f32, theme: Theme, size: egui::Vec2) -> Option<Rig> {
+    rig_document(
+        Document::new(score, EngraveOptions::default()),
+        attach,
+        dt,
+        theme,
+        size,
+    )
+}
+
+/// A window over a document as it was saved, sounds included.
+fn rig_document(
+    document: Document,
+    attach: bool,
+    dt: f32,
+    theme: Theme,
+    size: egui::Vec2,
+) -> Option<Rig> {
     let fonts = match Fonts::load() {
         Ok(fonts) if ui_font::ui_font().is_some() => fonts,
         _ => {
@@ -222,11 +239,7 @@ fn rig_sized(score: Score, attach: bool, dt: f32, theme: Theme, size: egui::Vec2
             // would ask before it is replaced or closed.
             let scratch = Scratch::new("rig");
             let path = scratch.0.join("score.otofu");
-            std::fs::write(
-                &path,
-                Document::new(score, EngraveOptions::default()).to_file(),
-            )
-            .unwrap();
+            std::fs::write(&path, document.to_file()).unwrap();
             app.open_path(&path).unwrap();
             if attach {
                 app.attach_playback(output);
@@ -3634,4 +3647,857 @@ fn speed_menu_is_in_the_snapshot() {
     rig.tap(tr(Msg::BarSpeed));
     assert!(rig.speed_menu_open());
     rig.harness.snapshot_or_create("speed_menu_light");
+}
+
+/// Parts for the sounds panel: two named, one for drums and one with no name.
+fn band() -> Score {
+    let part = |name: Option<&str>, bars: Vec<Measure>| Part {
+        name: name.map(str::to_owned),
+        staves: vec![Staff::new(bars)],
+        ..Part::default()
+    };
+    let mut kit = bar(notes());
+    kit.attributes.clef = Some(otofu_model::Clef::PERCUSSION);
+    for event in &mut kit.voices[0].events {
+        if let Note::Chord(chord) = event {
+            chord.notes[0].placement = NotePlacement::Unpitched { display: None };
+        }
+    }
+    let mut score = Score {
+        parts: vec![
+            part(Some("Flute"), vec![bar(notes()), bar(vec![rest()])]),
+            part(Some("Cello"), vec![bar(vec![rest()]), bar(notes())]),
+            part(Some("Drum Set"), vec![kit, bar(vec![rest()])]),
+            part(None, vec![bar(notes()), bar(notes())]),
+        ],
+        ..Score::default()
+    };
+    score.info.title = Some("Band".to_owned());
+    score.assign_ids();
+    score
+}
+
+impl Rig {
+    fn sounds_open(&self) -> bool {
+        self.harness.query_by_label(tr(Msg::SoundsPanel)).is_some()
+    }
+}
+
+#[test]
+fn sounds_panel_is_in_the_snapshot() {
+    let mut results = egui_kittest::SnapshotResults::new();
+    for (theme, name) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+        let Some(mut rig) = rig_with(band(), theme) else {
+            return;
+        };
+        let flute = rig.app().editor.doc().session().part_views()[0].id;
+        rig.app_mut()
+            .editor
+            .doc_mut()
+            .set_sound(otofu_document::Sound {
+                program: Some(40),
+                gain_db: -6.0,
+                ..otofu_document::Sound::new(flute)
+            });
+        // One part muted and another soloed, as the toggles and the button show.
+        rig.tap(tr(Msg::SoundsButton));
+        rig.tap("Mute Cello");
+        rig.tap("Solo Flute");
+        assert!(rig.sounds_open());
+        rig.harness
+            .snapshot_or_create(format!("sounds_panel_{name}"));
+        results.extend(rig.harness.take_snapshot_results());
+    }
+}
+
+impl Rig {
+    fn sounds_of(&self, part: usize) -> otofu_document::Sound {
+        let session = self.app().editor.doc().session();
+        session.sound(session.part_views()[part].id)
+    }
+
+    /// A click, with the stream run for each frame so that the device is not
+    /// taken for lost while the music plays.
+    fn tap_live(&mut self, label: &str) {
+        let at = self.harness.get_by_label(label).rect().center();
+        self.harness.event(Event::PointerMoved(at));
+        self.listen(1);
+        self.press(at, true);
+        self.listen(1);
+        self.press(at, false);
+        self.listen(2);
+    }
+
+    fn unsaved(&self) -> bool {
+        self.app().editor.doc().unsaved()
+    }
+
+    fn open_sounds(&mut self) {
+        if !self.sounds_open() {
+            let silenced = self.silenced_button();
+            let label = tr(if silenced {
+                Msg::SoundsButtonSilenced
+            } else {
+                Msg::SoundsButton
+            });
+            if self.playing() == Some(true) {
+                self.tap_live(label);
+            } else {
+                self.tap(label);
+            }
+        }
+        assert!(self.sounds_open());
+    }
+
+    /// Chooses `program` for the part named `part` the way a user does: the
+    /// field, its family, the instrument.
+    fn choose(&mut self, part: &str, family: Msg, program: Msg) {
+        self.tap_live(&format!("Instrument of {part}"));
+        self.tap_live(tr(family));
+        self.tap_live(tr(program));
+    }
+
+    /// The programs of the parts the last device was opened with.
+    fn programs(&self) -> Vec<u8> {
+        self.notes.programs().last().cloned().unwrap_or_default()
+    }
+}
+
+#[test]
+fn sounds_choose_an_instrument() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    assert!(!rig.unsaved());
+    rig.open_sounds();
+    // The panel lists the parts by name with the instrument their name gives.
+    rig.harness.get_by_label("Instrument of Flute");
+    rig.harness.get_by_label("Instrument of Cello");
+
+    // The list is "from the name" and the families, and the choice closes it
+    // and not the panel.
+    rig.tap("Instrument of Flute");
+    rig.harness.get_by_label(&trf(
+        Msg::SoundsFromName,
+        &[("instrument", tr(Msg::GmProgram073))],
+    ));
+    for family in 0..16 {
+        let name = i18n_family(family);
+        rig.harness.get_by_label(name);
+    }
+    rig.tap(tr(Msg::GmFamily05));
+    rig.tap(tr(Msg::GmProgram040));
+    assert_eq!(rig.sounds_of(0).program, Some(40));
+    assert_eq!(rig.sounds_of(1).program, None);
+    assert!(rig.unsaved(), "the choice is saved with the document");
+    assert!(rig.sounds_open(), "the panel stays open");
+    assert!(rig.harness.query_by_label(tr(Msg::GmFamily05)).is_none());
+    assert_eq!(rig.playing(), Some(false), "choosing does not play");
+
+    // The next Play uses it, with the other part as its name says. Slowly, so
+    // that the music is still there after the clicks.
+    rig.speed(50);
+    rig.space();
+    assert_eq!(rig.playing(), Some(true));
+    assert_eq!(rig.programs(), [40, 42]);
+    assert!(rig.sounds_open(), "Space plays while the panel is open");
+    assert!(loud(&rig.listen(2)));
+
+    // While it plays a new instrument waits for the next Play, which is the
+    // one choice that does not cut the notes that sound.
+    rig.choose("Cello", Msg::GmFamily07, Msg::GmProgram056);
+    assert_eq!(rig.sounds_of(1).program, Some(56));
+    assert_eq!(rig.playing(), Some(true));
+    assert!(loud(&rig.listen(2)));
+    assert_eq!(
+        rig.notes.programs().len(),
+        1,
+        "the device is not opened again"
+    );
+    rig.space();
+    assert_eq!(rig.playing(), Some(false));
+    rig.space();
+    assert_eq!(rig.programs(), [40, 56]);
+    assert_eq!(rig.notes.programs().len(), 2);
+
+    // Back to the name's own choice. The list opens at the family chosen.
+    rig.space();
+    rig.tap("Instrument of Flute");
+    rig.harness.get_by_label(tr(Msg::GmProgram041));
+    rig.tap(&trf(
+        Msg::SoundsFromName,
+        &[("instrument", tr(Msg::GmProgram073))],
+    ));
+    assert_eq!(rig.sounds_of(0).program, None);
+}
+
+fn i18n_family(family: usize) -> &'static str {
+    Msg::ALL
+        .iter()
+        .find(|msg| msg.key() == format!("gm_family_{family:02}"))
+        .map(|msg| tr(*msg))
+        .unwrap()
+}
+
+/// One part for drums, which sounds in both bars.
+fn kit() -> Score {
+    let mut bars = vec![bar(notes()), bar(notes())];
+    bars[0].attributes.clef = Some(otofu_model::Clef::PERCUSSION);
+    for measure in &mut bars {
+        for event in &mut measure.voices[0].events {
+            if let Note::Chord(chord) = event {
+                chord.notes[0].placement = NotePlacement::Unpitched { display: None };
+            }
+        }
+    }
+    let mut score = Score {
+        parts: vec![Part {
+            name: Some("Drum Set".to_owned()),
+            staves: vec![Staff::new(bars)],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+impl Rig {
+    /// Drags the control called `label` to a place along it, from 0 at its
+    /// left end to 1 at its right, with the stream running.
+    fn drag_to(&mut self, label: &str, along: f32) {
+        let rect = self.harness.get_by_label(label).rect();
+        let from = rect.center();
+        let to = egui::pos2(rect.min.x + rect.width() * along, from.y);
+        self.harness.event(Event::PointerMoved(from));
+        self.listen(1);
+        self.press(from, true);
+        self.listen(1);
+        self.harness.event(Event::PointerMoved(to));
+        self.listen(1);
+        self.press(to, false);
+        self.listen(1);
+    }
+
+    fn gain_of(&self, part: usize) -> f32 {
+        self.sounds_of(part).gain_db
+    }
+}
+
+#[test]
+fn sounds_levels_act_at_once() {
+    // The volume of a pitched part is sent to its channel while it plays: no
+    // new performance, no new device, and no word for the other parts.
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.speed(50);
+    rig.open_sounds();
+    rig.space();
+    rig.listen(1);
+    rig.notes.take_volumes();
+    let revision = rig.app().editor.doc().session().music_revision();
+
+    rig.drag_to("Volume of Flute", 0.0);
+    rig.listen(2);
+    assert_eq!(rig.gain_of(0), Sound::MIN_GAIN_DB);
+    assert!(rig.unsaved(), "the volume is saved with the document");
+    assert_eq!(
+        rig.app().editor.doc().session().music_revision(),
+        revision,
+        "no new performance"
+    );
+    assert_eq!(rig.playing(), Some(true));
+    let volumes = rig.notes.take_volumes();
+    assert_eq!(volumes.last(), Some(&(0, 0, 3)), "{volumes:?}");
+    assert!(
+        volumes.iter().all(|(_, channel, _)| *channel == 0),
+        "the cello is left alone: {volumes:?}"
+    );
+    assert_eq!(rig.manual.opened(), 1);
+    assert_eq!(rig.notes.programs().len(), 1);
+    assert_eq!(rig.gain_of(1), 0.0);
+
+    // Raised again, to the most there is.
+    rig.drag_to("Volume of Flute", 1.0);
+    rig.listen(2);
+    assert_eq!(rig.gain_of(0), Sound::MAX_GAIN_DB);
+    assert_eq!(rig.notes.take_volumes().last(), Some(&(0, 0, 126)));
+    rig.harness.get_by_label("+4 dB");
+    assert_eq!(rig.playing(), Some(true));
+}
+
+#[test]
+fn sounds_levels_of_drums_act_at_once() {
+    // A drum part shares its channel with the others, so its volume is in the
+    // velocity of its notes: the music is set up again at the moment heard.
+    let Some(mut rig) = rig(kit(), true) else {
+        return;
+    };
+    rig.speed(50);
+    rig.open_sounds();
+    rig.space();
+    rig.listen(5);
+    let before = rig.notes.take_starts();
+    assert!(!before.is_empty());
+    let at = rig.app().line().unwrap().playhead.x;
+
+    rig.drag_to("Volume of Drum Set", 0.0);
+    rig.listen(12);
+    assert_eq!(rig.playing(), Some(true));
+    assert_eq!(rig.manual.opened(), 1);
+    let after = rig.notes.take_starts();
+    let (last_before, last_after) = (before.last().unwrap().3, after.last().unwrap().3);
+    assert!(
+        last_after * 10 < last_before,
+        "{last_before} then {last_after}"
+    );
+    // It went on from where it was and did not start over.
+    assert!(rig.app().line().unwrap().playhead.x > at);
+}
+
+#[test]
+fn sounds_volume_has_steps_a_reset_and_a_name() {
+    let Some(mut rig) = rig_stepping(duet(), true, 0.1) else {
+        return;
+    };
+    rig.open_sounds();
+    let name = "Volume of Flute";
+    let slider = rig
+        .harness
+        .get_by_role_and_label(egui::accesskit::Role::Slider, name);
+    assert_eq!(slider.accesskit_node().numeric_value(), Some(0.0));
+    assert!(rig.harness.get_all_by_label("0 dB").count() > 0);
+
+    // The arrow keys move it by a decibel. A focused slider keeps them from
+    // moving the focus once it has had it for a frame.
+    slider.focus();
+    rig.harness.step();
+    rig.harness.step();
+    assert!(
+        rig.ctx().egui_wants_keyboard_input(),
+        "the slider takes the keys"
+    );
+    for _ in 0..3 {
+        rig.key(Key::ArrowLeft, Modifiers::NONE, false);
+        rig.harness.step();
+    }
+    assert_eq!(rig.gain_of(0), -3.0);
+    rig.harness.get_by_label("-3 dB");
+    rig.key(Key::ArrowRight, Modifiers::NONE, false);
+    rig.harness.step();
+    assert_eq!(rig.gain_of(0), -2.0);
+
+    // A double click puts it back.
+    let at = rig.harness.get_by_label(name).rect().center();
+    rig.harness.event(Event::PointerMoved(at));
+    rig.harness.step();
+    // Each event has a frame of its own, which is 0.1 s here.
+    for pressed in [true, false, true, false] {
+        rig.press(at, pressed);
+    }
+    rig.harness.step();
+    assert_eq!(rig.gain_of(0), 0.0);
+    // A gain of 0 dB is no entry at all.
+    assert!(rig.app().editor.doc().session().sounds().is_empty());
+}
+
+impl Rig {
+    /// The channels (of the one unit) that began notes since the last call.
+    fn channels_begun(&mut self) -> Vec<u8> {
+        let mut channels: Vec<u8> = self
+            .notes
+            .take_starts()
+            .into_iter()
+            .map(|(_, channel, ..)| channel)
+            .collect();
+        channels.sort_unstable();
+        channels.dedup();
+        channels
+    }
+
+    fn volumes_sent(&mut self) -> Vec<(u8, u8)> {
+        self.listen(2);
+        self.notes
+            .take_volumes()
+            .into_iter()
+            .map(|(_, channel, value)| (channel, value))
+            .collect()
+    }
+
+    /// Whether the bar's button says that a part is muted or soloed.
+    fn silenced_button(&self) -> bool {
+        let silenced = self.harness.query_by_label(tr(Msg::SoundsButtonSilenced));
+        let plain = self.harness.query_by_label(tr(Msg::SoundsButton));
+        assert!(silenced.is_some() != plain.is_some());
+        silenced.is_some()
+    }
+
+    fn open_file(&mut self, score: Score) {
+        let scratch = Scratch::new("another");
+        let path = scratch.0.join("another.otofu");
+        std::fs::write(
+            &path,
+            Document::new(score, EngraveOptions::default()).to_file(),
+        )
+        .unwrap();
+        self.harness.state_mut().open_path(&path).unwrap();
+        self.harness.step();
+    }
+}
+
+#[test]
+fn sounds_mute_and_solo_end_with_the_document() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.speed(50);
+    rig.open_sounds();
+    assert!(!rig.silenced_button());
+    rig.space();
+    rig.listen(1);
+    rig.notes.take_volumes();
+
+    // Mute is silence at once, with nothing written to the document.
+    rig.tap_live("Mute Flute");
+    assert_eq!(rig.volumes_sent(), [(0, 0)]);
+    assert!(!rig.unsaved(), "mute is not saved");
+    rig.harness.get_by_label("Mute Flute");
+    assert_eq!(
+        rig.harness
+            .get_by_label("Mute Flute")
+            .accesskit_node()
+            .toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    // The state is in the button while the panel is closed.
+    rig.key(Key::Escape, Modifiers::NONE, false);
+    rig.listen(2);
+    assert!(!rig.sounds_open());
+    assert!(rig.silenced_button());
+    // Escape closed the panel and did not stop the music.
+    assert_eq!(rig.playing(), Some(true));
+    // The flute's notes are out of what plays.
+    rig.channels_begun();
+    rig.listen(8);
+    assert!(!rig.channels_begun().contains(&0));
+
+    // Mute wins over solo, also for one part.
+    rig.open_sounds();
+    rig.tap_live("Solo Flute");
+    assert_eq!(
+        rig.volumes_sent(),
+        [(1, 0)],
+        "the cello goes silent, the flute stays"
+    );
+    rig.tap_live("Mute Flute");
+    // Unmuted and soloed it is heard, and the cello still is not.
+    assert_eq!(rig.volumes_sent(), [(0, 100)]);
+    rig.tap_live("Mute Flute");
+    assert_eq!(rig.volumes_sent(), [(0, 0)]);
+    assert!(!rig.unsaved());
+
+    // Another document, with parts that have the same ids, starts with
+    // everything heard.
+    rig.open_file(duet());
+    assert_eq!(rig.playing(), Some(false));
+    assert!(!rig.sounds_open());
+    assert!(!rig.silenced_button());
+    rig.notes.take_volumes();
+    rig.space();
+    rig.listen(8);
+    assert!(rig.channels_begun().contains(&0));
+    assert!(
+        rig.notes
+            .take_volumes()
+            .iter()
+            .all(|(_, _, value)| *value != 0),
+        "no part is left out"
+    );
+}
+
+#[test]
+fn sounds_mute_and_solo_with_a_view_and_a_selection() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    // What plays is what the view, the selection and the levels all allow.
+    rig.speed(50);
+    let cello = rig.part(1);
+    rig.perform(Action::ShowView(cello));
+    rig.open_sounds();
+    rig.tap("Solo Flute");
+    rig.space();
+    rig.listen(8);
+    assert_eq!(
+        rig.channels_begun(),
+        Vec::<u8>::new(),
+        "the cello's view with the flute soloed"
+    );
+    rig.space();
+
+    rig.tap("Mute Cello");
+    rig.space();
+    rig.listen(8);
+    assert_eq!(
+        rig.channels_begun(),
+        Vec::<u8>::new(),
+        "the cello's view, muted"
+    );
+    rig.space();
+
+    rig.tap("Mute Cello");
+    rig.tap("Solo Flute");
+    rig.space();
+    rig.listen(8);
+    assert_eq!(rig.channels_begun(), [1], "only the cello's view");
+    rig.space();
+
+    // The score again, with the bars of the flute selected and the cello
+    // soloed: the staves selected and the parts soloed share nothing.
+    rig.perform(Action::ShowView(View::Score));
+    rig.tap("Solo Cello");
+    let bar = on_bar(&rig, 0, 0);
+    rig.click(bar, false);
+    rig.space();
+    rig.listen(8);
+    assert_eq!(
+        rig.channels_begun(),
+        Vec::<u8>::new(),
+        "{:?}",
+        rig.channels_begun()
+    );
+}
+
+/// `count` parts of one bar each, named `name(n)`. A score with no parts is
+/// not tried: the editor panics on it before the window shows ("a score has a
+/// first page"), which is no part of the panel.
+fn parts_named(count: usize, name: impl Fn(usize) -> Option<String>) -> Score {
+    let mut score = Score {
+        parts: (0..count)
+            .map(|n| Part {
+                name: name(n),
+                staves: vec![Staff::new(vec![bar(notes())])],
+                ..Part::default()
+            })
+            .collect(),
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+impl Rig {
+    /// A click on the `nth` of the nodes labelled `label`.
+    fn tap_nth(&mut self, label: &str, nth: usize) {
+        let at = self
+            .harness
+            .get_all_by_label(label)
+            .nth(nth)
+            .unwrap_or_else(|| panic!("no {nth}th {label}"))
+            .rect()
+            .center();
+        self.harness.event(Event::PointerMoved(at));
+        self.harness.step();
+        self.press(at, true);
+        self.harness.step();
+        self.press(at, false);
+        self.harness.step();
+        self.harness.step();
+    }
+
+    fn panel_rect(&self) -> egui::Rect {
+        self.ctx()
+            .memory(|memory| memory.area_rect(egui::Id::unique("sounds_panel")))
+            .expect("the panel is shown")
+    }
+
+    fn click_away(&mut self) {
+        // The page, below the panel.
+        let sheet = self.app().page.sheet().expect("the page was drawn");
+        let away = egui::pos2(sheet.min.x + 20.0, sheet.center().y);
+        self.harness.event(Event::PointerMoved(away));
+        self.harness.step();
+        self.press(away, true);
+        self.harness.step();
+        self.press(away, false);
+        self.harness.step();
+        self.harness.step();
+    }
+}
+
+#[test]
+fn sounds_of_parts_with_the_same_name_or_none_are_each_their_own() {
+    let score = parts_named(4, |n| (n < 2).then(|| "Violin".to_owned()));
+    let Some(mut rig) = rig(score, true) else {
+        return;
+    };
+    rig.open_sounds();
+    // Rows are told apart by their place, and a part with no name by its
+    // number, as the view menu does.
+    assert_eq!(
+        rig.harness.get_all_by_label("Instrument of Violin").count(),
+        2
+    );
+    rig.harness.get_by_label("Instrument of Part 3");
+    rig.harness.get_by_label("Instrument of Part 4");
+
+    rig.tap_nth("Instrument of Violin", 1);
+    rig.tap(tr(Msg::GmFamily07));
+    rig.tap(tr(Msg::GmProgram056));
+    assert_eq!(rig.sounds_of(0).program, None);
+    assert_eq!(rig.sounds_of(1).program, Some(56));
+
+    rig.tap("Solo Part 4");
+    rig.tap_nth("Mute Violin", 0);
+    rig.space();
+    rig.listen(4);
+    // Only the fourth part is heard: the one soloed.
+    assert_eq!(rig.channels_begun(), [3]);
+    rig.harness.get_by_label(tr(Msg::SoundsButtonSilenced));
+}
+
+#[test]
+fn sounds_panel_of_forty_parts_scrolls_and_fits_a_small_window() {
+    let score = parts_named(40, |n| Some(format!("Violin {}", n + 1)));
+    let Some(mut rig) = rig(score, true) else {
+        return;
+    };
+    rig.open_sounds();
+    let panel = rig.panel_rect();
+    assert!(
+        panel.min.y > 0.0 && panel.max.y <= WINDOW.y,
+        "the panel is in the window: {panel:?}"
+    );
+    let last = rig.harness.get_by_label("Mute Violin 40").rect();
+    assert!(last.min.y > panel.max.y, "the last row is below the fold");
+    let first = rig.harness.get_by_label("Mute Violin 1").rect();
+    assert!(first.min.y >= panel.min.y && first.max.y <= panel.max.y);
+
+    // The wheel brings it into view.
+    let over = panel.center();
+    rig.harness.event(Event::PointerMoved(over));
+    rig.harness.step();
+    for _ in 0..30 {
+        rig.harness.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    rig.harness.step();
+    rig.harness.step();
+    let last = rig.harness.get_by_label("Mute Violin 40").rect();
+    assert!(last.max.y <= rig.panel_rect().max.y, "{last:?}");
+    rig.tap("Mute Violin 40");
+    assert!(rig.silenced_button());
+
+    // A window as small as the bar allows.
+    let score = parts_named(40, |n| Some(format!("Violin {}", n + 1)));
+    let size = vec2(420.0, 260.0);
+    let Some(mut small) = rig_sized(score, true, 0.25, Theme::Light, size) else {
+        return;
+    };
+    small.open_sounds();
+    let panel = small.panel_rect();
+    assert!(
+        panel.min.x >= 0.0 && panel.max.x <= size.x && panel.max.y <= size.y,
+        "{panel:?}"
+    );
+    let row = small.harness.get_by_label("Solo Violin 1").rect();
+    assert!(row.max.x <= panel.max.x && row.min.x >= panel.min.x);
+}
+
+#[test]
+fn sounds_names_that_are_too_long_stay_in_their_rows() {
+    let long = "Contrabassoon in B flat with a name that goes on and on and on".to_owned();
+    let score = parts_named(2, |n| {
+        Some(if n == 0 { long.clone() } else { "Flute".into() })
+    });
+    let Some(mut rig) = rig(score, true) else {
+        return;
+    };
+    rig.open_sounds();
+    let panel = rig.panel_rect();
+    for label in [
+        format!("Instrument of {long}"),
+        format!("Volume of {long}"),
+        format!("Mute {long}"),
+        format!("Solo {long}"),
+    ] {
+        let node = rig.harness.get_by_label(&label);
+        let rect = node.rect();
+        assert!(
+            rect.min.x >= panel.min.x && rect.max.x <= panel.max.x,
+            "{label}: {rect:?} in {panel:?}"
+        );
+    }
+    // The same columns in the row of the short name.
+    let long_mute = rig.harness.get_by_label(&format!("Mute {long}")).rect();
+    let short_mute = rig.harness.get_by_label("Mute Flute").rect();
+    assert_eq!(long_mute.min.x, short_mute.min.x);
+}
+
+#[test]
+fn sounds_panel_closes_on_escape_and_a_click_outside_and_leaves_space_alone() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    // A click on the button opens it and another closes it.
+    rig.tap(tr(Msg::SoundsButton));
+    assert!(rig.sounds_open());
+    rig.tap(tr(Msg::SoundsButton));
+    assert!(!rig.sounds_open());
+
+    // Work in the panel does not close it, and Space plays.
+    rig.open_sounds();
+    rig.tap("Mute Cello");
+    rig.tap("Mute Cello");
+    assert!(rig.sounds_open());
+    rig.space();
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.sounds_open());
+    rig.space();
+    assert_eq!(rig.playing(), Some(false));
+
+    // Escape with the list open closes the list, and the panel the next time.
+    rig.tap("Instrument of Flute");
+    assert!(rig.harness.query_by_label(tr(Msg::GmFamily00)).is_some());
+    rig.key(Key::Escape, Modifiers::NONE, false);
+    rig.harness.step();
+    rig.harness.step();
+    assert!(rig.harness.query_by_label(tr(Msg::GmFamily00)).is_none());
+    assert!(rig.sounds_open());
+    rig.key(Key::Escape, Modifiers::NONE, false);
+    rig.harness.step();
+    rig.harness.step();
+    assert!(!rig.sounds_open());
+
+    // A click on the page closes it too, and a click on the list does not.
+    rig.open_sounds();
+    rig.tap("Instrument of Flute");
+    rig.tap(tr(Msg::GmFamily02));
+    assert!(rig.sounds_open());
+    rig.click_away();
+    assert!(rig.sounds_open(), "the click only closed the list");
+    assert!(rig.harness.query_by_label(tr(Msg::GmFamily02)).is_none());
+    rig.click_away();
+    assert!(!rig.sounds_open());
+}
+
+#[test]
+fn sounds_panel_keeps_the_keys_of_the_score_while_it_is_open() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    let note = mark(&rig, MarkRole::Notehead, 0);
+    rig.click(note, false);
+    rig.open_sounds();
+    assert!(!rig.unsaved());
+    // Delete is for the score, not for the panel in front of it.
+    rig.key(Key::Delete, Modifiers::NONE, false);
+    rig.harness.step();
+    assert!(!rig.unsaved(), "the note was deleted behind the panel");
+    rig.key(Key::Escape, Modifiers::NONE, false);
+    rig.harness.step();
+    rig.harness.step();
+    assert!(!rig.sounds_open());
+    rig.key(Key::Delete, Modifiers::NONE, false);
+    rig.harness.step();
+    assert!(rig.unsaved(), "Delete works again once the panel is closed");
+}
+
+#[test]
+fn sounds_saved_with_a_document_play_from_the_first_play_and_in_a_sounded_note() {
+    let score = duet();
+    let (flute, cello) = (score.parts[0].id, score.parts[1].id);
+    let mut document = Document::new(score, EngraveOptions::default());
+    document.sounds = vec![
+        Sound {
+            program: Some(40),
+            gain_db: -6.0,
+            ..Sound::new(flute)
+        },
+        Sound {
+            gain_db: 3.0,
+            ..Sound::new(cello)
+        },
+    ];
+    let Some(mut rig) = rig_document(document, true, 0.25, Theme::Light, WINDOW) else {
+        return;
+    };
+    assert!(!rig.unsaved());
+    rig.space();
+    rig.listen(2);
+    assert_eq!(
+        rig.programs(),
+        [40, 42],
+        "the flute's own, the cello by name"
+    );
+    // Controller 7 is 71 at -6 dB and 119 at +3 dB.
+    let volumes = rig.notes.take_volumes();
+    assert!(volumes.contains(&(0, 0, 71)) && volumes.contains(&(0, 1, 119)));
+    rig.space();
+
+    // A note sounded for editing has them too, from a device of its own.
+    let Some(mut another) = rig_document(
+        {
+            let score = duet();
+            let flute = score.parts[0].id;
+            let mut document = Document::new(score, EngraveOptions::default());
+            document.sounds = vec![Sound {
+                program: Some(40),
+                ..Sound::new(flute)
+            }];
+            document
+        },
+        true,
+        0.25,
+        Theme::Light,
+        WINDOW,
+    ) else {
+        return;
+    };
+    let note = mark(&another, MarkRole::Notehead, 0);
+    another.click(note, false);
+    assert_eq!(another.programs(), [40, 42]);
+
+    // A new instrument is in the next note sounded, which opens it again.
+    another.listen(3);
+    another.perform(Action::Select);
+    another.open_sounds();
+    another.choose("Cello", Msg::GmFamily07, Msg::GmProgram056);
+    assert_eq!(another.notes.programs().len(), 1);
+    let note = mark(&another, MarkRole::Notehead, 4);
+    another.click(note, false);
+    assert_eq!(another.programs(), [40, 56]);
+    assert_eq!(another.notes.programs().len(), 2);
+}
+
+#[test]
+fn sounds_stay_through_undo_and_redo() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.open_sounds();
+    rig.choose("Flute", Msg::GmFamily05, Msg::GmProgram040);
+    rig.drag_to("Volume of Flute", 0.0);
+    let kept = rig.app().editor.doc().session().sounds();
+    assert_eq!(kept.len(), 1);
+    assert!(
+        !rig.app().editor.doc().session().can_undo(),
+        "a sound is not an edit"
+    );
+
+    rig.edit();
+    assert!(rig.app().editor.doc().session().can_undo());
+    rig.perform(Action::Undo);
+    assert_eq!(rig.app().editor.doc().session().sounds(), kept);
+    assert!(!rig.app().editor.doc().session().can_undo());
+    rig.perform(Action::Redo);
+    assert_eq!(rig.app().editor.doc().session().sounds(), kept);
+    assert_eq!(rig.sounds_of(0).program, Some(40));
+    assert_eq!(rig.sounds_of(0).gain_db, Sound::MIN_GAIN_DB);
 }

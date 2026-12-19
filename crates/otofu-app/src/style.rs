@@ -10,7 +10,10 @@ use eframe::egui::{
     Frame, Galley, ImeEvent, Key, Layout, Margin, Modal, Painter, Rect, Response, RichText, Sense,
     Shadow, Stroke, StrokeKind, Style, TextStyle, Theme, Tooltip, Ui, Vec2, WidgetInfo,
     accesskit::Role,
-    containers::menu::{MenuState, SubMenu},
+    containers::{
+        PopupCloseBehavior,
+        menu::{MenuState, SubMenu},
+    },
     pos2,
     text::LayoutJob,
     vec2,
@@ -1037,11 +1040,34 @@ pub fn select(
     width: f32,
     items: impl FnOnce(&mut Ui),
 ) -> Response {
+    select_closing(
+        ui,
+        id_salt,
+        name,
+        current,
+        width,
+        PopupCloseBehavior::CloseOnClick,
+        items,
+    )
+}
+
+/// Like [`select`], with the menu closing as `close` says. A list that holds
+/// rows which open and fold other rows closes itself, with `Popup::close_all`.
+pub fn select_closing(
+    ui: &mut Ui,
+    id_salt: impl egui::AsIdSalt,
+    name: &str,
+    current: &str,
+    width: f32,
+    close: PopupCloseBehavior,
+    items: impl FnOnce(&mut Ui),
+) -> Response {
     ui.scope(|ui| {
         field_look(ui);
         let text_ink = palette_of(ui).text;
         let response = egui::ComboBox::from_id_salt(id_salt)
             .width(width)
+            .close_behavior(close)
             .selected_text(RichText::new(current).font(medium(15.0)))
             .icon(move |ui, rect, _, _| {
                 icons::paint(ui, Icon::Down, rect.center(), 16.0, text_ink);

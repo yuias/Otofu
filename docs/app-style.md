@@ -41,7 +41,8 @@ paper colours (`#f3f3f1`, `#f7f4ec`, `#ffffff`) are the same in both themes.
 
 The widgets that egui's own cannot be styled into are `icon_button`, `keycap`,
 `text_button`, `primary_button`, `menu_item`, `menu_heading`, `menu_separator`,
-`text_field` and `select`. They exist because egui has no per-side padding, no
+`text_field`, `select` and `select_closing` (a select whose list stays open
+until a click outside or the caller closes it). They exist because egui has no per-side padding, no
 trailing check in a menu row, and no way to colour a tooltip. Each takes an
 accessible name where the control has no text of its own.
 
@@ -91,7 +92,8 @@ baseline, so `UiFont` shifts each fallback face to the lead's baseline.
 ## Icons
 
 `icons::Icon` lists every icon of `web/src/components/Icon.svelte`, drawn from
-the same path data on the same 20-unit grid, with the same stroke widths.
+the same path data on the same 20-unit grid, with the same stroke widths, and
+the icons only the app has (play, stop and sounds).
 tiny-skia rasterises an icon at device pixel size into a white coverage
 texture, and `icons::paint` tints it with the ink, so one texture serves both
 themes. `Icon::ALL` is what the gallery iterates.
