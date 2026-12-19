@@ -81,8 +81,21 @@ pub struct PageView {
     /// Whether the user scrolled in the last frame, by wheel, trackpad or
     /// scroll bar, or asked for a scroll by moving the selection.
     scrolled: bool,
+    /// What was last scrolled to for the playhead; none while not following.
+    followed: Option<Followed>,
     /// The playhead as last painted, in screen points.
     painted: Option<([Pos2; 2], Stroke)>,
+}
+
+/// A system shown for the playhead, and what it was shown in. The page scrolls
+/// once for each: egui adds spacing to what it scrolls to, so asking again on
+/// every frame for a system as tall as the window moves it back and forth.
+#[derive(Clone, Copy, PartialEq)]
+struct Followed {
+    page: usize,
+    top: f32,
+    zoom: f32,
+    window: egui::Vec2,
 }
 
 impl PageView {
@@ -288,9 +301,10 @@ impl PageView {
                 })
                 .map(|(from, here)| Rect::from_two_pos(from, here));
             // A rect taller than the window is cut to its top: egui would
-            // otherwise show its bottom, or nothing of it.
+            // otherwise show its bottom, or nothing of it. The spacing is what
+            // egui keeps free on either side.
             let reveal = |ui: &Ui, rect: Rect| {
-                let tall = ui.clip_rect().height();
+                let tall = ui.clip_rect().height() - 2.0 * ui.spacing().item_spacing.y;
                 ui.scroll_to_rect(
                     Rect::from_min_size(rect.min, vec2(rect.width(), rect.height().min(tall))),
                     None,
@@ -302,19 +316,34 @@ impl PageView {
                 reveal(ui, Rect::from_min_max(min, max));
                 moved_selection = true;
             }
-            // The line's own x, so that a page wider than the window follows
-            // it sideways too. Nothing moves while the system is in view.
-            if let Some(line) = line.filter(|line| line.follow && line.playhead.page == index) {
+            // Nothing moves while the system is in view.
+            let following = line.filter(|line| line.follow && line.playhead.page == index);
+            let follow = following.map(|line| Followed {
+                page: index,
+                top: line.playhead.system.top,
+                zoom,
+                window: clip.size(),
+            });
+            if let Some(line) = following {
+                let system = line.playhead.system;
                 let x = top_left.x + line.playhead.x * zoom;
-                reveal(
-                    ui,
-                    Rect::from_x_y_ranges(
-                        x..=x,
-                        top_left.y + (line.playhead.system.top - SYSTEM_MARGIN) * zoom
-                            ..=top_left.y + (line.playhead.system.bottom + SYSTEM_MARGIN) * zoom,
-                    ),
-                );
+                if self.followed != follow {
+                    reveal(
+                        ui,
+                        Rect::from_x_y_ranges(
+                            x..=x,
+                            top_left.y + (system.top - SYSTEM_MARGIN) * zoom
+                                ..=top_left.y + (system.bottom + SYSTEM_MARGIN) * zoom,
+                        ),
+                    );
+                } else if !clip.x_range().contains(x) {
+                    // A page wider than the window follows the line sideways,
+                    // at the height it has.
+                    let y = clip.center().y;
+                    ui.scroll_to_rect(Rect::from_x_y_ranges(x..=x, y..=y), None);
+                }
             }
+            self.followed = follow;
 
             // The menu is worked out from what the right-click settled.
             if let (true, Some(here)) = (response.secondary_clicked(), here) {

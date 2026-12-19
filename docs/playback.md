@@ -30,8 +30,10 @@ app on other systems have no playback and show no control for it.
   Play after that starts from the new selection.
 - A part view plays that part alone, and the full score plays every part.
 - A line on the page shows the moment being heard, and stays, paler, where
-  playback stopped. The page follows it until the page is scrolled or turned
-  by hand, and again once the music reaches the page shown. A Play that starts
+  playback stopped. The page turns with the music and scrolls to the system
+  that plays. After a scroll by hand it stays where it was put until the music
+  reaches the next page; after turning to another page by hand it stays there
+  until the music arrives on it. A Play that starts
   elsewhere in the score shows that page at once.
 - An edit, an undo or another view does not stop the music. It goes on at the
   same bar and the same place in it. The bar is found again by itself, so bars

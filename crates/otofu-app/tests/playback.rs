@@ -1360,7 +1360,7 @@ fn turning_the_page_stops_the_following() {
 }
 
 #[test]
-fn scrolling_stops_the_following_until_the_next_play() {
+fn after_a_scroll_the_page_stays_until_the_music_reaches_the_next() {
     let Some(mut rig) = rig(quick(), true) else {
         return;
     };
@@ -1373,23 +1373,54 @@ fn scrolling_stops_the_following_until_the_next_play() {
     rig.harness.step();
     assert!(!rig.app().line().unwrap().follow, "the wheel stopped it");
 
-    // The playhead goes on to the next page, and the page shown stays. It was
-    // on the page shown when the user scrolled, so that is not an arrival.
-    rig.listen_until_on(1);
-    rig.listen(3);
-    assert_eq!(rig.app().editor.index(), 0);
-    assert!(!rig.app().line().unwrap().follow);
-
-    // The next Play follows again.
-    rig.space();
-    rig.space();
+    // The page stays where the user put it while the music is on it.
     rig.listen(2);
+    let put = rig.app().page.sheet().unwrap().min.y;
+    rig.listen(2);
+    assert_eq!(rig.line_page(), Some(0), "premise: still the first page");
+    assert!(!rig.app().line().unwrap().follow);
+    assert_eq!(rig.app().page.sheet().unwrap().min.y, put);
+
+    // The next page comes with the music, and is followed.
+    rig.listen_until_on(1);
+    rig.listen(1);
+    assert_eq!(rig.app().editor.index(), 1);
     assert!(rig.app().line().unwrap().follow);
-    assert_eq!(
-        rig.app().editor.index(),
-        1,
-        "Play shows the page the music is on, where it stopped"
-    );
+}
+
+/// A system about as tall as the window, or taller, is scrolled to once and
+/// then stands still.
+#[test]
+fn a_tall_system_stands_still_while_it_plays() {
+    let sizes = [
+        vec2(1280.0, 800.0),
+        vec2(1512.0, 945.0),
+        vec2(1100.0, 640.0),
+    ];
+    for size in sizes {
+        let Some(mut rig) = rig_sized(tall(), true, 1.0 / 60.0, Theme::Light, size) else {
+            return;
+        };
+        for action in [None, Some(Action::ZoomIn), Some(Action::ZoomTo(200))] {
+            if let Some(action) = action {
+                rig.perform(action);
+            }
+            rig.shift_space();
+            let mut buffer = vec![0.0; 256 * 2];
+            let mut places = Vec::new();
+            for _ in 0..90 {
+                rig.manual.run_into(&mut buffer, 256, 2);
+                rig.harness.step();
+                places.push(rig.app().page.sheet().unwrap().min.y);
+            }
+            assert!(rig.app().line().unwrap().follow);
+            let settled = &places[45..];
+            assert!(
+                settled.iter().all(|y| *y == settled[0]),
+                "{size:?} {action:?}: {settled:?}"
+            );
+        }
+    }
 }
 
 #[test]

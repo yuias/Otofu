@@ -82,7 +82,12 @@ impl Run {
 /// Whether the page follows the playhead, and what it takes to tell the
 /// user's turning and scrolling from its own.
 struct Following {
+    /// Whether the page scrolls to the playhead's system.
     on: bool,
+    /// The user turned to a page the music is not on, so the page is not
+    /// turned back. A scroll does not count: it looks around on the page, and
+    /// the next page still comes with the music.
+    away: bool,
     /// The page shown when the last frame ended. Only the user changes it
     /// between two frames, because following sets it as it turns the page.
     shown: Option<usize>,
@@ -317,6 +322,7 @@ impl Playback {
             heard: from,
             following: Following {
                 on: true,
+                away: false,
                 shown: None,
                 together: false,
             },
@@ -366,9 +372,10 @@ impl Playback {
         })
     }
 
-    /// Called every frame before the page is drawn. Shows the playhead's page
-    /// while following, and ends the following when the user turned the page
-    /// or scrolled since the last frame. `scrolled` is what the page saw.
+    /// Called every frame before the page is drawn. Turns the page with the
+    /// music, until the user turns to another one, and says whether the page
+    /// scrolls with it, which a scroll of the user's ends for that page.
+    /// `scrolled` is what the page saw since the last frame.
     pub fn follow(&mut self, editor: &mut Editor, scrolled: bool) {
         let Some(run) = &mut self.run else { return };
         let session = editor.doc().session();
@@ -380,18 +387,22 @@ impl Playback {
         let on_shown = head.is_some_and(|head| head.page == shown);
         let following = &mut run.following;
         let turned = following.shown.is_some_and(|before| before != shown);
-        if scrolled {
-            following.on = false;
-        } else if turned {
+        if turned {
             // Turning to the page the music is on is not leaving it.
+            following.away = !on_shown;
             following.on = on_shown;
+        } else if scrolled {
+            following.on = false;
         } else if on_shown && !following.together {
+            following.away = false;
             following.on = true;
         }
-        if let (true, Some(head)) = (following.on, head)
+        if let Some(head) = head
+            && !following.away
             && head.page != shown
         {
             editor.show(head.page);
+            following.on = true;
         }
         following.shown = Some(editor.index());
         following.together = head.is_some_and(|head| head.page == editor.index());
