@@ -217,3 +217,53 @@ fn japanese_preferences() {
         results.extend(harness.take_snapshot_results());
     }
 }
+
+#[test]
+fn the_sound_checkbox_is_kept() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut harness = window(Theme::Light, Language::English, &fonts);
+    // Notes sound unless it is turned off.
+    assert!(harness.state().prefs.sound_notes);
+    harness
+        .get_by_role_and_label(Role::CheckBox, tr(Msg::AppPrefsSoundNotes))
+        .click();
+    harness.run();
+    assert!(!harness.state().prefs.sound_notes);
+    // Still open: the choice did not need an answer.
+    assert!(harness.state().dialog_open());
+
+    harness.get_by_label(tr(Msg::InfoOk)).click();
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    assert!(!harness.state().prefs.sound_notes);
+
+    // Opened again, it shows the choice and turns back on.
+    let ctx = harness.ctx.clone();
+    harness.state_mut().perform(&ctx, Action::Preferences);
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::CheckBox, tr(Msg::AppPrefsSoundNotes))
+        .click();
+    harness.run();
+    harness.get_by_label(tr(Msg::InfoOk)).click();
+    harness.run();
+    assert!(harness.state().prefs.sound_notes);
+}
+
+#[test]
+fn cancel_puts_the_sound_checkbox_back() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut harness = window(Theme::Light, Language::English, &fonts);
+    harness
+        .get_by_role_and_label(Role::CheckBox, tr(Msg::AppPrefsSoundNotes))
+        .click();
+    harness.run();
+    assert!(!harness.state().prefs.sound_notes);
+
+    harness.get_by_label(tr(Msg::InfoCancel)).click();
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    assert!(harness.state().prefs.sound_notes);
+}

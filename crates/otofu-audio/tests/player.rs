@@ -10,7 +10,7 @@ use assert_no_alloc::assert_no_alloc;
 use nod_audio_null::NullBackend;
 use nod_engine::{Block, BlockMut, EngineConfig, Node, ProcessContext, scale_up};
 use nod_plugin::{EditorFrame, PluginClass, PluginInstance, PluginState};
-use otofu_audio::manual::{self, Manual, Sines};
+use otofu_audio::manual::{self, Manual, Notes, Sines};
 use otofu_audio::{Instruments, Loaded, Output, PlayError, Player, Start, State};
 use otofu_model::Id;
 use otofu_playback::{Key, PPQ, PartSound, Performance, PlayedNote, Tempo, Tick};
@@ -1119,4 +1119,290 @@ fn replace_twice_before_a_callback_lands_where_the_last_one_says() {
     assert!(matches!(player.state(0.0), State::Playing { .. }));
     run_many(&manual, 40);
     assert_eq!(player.state(0.0), State::Ended);
+}
+
+fn tapped() -> (Player, Manual, Notes) {
+    let (output, manual, notes) = manual::noting_output();
+    (Player::new(output), manual, notes)
+}
+
+/// What reached the instruments since the last call, after `callbacks`
+/// buffers.
+fn tap(manual: &Manual, heard: &Notes, callbacks: usize) -> Vec<(usize, bool, u8, u8)> {
+    run_many(manual, callbacks);
+    heard.take()
+}
+
+const NOTE_ON: bool = true;
+const NOTE_OFF: bool = false;
+
+#[test]
+fn audition_sounds_and_ends() {
+    let (mut player, manual, sines) = rig();
+    assert_eq!((manual.opened(), sines.loads()), (0, 0));
+
+    player
+        .audition(&PIANO, &[(0, Key::Pitch(69))], 0.0)
+        .unwrap();
+    assert_eq!(
+        (manual.opened(), manual.streams(), sines.loads()),
+        (1, 1, 1)
+    );
+    assert!(manual.running());
+    let settled = unity(80) * 0.5;
+    assert!(near(&peaks(&manual, 1), settled));
+    // It does not stop by itself, and it is no play.
+    assert!(near(&peaks(&manual, 8), settled));
+    assert_eq!(player.state(0.3), State::Stopped);
+    assert_eq!(player.poll(0.0), Some(0.5));
+    assert_eq!(player.poll(0.3), Some(0.2));
+    assert!(near(&peaks(&manual, 1), settled));
+
+    // The note ends, and the idle time of the stream starts there.
+    assert_eq!(player.poll(0.5), Some(10.0));
+    let faded = run(&manual, BUFFER);
+    assert!(peak(&faded) > 0.0);
+    assert_eq!(peak(&faded[2 * (BUFFER - 8)..]), 0.0);
+    assert!(silent(&peaks(&manual, 3)));
+    assert_eq!(player.state(0.5), State::Stopped);
+    assert_eq!(player.poll(10.25), Some(0.25));
+    assert!(manual.running());
+    assert_eq!(player.poll(10.5), None);
+    assert!(!manual.running());
+
+    // The stream that stopped starts again with the instruments it has.
+    player
+        .audition(&PIANO, &[(0, Key::Pitch(69))], 20.0)
+        .unwrap();
+    assert!(near(&peaks(&manual, 1), settled));
+    assert_eq!((manual.opened(), sines.loads()), (1, 1));
+}
+
+#[test]
+fn a_second_audition_ends_the_first() {
+    let (mut player, manual, heard) = tapped();
+    // 16 parts take two units; part 15 is the first of the second.
+    let many = vec![PartSound { program: 0 }; 16];
+    let chord = [
+        (0, Key::Pitch(60)),
+        (15, Key::Pitch(62)),
+        (0, Key::Drum(38)),
+        // Another voice on the same pitch sounds once.
+        (0, Key::Pitch(60)),
+        // A part the score does not have is left out.
+        (16, Key::Pitch(70)),
+    ];
+    player.audition(&many, &chord, 0.0).unwrap();
+    assert_eq!(
+        tap(&manual, &heard, 1),
+        [
+            (0, NOTE_ON, 0, 60),
+            (0, NOTE_ON, 9, 38),
+            (1, NOTE_ON, 0, 62)
+        ]
+    );
+
+    player
+        .audition(&many, &[(0, Key::Pitch(64))], 0.25)
+        .unwrap();
+    assert_eq!(
+        tap(&manual, &heard, 1),
+        [
+            (0, NOTE_OFF, 0, 60),
+            (0, NOTE_OFF, 9, 38),
+            (0, NOTE_ON, 0, 64),
+            (1, NOTE_OFF, 0, 62),
+        ]
+    );
+    // The new notes end half a second after they began, not the old ones'.
+    assert_eq!(player.poll(0.25), Some(0.5));
+    assert_eq!(player.poll(0.5), Some(0.25));
+    assert!(tap(&manual, &heard, 1).is_empty());
+    assert_eq!(player.poll(0.75), Some(10.0));
+    assert_eq!(tap(&manual, &heard, 1), [(0, NOTE_OFF, 0, 64)]);
+    assert_eq!(player.poll(1.0), Some(9.75));
+    assert!(tap(&manual, &heard, 3).is_empty());
+
+    // The same key again ends before it begins.
+    player.audition(&many, &[(0, Key::Pitch(60))], 2.0).unwrap();
+    player
+        .audition(&many, &[(0, Key::Pitch(60))], 2.25)
+        .unwrap();
+    assert_eq!(
+        tap(&manual, &heard, 1),
+        [
+            (0, NOTE_ON, 0, 60),
+            (0, NOTE_OFF, 0, 60),
+            (0, NOTE_ON, 0, 60)
+        ]
+    );
+}
+
+#[test]
+fn no_audition_while_playing() {
+    let (mut player, manual, heard) = tapped();
+    let piece = performance(vec![note(69, 100, 0, 2 * PPQ)], 2 * PPQ);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 2);
+    heard.take();
+
+    // Nothing is sent, and the play goes on.
+    player
+        .audition(&PIANO, &[(0, Key::Pitch(40))], 0.1)
+        .unwrap();
+    assert!(tap(&manual, &heard, 2).is_empty());
+    assert!(matches!(player.state(0.1), State::Playing { .. }));
+    assert_eq!(player.poll(0.7), Some(0.1));
+
+    // After the music has ended, or stopped, the notes sound again.
+    run_many(&manual, 190);
+    assert_eq!(player.state(1.0), State::Ended);
+    heard.take();
+    player
+        .audition(&PIANO, &[(0, Key::Pitch(40))], 1.0)
+        .unwrap();
+    assert_eq!(tap(&manual, &heard, 1), [(0, NOTE_ON, 0, 40)]);
+    assert_eq!(player.state(1.0), State::Ended);
+
+    player.play(start(&piece, 0), 2.0).unwrap();
+    player.stop();
+    player
+        .audition(&PIANO, &[(0, Key::Pitch(41))], 2.0)
+        .unwrap();
+    assert!(tap(&manual, &heard, 1).contains(&(0, NOTE_ON, 0, 41)));
+}
+
+#[test]
+fn a_play_after_an_audition_ends_its_notes_and_keeps_its_own() {
+    let (mut player, manual, heard) = tapped();
+    let piece = performance(vec![note(69, 100, 0, 2 * PPQ)], 2 * PPQ);
+    player
+        .audition(&PIANO, &[(0, Key::Pitch(69))], 0.0)
+        .unwrap();
+    assert_eq!(tap(&manual, &heard, 1), [(0, NOTE_ON, 0, 69)]);
+
+    // The first note of the music has the key of the audition, and is not cut
+    // by the end of it.
+    player.play(start(&piece, 0), 0.1).unwrap();
+    assert_eq!(player.state(0.1), State::Playing { heard: 0 });
+    assert_eq!(tap(&manual, &heard, 1), [(0, NOTE_OFF, 0, 69)]);
+    assert_eq!(player.poll(0.1), Some(0.1));
+    assert_eq!(tap(&manual, &heard, 1), [(0, NOTE_ON, 0, 69)]);
+    assert!(matches!(player.state(0.1), State::Playing { .. }));
+    // The note is not cut by anything until the music ends.
+    assert!(tap(&manual, &heard, 90).is_empty());
+    assert!(matches!(player.state(0.1), State::Playing { .. }));
+    run_many(&manual, 100);
+    assert_eq!(player.state(0.1), State::Ended);
+    assert_eq!(tap(&manual, &heard, 3), [(0, NOTE_OFF, 0, 69)]);
+
+    // Another play, with no audition before it, starts at once.
+    player.play(start(&piece, 0), 3.0).unwrap();
+    assert_eq!(tap(&manual, &heard, 1), [(0, NOTE_ON, 0, 69)]);
+}
+
+#[test]
+fn an_audition_is_over_before_the_idle_stop() {
+    let (mut player, manual, heard) = tapped();
+    player
+        .audition(&PIANO, &[(0, Key::Pitch(60))], 0.0)
+        .unwrap();
+    // A frame that comes late, after the idle time would have run out, ends
+    // the notes first and keeps the stream until the callback that delivers
+    // them.
+    assert_eq!(player.poll(10.5), Some(10.0));
+    assert!(manual.running());
+    assert_eq!(
+        tap(&manual, &heard, 1),
+        [(0, NOTE_ON, 0, 60), (0, NOTE_OFF, 0, 60)]
+    );
+    assert_eq!(player.poll(20.25), Some(0.25));
+    assert_eq!(player.poll(20.5), None);
+    assert!(!manual.running());
+
+    // A close takes the notes with the device.
+    player
+        .audition(&PIANO, &[(0, Key::Pitch(60))], 30.0)
+        .unwrap();
+    player.close();
+    assert_eq!(manual.streams(), 0);
+    assert_eq!(player.poll(30.1), None);
+}
+
+#[test]
+fn audition_opens_again_for_other_sounds_or_another_device() {
+    let (mut player, manual, sines) = rig();
+    player
+        .audition(&PIANO, &[(0, Key::Pitch(60))], 0.0)
+        .unwrap();
+    player
+        .audition(&PIANO, &[(0, Key::Pitch(62))], 1.0)
+        .unwrap();
+    assert_eq!((manual.opened(), sines.loads()), (1, 1));
+
+    let flute = [PartSound { program: 73 }];
+    player
+        .audition(&flute, &[(0, Key::Pitch(62))], 2.0)
+        .unwrap();
+    assert_eq!(
+        (manual.opened(), manual.streams(), sines.loads()),
+        (2, 1, 2)
+    );
+
+    manual.set_default_device(Some("headphones"));
+    player
+        .audition(&flute, &[(0, Key::Pitch(62))], 3.0)
+        .unwrap();
+    assert_eq!(
+        (manual.opened(), manual.streams(), sines.loads()),
+        (3, 1, 3)
+    );
+    assert!(peak(&run(&manual, BUFFER)) > 0.0);
+}
+
+#[test]
+fn audition_failures_are_reported_once_and_not_retried_at_every_click() {
+    let (mut player, manual, sines) = rig();
+    let note = [(0, Key::Pitch(60))];
+    manual.set_default_device(None);
+    assert!(matches!(
+        player.audition(&PIANO, &note, 0.0),
+        Err(PlayError::NoDevice)
+    ));
+
+    // The device is back, but a click so soon does not look for it.
+    manual.set_default_device(Some("manual"));
+    player.audition(&PIANO, &note, 1.0).unwrap();
+    player.audition(&PIANO, &note, 4.9).unwrap();
+    assert_eq!((manual.opened(), sines.loads()), (0, 0));
+    assert_eq!(player.poll(4.9), None);
+
+    // A play does not wait for it, and works, and then so does a note.
+    let piece = quarter();
+    player.play(start(&piece, 0), 4.9).unwrap();
+    assert!(peak(&run(&manual, BUFFER)) > 0.0);
+    player.stop();
+    run_many(&manual, 2);
+    player.audition(&PIANO, &note, 4.95).unwrap();
+    assert!(peak(&run(&manual, BUFFER)) > 0.0);
+
+    // Later it tries again, and a stream that will not open fails again.
+    player.close();
+    manual.fail_open(true);
+    assert!(matches!(
+        player.audition(&PIANO, &note, 5.0),
+        Err(PlayError::Device(_))
+    ));
+    manual.fail_open(false);
+    player.audition(&PIANO, &note, 9.9).unwrap();
+    assert_eq!(manual.streams(), 0);
+    player.audition(&PIANO, &note, 10.0).unwrap();
+    assert_eq!(manual.streams(), 1);
+    assert!(peak(&run(&manual, BUFFER)) > 0.0);
+
+    // A stream that will not start leaves nothing open.
+    player.close();
+    manual.fail_start(true);
+    assert!(player.audition(&PIANO, &note, 20.0).is_err());
+    assert_eq!(manual.streams(), 0);
 }

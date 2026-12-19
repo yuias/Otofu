@@ -5,7 +5,9 @@ use std::collections::HashMap;
 
 use otofu_audio::{Output, PlayError, Player, Start, State};
 use otofu_model::{Beats, Id, Score};
-use otofu_playback::{Moment, PartSound, Performance, Tick, part_sound, perform, played_order};
+use otofu_playback::{
+    Moment, PartSound, Performance, Tick, part_sound, perform, played_order, sound_of,
+};
 use otofu_session::{BarsTaken, Playhead, Session, View};
 
 use crate::editor::Editor;
@@ -306,6 +308,23 @@ impl Playback {
             scope,
         });
         Ok(())
+    }
+
+    /// Sounds the notes `ids` of the score shown for a moment, unless the score
+    /// plays. A device that cannot be used is the user's own business, not
+    /// something to stop a click for, so it goes to stderr.
+    pub fn audition(&mut self, session: &Session, ids: &[Id], now: f64) {
+        if self.run.is_some() {
+            return;
+        }
+        let score = session.score();
+        let notes: Vec<_> = ids.iter().filter_map(|&id| sound_of(score, id)).collect();
+        if notes.is_empty() {
+            return;
+        }
+        if let Err(error) = self.player.audition(&sounds(score), &notes, now) {
+            eprintln!("Could not sound the note: {error}");
+        }
     }
 
     /// The moment the line stands at, and whether the music is playing there.

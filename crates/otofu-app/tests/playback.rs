@@ -22,16 +22,16 @@ use otofu_app::{
     prefs::Prefs,
     style,
 };
-use otofu_audio::manual::{Manual, output};
+use otofu_audio::manual::{Manual, Notes, noting_output};
 use otofu_document::Document;
 use otofu_drawlist::Point;
 use otofu_engrave::{EngraveOptions, layout::MarkRole};
 use otofu_model::{
     Barline, Beats, Chord, Command, Direction, DirectionKind, Duration as Length, Event as Note,
-    Grace, Id, Lyric, LyricAlign, Measure, NoteValue, Part, Pitch, Rest, Score, Spanner,
-    SpannerKind, Staff, Step, Syllabic, Voice,
+    Grace, Id, Lyric, LyricAlign, Measure, NotePlacement, NoteValue, Part, Pitch, Rest, Score,
+    Spanner, SpannerKind, Staff, Step, Syllabic, Voice,
 };
-use otofu_session::View;
+use otofu_session::{Reading, View};
 use reference::HarnessExt;
 
 const WINDOW: egui::Vec2 = vec2(1280.0, 800.0);
@@ -171,6 +171,8 @@ fn tall() -> Score {
 struct Rig {
     harness: Harness<'static, App>,
     manual: Manual,
+    /// The note events that reached the instrument.
+    notes: Notes,
 }
 
 /// A window over `score`, with an output of the manual stream where `attach`.
@@ -198,7 +200,7 @@ fn rig_in(score: Score, attach: bool, dt: f32, theme: Theme) -> Option<Rig> {
     };
     let ui_fonts = ui_font::ui_font().expect("checked where the fonts were loaded");
     Locale::En.set();
-    let (output, manual, _) = output();
+    let (output, manual, notes) = noting_output();
     let mut harness = Harness::builder()
         .with_size(WINDOW)
         .with_pixels_per_point(2.0)
@@ -225,7 +227,11 @@ fn rig_in(score: Score, attach: bool, dt: f32, theme: Theme) -> Option<Rig> {
             app
         });
     harness.run();
-    Some(Rig { harness, manual })
+    Some(Rig {
+        harness,
+        manual,
+        notes,
+    })
 }
 
 impl Rig {
@@ -2560,4 +2566,597 @@ fn the_notice_the_following_and_the_idle_stop_survive_an_edit() {
     rig.wait(42);
     assert!(!rig.manual.running(), "the idle stream stopped");
     assert_eq!(rig.repaint_delay(), Duration::MAX);
+}
+
+/// Part, key and whether it began, for each note event the instrument was
+/// given, whichever unit.
+fn events(rig: &mut Rig) -> Vec<(bool, u8, u8)> {
+    rig.notes
+        .take()
+        .into_iter()
+        .map(|(_, on, channel, key)| (on, channel, key))
+        .collect()
+}
+
+/// The note-ons among `events`, as (channel, key).
+fn begun(events: &[(bool, u8, u8)]) -> Vec<(u8, u8)> {
+    events
+        .iter()
+        .filter(|event| event.0)
+        .map(|event| (event.1, event.2))
+        .collect()
+}
+
+/// Runs the stream for `slices` quarters of a second and returns the note
+/// events that came. A note ends half a second after it began.
+fn sounded(rig: &mut Rig, slices: usize) -> Vec<(bool, u8, u8)> {
+    rig.listen(slices);
+    events(rig)
+}
+
+/// Whole-measure rests in two bars: somewhere to enter a note.
+fn silent() -> Score {
+    let mut score = Score {
+        parts: vec![Part {
+            name: Some("Flute".to_owned()),
+            staves: vec![Staff::new(vec![bar(vec![rest()]), bar(vec![rest()])])],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// A piano with a chord of three notes, one of ten and one of eleven, and a
+/// rest.
+fn stacked() -> Score {
+    let chord_of = |steps: &[(Step, i8)]| {
+        let mut chord = Chord::single(
+            Pitch::new(steps[0].0, 0, steps[0].1),
+            Length::new(NoteValue::Quarter),
+        );
+        for &(step, octave) in &steps[1..] {
+            chord
+                .notes
+                .push(otofu_model::Note::new(Pitch::new(step, 0, octave)));
+        }
+        Note::Chord(chord)
+    };
+    let tower = |count: usize| -> Vec<(Step, i8)> {
+        let steps = [
+            Step::C,
+            Step::D,
+            Step::E,
+            Step::F,
+            Step::G,
+            Step::A,
+            Step::B,
+        ];
+        (0..count)
+            .map(|n| (steps[n % 7], 3 + (n / 7) as i8))
+            .collect()
+    };
+    let mut score = Score {
+        parts: vec![Part {
+            name: Some("Piano".to_owned()),
+            staves: vec![Staff::new(vec![bar(vec![
+                chord_of(&[(Step::C, 4), (Step::E, 4), (Step::G, 4)]),
+                chord_of(&tower(10)),
+                chord_of(&tower(11)),
+                rest(),
+            ])])],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// A point on the `nth` stem that is not over a notehead: its end that a
+/// chord's heads do not reach.
+fn stem_tip(rig: &Rig, nth: usize) -> Point {
+    let editor = &rig.app().editor;
+    let page = editor.page().unwrap();
+    let whole = otofu_drawlist::Rect::new(
+        0.0,
+        0.0,
+        page.size.width_mm / page.staff_space_mm,
+        page.size.height_mm / page.staff_space_mm,
+    );
+    let targets = editor.doc().session().within(editor.index(), whole);
+    let mut stems: Vec<_> = targets
+        .iter()
+        .filter(|target| target.role == MarkRole::Stem)
+        .collect();
+    stems.sort_by(|a, b| a.rect.left.partial_cmp(&b.rect.left).unwrap());
+    let stem = stems[nth].rect;
+    let x = (stem.left + stem.right) / 2.0;
+    let free = |y: f32| {
+        !targets.iter().any(|target| {
+            target.role == MarkRole::Notehead
+                && target.rect.left <= x
+                && x <= target.rect.right
+                && target.rect.top <= y
+                && y <= target.rect.bottom
+        })
+    };
+    [stem.top + 0.3, stem.bottom - 0.3]
+        .into_iter()
+        .find(|&y| free(y))
+        .map(|y| Point::new(x, y))
+        .expect("an end of the stem is clear of the heads")
+}
+
+#[test]
+fn clicking_a_note_sounds_it() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    // Nothing opens until there is a sound to make.
+    assert_eq!(rig.manual.opened(), 0);
+
+    // The cello's first note, C5 on the second channel of the first unit.
+    let cello = mark(&rig, MarkRole::Notehead, 4);
+    rig.click(cello, false);
+    assert_eq!((rig.manual.opened(), rig.manual.streams()), (1, 1));
+    assert_eq!(
+        sounded(&mut rig, 1),
+        [(true, 1, 72)],
+        "the click's note, once"
+    );
+    // It ends by itself, half a second after it began.
+    assert_eq!(sounded(&mut rig, 3), [(false, 1, 72)]);
+
+    // Another note ends the one before when it is clicked in time.
+    let flute = mark(&rig, MarkRole::Notehead, 0);
+    rig.click(flute, false);
+    rig.listen(1);
+    rig.click(cello, false);
+    let second = sounded(&mut rig, 1);
+    assert_eq!(
+        second,
+        [(true, 0, 72), (false, 0, 72), (true, 1, 72)],
+        "{second:?}"
+    );
+    assert_eq!(rig.manual.opened(), 1);
+}
+
+#[test]
+fn clicking_a_stem_sounds_its_chord_and_a_notehead_alone() {
+    let Some(mut rig) = rig(stacked(), true) else {
+        return;
+    };
+    let stem = stem_tip(&rig, 0);
+    rig.click(stem, false);
+    let mut chord = begun(&sounded(&mut rig, 1));
+    chord.sort();
+    assert_eq!(chord, [(0, 60), (0, 64), (0, 67)]);
+
+    // One of its heads sounds alone. The top one is the third.
+    let heads: Vec<_> = (0..3)
+        .map(|nth| mark(&rig, MarkRole::Notehead, nth))
+        .collect();
+    let top = heads
+        .iter()
+        .min_by(|a, b| a.y.partial_cmp(&b.y).unwrap())
+        .unwrap();
+    rig.click(*top, false);
+    assert_eq!(begun(&sounded(&mut rig, 1)), [(0, 67)]);
+}
+
+#[test]
+fn a_chord_of_more_than_ten_notes_is_noise_and_stays_silent() {
+    let Some(mut rig) = rig(stacked(), true) else {
+        return;
+    };
+    let ten = stem_tip(&rig, 1);
+    rig.click(ten, false);
+    assert_eq!(begun(&sounded(&mut rig, 1)).len(), 10);
+
+    let eleven = stem_tip(&rig, 2);
+    rig.click(eleven, false);
+    assert_eq!(begun(&sounded(&mut rig, 1)).len(), 0);
+    // Silent, but the click selected the chord all the same.
+    assert_eq!(rig.app().editor.picks().len(), 1);
+}
+
+#[test]
+fn entering_a_note_sounds_it() {
+    let Some(mut rig) = rig(silent(), true) else {
+        return;
+    };
+    rig.app_mut().editor.perform(Action::Enter);
+    let at = on_bar(&rig, 0, 0);
+    rig.click(at, false);
+
+    let picks = rig.app().editor.picks();
+    let Some(Reading::Note {
+        placement: NotePlacement::Pitched(pitch),
+        ..
+    }) = picks.first().and_then(|pick| pick.reading)
+    else {
+        panic!("premise: the entered note is selected");
+    };
+    let key = u8::try_from(pitch.midi_number()).unwrap();
+    assert_eq!(begun(&sounded(&mut rig, 1)), [(0, key)], "once");
+
+    // A second entry sounds its own note, and the first ends.
+    let at = on_bar(&rig, 0, 1);
+    rig.click(at, false);
+    let events = sounded(&mut rig, 1);
+    assert_eq!(
+        events.iter().filter(|event| event.0).count(),
+        1,
+        "{events:?}"
+    );
+}
+
+#[test]
+fn moving_a_note_sounds_it() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    let note = mark(&rig, MarkRole::Notehead, 0);
+    rig.click(note, false);
+    assert_eq!(begun(&sounded(&mut rig, 3)), [(0, 72)]);
+
+    // The arrow keys, a step and then an octave.
+    rig.perform(Action::Up);
+    assert_eq!(begun(&sounded(&mut rig, 3)), [(0, 74)]);
+    rig.perform(Action::OctaveDown);
+    assert_eq!(begun(&sounded(&mut rig, 3)), [(0, 62)]);
+
+    // A drag sounds the note when it is dropped, not while it is carried.
+    let note = mark(&rig, MarkRole::Notehead, 0);
+    assert!(rig.app_mut().editor.grab(note));
+    rig.app_mut().editor.drag(2);
+    rig.harness.step();
+    assert!(sounded(&mut rig, 1).is_empty());
+    rig.app_mut().editor.drop_at(2);
+    rig.harness.step();
+    assert_eq!(begun(&sounded(&mut rig, 1)), [(0, 65)]);
+
+    // A drag that comes back where it began changes nothing and is silent.
+    let note = mark(&rig, MarkRole::Notehead, 0);
+    assert!(rig.app_mut().editor.grab(note));
+    rig.app_mut().editor.drag(1);
+    rig.app_mut().editor.drop_at(0);
+    rig.harness.step();
+    assert!(begun(&sounded(&mut rig, 3)).is_empty());
+}
+
+/// Selects the heads from the `first`th to the one before `last` in a marquee,
+/// which is how several notes are held; a click on a stem holds the chord only.
+fn sweep_heads(rig: &mut Rig, first: usize, last: usize) {
+    let heads: Vec<_> = (first..last)
+        .map(|nth| mark(rig, MarkRole::Notehead, nth))
+        .collect();
+    let (left, right) = heads
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(left, right), head| {
+            (left.min(head.x), right.max(head.x))
+        });
+    let (top, bottom) = heads
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(top, bottom), head| {
+            (top.min(head.y), bottom.max(head.y))
+        });
+    let area = otofu_drawlist::Rect::new(left - 0.9, top - 0.9, right + 0.9, bottom + 0.9);
+    rig.app_mut().editor.sweep(area, false);
+    rig.harness.step();
+    let picked = rig.app().editor.picks().len();
+    assert!(picked >= last - first, "premise: {picked} of the heads");
+}
+
+#[test]
+fn several_notes_moved_at_once_sound_together() {
+    let Some(mut rig) = rig(stacked(), true) else {
+        return;
+    };
+    // Selecting is silent, and so is a click on a stem that selects the chord.
+    sweep_heads(&mut rig, 0, 3);
+    assert!(sounded(&mut rig, 1).is_empty());
+
+    rig.perform(Action::Up);
+    let mut chord = begun(&sounded(&mut rig, 1));
+    chord.sort();
+    assert_eq!(chord, [(0, 62), (0, 65), (0, 69)]);
+
+    // Ten notes are the most one gesture sounds; eleven stay silent.
+    rig.listen(3);
+    events(&mut rig);
+    sweep_heads(&mut rig, 3, 13);
+    rig.perform(Action::Up);
+    assert_eq!(begun(&sounded(&mut rig, 1)).len(), 10);
+    rig.listen(3);
+    events(&mut rig);
+    sweep_heads(&mut rig, 13, 24);
+    rig.perform(Action::Up);
+    assert!(sounded(&mut rig, 3).is_empty());
+}
+
+#[test]
+fn clicking_a_slur_is_silent() {
+    let Some(mut rig) = rig(marked(), true) else {
+        return;
+    };
+    let slur = mark(&rig, MarkRole::Slur, 0);
+    rig.click(slur, false);
+    assert!(
+        !rig.app().editor.picks().is_empty(),
+        "premise: it is picked"
+    );
+    assert!(sounded(&mut rig, 3).is_empty());
+    assert_eq!(rig.manual.opened(), 0, "nothing was opened for it");
+
+    // Nor is a rest, a dynamic, a lyric, an accidental-free grace flag, or
+    // anything but a note's head and a chord's stem.
+    for role in [MarkRole::Rest, MarkRole::Lyric, MarkRole::Direction] {
+        let at = mark(&rig, role, 0);
+        rig.click(at, false);
+        assert!(sounded(&mut rig, 3).is_empty(), "{role:?}");
+    }
+    assert_eq!(rig.manual.opened(), 0);
+}
+
+#[test]
+fn a_grace_note_sounds_as_it_would_play() {
+    let Some(mut rig) = rig(marked(), true) else {
+        return;
+    };
+    // D5 is the grace note before the third chord, E5, which is the third
+    // head from the left once the grace note's own is counted.
+    let grace = mark(&rig, MarkRole::Notehead, 1);
+    rig.click(grace, false);
+    assert_eq!(begun(&sounded(&mut rig, 1)), [(0, 74)]);
+}
+
+#[test]
+fn selecting_and_editing_without_a_note_in_hand_is_silent() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    // A block of bars, with Shift to extend it, and a marquee.
+    rig.select_bars((0, 0), (0, 1), false);
+    let sheet = rig.app().editor.picks().len();
+    assert_eq!(sheet, 1);
+    rig.perform(Action::Up);
+    rig.perform(Action::OctaveDown);
+    // The same keys on bars change the notes in them, and nobody hears it.
+    assert!(rig.app().editor.doc().session().can_undo(), "premise");
+    assert!(sounded(&mut rig, 3).is_empty());
+
+    // Copy and paste over the bars, undo and redo.
+    let copied = rig.app().editor.copied().unwrap();
+    rig.app_mut().editor.paste(&copied);
+    rig.harness.step();
+    rig.perform(Action::Undo);
+    rig.perform(Action::Redo);
+    rig.perform(Action::Undo);
+    assert!(sounded(&mut rig, 3).is_empty());
+
+    // A marquee and a Shift click select, and neither sounds.
+    let from = mark(&rig, MarkRole::Notehead, 0);
+    let to = mark(&rig, MarkRole::Notehead, 3);
+    let area = otofu_drawlist::Rect::new(from.x - 2.0, from.y - 5.0, to.x + 2.0, to.y + 5.0);
+    rig.app_mut().editor.sweep(area, false);
+    rig.harness.step();
+    assert!(
+        !rig.app().editor.picks().is_empty(),
+        "premise: it picked notes"
+    );
+    let other = mark(&rig, MarkRole::Notehead, 5);
+    rig.click(other, true);
+    assert!(sounded(&mut rig, 3).is_empty());
+
+    // Deleting and resting are no notes either.
+    rig.perform(Action::Rest);
+    assert!(sounded(&mut rig, 3).is_empty());
+    assert_eq!(rig.manual.opened(), 0, "nothing was ever opened");
+}
+
+#[test]
+fn notes_are_silent_when_turned_off() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.app_mut().prefs.sound_notes = false;
+    let note = mark(&rig, MarkRole::Notehead, 0);
+    rig.click(note, false);
+    rig.perform(Action::Up);
+    rig.app_mut().editor.perform(Action::Enter);
+    let at = on_bar(&rig, 0, 1);
+    rig.click(at, false);
+    assert!(sounded(&mut rig, 3).is_empty());
+    assert_eq!(rig.manual.opened(), 0);
+
+    // Turned on again, the next gesture is heard, and the earlier ones are
+    // not remembered.
+    rig.app_mut().prefs.sound_notes = true;
+    rig.app_mut().editor.perform(Action::Select);
+    let note = mark(&rig, MarkRole::Notehead, 1);
+    rig.click(note, false);
+    assert_eq!(begun(&sounded(&mut rig, 1)), [(0, 72)]);
+}
+
+#[test]
+fn nothing_changes_without_an_output() {
+    let Some(mut rig) = rig(duet(), false) else {
+        return;
+    };
+    let note = mark(&rig, MarkRole::Notehead, 0);
+    rig.click(note, false);
+    rig.perform(Action::Up);
+    assert_eq!(rig.manual.opened(), 0);
+    assert!(rig.app().editor.picks().len() == 1);
+    // What was heard is not kept for later.
+    assert!(rig.app_mut().editor.take_heard().is_empty());
+    assert_eq!(rig.playing(), None);
+}
+
+#[test]
+fn nothing_sounds_while_it_plays_and_the_line_stays_where_it_was() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.space();
+    rig.listen(2);
+    events(&mut rig);
+    let before = rig.app().line();
+
+    // A note clicked while the music plays does not join it.
+    let note = mark(&rig, MarkRole::Notehead, 3);
+    rig.click(note, false);
+    rig.perform(Action::Up);
+    rig.listen(1);
+    assert_eq!(rig.playing(), Some(true));
+    // Only the music's own next note began in that quarter of a second.
+    assert!(begun(&events(&mut rig)).len() <= 1);
+    assert!(rig.app().line().is_some() && before.is_some());
+
+    // Stopped, the line stays where it stopped when a note is clicked.
+    rig.space();
+    let stopped = rig.app().line();
+    assert!(stopped.is_some());
+    events(&mut rig);
+    let note = mark(&rig, MarkRole::Notehead, 2);
+    rig.click(note, false);
+    assert_eq!(begun(&sounded(&mut rig, 1)), [(0, 72)]);
+    assert_eq!(rig.app().line(), stopped);
+    assert_eq!(rig.playing(), Some(false));
+}
+
+#[test]
+fn a_play_right_after_a_click_does_not_cut_the_note_it_starts_on() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    // The first note, selected by the click, is where Play starts.
+    let note = mark(&rig, MarkRole::Notehead, 0);
+    rig.click(note, false);
+    rig.space();
+    assert_eq!(rig.playing(), Some(true));
+    let events = sounded(&mut rig, 3);
+    // The click's note, its end, the music's first note, and then nothing
+    // until that note ends by itself.
+    assert_eq!(
+        events[..3],
+        [(true, 0, 72), (false, 0, 72), (true, 0, 72)],
+        "{events:?}"
+    );
+    assert!(
+        events[3..]
+            .iter()
+            .all(|event| event.1 == 0 && event.2 == 72)
+    );
+    assert!(loud(&rig.listen(1)));
+}
+
+#[test]
+fn a_device_that_cannot_be_opened_is_no_notice_and_not_asked_at_every_click() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.manual.fail_open(true);
+    let note = mark(&rig, MarkRole::Notehead, 0);
+    rig.click(note, false);
+    assert!(!rig.app().asking(), "the click is no occasion for a notice");
+    assert_eq!(rig.manual.opened(), 0);
+
+    // The device is back, but the next clicks within five seconds do not look.
+    rig.manual.fail_open(false);
+    rig.click(note, false);
+    rig.wait(4);
+    rig.click(note, false);
+    assert_eq!(rig.manual.opened(), 0);
+    rig.wait(24);
+    rig.click(note, false);
+    assert_eq!(rig.manual.opened(), 1);
+    assert_eq!(begun(&sounded(&mut rig, 1)), [(0, 72)]);
+    // Play does not wait for it either.
+    assert!(!rig.app().asking());
+}
+
+#[test]
+fn a_note_after_the_idle_stop_opens_nothing_again_and_the_window_rests() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    let note = mark(&rig, MarkRole::Notehead, 0);
+    rig.click(note, false);
+    // The frame that ends the note is asked for.
+    assert!(rig.repaint_delay() <= Duration::from_millis(500));
+    rig.listen(3);
+    assert!(rig.manual.running());
+    assert!(rig.repaint_delay() <= Duration::from_secs(10));
+    rig.wait(42);
+    assert!(!rig.manual.running(), "the idle stream stopped");
+    assert_eq!(rig.repaint_delay(), Duration::MAX, "and the window sleeps");
+    events(&mut rig);
+
+    rig.click(note, false);
+    assert!(rig.manual.running());
+    assert_eq!(begun(&sounded(&mut rig, 1)), [(0, 72)]);
+    assert_eq!((rig.manual.opened(), rig.manual.streams()), (1, 1));
+}
+
+/// Where `at`, in staff spaces on the page shown, is on the screen.
+fn on_screen(rig: &Rig, at: Point) -> egui::Pos2 {
+    let sheet = rig.app().page.sheet().expect("the page was drawn");
+    sheet.min + vec2(at.x, at.y) * rig.app().editor.zoom()
+}
+
+impl Rig {
+    fn press(&self, at: egui::Pos2, pressed: bool) {
+        self.harness.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+}
+
+#[test]
+fn a_click_and_a_drag_of_the_pointer_sound_the_note_and_ask_for_the_frame_that_ends_it() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    let head = mark(&rig, MarkRole::Notehead, 0);
+    let at = on_screen(&rig, head);
+    rig.harness.event(Event::PointerMoved(at));
+    rig.harness.step();
+
+    // A click, as the pointer makes one.
+    rig.press(at, true);
+    rig.harness.step();
+    rig.press(at, false);
+    rig.harness.step();
+    // In the frame of the release, not one later.
+    assert_eq!(rig.manual.opened(), 1);
+    // The window is asked for a frame, so that the note can end, whatever
+    // else is going on: nothing else needs one here.
+    assert!(rig.repaint_delay() <= Duration::from_millis(500));
+    assert_eq!(events(&mut rig), []);
+    assert_eq!(sounded(&mut rig, 1), [(true, 0, 72)]);
+    assert_eq!(sounded(&mut rig, 3), [(false, 0, 72)]);
+
+    // A drag up by a whole space, to E5, which sounds where it is dropped.
+    rig.press(at, true);
+    rig.harness.step();
+    let up = at - vec2(0.0, rig.app().editor.zoom());
+    rig.harness.event(Event::PointerMoved(up));
+    rig.harness.step();
+    assert!(rig.app().editor.dragging());
+    assert!(
+        sounded(&mut rig, 1).is_empty(),
+        "nothing while it is carried"
+    );
+    rig.press(up, false);
+    rig.harness.step();
+    assert!(rig.repaint_delay() <= Duration::from_millis(500));
+    assert_eq!(sounded(&mut rig, 1), [(true, 0, 76)]);
+    assert_eq!(sounded(&mut rig, 3), [(false, 0, 76)]);
 }

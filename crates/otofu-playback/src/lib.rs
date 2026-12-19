@@ -9,6 +9,7 @@ mod tempo;
 
 use otofu_model::{Beats, Id, Score};
 
+pub use notes::sound_of;
 use order::ticks;
 pub use order::{bar_lengths, played_order};
 pub use sounds::{PartSound, drum_key, part_sound};

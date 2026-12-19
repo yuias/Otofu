@@ -5,13 +5,13 @@ use nod_audio_io::{
     StreamRequest,
 };
 use nod_engine::{
-    Command, EngineConfig, EngineController, EngineProcessor, GAIN_RAMP_SECONDS, GraphBuilder, Mix,
-    Node, NodeKey, Sequence, TempoMap, engine,
+    Command, EngineConfig, EngineController, EngineProcessor, EventKind, GAIN_RAMP_SECONDS,
+    GraphBuilder, Mix, Node, NodeKey, Sequence, TempoMap, engine, scale_up,
 };
 use nod_plugin::PluginInstance;
-use otofu_playback::{PartSound, Performance, Tick};
+use otofu_playback::{Key, PartSound, Performance, Tick};
 
-use crate::sequence::{PARTS_PER_UNIT, sequence, tempo_map};
+use crate::sequence::{PARTS_PER_UNIT, place, sequence, tempo_map};
 
 /// Linear gain of the main output. Leaves room for a tutti at the written
 /// dynamics.
@@ -22,6 +22,14 @@ const IDLE_SECONDS: f64 = 10.0;
 const LOST_SECONDS: f64 = 1.0;
 /// How often `poll` wants a call while playing, to notice the end.
 const PLAYING_POLL_SECONDS: f64 = 0.1;
+/// How long a note of `audition` sounds.
+const AUDITION_SECONDS: f64 = 0.5;
+/// Seconds after a failed `audition` before the next one tries the device
+/// again, so that a click on a note does not wait for a device that is not
+/// there each time.
+const AUDITION_RETRY_SECONDS: f64 = 5.0;
+/// The loudness of an audition, as the written default of a note in `perform`.
+const AUDITION_VELOCITY: u8 = 80;
 
 /// Where sound goes and what makes it. `main` attaches the system's; tests
 /// attach a stream they run by hand, with sine tones.
@@ -88,6 +96,8 @@ pub struct Player {
     mode: Mode,
     /// When the stream was first seen idle.
     idle_since: Option<f64>,
+    /// No `audition` tries the device before this time, after one failed.
+    audition_retry: Option<f64>,
     output: Output,
 }
 
@@ -107,6 +117,9 @@ struct Run {
     /// The number of the last command of Play. The snapshot is old until the
     /// engine has applied it.
     mark: u64,
+    /// `SetPlaying(true)`, kept back until the commands before it have been
+    /// applied; see `begin`.
+    go: Option<Command>,
     watch: Watch,
 }
 
@@ -132,6 +145,16 @@ struct Open {
     sounds: Vec<PartSound>,
     info: StreamInfo,
     running: bool,
+    /// The notes of the last `audition` that have not been ended.
+    auditioned: Option<Auditioned>,
+}
+
+/// Notes that were started by hand and end by themselves: the engine ends only
+/// the notes of its own sequence.
+struct Auditioned {
+    /// Unit, channel and key.
+    notes: Vec<(NodeKey, u8, u8)>,
+    until: f64,
 }
 
 /// Runs the engine and hands it back when the stream drops it. Dropping
@@ -193,6 +216,7 @@ impl Open {
             sounds: sounds.to_vec(),
             info,
             running: false,
+            auditioned: None,
         };
 
         for parts in sounds.chunks(PARTS_PER_UNIT) {
@@ -265,6 +289,24 @@ impl Open {
         stopped && self.parked.is_some()
     }
 
+    /// Ends the notes of the last `audition`, if they still sound.
+    fn end_audition(&mut self) -> Result<(), PlayError> {
+        let Some(auditioned) = self.auditioned.take() else {
+            return Ok(());
+        };
+        for (target, channel, key) in auditioned.notes {
+            self.send(Command::Audition {
+                target,
+                kind: EventKind::NoteOff {
+                    channel,
+                    key,
+                    velocity: 0x8000,
+                },
+            })?;
+        }
+        Ok(())
+    }
+
     /// Sends `commands` in order. Returns the number of the last one.
     fn send_all(&mut self, commands: Vec<Command>) -> Result<u64, PlayError> {
         for command in commands {
@@ -306,6 +348,7 @@ impl Player {
             open: None,
             mode: Mode::Stopped,
             idle_since: None,
+            audition_retry: None,
             output,
         }
     }
@@ -331,26 +374,7 @@ impl Player {
         if matches!(self.mode, Mode::Lost) {
             self.open = None;
         }
-
-        let device = match self.output.backend.default_output_device() {
-            Ok(Some(device)) => device,
-            Ok(None) => {
-                self.open = None;
-                return Err(PlayError::NoDevice);
-            }
-            Err(error) => {
-                self.open = None;
-                return Err(error.into());
-            }
-        };
-        self.open
-            .take_if(|open| open.device != device.id || open.sounds != start.sounds);
-        let open = match &mut self.open {
-            Some(open) => open,
-            None => self
-                .open
-                .insert(Open::new(&mut self.output, device, start.sounds)?),
-        };
+        let open = self.open_for(start.sounds)?;
 
         let rate = open.info.sample_rate;
         let tempo = tempo_map(performance, start.speed, rate);
@@ -359,12 +383,17 @@ impl Player {
             self.finish();
             return Ok(());
         }
-        if let Err(error) = open.start() {
+        let held = open.auditioned.is_some();
+        if let Err(error) = open.start().and_then(|()| open.end_audition()) {
             self.open = None;
             return Err(error);
         }
         let sequence = sequence(performance, start.audible, start.speed, rate);
-        let commands = exchange(sequence, performance.length, Some(start.from));
+        let mut commands = exchange(sequence, performance.length, Some(start.from));
+        // The engine puts the events that end an audition after those of the
+        // song at one sample, so a note of the same key at the start would be
+        // cut at once. The song starts in the callback after they are applied.
+        let go = if held { commands.pop() } else { None };
         let mark = match open.send_all(commands) {
             Ok(mark) => mark,
             Err(error) => {
@@ -378,7 +407,101 @@ impl Player {
             length: performance.length,
             tempo,
             mark,
+            go,
             watch: Watch { at: now, callbacks },
+        });
+        self.idle_since = None;
+        // The device works, whatever an audition found before.
+        self.audition_retry = None;
+        Ok(())
+    }
+
+    /// The open device with instruments for `sounds`: the one that is open, or
+    /// a new one where the default device or the sounds are not what it was
+    /// opened with.
+    fn open_for(&mut self, sounds: &[PartSound]) -> Result<&mut Open, PlayError> {
+        let device = match self.output.backend.default_output_device() {
+            Ok(Some(device)) => device,
+            Ok(None) => {
+                self.open = None;
+                return Err(PlayError::NoDevice);
+            }
+            Err(error) => {
+                self.open = None;
+                return Err(error.into());
+            }
+        };
+        self.open
+            .take_if(|open| open.device != device.id || open.sounds != sounds);
+        if self.open.is_none() {
+            self.open = Some(Open::new(&mut self.output, device, sounds)?);
+        }
+        Ok(self.open.as_mut().expect("opened above"))
+    }
+
+    /// Sounds `notes`, each a part and a key, for half a second, and ends the
+    /// notes of the audition before. Opens the device like `play`, and uses the
+    /// instruments that are loaded. Does nothing while something plays, and
+    /// for a while after a failure, which is also returned the first time.
+    /// `poll` ends the notes; a `play`, a `close` and another `audition` end
+    /// them too.
+    pub fn audition(
+        &mut self,
+        sounds: &[PartSound],
+        notes: &[(usize, Key)],
+        now: f64,
+    ) -> Result<(), PlayError> {
+        // A run that ended meanwhile counts as over.
+        if matches!(self.mode, Mode::Playing(_)) {
+            self.state(now);
+        }
+        // A part the sounds do not have cannot be played, and two voices on
+        // one pitch end together anyway.
+        let mut started: Vec<(NodeKey, u8, u8)> = Vec::new();
+        for &(part, key) in notes.iter().filter(|(part, _)| *part < sounds.len()) {
+            let (unit, channel) = place(part, key);
+            let (Key::Pitch(number) | Key::Drum(number)) = key;
+            let note = (NodeKey(unit as u64), channel, number);
+            if !started.contains(&note) {
+                started.push(note);
+            }
+        }
+        if !matches!(self.mode, Mode::Stopped | Mode::Ended)
+            || started.is_empty()
+            || self.audition_retry.is_some_and(|until| now < until)
+        {
+            return Ok(());
+        }
+        let result = self.sound(sounds, started, now);
+        self.audition_retry = result.is_err().then_some(now + AUDITION_RETRY_SECONDS);
+        if result.is_err() {
+            self.open = None;
+        }
+        result
+    }
+
+    fn sound(
+        &mut self,
+        sounds: &[PartSound],
+        notes: Vec<(NodeKey, u8, u8)>,
+        now: f64,
+    ) -> Result<(), PlayError> {
+        let open = self.open_for(sounds)?;
+        open.start()?;
+        open.end_audition()?;
+        for &(target, channel, key) in &notes {
+            open.send(Command::Audition {
+                target,
+                kind: EventKind::NoteOn {
+                    channel,
+                    key,
+                    velocity: scale_up(u32::from(AUDITION_VELOCITY), 7, 16) as u16,
+                },
+            })?;
+        }
+        open.auditioned = Some(Auditioned {
+            notes,
+            until: now + AUDITION_SECONDS,
         });
         self.idle_since = None;
         Ok(())
@@ -492,6 +615,15 @@ impl Player {
             return State::Lost;
         };
         let snapshot = open.controller.snapshot();
+        if snapshot.commands_applied >= run.mark
+            && let Some(go) = run.go.take()
+        {
+            if open.send(go).is_err() {
+                self.mode = Mode::Lost;
+                return State::Lost;
+            }
+            run.mark = open.controller.commands_sent();
+        }
         // Until the engine has applied Play's commands, the snapshot is from
         // before them: neither its position nor its playing flag is ours.
         let applied = snapshot.commands_applied >= run.mark;
@@ -544,6 +676,19 @@ impl Player {
         if matches!(self.mode, Mode::Playing(_)) {
             self.idle_since = None;
             return Some(PLAYING_POLL_SECONDS);
+        }
+        if let Some(auditioned) = &open.auditioned {
+            let left = auditioned.until - now;
+            if left > 0.0 {
+                return Some(left);
+            }
+            // The idle time counts from the end of the sound, and the stream
+            // must run on until the callback that takes the note offs.
+            if open.end_audition().is_err() {
+                self.open = None;
+                return None;
+            }
+            self.idle_since = Some(now);
         }
         if !open.running {
             return None;

@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use otofu_model::{
-    Beats, Clef, ClefShape, Event, Id, Note, NotePlacement, NoteheadShape, Score, SpannerKind,
-    Step, TimeSignature,
+    Beats, Clef, ClefShape, Event, Id, Located, Measure, Note, NotePlacement, NoteheadShape, Score,
+    SpannerKind, Step, TimeSignature,
 };
 
 use crate::order::ticks;
@@ -44,51 +44,16 @@ pub(crate) fn played_notes(score: &Score, bars: &[PlayedBar]) -> Vec<PlayedNote>
     for (part_index, part) in score.parts.iter().enumerate() {
         // A drum key off the table is looked up by the part's name, which is
         // too slow to repeat for every note of a drum part.
-        let mut drums: HashMap<(Option<(Step, i8)>, NoteheadShape), u8> = HashMap::new();
-        let mut key_of = |note: &Note, clef: Clef| {
-            let mut drum = |position: Option<(Step, i8)>| {
-                let key = *drums
-                    .entry((position, note.head))
-                    .or_insert_with(|| drum_key(score, part_index, position, note.head));
-                Some(Key::Drum(key))
-            };
-            match note.placement {
-                NotePlacement::Unpitched { display } => drum(display),
-                // The staff position of a pitched note, which is what the
-                // drum is on, read as in a treble clef like an unpitched one.
-                NotePlacement::Pitched(pitch) if clef.shape == ClefShape::Percussion => {
-                    let diatonic = pitch.diatonic_position() - clef.bottom_line_position()
-                        + Clef::TREBLE.bottom_line_position();
-                    drum(
-                        i8::try_from(diatonic.div_euclid(7))
-                            .ok()
-                            .map(|octave| (Step::from_diatonic_index(diatonic), octave)),
-                    )
-                }
-                NotePlacement::Pitched(pitch) => u8::try_from(part.sounding(pitch))
-                    .ok()
-                    .filter(|key| *key <= 127)
-                    .map(Key::Pitch),
-            }
-        };
+        let mut drums = Drums::new();
+        let mut key_of =
+            |note: &Note, clef: Clef| note_key(score, part_index, note, clef, &mut drums);
 
         for (staff_index, staff) in part.staves.iter().enumerate() {
             let fallback = TimeSignature::new(4, 4);
-            let mut time = &fallback;
-            let mut clef = Clef::TREBLE;
+            let mut carry = Carry::new(&fallback);
             for (measure_index, measure) in staff.measures.iter().enumerate() {
-                if let Some(stated) = &measure.attributes.time {
-                    time = stated;
-                }
-                if let Some(stated) = measure.attributes.clef {
-                    clef = stated;
-                }
-                // A change in the bar is still in force in the next one.
-                let entering = clef;
-                let changes = measure.clef_changes(time);
-                if let Some((_, last)) = changes.last() {
-                    clef = *last;
-                }
+                let (entering, changes) = carry.enter(measure);
+                let time = carry.time;
                 // Measures nobody plays still carry the clef and metre on.
                 if passes[measure_index].is_empty() {
                     continue;
@@ -105,11 +70,7 @@ pub(crate) fn played_notes(score: &Score, bars: &[PlayedBar]) -> Vec<PlayedNote>
                             && (!chord.cue || chord.cue_sounds)
                             && from < to
                         {
-                            let clef = changes
-                                .iter()
-                                .rev()
-                                .find(|(at, _)| *at <= onset)
-                                .map_or(entering, |(_, clef)| *clef);
+                            let clef = clef_at(entering, &changes, onset);
                             // Graces take at most the first half of the note, on
                             // the beat; one too short to give each a tick has none.
                             let count = chord.graces.len() as Tick;
@@ -181,6 +142,127 @@ pub(crate) fn played_notes(score: &Score, bars: &[PlayedBar]) -> Vec<PlayedNote>
         .filter(|sounding| !sounding.joined)
         .map(|sounding| sounding.note)
         .collect()
+}
+
+/// Drum keys already looked up in one part, by the place a note is drawn at
+/// and its head.
+type Drums = HashMap<(Option<(Step, i8)>, NoteheadShape), u8>;
+
+/// What a note of `part` sounds as, with `clef` in force at it. A note that
+/// sounds outside the MIDI range has none.
+fn note_key(
+    score: &Score,
+    part_index: usize,
+    note: &Note,
+    clef: Clef,
+    drums: &mut Drums,
+) -> Option<Key> {
+    let mut drum = |position: Option<(Step, i8)>| {
+        let key = *drums
+            .entry((position, note.head))
+            .or_insert_with(|| drum_key(score, part_index, position, note.head));
+        Some(Key::Drum(key))
+    };
+    match note.placement {
+        NotePlacement::Unpitched { display } => drum(display),
+        // The staff position of a pitched note, which is what the drum is on,
+        // read as in a treble clef like an unpitched one.
+        NotePlacement::Pitched(pitch) if clef.shape == ClefShape::Percussion => {
+            let diatonic = pitch.diatonic_position() - clef.bottom_line_position()
+                + Clef::TREBLE.bottom_line_position();
+            drum(
+                i8::try_from(diatonic.div_euclid(7))
+                    .ok()
+                    .map(|octave| (Step::from_diatonic_index(diatonic), octave)),
+            )
+        }
+        NotePlacement::Pitched(pitch) => u8::try_from(score.parts[part_index].sounding(pitch))
+            .ok()
+            .filter(|key| *key <= 127)
+            .map(Key::Pitch),
+    }
+}
+
+/// The metre and the clef a staff carries from one measure to the next.
+struct Carry<'a> {
+    time: &'a TimeSignature,
+    clef: Clef,
+}
+
+impl<'a> Carry<'a> {
+    fn new(fallback: &'a TimeSignature) -> Self {
+        Self {
+            time: fallback,
+            clef: Clef::TREBLE,
+        }
+    }
+
+    /// Takes in what `measure` states. Returns the clef it starts with and its
+    /// clef changes; the clef after them starts the next measure.
+    fn enter(&mut self, measure: &'a Measure) -> (Clef, Vec<(Beats, Clef)>) {
+        if let Some(stated) = &measure.attributes.time {
+            self.time = stated;
+        }
+        if let Some(stated) = measure.attributes.clef {
+            self.clef = stated;
+        }
+        let entering = self.clef;
+        let changes = measure.clef_changes(self.time);
+        // A change in the bar is still in force in the next one.
+        if let Some((_, last)) = changes.last() {
+            self.clef = *last;
+        }
+        (entering, changes)
+    }
+}
+
+/// The clef in force at `onset` of a measure that starts with `entering`.
+fn clef_at(entering: Clef, changes: &[(Beats, Clef)], onset: Beats) -> Clef {
+    changes
+        .iter()
+        .rev()
+        .find(|(at, _)| *at <= onset)
+        .map_or(entering, |(_, clef)| *clef)
+}
+
+/// The part and key that the note `id` sounds as, the same as in `perform`: a
+/// transposed, grace, tied or hidden note has the key it has there. `None` for
+/// anything that is not a note, a note outside the MIDI range, and a cue note
+/// that is silent.
+pub fn sound_of(score: &Score, id: Id) -> Option<(usize, Key)> {
+    let (at, grace, nth) = match score.locate(id)? {
+        Located::Note { event, note } => (event, None, note),
+        Located::GraceNote { event, grace, note } => (event, Some(grace), note),
+        _ => return None,
+    };
+    let staff = &score.parts[at.part].staves[at.staff];
+    let fallback = TimeSignature::new(4, 4);
+    let mut carry = Carry::new(&fallback);
+    let mut start = None;
+    for measure in &staff.measures[..=at.measure] {
+        start = Some(carry.enter(measure));
+    }
+    let (entering, changes) = start?;
+
+    let voice = &staff.measures[at.measure].voices[at.voice];
+    let onset = voice.events[..at.event]
+        .iter()
+        .fold(Beats::default(), |onset, event| {
+            onset + event.whole_notes(carry.time)
+        });
+    let Event::Chord(chord) = &voice.events[at.event] else {
+        return None;
+    };
+    if chord.cue && !chord.cue_sounds {
+        return None;
+    }
+    let note = match grace {
+        Some(grace) => chord.graces[grace].notes.get(nth)?,
+        None => chord.notes.get(nth)?,
+    };
+    let clef = clef_at(entering, &changes, onset);
+    let key = note_key(score, at.part, note, clef, &mut Drums::new())?;
+    Some((at.part, key))
 }
 
 /// A note that a tie leads to adds its length to the note it comes from, when

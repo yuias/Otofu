@@ -332,6 +332,8 @@
   "app_prefs_language_system": "システム",
   "app_prefs_font": "フォント",
   "app_prefs_font_system": "システム",
+  "app_prefs_playback": "再生",
+  "app_prefs_sound_notes": "編集中に音符を鳴らす",
   "pdf_title": "PDF の書き出し",
   "pdf_for_print": "印刷用 (CMYK)",
   "pdf_for_screen": "画面用 (RGB)",

@@ -46,11 +46,25 @@ app on other systems have no playback and show no control for it.
   them is left. The line that marks where it stopped stays with its bar the
   same way. A part that is renamed goes on with the instrument it has; the
   next Play sets up the new one.
+- A note sounds for half a second when it is entered, clicked or moved, with
+  the instrument of its part. Entering sounds the note put in. A click on a
+  notehead sounds that note alone and a click on a stem its chord. The arrow
+  keys and the end of a drag sound the notes moved, at their new pitch. At
+  most ten notes sound at once; more stay silent. A rest, a slur and every
+  other mark, a block of bars, a marquee, Shift+click, a paste, an undo or
+  redo, and a cue note that is silent in Play make no sound, and nothing
+  sounds while the score plays. "Play notes while editing" in Settings turns it
+  off; it is on by default. A Play right after a note starts a moment later
+  than usual, at most one frame.
 - Opening another document stops it and closes the sound device.
 
-The sound device is opened at the first Play, with its current settings, and is
-the system's default output. A device that cannot be opened or goes away is
-reported, and the next Play tries the default device again.
+The sound device is opened at the first Play or the first note that sounds,
+with its current settings, and is the system's default output. The first note
+waits for it, about 50 milliseconds. The stream stops after 10 seconds without
+sound and starts again with the next one. A device that cannot be opened or
+goes away is reported when it stops a Play, and the next Play tries the default
+device again. A note that cannot be sounded only writes a line to the
+error output, and no note tries the device again for five seconds.
 
 ## What is played
 

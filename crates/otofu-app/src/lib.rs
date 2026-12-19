@@ -222,6 +222,22 @@ impl App {
         self.playback.as_ref().map(Playback::playing)
     }
 
+    /// Sounds what the gestures since the last call entered, clicked or moved,
+    /// where the setting is on and there is an output to sound it. True when
+    /// it asked for a sound, which the player has to be called back to end.
+    fn sound_heard(&mut self, ctx: &egui::Context) -> bool {
+        let heard = self.editor.take_heard();
+        let Some(playback) = &mut self.playback else {
+            return false;
+        };
+        if heard.is_empty() || !self.prefs.sound_notes {
+            return false;
+        }
+        let now = ctx.input(|input| input.time);
+        playback.audition(self.editor.doc().session(), &heard, now);
+        true
+    }
+
     /// The line the page draws, where there is one.
     pub fn line(&self) -> Option<playback::Line> {
         self.playback.as_ref()?.line(self.editor.doc().session())
@@ -656,7 +672,9 @@ impl eframe::App for App {
             }
         }
         // After the actions, so that an edit made by one of them reaches the
-        // music in the same frame.
+        // music in the same frame. A note they entered or moved sounds before
+        // the player is asked when it next needs a frame.
+        self.sound_heard(ctx);
         if let Some(playback) = &mut self.playback {
             let now = ctx.input(|input| input.time);
             let update = playback.update(self.editor.doc().session(), now);
@@ -773,6 +791,11 @@ impl eframe::App for App {
         if let Some(action) = asked {
             let ctx = ui.ctx().clone();
             self.perform(&ctx, action);
+        }
+        // What the page's clicks and drags did. The player is asked at the
+        // next frame when it needs another, which is when the note must end.
+        if self.sound_heard(ui.ctx()) {
+            ui.ctx().request_repaint();
         }
 
         let ctx = ui.ctx().clone();

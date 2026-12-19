@@ -3,7 +3,7 @@ use otofu_model::{
     NoteValue, NoteheadShape, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step,
     TimeSignature, Transpose, TupletRatio, Voice,
 };
-use otofu_playback::{Key, Moment, PPQ, Performance, Tempo, Tick, perform, played_order};
+use otofu_playback::{Key, Moment, PPQ, Performance, Tempo, Tick, perform, played_order, sound_of};
 
 const QUARTER: Tick = PPQ;
 const BAR: Tick = 4 * PPQ;
@@ -890,4 +890,215 @@ fn a_long_chain_costs_no_more_than_its_notes() {
         sounds(&performance),
         [(0, count as Tick * BAR, Key::Pitch(60))]
     );
+}
+
+/// The ids of the notes of the chord at `event` in voice 0 of staff 0 of
+/// `part`, and then those of its graces.
+fn note_ids(score: &Score, part: usize, measure: usize, event: usize) -> (Vec<Id>, Vec<Id>) {
+    let Event::Chord(chord) =
+        &score.parts[part].staves[0].measures[measure].voices[0].events[event]
+    else {
+        panic!("not a chord");
+    };
+    (
+        chord.notes.iter().map(|note| note.id).collect(),
+        chord
+            .graces
+            .iter()
+            .flat_map(|group| group.notes.iter().map(|note| note.id))
+            .collect(),
+    )
+}
+
+#[test]
+fn sound_of_a_transposed_note() {
+    let mut clarinet = part(
+        "Clarinet in B flat",
+        vec![bar(vec![vec![
+            note(Step::C, 5, quarter()),
+            note(Step::C, -1, quarter()),
+            note(Step::B, 9, quarter()),
+        ]])],
+    );
+    clarinet.transpose = Some(Transpose {
+        chromatic: -2,
+        diatonic: -1,
+        octave_change: 0,
+    });
+    // The second part, so that the part's index is told from 0.
+    let score = score(vec![part("Piano", vec![bar(vec![])]), clarinet]);
+    let id = |event| id_at(&score, 1, 0, 0, event);
+    assert_eq!(sound_of(&score, id(0)), Some((1, Key::Pitch(70))));
+    // Below 0 and above 127 nothing sounds, as in `perform`.
+    assert_eq!(sound_of(&score, id(1)), None);
+    assert_eq!(sound_of(&score, id(2)), None);
+}
+
+#[test]
+fn sound_of_a_drum() {
+    use NoteheadShape::{Normal, X};
+    let events = vec![
+        unpitched(Some((Step::C, 5)), Normal),
+        unpitched(Some((Step::G, 5)), X),
+        unpitched(None, Normal),
+        note(Step::D, 4, quarter()),
+    ];
+    // Drums and pitches in one part, the second of two.
+    let drums = drum_part("Bass Drum", Clef::PERCUSSION, events);
+    let score = score(vec![
+        part("Piano", vec![bar(vec![])]),
+        drums.parts[0].clone(),
+    ]);
+    let id = |event| id_at(&score, 1, 0, 0, event);
+    assert_eq!(sound_of(&score, id(0)), Some((1, Key::Drum(38))));
+    assert_eq!(sound_of(&score, id(1)), Some((1, Key::Drum(42))));
+    // Without a place the part's name says.
+    assert_eq!(sound_of(&score, id(2)), Some((1, Key::Drum(36))));
+    // A pitched note under a percussion clef is drawn where a drum is.
+    assert_eq!(sound_of(&score, id(3)), Some((1, Key::Drum(38))));
+}
+
+#[test]
+fn sound_of_a_grace_note_a_tied_note_and_a_hidden_note() {
+    let mut ornamented = chord(Step::C, 5, quarter());
+    ornamented.graces = vec![grace(Step::D, 5), grace(Step::E, 5)];
+    let mut hidden = chord(Step::F, 4, quarter());
+    hidden.notes[0].visible = false;
+    let mut score = one_part(vec![
+        bar(vec![vec![
+            Event::Chord(ornamented),
+            Event::Chord(hidden),
+            note(Step::G, 4, half()),
+        ]]),
+        bar(vec![vec![note(Step::G, 4, whole())]]),
+    ]);
+    let (held, target) = (id_at(&score, 0, 0, 0, 2), id_at(&score, 0, 1, 0, 0));
+    tie(&mut score, 0, held, target);
+
+    let (main, graces) = note_ids(&score, 0, 0, 0);
+    assert_eq!(sound_of(&score, main[0]), Some((0, Key::Pitch(72))));
+    assert_eq!(sound_of(&score, graces[0]), Some((0, Key::Pitch(74))));
+    assert_eq!(sound_of(&score, graces[1]), Some((0, Key::Pitch(76))));
+    assert_eq!(
+        sound_of(&score, id_at(&score, 0, 0, 0, 1)),
+        Some((0, Key::Pitch(65)))
+    );
+    // `perform` joins the second of two tied notes into the first, which has
+    // the same key.
+    assert_eq!(sound_of(&score, held), Some((0, Key::Pitch(67))));
+    assert_eq!(sound_of(&score, target), Some((0, Key::Pitch(67))));
+}
+
+#[test]
+fn sound_of_a_cue_note_is_as_silent_as_it_is_in_playing() {
+    let mut silent = chord(Step::D, 4, quarter());
+    silent.cue = true;
+    let mut sounding = chord(Step::E, 4, quarter());
+    sounding.cue = true;
+    sounding.cue_sounds = true;
+    let score = one_part(vec![bar(vec![vec![
+        Event::Chord(silent),
+        Event::Chord(sounding),
+    ]])]);
+    assert_eq!(sound_of(&score, id_at(&score, 0, 0, 0, 0)), None);
+    assert_eq!(
+        sound_of(&score, id_at(&score, 0, 0, 0, 1)),
+        Some((0, Key::Pitch(64)))
+    );
+}
+
+#[test]
+fn sound_of_follows_the_clef_changed_inside_the_bar() {
+    let mut change = chord(Step::D, 4, quarter());
+    change.clef_change = Some(Clef::PERCUSSION);
+    let score = one_part(vec![
+        bar(vec![vec![
+            note(Step::D, 4, quarter()),
+            Event::Chord(change),
+            note(Step::G, 3, quarter()),
+            rest(quarter()),
+        ]]),
+        // The change is still in force in the next bar.
+        bar(vec![vec![note(Step::D, 4, whole())]]),
+    ]);
+    let found: Vec<_> = [(0, 0), (0, 1), (0, 2), (1, 0)]
+        .into_iter()
+        .map(|(measure, event)| sound_of(&score, id_at(&score, 0, measure, 0, event)))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            Some((0, Key::Pitch(62))),
+            Some((0, Key::Drum(38))),
+            Some((0, Key::Drum(36))),
+            Some((0, Key::Drum(38))),
+        ]
+    );
+}
+
+#[test]
+fn sound_of_what_is_not_a_note_is_nothing() {
+    let score = one_part(vec![bar(vec![vec![
+        rest(quarter()),
+        note(Step::C, 4, quarter()),
+    ]])]);
+    let chord_id = {
+        let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[1] else {
+            panic!("not a chord");
+        };
+        chord.id
+    };
+    let Event::Rest(rest) = &score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        panic!("not a rest");
+    };
+    assert_eq!(sound_of(&score, rest.id), None);
+    assert_eq!(sound_of(&score, chord_id), None);
+    assert_eq!(sound_of(&score, score.parts[0].id), None);
+    assert_eq!(sound_of(&score, Id::default()), None);
+}
+
+#[test]
+fn sound_of_is_what_perform_makes_of_every_note() {
+    // One of everything that changes a key, over two parts and two staves.
+    let mut clarinet = part("Clarinet in B flat", vec![bar(vec![vec![]])]);
+    clarinet.transpose = Some(Transpose {
+        chromatic: -2,
+        diatonic: -1,
+        octave_change: 0,
+    });
+    let mut ornamented = chord(Step::C, 5, quarter());
+    ornamented.graces = vec![grace(Step::D, 5)];
+    let mut hidden = chord(Step::F, 4, quarter());
+    hidden.notes[0].visible = false;
+    let mut cue = chord(Step::A, 4, quarter());
+    cue.cue = true;
+    cue.cue_sounds = true;
+    let mut change = chord(Step::D, 4, quarter());
+    change.clef_change = Some(Clef::PERCUSSION);
+    clarinet.staves[0].measures[0].voices[0].events = vec![
+        Event::Chord(ornamented),
+        Event::Chord(hidden),
+        Event::Chord(cue),
+        Event::Chord(change),
+    ];
+    let mut drums = part(
+        "Drum Set",
+        vec![bar(vec![vec![
+            unpitched(Some((Step::F, 4)), NoteheadShape::Normal),
+            unpitched(Some((Step::A, 5)), NoteheadShape::Normal),
+            note(Step::D, 4, half()),
+        ]])],
+    );
+    drums.staves[0].measures[0].attributes.clef = Some(Clef::PERCUSSION);
+    let score = score(vec![clarinet, drums]);
+
+    let performance = play(&score);
+    assert_eq!(performance.notes.len(), 8);
+    for played in &performance.notes {
+        assert_eq!(
+            sound_of(&score, played.id),
+            Some((played.part, played.key)),
+            "{played:?}"
+        );
+    }
 }

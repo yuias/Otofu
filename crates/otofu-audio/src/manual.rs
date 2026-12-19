@@ -8,7 +8,7 @@ use nod_audio_io::{
     AudioBackend, AudioCallback, DeviceId, DeviceInfo, Error, OutputStream, ProcessData,
     StreamInfo, StreamRequest,
 };
-use nod_engine::{EngineConfig, SineSynth};
+use nod_engine::{Block, BlockMut, EngineConfig, EventKind, Node, ProcessContext, SineSynth};
 use otofu_playback::PartSound;
 
 use crate::{Instruments, Loaded, Output, PlayError};
@@ -232,6 +232,103 @@ impl Instruments for Sines {
             instance: None,
         })
     }
+}
+
+type Seen = Arc<Mutex<Vec<(usize, bool, u8, u8)>>>;
+
+/// A sine synth for every unit that also notes the note events it is given, as
+/// (unit, on, channel, key) in the order they came, so that a test can tell
+/// what was played and when it was ended.
+#[derive(Clone)]
+pub struct Notes {
+    seen: Seen,
+    loads: Arc<AtomicUsize>,
+}
+
+impl Default for Notes {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Notes {
+    pub fn new() -> Self {
+        // Room is made now: the audio thread may not allocate. For the same
+        // reason the mutex is locked once, which makes it on some systems.
+        let seen = Arc::new(Mutex::new(Vec::with_capacity(4096)));
+        drop(
+            seen.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        Self {
+            seen,
+            loads: Arc::default(),
+        }
+    }
+
+    /// The note events since the last call.
+    pub fn take(&self) -> Vec<(usize, bool, u8, u8)> {
+        let mut seen = self
+            .seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Drained in place, which keeps the room.
+        seen.drain(..).collect()
+    }
+}
+
+struct Noting {
+    unit: usize,
+    seen: Seen,
+    sine: SineSynth,
+}
+
+impl Node for Noting {
+    fn process(&mut self, ctx: &ProcessContext, input: &Block<'_>, output: &mut BlockMut<'_>) {
+        {
+            let mut seen = self
+                .seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for event in ctx.events {
+                match event.kind {
+                    EventKind::NoteOn { channel, key, .. } => {
+                        seen.push((self.unit, true, channel, key));
+                    }
+                    EventKind::NoteOff { channel, key, .. } => {
+                        seen.push((self.unit, false, channel, key));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.sine.process(ctx, input, output);
+    }
+}
+
+impl Instruments for Notes {
+    fn load(&mut self, _parts: &[PartSound], _config: &EngineConfig) -> Result<Loaded, PlayError> {
+        let unit = self.loads.fetch_add(1, Ordering::Relaxed);
+        Ok(Loaded {
+            node: Box::new(Noting {
+                unit,
+                seen: Arc::clone(&self.seen),
+                sine: SineSynth::new(),
+            }),
+            instance: None,
+        })
+    }
+}
+
+/// Like [`output`], with sine tones that note what they are asked to play.
+pub fn noting_output() -> (Output, Manual, Notes) {
+    let manual = Manual::new();
+    let notes = Notes::new();
+    let output = Output {
+        backend: Box::new(manual.clone()),
+        instruments: Box::new(notes.clone()),
+    };
+    (output, manual, notes)
 }
 
 /// An output of the manual backend and sine tones, with the handles to drive

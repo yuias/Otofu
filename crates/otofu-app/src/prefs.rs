@@ -215,7 +215,7 @@ impl PdfExport {
 
 /// A field missing from what was stored takes its default, so that a field
 /// added in a later version does not discard the choices already made.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
     pub theme: Theme,
@@ -228,6 +228,24 @@ pub struct Prefs {
     /// The Quantization Settings last kept; none until then, so that the
     /// engine's own defaults apply.
     pub quantisation: Option<otofu_quantise::Settings>,
+    /// Whether a note sounds when it is entered, clicked or moved.
+    pub sound_notes: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            theme: Theme::default(),
+            language: Language::default(),
+            font: FontChoice::default(),
+            paper: Paper::default(),
+            palette: Placement::default(),
+            midi_import: MidiImport::default(),
+            pdf: PdfExport::default(),
+            quantisation: None,
+            sound_notes: true,
+        }
+    }
 }
 
 impl Prefs {
@@ -297,6 +315,7 @@ mod tests {
                 crop_marks: true,
             },
             quantisation: Some(otofu_quantise::Settings::default()),
+            sound_notes: false,
         };
         chosen.save(&mut storage);
         assert_eq!(Prefs::load(Some(&storage)), chosen);
@@ -304,5 +323,19 @@ mod tests {
         // Storage written before a field existed still loads.
         storage.set_string(KEY, "()".to_owned());
         assert_eq!(Prefs::load(Some(&storage)), Prefs::default());
+    }
+
+    #[test]
+    fn notes_sound_unless_the_stored_choice_says_otherwise() {
+        assert!(Prefs::default().sound_notes);
+        let mut storage = Memory::default();
+        // Written by a version that had no such setting.
+        storage.set_string(KEY, "(theme: Dark)".to_owned());
+        let older = Prefs::load(Some(&storage));
+        assert_eq!(older.theme, Theme::Dark);
+        assert!(older.sound_notes);
+
+        storage.set_string(KEY, "(sound_notes: false)".to_owned());
+        assert!(!Prefs::load(Some(&storage)).sound_notes);
     }
 }

@@ -1,11 +1,12 @@
-//! The Settings dialog: the theme, the language and the font.
+//! The Settings dialog: the theme, the language, the font and whether notes
+//! sound.
 
 use eframe::egui::{Context, vec2};
 
 use crate::{
     i18n::{Msg, tr},
     prefs::{FontChoice, Language, Prefs, Theme},
-    style::{self, MenuItem, Sheet, SheetText, menu_item, radio, select, well},
+    style::{self, MenuItem, Sheet, SheetText, checkbox, menu_item, radio, select, well},
     ui_font::UiFont,
 };
 
@@ -14,6 +15,7 @@ pub struct Wanted {
     theme: Theme,
     language: Language,
     font: FontChoice,
+    sound_notes: bool,
 }
 
 impl Wanted {
@@ -22,6 +24,7 @@ impl Wanted {
             theme: prefs.theme,
             language: prefs.language,
             font: prefs.font.clone(),
+            sound_notes: prefs.sound_notes,
         }
     }
 }
@@ -74,8 +77,6 @@ pub fn show(ctx: &Context, wanted: &Wanted, prefs: &mut Prefs) -> bool {
                 }
             });
         });
-        // The gap after the last well is the dialog's own.
-        ui.spacing_mut().item_spacing.y = 16.0;
         well(ui, across, tr(Msg::AppPrefsFont), |ui| {
             let current = prefs
                 .font
@@ -112,11 +113,17 @@ pub fn show(ctx: &Context, wanted: &Wanted, prefs: &mut Prefs) -> bool {
                 },
             );
         });
+        // The gap after the last well is the dialog's own.
+        ui.spacing_mut().item_spacing.y = 16.0;
+        well(ui, across, tr(Msg::AppPrefsPlayback), |ui| {
+            checkbox(ui, &mut prefs.sound_notes, tr(Msg::AppPrefsSoundNotes));
+        });
     });
     if cancelled {
         prefs.theme = wanted.theme;
         prefs.language = wanted.language;
         prefs.font = wanted.font.clone();
+        prefs.sound_notes = wanted.sound_notes;
     }
     if prefs.theme != applied.0 {
         prefs.theme.apply(ctx);

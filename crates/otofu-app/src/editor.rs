@@ -8,7 +8,7 @@ use otofu_engrave::{
     layout::{MarkRole, Source},
 };
 use otofu_font::TextMetrics;
-use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape, ScoreInfo};
+use otofu_model::{Accidental, Command, Event, Id, Located, NoteValue, NoteheadShape, ScoreInfo};
 use otofu_playback::Moment;
 use otofu_session::{
     Bar, BarAt, BarEdit, BarRange, BarRefusal, Changed, EntryMode, HeldBars, Marked, Reading,
@@ -26,6 +26,10 @@ use crate::{
 
 /// How far off a click may land and still pick a mark, in logical points.
 const HIT_SLACK: f32 = 3.0;
+
+/// The most notes one gesture sounds: what two hands play at once. More is a
+/// passage, which would only be a noise when sounded together.
+const MOST_HEARD: usize = 10;
 
 /// The heads the Notehead key cycles through and the page menu offers, in the
 /// web editor's order.
@@ -244,6 +248,9 @@ pub struct Editor {
     voice: Option<u8>,
     /// Set when a click edited the page shown, for the window to draw it again.
     redraw: bool,
+    /// The notes that the last gesture is to be heard as, until the window
+    /// asks for them.
+    heard: Vec<Id>,
     /// What a press on a note found, kept until the drag starts: a click that
     /// never slips needs none of it.
     grabbed: Option<Target>,
@@ -282,6 +289,7 @@ impl Editor {
             value: NoteValue::Quarter,
             voice: None,
             redraw: false,
+            heard: Vec::new(),
             grabbed: None,
             dragged: Vec::new(),
             drag_steps: 0,
@@ -528,6 +536,35 @@ impl Editor {
         std::mem::take(&mut self.redraw)
     }
 
+    /// The notes to sound for what the gestures since the last call did: the
+    /// note entered, or the chord it joined; a notehead or stem clicked; the
+    /// notes moved. Selecting more than one thing, bars, rests and marks, undo,
+    /// redo and paste sound nothing.
+    pub fn take_heard(&mut self) -> Vec<Id> {
+        std::mem::take(&mut self.heard)
+    }
+
+    fn hear(&mut self, notes: Vec<Id>) {
+        self.heard = if notes.len() <= MOST_HEARD {
+            notes
+        } else {
+            Vec::new()
+        };
+    }
+
+    /// The notes of the chord that `id`, a note or the chord itself, is in.
+    fn chord_notes(&self, id: Id) -> Vec<Id> {
+        let score = self.doc.session().score();
+        let at = match score.locate(id) {
+            Some(Located::Chord(at) | Located::Note { event: at, .. }) => at,
+            _ => return Vec::new(),
+        };
+        match score.event(at) {
+            Some(Event::Chord(chord)) => chord.notes.iter().map(|note| note.id).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Puts a note where a click fell, at `point` on the page shown. Nothing is
     /// hit-tested: in this mode the click is about where the point is rather
     /// than about what is drawn there.
@@ -557,6 +594,12 @@ impl Editor {
             .map(|&id| self.pick(Source::new(id), MarkRole::Notehead))
             .collect();
         self.picks = entered;
+        // An entry of one note, or of its tied pieces, is the one note; the
+        // chord is for where an entry joins a chord.
+        if let Some(&first) = entry.entered.first() {
+            let notes = self.chord_notes(first);
+            self.hear(notes);
+        }
         self.status = Status::Entered {
             value: self.value,
             onset: entry.onset,
@@ -687,6 +730,17 @@ impl Editor {
         // Bars and notes are not held together: what a command would act on
         // twice, or not at all, could not be told from the page.
         if !additive || found.bars.is_some() || self.bars().is_some() {
+            // Adding to a selection or taking from it is not a note played.
+            if !additive {
+                let notes = match (found.role, &found.reading) {
+                    (MarkRole::Notehead, Some(Reading::Note { .. })) => vec![found.source.id],
+                    (MarkRole::Stem, Some(Reading::Chord { .. })) => {
+                        self.chord_notes(found.source.id)
+                    }
+                    _ => Vec::new(),
+                };
+                self.hear(notes);
+            }
             self.picks = vec![extended.unwrap_or(found)];
         } else if let Some(at) = self.picks.iter().position(|p| p.source == found.source) {
             self.picks.remove(at);
@@ -799,6 +853,10 @@ impl Editor {
         let commands = self.doc.session().moving(&ids, steps);
         if let Some(changed) = self.carry_out(commands) {
             self.redraw |= self.settle(&changed);
+            // Dragging a block of bars changes every note in it.
+            if self.bars().is_none() {
+                self.hear(ids);
+            }
         }
     }
 
@@ -1252,7 +1310,12 @@ impl Editor {
                 let session = self.doc.session();
                 let notes = session.held(&self.ids()).notes;
                 let commands = session.moving(&notes, steps);
-                self.carry_out(commands)
+                let changed = self.carry_out(commands);
+                // Selected bars are a passage, not notes to hear.
+                if changed.is_some() && self.bars().is_none() {
+                    self.hear(notes);
+                }
+                changed
             }
             Action::Sharp | Action::Flat | Action::Natural => {
                 let accidental = match action {
