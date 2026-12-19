@@ -1238,11 +1238,10 @@ impl Session {
         self.crossing(at, up)
     }
 
-    /// Crosses from `at` onto the staff above or below, landing on whatever
-    /// of voice 1 is sounding at `at`'s onset in the same measure: a chord's
-    /// lowest note moving up, its highest moving down, or a rest's own id.
-    /// `None` where there is no such staff, no voice 1 there, or nothing
-    /// sounding at that onset.
+    /// Crosses from `at` onto the staff above or below, landing on what is
+    /// sounding at `at`'s onset in the same measure: a chord's lowest note
+    /// moving up, its highest moving down, or a rest's own id. `None` where
+    /// there is no such staff or nothing sounding there at that onset.
     fn crossing(&self, at: EventAt, up: bool) -> Option<Id> {
         let target = self.staff_event_at_onset(at, up)?;
         match self.score.event(target)? {
@@ -1251,17 +1250,17 @@ impl Session {
         }
     }
 
-    /// The event of voice 1 on the staff above or below `at`'s, in score
-    /// order across parts, in the same measure, sounding at `at`'s onset —
-    /// the event whose span covers where `at` starts, including one that
-    /// started earlier and is still sounding.
+    /// The event on the staff above or below `at`'s, in score order across
+    /// parts, in the same measure, sounding at `at`'s onset — the event whose
+    /// span covers where `at` starts, including one that started earlier and
+    /// is still sounding. The lowest-numbered voice that has one answers: a
+    /// staff need have no voice 1, since MusicXML numbers a piano's lower
+    /// staff from 5.
     fn staff_event_at_onset(&self, at: EventAt, up: bool) -> Option<EventAt> {
         let (part, staff) = self.adjacent_staff(at.part, at.staff, up)?;
         let measure = self.score.parts[part].staves[staff]
             .measures
             .get(at.measure)?;
-        let voice = measure.voices.iter().position(|held| held.number == 1)?;
-
         let origin_time = self.in_force(at.part, at.staff, at.measure)?.time;
         let origin_events = &self.score.parts[at.part].staves[at.staff].measures[at.measure].voices
             [at.voice]
@@ -1272,19 +1271,23 @@ impl Session {
             .sum();
 
         let time = self.in_force(part, staff, at.measure)?.time;
-        let mut acc = Beats::default();
-        for (index, event) in measure.voices[voice].events.iter().enumerate() {
-            let span = event.whole_notes(&time);
-            if acc <= onset && onset < acc + span {
-                return Some(EventAt {
-                    part,
-                    staff,
-                    measure: at.measure,
-                    voice,
-                    event: index,
-                });
+        let mut voices: Vec<usize> = (0..measure.voices.len()).collect();
+        voices.sort_by_key(|&voice| measure.voices[voice].number);
+        for voice in voices {
+            let mut acc = Beats::default();
+            for (index, event) in measure.voices[voice].events.iter().enumerate() {
+                let span = event.whole_notes(&time);
+                if acc <= onset && onset < acc + span {
+                    return Some(EventAt {
+                        part,
+                        staff,
+                        measure: at.measure,
+                        voice,
+                        event: index,
+                    });
+                }
+                acc += span;
             }
-            acc += span;
         }
         None
     }

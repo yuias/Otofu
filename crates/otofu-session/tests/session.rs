@@ -1906,6 +1906,41 @@ fn up_and_down_cross_staves_on_a_grand_staff() {
 }
 
 #[test]
+fn crossing_to_a_staff_with_no_voice_one_lands_on_its_lowest_voice_sounding_there() {
+    let font = font_or_skip!();
+    let mut score = Score::blank(&Blank {
+        clefs: vec![Clef::TREBLE, Clef::BASS],
+        measures: 1,
+        ..Blank::default()
+    });
+    score.parts[0].staves[0].measures[0].voices[0].events =
+        vec![quarter_at(Step::C), quarter_at(Step::D)];
+    // As MusicXML numbers a piano's lower staff, and listed out of order.
+    let voice = |number, events| Voice { number, events };
+    score.parts[0].staves[1].measures[0].voices = vec![
+        voice(6, vec![quarter_at(Step::E), quarter_at(Step::F)]),
+        voice(5, vec![quarter_at(Step::G)]),
+    ];
+    score.assign_ids();
+    let treble = [0, 1].map(|event| note_id_at(&score, 0, 0, event, 0));
+    let bass = |voice: usize, event: usize| match &score.parts[0].staves[1].measures[0].voices
+        [voice]
+        .events[event]
+    {
+        Event::Chord(chord) => chord.notes[0].id,
+        Event::Rest(_) => unreachable!("a chord was just built"),
+    };
+    let (fifth, sixth) = (bass(1, 0), bass(0, 1));
+
+    let session = opened(score, font);
+
+    assert_eq!(session.adjacent(treble[0], Toward::Down), Some(fifth));
+    // Voice 5 has ended by then.
+    assert_eq!(session.adjacent(treble[1], Toward::Down), Some(sixth));
+    assert_eq!(session.adjacent(fifth, Toward::Up), Some(treble[0]));
+}
+
+#[test]
 fn next_measure_and_previous_measure_land_on_the_first_event() {
     let font = font_or_skip!();
     let score = scored(vec![
