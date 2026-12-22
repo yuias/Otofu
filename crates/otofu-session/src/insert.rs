@@ -322,9 +322,10 @@ impl Session {
             .and_then(|voice| voice.events.first())
             .map(|held| held.ids().into_iter().collect())
             .unwrap_or_default();
-        let past_end = landing
-            .rest
-            .is_some_and(|(index, _)| index == landing.events.len());
+        // An exact onset at the end of a full voice names no rest, only the
+        // place past the last event.
+        let past_end =
+            landing.rest.map_or(landing.first, |(index, _)| index) == landing.events.len();
         // The ties the entered event would stand between: into the event at
         // the onset from elsewhere, and past the end of the voice, from its
         // last event into the next bar's first.
@@ -676,7 +677,16 @@ impl Session {
         // The bar each block began in, since it cannot be cut by a barline
         // between its members any more than through one.
         let mut block_bars: BTreeMap<usize, usize> = BTreeMap::new();
-        let (mut at, mut position) = (0, from);
+        // An onset where the first bar ends is the start of the next one, and
+        // leaves the first as it was.
+        let skipped = usize::from(from == bars[0].capacity && last > 0);
+        let (mut at, mut position) = if skipped > 0 {
+            (skipped, zero)
+        } else {
+            (0, from)
+        };
+        // Where in its bar the entered event comes to stand.
+        let mut stands = onset;
         for (index, (held, span, block)) in standing.into_iter().enumerate() {
             let mut shares: Vec<(usize, Beats, Beats)> = Vec::new();
             let mut left = span;
@@ -766,6 +776,9 @@ impl Session {
                     chord.beams.clear();
                 }
                 if index == entered_at {
+                    if entered.is_empty() {
+                        stands = start;
+                    }
                     entered.extend(match &piece {
                         Event::Chord(chord) => chord.notes.iter().map(|note| note.id).collect(),
                         Event::Rest(rest) => vec![rest.id],
@@ -859,7 +872,12 @@ impl Session {
             .collect();
         let at_onset: BTreeSet<Id> = match landing.rest {
             Some(_) => BTreeSet::new(),
-            None => landing.events[first].ids().into_iter().collect(),
+            None => landing
+                .events
+                .get(first)
+                .into_iter()
+                .flat_map(Event::ids)
+                .collect(),
         };
         let curves: Vec<Spanner> = self
             .score
@@ -881,18 +899,25 @@ impl Session {
         // A free bar that ends the push keeps its beams: its own events do not
         // move relative to each other, and nothing beams by the metre there.
         // Only the markers the pushed chords break are mended, above.
-        commands.extend(bars.iter().filter(|bar| !bar.free).flat_map(|bar| {
-            bar.events[..bar.first]
+        commands.extend(
+            bars[skipped..]
                 .iter()
-                .chain(&bar.events[bar.end..])
-                .filter_map(|held| match held {
-                    Event::Chord(chord) if !chord.beams.is_empty() => Some(Command::SetBeams {
-                        chord: chord.id,
-                        beams: Vec::new(),
-                    }),
-                    _ => None,
-                })
-        }));
+                .filter(|bar| !bar.free)
+                .flat_map(|bar| {
+                    bar.events[..bar.first]
+                        .iter()
+                        .chain(&bar.events[bar.end..])
+                        .filter_map(|held| match held {
+                            Event::Chord(chord) if !chord.beams.is_empty() => {
+                                Some(Command::SetBeams {
+                                    chord: chord.id,
+                                    beams: Vec::new(),
+                                })
+                            }
+                            _ => None,
+                        })
+                }),
+        );
         commands.extend(
             bars.iter()
                 .flat_map(|bar| &bar.events[bar.first..bar.end])
@@ -991,7 +1016,7 @@ impl Session {
             },
         }));
         Some(Entry {
-            onset,
+            onset: stands,
             commands,
             entered,
         })

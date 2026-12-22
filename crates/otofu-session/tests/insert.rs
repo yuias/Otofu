@@ -11,7 +11,7 @@ use otofu_model::{
     Duration, Event, Fermata, Id, Lyric, LyricAlign, Note, NoteValue, Pitch, Rest, Score, Spanner,
     SpannerKind, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
 };
-use otofu_session::{Entry, EntryMode, Session};
+use otofu_session::{Caret, Entry, EntryMode, Session};
 use std::collections::BTreeSet;
 
 fn font() -> Option<SmuflFont> {
@@ -2950,5 +2950,407 @@ mod written_beams {
         overwrite(&mut session, beats(3, 8), NoteValue::Eighth);
 
         assert_eq!(markers(&session), [None; 8]);
+    }
+}
+
+const BOTH_MODES: [EntryMode; 2] = [EntryMode::Insert, EntryMode::Overwrite];
+
+fn caret(measure: usize, onset: Beats) -> Caret {
+    Caret {
+        part: 0,
+        staff: 0,
+        measure,
+        onset,
+    }
+}
+
+/// Enters at the caret, applies the batch and answers what was planned.
+fn enter_at(
+    session: &mut Session,
+    caret: Caret,
+    voice: Option<u8>,
+    event: Event,
+    mode: EntryMode,
+) -> Entry {
+    let entry = session
+        .entry_at(caret, voice, event, mode)
+        .expect("the entry should be taken");
+    session
+        .apply(entry.commands.clone())
+        .expect("the batch applies");
+    assert_ids_unique(session.score());
+    entry
+}
+
+fn voice_events(session: &Session, staff: usize, measure: usize, number: u8) -> &[Event] {
+    session.score().parts[0].staves[staff].measures[measure]
+        .voices
+        .iter()
+        .find(|voice| voice.number == number)
+        .map_or(&[][..], |voice| &voice.events)
+}
+
+fn four_quarters() -> Vec<Event> {
+    [Step::C, Step::D, Step::E, Step::F]
+        .map(quarter_at)
+        .to_vec()
+}
+
+fn eighth() -> Duration {
+    Duration::new(NoteValue::Eighth)
+}
+
+fn half() -> Duration {
+    Duration::new(NoteValue::Half)
+}
+
+fn ties(session: &Session) -> usize {
+    curves(session.score())
+        .iter()
+        .filter(|(kind, _, _)| *kind == SpannerKind::Tie)
+        .count()
+}
+
+#[test]
+fn exact_quarter_at_an_eighth_of_an_empty_bar_is_not_snapped() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![whole_rest()]]);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    for mode in BOTH_MODES {
+        let entry = enter_at(
+            &mut session,
+            caret(0, beats(1, 8)),
+            None,
+            quarter_at(Step::B),
+            mode,
+        );
+
+        assert_eq!(entry.onset, beats(1, 8), "{mode:?}");
+        assert_eq!(
+            shape(events(&session, 0)),
+            vec![rest(eighth()), chord(q()), rest(eighth()), rest(half())],
+            "{mode:?}"
+        );
+        assert_eq!(entry.entered, note_ids(&events(&session, 0)[1]));
+        session.undo().expect("one undo");
+        assert_restored(session.score(), &before);
+    }
+}
+
+#[test]
+fn exact_onset_between_grid_points_pushes_the_later_notes() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        rest_of(NoteValue::Quarter),
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        rest_of(NoteValue::Quarter),
+    ]]);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = enter_at(
+        &mut session,
+        caret(0, beats(1, 8)),
+        None,
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+
+    assert_eq!(entry.onset, beats(1, 8));
+    assert_eq!(
+        steps_of(events(&session, 0)),
+        vec![None, Some(Step::B), Some(Step::C), Some(Step::D), None]
+    );
+    assert_eq!(
+        shape(events(&session, 0)),
+        vec![
+            rest(eighth()),
+            chord(q()),
+            chord(q()),
+            chord(q()),
+            rest(eighth())
+        ]
+    );
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn exact_entry_at_the_end_of_the_last_full_bar_appends_a_bar() {
+    let font = font_or_skip!();
+    // Nothing of the full bar moves, so its written beams stay.
+    let mut full: Vec<Event> = [Step::C, Step::D, Step::E, Step::F]
+        .map(|step| note(step, NoteValue::Eighth))
+        .to_vec();
+    for event in &mut full {
+        if let Event::Chord(chord) = event {
+            chord.beams = vec![BeamAction::Continue];
+        }
+    }
+    full.insert(0, rest_of(NoteValue::Half));
+    let mut score = piano(TimeSignature::new(4, 4), vec![full]);
+    score.parts[0].staves[0].measures[0].right_barline = Barline::Final;
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    for mode in BOTH_MODES {
+        let entry = enter_at(
+            &mut session,
+            caret(0, beats(1, 1)),
+            None,
+            quarter_at(Step::B),
+            mode,
+        );
+
+        assert_eq!(entry.onset, beats(0, 1), "{mode:?}");
+        assert_eq!(appended_measures(&entry.commands), vec![1], "{mode:?}");
+        assert_eq!(bars_of(session.score()), vec![2, 2], "{mode:?}");
+        assert_eq!(events(&session, 0), events_of(&before, 0), "{mode:?}");
+        assert_eq!(
+            shape(events(&session, 1)),
+            vec![chord(q()), rest(q()), rest(half())],
+            "{mode:?}"
+        );
+        assert_eq!(entry.entered, note_ids(&events(&session, 1)[0]));
+        assert_eq!(
+            shape(voice_events(&session, 1, 1, 1)),
+            vec![rest(Duration::Measure)]
+        );
+        assert_eq!(
+            barlines(session.score(), 0),
+            vec![Barline::Regular, Barline::Final]
+        );
+        session.undo().expect("one undo");
+        assert_restored(session.score(), &before);
+    }
+}
+
+#[test]
+fn exact_entry_at_the_end_of_a_full_bar_starts_the_next_one() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![four_quarters(), four_quarters()]);
+    // A tie across the barline would jump what is entered there.
+    let (from, to) = (
+        first_note(&events_of(&score, 0)[3]),
+        first_note(&events_of(&score, 1)[0]),
+    );
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, from, to));
+    score.assign_ids();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = enter_at(
+        &mut session,
+        caret(0, beats(1, 1)),
+        None,
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+
+    assert_eq!(entry.onset, beats(0, 1));
+    assert_eq!(events(&session, 0), events_of(&before, 0));
+    assert_eq!(entry.entered, note_ids(&events(&session, 1)[0]));
+    assert_eq!(events(&session, 1)[1].id(), id_of(&before, 1, 0));
+    assert_eq!(ties(&session), 0);
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn exact_entry_into_an_empty_second_voice_appends_a_bar() {
+    let font = font_or_skip!();
+    let score = piano(TimeSignature::new(4, 4), vec![four_quarters()]);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    for mode in BOTH_MODES {
+        let entry = enter_at(
+            &mut session,
+            caret(0, beats(1, 1)),
+            Some(2),
+            quarter_at(Step::B),
+            mode,
+        );
+
+        assert_eq!(entry.onset, beats(0, 1), "{mode:?}");
+        assert_eq!(bars_of(session.score()), vec![2, 2], "{mode:?}");
+        assert_eq!(events(&session, 0), events_of(&before, 0), "{mode:?}");
+        assert_eq!(
+            shape(voice_events(&session, 0, 0, 2)),
+            vec![rest(Duration::Measure)],
+            "{mode:?}"
+        );
+        assert_eq!(
+            shape(voice_events(&session, 0, 1, 1)),
+            vec![rest(Duration::Measure)],
+            "{mode:?}"
+        );
+        assert_eq!(
+            shape(voice_events(&session, 1, 1, 1)),
+            vec![rest(Duration::Measure)],
+            "{mode:?}"
+        );
+        let second = voice_events(&session, 0, 1, 2);
+        assert_eq!(
+            shape(second),
+            vec![chord(q()), rest(q()), rest(half())],
+            "{mode:?}"
+        );
+        assert_eq!(entry.entered, note_ids(&second[0]));
+        session.undo().expect("one undo");
+        assert_restored(session.score(), &before);
+    }
+}
+
+#[test]
+fn exact_value_longer_than_the_bar_is_tied_over_appended_bars() {
+    let font = font_or_skip!();
+    let score = piano(
+        TimeSignature::new(3, 4),
+        vec![vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+        ]],
+    );
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    for (voice, mode) in [None, Some(2)]
+        .into_iter()
+        .flat_map(|voice| BOTH_MODES.map(|mode| (voice, mode)))
+    {
+        let number = voice.unwrap_or(1);
+        let entry = enter_at(
+            &mut session,
+            caret(0, beats(3, 4)),
+            voice,
+            note(Step::B, NoteValue::Whole),
+            mode,
+        );
+
+        assert_eq!(appended_measures(&entry.commands), vec![1, 2], "{mode:?}");
+        assert_eq!(bars_of(session.score()), vec![3, 3], "{mode:?}");
+        assert_eq!(events(&session, 0), events_of(&before, 0), "{mode:?}");
+        assert_eq!(
+            shape(voice_events(&session, 0, 1, number)),
+            vec![chord(Duration::dotted(NoteValue::Half, 1))],
+            "{mode:?}"
+        );
+        assert_eq!(
+            voice_events(&session, 0, 2, number)[0].duration(),
+            q(),
+            "{mode:?}"
+        );
+        assert_eq!(entry.entered.len(), 2, "{mode:?}");
+        assert_eq!(ties(&session), 1, "{mode:?}");
+        session.undo().expect("one undo");
+        assert_restored(session.score(), &before);
+    }
+}
+
+#[test]
+fn exact_entry_at_the_end_of_a_free_bar_makes_it_longer() {
+    let _ = font_or_skip!();
+    // Both short of a whole note and past one, since a free bar is read as a
+    // whole note long where nothing else says.
+    for count in [3, 5] {
+        let mut score = scored(vec![
+            (0..count).map(|_| quarter_at(Step::C)).collect(),
+            vec![whole_rest()],
+        ]);
+        let measures = &mut score.parts[0].staves[0].measures;
+        measures[0].attributes.time = Some(TimeSignature::Free);
+        measures[1].attributes.time = Some(TimeSignature::new(4, 4));
+        let before = score.clone();
+        let mut session = opened(score, font().unwrap());
+        let end = beats(count, 4);
+
+        for mode in BOTH_MODES {
+            let entry = enter_at(&mut session, caret(0, end), None, quarter_at(Step::B), mode);
+
+            assert_eq!(entry.onset, end, "{count} {mode:?}");
+            let bar = events(&session, 0);
+            assert_eq!(bar.len() as i64, count + 1, "{count} {mode:?}");
+            assert_eq!(
+                entry.entered,
+                note_ids(bar.last().expect("the bar has events"))
+            );
+            assert_eq!(events(&session, 1), events_of(&before, 1));
+            session.undo().expect("one undo");
+            assert_restored(session.score(), &before);
+        }
+    }
+}
+
+#[test]
+fn exact_overwrite_across_a_barline_takes_nothing() {
+    let font = font_or_skip!();
+    let session = opened(scored(vec![vec![whole_rest()], vec![whole_rest()]]), font);
+
+    let entry = session.entry_at(
+        caret(0, beats(3, 4)),
+        None,
+        note(Step::B, NoteValue::Half),
+        EntryMode::Overwrite,
+    );
+
+    assert_eq!(entry, None);
+}
+
+#[test]
+fn exact_onset_past_a_full_voice_takes_nothing() {
+    let font = font_or_skip!();
+    let session = opened(scored(vec![four_quarters()]), font);
+
+    for mode in BOTH_MODES {
+        let entry = session.entry_at(caret(0, beats(5, 4)), None, quarter_at(Step::B), mode);
+
+        assert_eq!(entry, None, "{mode:?}");
+    }
+}
+
+#[test]
+fn exact_entry_fills_a_short_last_bar_before_adding_one() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+    ]]);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = enter_at(
+        &mut session,
+        caret(0, beats(3, 4)),
+        None,
+        note(Step::B, NoteValue::Half),
+        EntryMode::Insert,
+    );
+
+    assert_eq!(entry.onset, beats(3, 4));
+    assert_eq!(events(&session, 0)[3].duration(), q());
+    assert_eq!(events(&session, 1)[0].duration(), q());
+    assert_eq!(entry.entered.len(), 2);
+    assert_eq!(ties(&session), 1);
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn exact_onset_no_rest_can_reach_takes_nothing() {
+    let font = font_or_skip!();
+    let session = opened(scored(vec![vec![whole_rest()]]), font);
+
+    for mode in BOTH_MODES {
+        let entry = session.entry_at(caret(0, beats(1, 12)), None, quarter_at(Step::B), mode);
+
+        assert_eq!(entry, None, "{mode:?}");
     }
 }

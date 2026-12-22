@@ -45,8 +45,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod bars;
 mod clip;
 mod insert;
+mod keys;
 
 pub use bars::{BarEdit, BarRefusal};
+pub use keys::Caret;
 
 /// A drawn bar of a [`BarRange`], and the score's measures it stands for:
 /// several for a gathered rest.
@@ -3363,10 +3365,50 @@ impl Session {
         &self,
         spot: Spot,
         voice: Option<u8>,
-        mut event: Event,
+        event: Event,
         mode: EntryMode,
     ) -> Option<Entry> {
-        let landing = self.landing(spot, voice, &event)?;
+        self.entry_in(spot, voice, event, mode, false)
+    }
+
+    /// [`Session::entry`] with the event starting exactly where the caret
+    /// stands, rather than rounded as the point of a click is.
+    ///
+    /// In silence the onset is kept even off the grid of the entered value.
+    /// Within a note it still rounds to the start of an event. At or past the
+    /// end of the bar, and at the end of a voice in free time, there is
+    /// nothing to write over, so both modes insert: into the next bar, one
+    /// appended where the staff has none, or onto the end of the free bar.
+    pub fn entry_at(
+        &self,
+        caret: Caret,
+        voice: Option<u8>,
+        event: Event,
+        mode: EntryMode,
+    ) -> Option<Entry> {
+        let spot = Spot {
+            part: caret.part,
+            staff: caret.staff,
+            measure: caret.measure,
+            // Entry does not read it: the event already says where its notes
+            // stand.
+            position: staffpos::MIDDLE_POSITION,
+            before: caret.onset,
+            after: caret.onset,
+            across: 0.0,
+        };
+        self.entry_in(spot, voice, event, mode, true)
+    }
+
+    fn entry_in(
+        &self,
+        spot: Spot,
+        voice: Option<u8>,
+        mut event: Event,
+        mode: EntryMode,
+        exact: bool,
+    ) -> Option<Entry> {
+        let landing = self.landing(spot, voice, &event, exact)?;
 
         // Everything the batch inserts is named here rather than at apply
         // time, so that the entered notes are known before the batch runs.
@@ -3374,7 +3416,11 @@ impl Session {
         // numbers at apply time.
         let mut mint = Mint(self.score.unminted());
         mint.adopt(&mut event);
-        if mode == EntryMode::Insert {
+        let at_end = exact
+            && (landing.onset >= landing.time.measure_length().max(landing.filled)
+                || (matches!(landing.time, TimeSignature::Free)
+                    && landing.onset == landing.filled));
+        if mode == EntryMode::Insert || at_end {
             return self.insertion(spot, &landing, event, &mut mint);
         }
         let entered = match &event {
@@ -3446,6 +3492,18 @@ impl Session {
             to,
         };
         commands.extend(self.write_over(&landing, run, event, &mut mint));
+        // An onset no written value reaches, a triplet's in another voice say,
+        // would leave rests that cannot be written, which insert refuses too.
+        let unwritable = |command: &Command| {
+            matches!(
+                command,
+                Command::InsertEvent { event: Event::Rest(rest), .. }
+                    if matches!(rest.duration, Duration::Exact(_))
+            )
+        };
+        if exact && commands.iter().any(unwritable) {
+            return None;
+        }
         Some(Entry {
             onset,
             commands,
@@ -3456,9 +3514,18 @@ impl Session {
     /// Where an entered `event` falls: the voice of the measure it goes in,
     /// what that voice holds, and the start of the first event it writes over.
     ///
+    /// Where `exact`, `spot.before` is the onset itself: it is not snapped to
+    /// the grid in silence, nor rounded back from the end of a full voice.
+    ///
     /// `None` where the spot names no measure, or the metre in force there is
     /// unknown, or a full voice has no event to round to.
-    fn landing(&self, spot: Spot, voice: Option<u8>, event: &Event) -> Option<Landing<'_>> {
+    fn landing(
+        &self,
+        spot: Spot,
+        voice: Option<u8>,
+        event: &Event,
+        exact: bool,
+    ) -> Option<Landing<'_>> {
         let measure = self
             .score
             .parts
@@ -3496,11 +3563,23 @@ impl Session {
             filled += event.whole_notes(&time);
         }
 
+        // The end of a full voice, or of one in free time, is a place of its
+        // own to an exact onset. Past a full voice it stays past, for insert to
+        // refuse, rather than being rounded onto the last event.
+        let ending = exact
+            && ((spot.before >= filled && filled >= time.measure_length())
+                || (spot.before == filled && matches!(time, TimeSignature::Free)));
         // Where the new event starts, and the first event it writes over.
-        let (first, from, onset, rest) =
+        let (first, from, onset, rest) = if ending {
+            (events.len(), spot.before, spot.before, None)
+        } else {
             match silence_around(events, &onsets, filled, &time, wanted) {
                 Some(run) => {
-                    let onset = snapped(run.from, run.to, grid(event, &time), wanted);
+                    let onset = if exact {
+                        spot.before
+                    } else {
+                        snapped(run.from, run.to, grid(event, &time), wanted)
+                    };
                     // The rest holding the onset: what insert splits, where
                     // overwrite takes the whole run. Past the last event it is
                     // the unwritten space, which starts where the voice ends.
@@ -3528,7 +3607,8 @@ impl Session {
                     let index = nearest.1.min(events.len().checked_sub(1)?);
                     (index, onsets[index], onsets[index], None)
                 }
-            };
+            }
+        };
 
         Some(Landing {
             at,
