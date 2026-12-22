@@ -1,7 +1,10 @@
 //! Entry from a keyboard, which has no point on the page to aim with.
 
-use crate::{BarRange, Session, Toward, is_tuplet_member};
-use otofu_model::{Beats, Duration, Event, EventAt, Id, Located, TimeSignature, Voice};
+use crate::{BarRange, Changed, EntryMode, Session, Toward, is_tuplet_member};
+use otofu_model::{
+    Beats, Chord, ClefShape, Duration, EditError, Event, EventAt, Id, Key, Located, Note,
+    NoteValue, Part, Pitch, Step, TimeSignature, Voice,
+};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -56,6 +59,36 @@ impl KeyEvent {
         let [_, status, key, velocity] = word.to_be_bytes();
         Self::from_midi1(&[status, key, velocity])
     }
+}
+
+/// What a key is entered with: what a click would use.
+#[derive(Debug, Clone, Copy)]
+pub struct With {
+    pub value: NoteValue,
+    pub voice: Option<u8>,
+    pub mode: EntryMode,
+}
+
+/// What a key event did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum Pressed {
+    /// A release, or a press that was not to be acted on.
+    Ignored,
+    /// The note cannot go where the caret is; nothing changed.
+    Refused,
+    Entered(KeyedEntry),
+}
+
+/// A note a key has entered, already applied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeyedEntry {
+    pub changed: Changed,
+    /// Every note of the event, all tied pieces: what to select.
+    pub entered: Vec<Id>,
+    /// From the start of the measure.
+    pub onset: Beats,
+    /// The new note only, not its tied continuations: what to sound.
+    pub heard: Vec<Id>,
 }
 
 /// Where the next key of a keyboard goes, and which keys are held.
@@ -235,6 +268,49 @@ impl KeyEntry {
         Some(caret)
     }
 
+    /// A key going down or up. A press is acted on only where `accept`; a
+    /// release always is.
+    pub fn key(
+        &mut self,
+        session: &mut Session,
+        event: KeyEvent,
+        accept: bool,
+        with: With,
+    ) -> Result<Pressed, EditError> {
+        let key = match event {
+            KeyEvent::Down(key) if accept => key,
+            KeyEvent::Down(_) => return Ok(Pressed::Ignored),
+            KeyEvent::Up(key) => {
+                self.held.remove(&key);
+                return Ok(Pressed::Ignored);
+            }
+        };
+        // Resolved, not the raw end of the last entry: overwriting at the end
+        // of a bar that has a next one would push that bar's music.
+        let Some(caret) = self.caret(session, with.voice) else {
+            return Ok(Pressed::Ignored);
+        };
+        let entry = session.keyed_note(caret, key).and_then(|note| {
+            // The pitch is a placeholder for the note that replaces it.
+            let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(with.value));
+            chord.notes = vec![note];
+            session.entry_at(caret, with.voice, Event::Chord(chord), with.mode)
+        });
+        let Some(entry) = entry else {
+            return Ok(Pressed::Refused);
+        };
+        let changed = session.apply(entry.commands)?;
+        self.entered(session, &entry.entered);
+        self.held.insert(key);
+        Ok(Pressed::Entered(KeyedEntry {
+            changed,
+            // The first piece is where the sound starts.
+            heard: entry.entered.iter().take(1).copied().collect(),
+            entered: entry.entered,
+            onset: entry.onset,
+        }))
+    }
+
     /// Forgets which keys are held: mode left, sources changed.
     pub fn release_all(&mut self) {
         self.held.clear();
@@ -277,6 +353,40 @@ impl KeyEntry {
     }
 }
 
+/// What a key is written as in `part` under `signature`: the note of the
+/// signature that sounds it, else a white key's natural, else one of a black
+/// key's two names. `None` where the written note is out of range.
+fn keyed_pitch(part: &Part, signature: &Key, key: u8) -> Option<Pitch> {
+    const NATURALS: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
+    // A transposition moves every pitch alike, so any one says by how much.
+    let middle = Pitch::new(Step::C, 0, 4);
+    let written = i32::from(key) - (part.sounding(middle) - middle.midi_number());
+    if !(0..=127).contains(&written) {
+        return None;
+    }
+    let spelled = |alter: &dyn Fn(Step) -> i8| {
+        (0..7).map(Step::from_diatonic_index).find_map(|step| {
+            let semitones = alter(step);
+            let from_c = written - NATURALS[step.diatonic_index() as usize] - i32::from(semitones);
+            (from_c % 12 == 0).then(|| Pitch::new(step, semitones, (from_c / 12 - 1) as i8))
+        })
+    };
+
+    spelled(&|step| signature.alteration(step))
+        .or_else(|| spelled(&|_| 0))
+        .or_else(|| {
+            // The names are taken from the twelve places on the line of fifths
+            // from three below the signature to eight above, which leans to
+            // sharps so that a minor key has its raised leading note. The two
+            // names are twelve places apart, so it is the sharp unless that is
+            // past the top.
+            let sharp = written % 12 * 7 % 12;
+            let top = i32::from(signature.fifths().unwrap_or(0)) + 8;
+            let semitones = if sharp <= top { 1 } else { -1 };
+            spelled(&|_| semitones)
+        })
+}
+
 /// The voice asked for, or the measure's first where none is.
 fn voice_of(voices: &[Voice], number: Option<u8>) -> Option<&Voice> {
     match number {
@@ -286,6 +396,17 @@ fn voice_of(voices: &[Voice], number: Option<u8>) -> Option<&Voice> {
 }
 
 impl Session {
+    /// The note a key enters at the caret, or `None` where it has none: on a
+    /// percussion staff, and outside the range a pitch is written in.
+    fn keyed_note(&self, caret: Caret, key: u8) -> Option<Note> {
+        let clef = self.clef_at(caret.part, caret.staff, caret.measure, caret.onset)?;
+        if clef.shape == ClefShape::Percussion {
+            return None;
+        }
+        let signature = self.in_force(caret.part, caret.staff, caret.measure)?.key;
+        keyed_pitch(&self.score.parts[caret.part], &signature, key).map(Note::new)
+    }
+
     /// A place named by its measure's id, which outlives a change of index.
     fn place(
         &self,

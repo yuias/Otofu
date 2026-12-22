@@ -7,11 +7,12 @@ use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{Beats, NoteValue};
 use otofu_model::{
-    Blank, Chord, Clef, Duration, Event, Id, Measure, Part, Pitch, Rest, Score, Staff, Step,
-    TimeSignature, TupletRatio, Voice,
+    Blank, Chord, Clef, Duration, Event, Id, Key, Measure, Part, Pitch, Rest, Score, SpannerKind,
+    Staff, Step, TimeSignature, Transpose, TupletRatio, Voice,
 };
 use otofu_session::{
-    BarAt, BarRange, Caret, EntryMode, KeyEntry, KeyEvent, NewDocument, Session, Toward, View,
+    BarAt, BarRange, Caret, EntryMode, KeyEntry, KeyEvent, KeyedEntry, NewDocument, Pressed,
+    Session, Toward, View, With,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -828,4 +829,354 @@ fn caret_line_crosses_a_gathered_rest_and_is_none_for_a_hidden_part() {
 
     assert!(left < line.x && line.x < right);
     assert_eq!(session.caret_line(&on(1, 0, 0, zero()).unwrap()), None);
+}
+
+fn with(value: NoteValue, mode: EntryMode) -> With {
+    With {
+        value,
+        voice: None,
+        mode,
+    }
+}
+
+fn down(session: &mut Session, keys: &mut KeyEntry, key: u8, with: With) -> Pressed {
+    keys.key(session, KeyEvent::Down(key), true, with)
+        .expect("a good batch")
+}
+
+/// Presses a key and lets it go, so that the next press does not join it.
+fn tap(session: &mut Session, keys: &mut KeyEntry, key: u8, with: With) -> Pressed {
+    let pressed = down(session, keys, key, with);
+    keys.key(session, KeyEvent::Up(key), true, with)
+        .expect("a release edits nothing");
+    pressed
+}
+
+fn entered(pressed: Pressed) -> KeyedEntry {
+    match pressed {
+        Pressed::Entered(entry) => entry,
+        other => panic!("not entered: {other:?}"),
+    }
+}
+
+/// The pitches of a bar's first voice, `None` for a rest.
+fn pitches(session: &Session, part: usize, measure: usize) -> Vec<Option<Pitch>> {
+    session.score().parts[part].staves[0].measures[measure].voices[0]
+        .events
+        .iter()
+        .map(|event| match event {
+            Event::Chord(chord) => chord.notes[0].pitch(),
+            Event::Rest(_) => None,
+        })
+        .collect()
+}
+
+fn natural(step: Step, octave: i8) -> Option<Pitch> {
+    Some(Pitch::new(step, 0, octave))
+}
+
+/// A one-part score of four-four bars under a signature and a transposition.
+fn keyed_score(fifths: i8, transpose: Option<Transpose>) -> Score {
+    let mut score = treble(4);
+    score.parts[0].staves[0].measures[0].attributes.key = Some(Key::Fifths(fifths));
+    score.parts[0].transpose = transpose;
+    score
+}
+
+#[test]
+fn pressing_eighths_runs_over_barlines_and_adds_a_bar_at_the_end() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(2), font);
+    let mut keys = started(&session);
+    let eighth = with(NoteValue::Eighth, EntryMode::Overwrite);
+
+    for index in 0..17 {
+        let entry = entered(tap(&mut session, &mut keys, 72, eighth));
+
+        assert_eq!(entry.onset, beats(index % 8, 8), "key {index}");
+        let bar = index as usize / 8;
+        let note = picked(&session, 0, bar, index as usize % 8);
+        assert_eq!(entry.entered, [note], "key {index}");
+        assert_eq!(entry.heard, [note], "key {index}");
+        assert_eq!(entry.changed.pages, session.page_count());
+    }
+
+    let score = session.score();
+    assert_eq!(score.parts[0].staves[0].measures.len(), 3);
+    for bar in 0..2 {
+        assert_eq!(pitches(&session, 0, bar), [natural(Step::C, 5); 8]);
+    }
+    assert_eq!(pitches(&session, 0, 2)[0], natural(Step::C, 5));
+    assert_eq!(keys.caret(&session, None), at(2, beats(1, 8)));
+}
+
+#[test]
+fn pressing_a_quarter_after_an_eighth_starts_it_there_in_both_modes() {
+    for mode in [EntryMode::Overwrite, EntryMode::Insert] {
+        let font = font_or_skip!();
+        let mut session = opened(treble(1), font);
+        let mut keys = started(&session);
+        tap(&mut session, &mut keys, 60, with(NoteValue::Eighth, mode));
+
+        let second = entered(tap(
+            &mut session,
+            &mut keys,
+            62,
+            with(NoteValue::Quarter, mode),
+        ));
+
+        assert_eq!(second.onset, beats(1, 8), "{mode:?}");
+        assert_eq!(
+            pitches(&session, 0, 0)[..2],
+            [natural(Step::C, 4), natural(Step::D, 4)],
+            "{mode:?}"
+        );
+        assert_eq!(keys.caret(&session, None), at(0, beats(3, 8)), "{mode:?}");
+    }
+}
+
+#[test]
+fn pressing_across_a_barline_ties_in_insert_and_is_refused_in_overwrite() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(2), font);
+    let mut keys = started(&session);
+    for _ in 0..7 {
+        tap(
+            &mut session,
+            &mut keys,
+            60,
+            with(NoteValue::Eighth, EntryMode::Overwrite),
+        );
+    }
+    let before = session.score().clone();
+    let revision = session.revision();
+
+    let refused = tap(
+        &mut session,
+        &mut keys,
+        62,
+        with(NoteValue::Quarter, EntryMode::Overwrite),
+    );
+
+    assert_eq!(refused, Pressed::Refused);
+    assert_eq!(session.score(), &before);
+    assert_eq!(session.revision(), revision);
+    assert_eq!(keys.caret(&session, None), at(0, beats(7, 8)));
+
+    let tied = entered(tap(
+        &mut session,
+        &mut keys,
+        62,
+        with(NoteValue::Quarter, EntryMode::Insert),
+    ));
+
+    let pieces = [picked(&session, 0, 0, 7), picked(&session, 0, 1, 0)];
+    assert_eq!(tied.onset, beats(7, 8));
+    assert_eq!(tied.entered, pieces);
+    assert_eq!(tied.heard, pieces[..1]);
+    assert!(session.score().parts[0].spanners.iter().any(|spanner| {
+        spanner.kind == SpannerKind::Tie && [spanner.from, spanner.to] == pieces
+    }));
+    assert_eq!(pitches(&session, 0, 1)[0], natural(Step::D, 4));
+    assert_eq!(keys.caret(&session, None), at(1, beats(1, 8)));
+}
+
+#[test]
+fn pressing_makes_one_undo_step_for_each_key() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(2), font);
+    let mut keys = started(&session);
+    let empty = session.score().clone();
+    let half = with(NoteValue::Half, EntryMode::Insert);
+    tap(
+        &mut session,
+        &mut keys,
+        60,
+        with(NoteValue::Quarter, EntryMode::Insert),
+    );
+    let one = session.score().clone();
+    tap(&mut session, &mut keys, 62, half);
+    let two = session.score().clone();
+    // Over the barline: two pieces and a tie, still one step.
+    tap(&mut session, &mut keys, 64, half);
+
+    for expected in [two, one, empty] {
+        session.undo().expect("a key to undo");
+        assert_eq!(session.score(), &expected);
+    }
+    assert!(!session.can_undo());
+}
+
+#[test]
+fn pressing_without_accept_or_a_caret_changes_nothing() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let quarter = with(NoteValue::Quarter, EntryMode::Overwrite);
+
+    let mut unstarted = KeyEntry::default();
+    assert_eq!(
+        down(&mut session, &mut unstarted, 60, quarter),
+        Pressed::Ignored
+    );
+
+    let mut keys = started(&session);
+    for event in [KeyEvent::Down(60), KeyEvent::Up(60)] {
+        let pressed = keys.key(&mut session, event, false, quarter);
+        assert_eq!(pressed.expect("nothing to fail"), Pressed::Ignored);
+    }
+    assert_eq!(session.revision(), 0);
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+}
+
+#[test]
+fn pressing_spells_a_key_by_the_signature() {
+    for (fifths, key, step, alter, octave) in [
+        (2, 61, Step::C, 1, 4),   // D major
+        (-1, 61, Step::C, 1, 4),  // D minor
+        (0, 61, Step::C, 1, 4),   // C major
+        (-2, 61, Step::D, -1, 4), // B flat major
+        (0, 63, Step::E, -1, 4),
+        (1, 63, Step::D, 1, 4),  // E minor
+        (-2, 66, Step::F, 1, 4), // G minor
+        (6, 65, Step::E, 1, 4),  // F sharp major
+        // A white key the signature has no note for is its natural.
+        (-1, 71, Step::B, 0, 4),
+        // The written octave is the letter's, not the key's.
+        (7, 60, Step::B, 1, 3),
+        (-7, 71, Step::C, -1, 5),
+    ] {
+        let font = font_or_skip!();
+        let mut session = opened(keyed_score(fifths, None), font);
+        let mut keys = started(&session);
+
+        entered(tap(
+            &mut session,
+            &mut keys,
+            key,
+            with(NoteValue::Quarter, EntryMode::Overwrite),
+        ));
+
+        assert_eq!(
+            pitches(&session, 0, 0)[0],
+            Some(Pitch::new(step, alter, octave)),
+            "key {key} under {fifths} fifths"
+        );
+    }
+}
+
+#[test]
+fn pressing_in_a_transposing_part_writes_what_sounds_the_key() {
+    let clarinet = Transpose {
+        chromatic: -2,
+        diatonic: -1,
+        octave_change: 0,
+    };
+    let octave_lower = Transpose {
+        chromatic: 0,
+        diatonic: 0,
+        octave_change: -1,
+    };
+    for (transpose, middle_c) in [
+        (clarinet, natural(Step::D, 4)),
+        (octave_lower, natural(Step::C, 5)),
+    ] {
+        let font = font_or_skip!();
+        let mut session = opened(keyed_score(0, Some(transpose)), font);
+        let mut keys = started(&session);
+        let quarter = with(NoteValue::Quarter, EntryMode::Overwrite);
+
+        for key in 60..72 {
+            entered(tap(&mut session, &mut keys, key, quarter));
+        }
+
+        let part = &session.score().parts[0];
+        let written: Vec<Pitch> = (0..3)
+            .flat_map(|bar| pitches(&session, 0, bar))
+            .map(|pitch| pitch.expect("a note"))
+            .collect();
+        assert_eq!(Some(written[0]), middle_c);
+        let sounded: Vec<i32> = written.iter().map(|&pitch| part.sounding(pitch)).collect();
+        assert_eq!(sounded, (60..72).collect::<Vec<i32>>(), "{transpose:?}");
+    }
+}
+
+#[test]
+fn pressing_past_the_written_range_is_refused() {
+    let font = font_or_skip!();
+    let clarinet = Transpose {
+        chromatic: -2,
+        diatonic: -1,
+        octave_change: 0,
+    };
+    let mut session = opened(keyed_score(0, Some(clarinet)), font);
+    let mut keys = started(&session);
+
+    let pressed = tap(
+        &mut session,
+        &mut keys,
+        127,
+        with(NoteValue::Quarter, EntryMode::Overwrite),
+    );
+
+    assert_eq!(pressed, Pressed::Refused);
+    assert_eq!(session.revision(), 0);
+}
+
+#[test]
+fn pressing_on_a_percussion_staff_is_refused() {
+    let font = font_or_skip!();
+    let score = blank(vec![Clef::PERCUSSION], TimeSignature::new(4, 4), 1);
+    let mut session = opened(score, font);
+    let mut keys = started(&session);
+
+    let pressed = tap(
+        &mut session,
+        &mut keys,
+        38,
+        with(NoteValue::Quarter, EntryMode::Overwrite),
+    );
+
+    assert_eq!(pressed, Pressed::Refused);
+    assert_eq!(session.revision(), 0);
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+}
+
+#[test]
+fn pressing_enters_in_the_voice_asked_for() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let second = With {
+        voice: Some(2),
+        ..with(NoteValue::Quarter, EntryMode::Overwrite)
+    };
+
+    entered(tap(&mut session, &mut keys, 60, second));
+
+    let voices = &session.score().parts[0].staves[0].measures[0].voices;
+    let added = voices.iter().find(|voice| voice.number == 2);
+    assert!(matches!(
+        added.expect("a second voice").events[0],
+        Event::Chord(_)
+    ));
+}
+
+#[test]
+fn pressing_in_a_part_view_writes_the_shown_part() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let second = score.parts[1].id;
+    let mut session = opened(score, font);
+    session.set_view(View::Part(second)).expect("a part");
+    let mut keys = started(&session);
+
+    entered(tap(
+        &mut session,
+        &mut keys,
+        60,
+        with(NoteValue::Quarter, EntryMode::Overwrite),
+    ));
+
+    assert_eq!(pitches(&session, 1, 0)[0], natural(Step::C, 4));
+    assert_eq!(pitches(&session, 0, 0), [None]);
 }
