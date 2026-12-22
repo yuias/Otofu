@@ -11,7 +11,8 @@ use std::{
 use otofu_document::{Document, DocumentError, Origin, Sound};
 use otofu_engrave::EngraveOptions;
 use otofu_font::FontLibrary;
-use otofu_session::{Changed, NewDocument, Session, View};
+use otofu_model::EditError;
+use otofu_session::{Changed, KeyEntry, KeyEvent, NewDocument, Pressed, Session, View, With};
 
 use crate::{
     assets::Fonts,
@@ -197,10 +198,24 @@ impl Doc {
         &self.session
     }
 
-    /// Every apply, undo and redo goes through here, so the unsaved flag is set.
+    /// For applying, undoing and redoing; taking it sets the unsaved flag.
     pub fn session_mut(&mut self) -> &mut Session {
         self.unsaved = true;
         &mut self.session
+    }
+
+    /// Gives a keyboard's key to `keys`. Not through [`Doc::session_mut`]:
+    /// most key events edit nothing, and must leave the document saved.
+    pub fn key(
+        &mut self,
+        keys: &mut KeyEntry,
+        event: KeyEvent,
+        accept: bool,
+        with: With,
+    ) -> Result<Pressed, EditError> {
+        let pressed = keys.key(&mut self.session, event, accept, with)?;
+        self.unsaved |= matches!(pressed, Pressed::Entered(_));
+        Ok(pressed)
     }
 
     /// Shows the score or one part. Not an edit, so the unsaved flag stays as

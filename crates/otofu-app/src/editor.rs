@@ -11,8 +11,8 @@ use otofu_font::TextMetrics;
 use otofu_model::{Accidental, Command, Event, Id, Located, NoteValue, NoteheadShape, ScoreInfo};
 use otofu_playback::Moment;
 use otofu_session::{
-    Bar, BarAt, BarEdit, BarRange, BarRefusal, Changed, EntryMode, HeldBars, Marked, Reading,
-    Toward,
+    Bar, BarAt, BarEdit, BarRange, BarRefusal, Changed, EntryMode, HeldBars, KeyEntry, KeyEvent,
+    Marked, Pressed, Reading, Toward, With,
 };
 
 use crate::{
@@ -246,10 +246,12 @@ pub struct Editor {
     value: NoteValue,
     /// The voice a new note joins, or the bar's own.
     voice: Option<u8>,
+    /// Where a keyboard's next note goes, and which of its keys are held.
+    keys: KeyEntry,
     /// Set when a click edited the page shown, for the window to draw it again.
     redraw: bool,
-    /// The notes that the last gesture is to be heard as, until the window
-    /// asks for them.
+    /// The notes that the last gesture, or the keys since, are to be heard
+    /// as, until the window asks for them.
     heard: Vec<Id>,
     /// What a press on a note found, kept until the drag starts: a click that
     /// never slips needs none of it.
@@ -288,6 +290,7 @@ impl Editor {
             mode: EntryMode::Insert,
             value: NoteValue::Quarter,
             voice: None,
+            keys: KeyEntry::default(),
             redraw: false,
             heard: Vec::new(),
             grabbed: None,
@@ -501,13 +504,23 @@ impl Editor {
     /// Switches between entering and selecting. Entering starts with nothing
     /// held, since a click is about to mean something else.
     fn set_mode(&mut self, entering: bool) {
-        self.entering = entering;
         if entering {
+            // Only on switching on: asking again, with nothing held, would
+            // send the caret back to the start of the page. Read before the
+            // selection is cleared, since that says where to start.
+            if !self.entering {
+                let ids = self.ids();
+                let bars = self.bars().map(|bars| bars.range);
+                self.keys
+                    .start(self.doc.session(), &ids, bars.as_ref(), self.index);
+            }
             self.picks.clear();
             self.announce();
         } else {
+            self.keys.release_all();
             self.describe();
         }
+        self.entering = entering;
     }
 
     /// Chooses what the next click enters. It does not touch the selection:
@@ -538,8 +551,8 @@ impl Editor {
 
     /// The notes to sound for what the gestures since the last call did: the
     /// note entered, or the chord it joined; a notehead or stem clicked; the
-    /// notes moved. Selecting more than one thing, bars, rests and marks, undo,
-    /// redo and paste sound nothing.
+    /// notes moved; and each note a keyboard's key added. Selecting more than
+    /// one thing, bars, rests and marks, undo, redo and paste sound nothing.
     pub fn take_heard(&mut self) -> Vec<Id> {
         std::mem::take(&mut self.heard)
     }
@@ -585,6 +598,7 @@ impl Editor {
         let Some(changed) = self.carry_out(Some(entry.commands)) else {
             return;
         };
+        self.keys.entered(self.doc.session(), &entry.entered);
         self.redraw |= self.settle(&changed);
         // The note that went in is what the next gesture is about, so a run of
         // notes can be respelled or stepped without clicking each one again.
@@ -605,6 +619,61 @@ impl Editor {
             onset: entry.onset,
             mode,
         };
+    }
+
+    /// Acts on a key of a MIDI keyboard going down or up. A press enters a
+    /// note only while entering and where `accept`; a release always counts.
+    /// Returns whether the page shown has to be drawn again.
+    pub fn key(&mut self, event: KeyEvent, accept: bool) -> bool {
+        let with = With {
+            value: self.value,
+            voice: self.voice,
+            mode: self.mode,
+        };
+        let accept = accept && self.entering;
+        let entry = match self.doc.key(&mut self.keys, event, accept, with) {
+            Ok(Pressed::Entered(entry)) => entry,
+            Ok(Pressed::Refused) => {
+                self.status = Status::Refused;
+                return false;
+            }
+            Ok(Pressed::Ignored) => return false,
+            Err(error) => {
+                self.status = Status::Failed(error.to_string());
+                return false;
+            }
+        };
+        let redraw = self.settle(&entry.changed);
+        self.picks = entry
+            .entered
+            .iter()
+            .map(|&id| self.pick(Source::new(id), MarkRole::Notehead))
+            .collect();
+        // Added rather than replaced: several keys may arrive before the
+        // window next asks what to sound.
+        self.heard.extend(entry.heard);
+        self.status = Status::Entered {
+            value: self.value,
+            onset: entry.onset,
+            mode: self.mode,
+        };
+        // The page follows the caret, which may have left the note's page. A
+        // caret on a staff that is not drawn leaves the note to be shown.
+        let session = self.doc.session();
+        let caret = self
+            .keys
+            .caret(session, self.voice)
+            .and_then(|caret| session.caret_line(&caret))
+            .map(|line| {
+                let rect = Rect::new(line.x, line.top, line.x, line.bottom);
+                (line.page, rect)
+            });
+        let shown = caret.or_else(|| session.drawn_at(*entry.entered.first()?));
+        if let Some((page, rect)) = shown {
+            self.show(page);
+            self.reveal = Some(rect);
+        }
+        redraw
     }
 
     /// The ids of what is picked, each once: a note's notehead and its
@@ -1109,7 +1178,9 @@ impl Editor {
     }
 
     /// Moves the selection to the entry next to its last pick, showing the
-    /// page it is on. Nothing changes where there is nowhere to go.
+    /// page it is on. Nothing changes where there is nowhere to go. While
+    /// entering, the caret moves too, and with nothing picked the move starts
+    /// from it.
     fn navigate(&mut self, toward: Toward) {
         // From selected bars, the side the move leaves them by.
         let anchor = match (self.bars(), toward) {
@@ -1117,11 +1188,13 @@ impl Editor {
             (Some(bars), _) => bars.held.ids.first().copied(),
             (None, _) => self.picks.last().map(|pick| pick.source.id),
         };
-        let Some(anchor) = anchor else { return };
         let session = self.doc.session();
-        let Some(id) = session.adjacent(anchor, toward) else {
-            return;
+        let found = if self.entering {
+            self.keys.step(session, anchor, toward, self.voice)
+        } else {
+            anchor.and_then(|anchor| session.adjacent(anchor, toward))
         };
+        let Some(id) = found else { return };
         let source = Source::new(id);
         let role = match session.read(id) {
             Some(Reading::Note { .. }) => MarkRole::Notehead,
@@ -1149,6 +1222,7 @@ impl Editor {
         // The ids survive an edit and an undo alike, so the selection stands;
         // what they now read as does not.
         let session = self.doc.session();
+        self.keys.refresh(session, self.index);
         self.picks.retain_mut(|pick| {
             pick.reading = session.read(pick.source.id);
             let Some(bars) = &mut pick.bars else {
@@ -1444,6 +1518,9 @@ impl Editor {
                         .iter()
                         .filter_map(|&id| self.owner_pick(id))
                         .collect();
+                    if self.entering {
+                        self.keys.entered(self.doc.session(), &changed.added);
+                    }
                 }
                 changed
             }
