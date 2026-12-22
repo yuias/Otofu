@@ -5,6 +5,7 @@ use eframe::egui::{
     containers::menu::SubMenu, vec2,
 };
 use otofu_drawlist::{Point, Rect as PageRect};
+use otofu_session::CaretLine;
 
 use crate::{
     MAC,
@@ -34,6 +35,8 @@ const SLIP: f32 = 4.0;
 const STEP: f32 = 0.5;
 /// The playhead's width in points, the same at any zoom.
 const PLAYHEAD_WIDTH: f32 = 2.0;
+/// The same for the caret of keyboard entry.
+const CARET_WIDTH: f32 = 2.0;
 /// How much of the accent the playhead keeps while it stands still.
 const PLAYHEAD_STOPPED: f32 = 0.4;
 /// What is kept in view above and below a followed system, in staff spaces:
@@ -85,6 +88,8 @@ pub struct PageView {
     followed: Option<Followed>,
     /// The playhead as last painted, in screen points.
     painted: Option<([Pos2; 2], Stroke)>,
+    /// The caret as last painted, likewise.
+    painted_caret: Option<([Pos2; 2], Stroke)>,
 }
 
 /// A system shown for the playhead, and what it was shown in. The page scrolls
@@ -126,11 +131,17 @@ impl PageView {
         self.painted
     }
 
+    /// Where the caret was painted: its two ends and its stroke.
+    pub fn painted_caret(&self) -> Option<([Pos2; 2], Stroke)> {
+        self.painted_caret
+    }
+
     /// Fills the `Ui` with the workspace, and tells the editor how large it
     /// is so that a fitted zoom follows the window.
     ///
-    /// `line` is the playhead to draw over the page. It is not part of the
-    /// scene, so a moving line rebuilds nothing.
+    /// `line` is the playhead to draw over the page, and `caret` where a
+    /// keyboard's next note goes. Neither is part of the scene, so a moving
+    /// line rebuilds nothing.
     ///
     /// Returns what the page menu was asked for, if anything.
     pub fn show(
@@ -139,9 +150,11 @@ impl PageView {
         editor: &mut Editor,
         paper: Paper,
         line: Option<&Line>,
+        caret: Option<&CaretLine>,
     ) -> Option<Action> {
         let p = palette_of(ui);
         self.painted = None;
+        self.painted_caret = None;
         let room = ui.available_size();
         // The web measures the content box of `main`, inside its padding, and
         // the editor's gutter comes off that again. Fitting to the same box
@@ -410,15 +423,25 @@ impl PageView {
                     StrokeKind::Inside,
                 );
             }
-            // Painted only, so the notes under it keep their clicks and hover.
+            // An upright line across the page. On a pixel edge, so that the
+            // width is the same at any zoom.
+            let upright = |x: f32, top: f32, bottom: f32| {
+                let x = ((top_left.x + x * zoom) * ppp).round() / ppp;
+                [
+                    Pos2::new(x, top_left.y + top * zoom),
+                    Pos2::new(x, top_left.y + bottom * zoom),
+                ]
+            };
+            // Painted only, so the notes under them keep their clicks and hover.
+            if let Some(caret) = caret.filter(|caret| caret.page == index) {
+                let ends = upright(caret.x, caret.top, caret.bottom);
+                let stroke = Stroke::new(CARET_WIDTH, p.selected);
+                painter.line_segment(ends, stroke);
+                self.painted_caret = Some((ends, stroke));
+            }
             if let Some(line) = line.filter(|line| line.playhead.page == index) {
                 let head = line.playhead;
-                // On a pixel edge, so that the width is the same at any zoom.
-                let x = ((top_left.x + head.x * zoom) * ppp).round() / ppp;
-                let ends = [
-                    Pos2::new(x, top_left.y + head.top * zoom),
-                    Pos2::new(x, top_left.y + head.bottom * zoom),
-                ];
+                let ends = upright(head.x, head.top, head.bottom);
                 let colour = if line.playing {
                     p.accent
                 } else {

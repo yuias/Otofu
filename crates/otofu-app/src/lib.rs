@@ -886,10 +886,19 @@ impl eframe::App for App {
             .playback
             .as_ref()
             .and_then(|playback| playback.line(self.editor.doc().session()));
+        // Without a keyboard there is nothing for the caret to say: a click
+        // goes where it is made.
+        let caret = self
+            .keyboards
+            .as_ref()
+            .is_some_and(Input::connected)
+            .then(|| self.editor.caret_line())
+            .flatten();
         let shown = egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(work))
             .show(ui, |ui| {
-                self.page.show(ui, &mut self.editor, paper, line.as_ref())
+                self.page
+                    .show(ui, &mut self.editor, paper, line.as_ref(), caret.as_ref())
             });
         let workspace = shown.response.rect;
         if let Some(action) = shown.inner {

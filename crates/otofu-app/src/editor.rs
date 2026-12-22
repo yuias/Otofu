@@ -11,8 +11,8 @@ use otofu_font::TextMetrics;
 use otofu_model::{Accidental, Command, Event, Id, Located, NoteValue, NoteheadShape, ScoreInfo};
 use otofu_playback::Moment;
 use otofu_session::{
-    Bar, BarAt, BarEdit, BarRange, BarRefusal, Changed, EntryMode, HeldBars, KeyEntry, KeyEvent,
-    Marked, Pressed, Reading, Toward, With,
+    Bar, BarAt, BarEdit, BarRange, BarRefusal, CaretLine, Changed, EntryMode, HeldBars, KeyEntry,
+    KeyEvent, Marked, Pressed, Reading, Toward, With,
 };
 
 use crate::{
@@ -659,21 +659,26 @@ impl Editor {
         };
         // The page follows the caret, which may have left the note's page. A
         // caret on a staff that is not drawn leaves the note to be shown.
-        let session = self.doc.session();
-        let caret = self
-            .keys
-            .caret(session, self.voice)
-            .and_then(|caret| session.caret_line(&caret))
-            .map(|line| {
-                let rect = Rect::new(line.x, line.top, line.x, line.bottom);
-                (line.page, rect)
-            });
-        let shown = caret.or_else(|| session.drawn_at(*entry.entered.first()?));
+        let caret = self.caret_line().map(|line| {
+            let rect = Rect::new(line.x, line.top, line.x, line.bottom);
+            (line.page, rect)
+        });
+        let shown = caret.or_else(|| self.doc.session().drawn_at(*entry.entered.first()?));
         if let Some((page, rect)) = shown {
             self.show(page);
             self.reveal = Some(rect);
         }
         redraw
+    }
+
+    /// Where a keyboard's next note goes, as drawn: none outside entry mode,
+    /// or where the staff it is on is not drawn.
+    pub fn caret_line(&self) -> Option<CaretLine> {
+        if !self.entering {
+            return None;
+        }
+        let session = self.doc.session();
+        session.caret_line(&self.keys.caret(session, self.voice)?)
     }
 
     /// Forgets which keys are held, when the release of one may never come.

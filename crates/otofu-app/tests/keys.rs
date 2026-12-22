@@ -431,6 +431,31 @@ fn window() -> Option<Window> {
 }
 
 impl Window {
+    fn painted_caret(&self) -> Option<[egui::Pos2; 2]> {
+        let painted = self.harness.state().page.painted_caret();
+        painted.map(|(ends, _)| ends)
+    }
+
+    /// The height on the screen of the top line of a staff of the first
+    /// system of the page shown.
+    fn staff_top(&self, staff: usize) -> f32 {
+        let app = self.harness.state();
+        let layout = app.editor.doc().session().layout();
+        let top = layout.pages[app.editor.index()].systems[0].staves[staff].top;
+        app.page.sheet().expect("the page was drawn").min.y + top * app.editor.zoom()
+    }
+
+    /// Puts a score long enough for several pages in the window.
+    fn open_long(&mut self) {
+        let settings = NewDocument {
+            measures: 300,
+            ..NewDocument::default()
+        };
+        let long = Editor::new(Doc::new_blank(&settings, &self.harness.state().fonts));
+        self.harness.state_mut().editor = long;
+        self.harness.run();
+    }
+
     fn perform(&mut self, action: Action) {
         let ctx = self.harness.ctx.clone();
         self.harness.state_mut().perform(&ctx, action);
@@ -658,4 +683,104 @@ fn window_wakes_within_a_second_only_while_entering() {
 
     window.perform(Action::Select);
     assert_eq!(window.repaint_delay(), idle);
+}
+
+#[test]
+fn caret_is_painted_on_its_staff_while_entering_with_a_keyboard() {
+    let Some(mut window) = window() else { return };
+    assert_eq!(window.painted_caret(), None, "not outside the mode");
+
+    window.enter();
+    let [top, bottom] = window.painted_caret().expect("a keyboard is there");
+    assert_eq!(top.x, bottom.x);
+    assert!((top.y - window.staff_top(0)).abs() < 0.5);
+    let zoom = window.harness.state().editor.zoom();
+    assert!(
+        (bottom.y - top.y - 4.0 * zoom).abs() < 0.5,
+        "one staff high"
+    );
+    let (_, stroke) = window.harness.state().page.painted_caret().unwrap();
+    let visuals = window.harness.ctx.global_style().visuals.clone();
+    assert_eq!(stroke.color, style::palette(visuals.dark_mode).selected);
+
+    window.strike(60);
+    window.harness.run();
+    let [after, _] = window.painted_caret().unwrap();
+    assert!(after.x > top.x, "it moves past what was entered");
+
+    // A click on the lower staff takes it there.
+    let at = {
+        let app = window.harness.state();
+        let staff = &app.editor.doc().session().layout().pages[0].systems[0].staves[1];
+        Point::new(staff.measures[0].right - 2.5, staff.top + 2.0)
+    };
+    window.harness.state_mut().editor.click(at, false, false);
+    window.harness.run();
+    let [lower, _] = window.painted_caret().unwrap();
+    assert!((lower.y - window.staff_top(1)).abs() < 0.5);
+
+    window.perform(Action::Select);
+    assert_eq!(window.painted_caret(), None);
+}
+
+#[test]
+fn caret_is_not_painted_without_a_keyboard_or_on_another_page() {
+    let Some(mut window) = window() else { return };
+    window.keyboard.plug(&[]);
+    window.perform(Action::Enter);
+    assert_eq!(window.painted_caret(), None);
+    window.keyboard.plug(&["a"]);
+    window.harness.run_steps(6);
+    assert!(window.painted_caret().is_some(), "once one is plugged in");
+    window.perform(Action::Select);
+
+    window.open_long();
+    window.enter();
+    assert!(window.painted_caret().is_some());
+    window.perform(Action::NextPage);
+    assert_eq!(window.harness.state().editor.index(), 1);
+    assert_eq!(window.painted_caret(), None);
+}
+
+#[test]
+fn caret_is_scrolled_into_view_after_an_entry() {
+    let Some(mut window) = window() else { return };
+    // Large enough that the first page does not fit the window.
+    window.open_long();
+    window.perform(Action::ZoomTo(250));
+    window
+        .harness
+        .state_mut()
+        .editor
+        .choose_value(NoteValue::Whole);
+    window.enter();
+    let sheet = window.harness.state().page.sheet().unwrap().min.y;
+
+    // A click on the last system of the page leaves the caret there, below
+    // the window: only a key makes the page follow it.
+    let at = {
+        let app = window.harness.state();
+        let systems = &app.editor.doc().session().layout().pages[0].systems;
+        let staff = &systems.last().expect("a page has systems").staves[0];
+        Point::new(staff.measures[0].right - 2.5, staff.top + 2.0)
+    };
+    window.harness.state_mut().editor.click(at, false, false);
+    window.harness.run();
+    let [top, _] = window.painted_caret().expect("on the page shown");
+    assert!(top.y > 800.0, "premise: out of sight at {top:?}");
+
+    window.strike(72);
+    window.harness.run_steps(3);
+
+    assert_eq!(
+        window.harness.state().editor.index(),
+        0,
+        "premise: one page"
+    );
+    assert!(
+        window.harness.state().page.sheet().unwrap().min.y < sheet,
+        "the page was scrolled"
+    );
+    let [top, bottom] = window.painted_caret().expect("on the page shown");
+    assert!(top.y > 0.0 && bottom.y < 800.0, "{top:?} {bottom:?}");
 }
