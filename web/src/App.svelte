@@ -22,6 +22,7 @@
   import { printPdf } from './lib/print';
   import { Autosave, claimSlot, nextOrphan, type Orphan } from './lib/recovery';
   import { focusPage } from './lib/focus';
+  import { allowed, keepWanted, listen, offered, recallWanted, type MidiInput } from './lib/midi-input';
   import {
     blank,
     documentText,
@@ -185,6 +186,15 @@
   let voice: number | null = $state(null);
   let status: string = $state(m.status_start());
 
+  const keyboardOffered = offered(navigator);
+  /// Whether the menu item is checked, which it is from the moment it is
+  /// chosen, while the browser may still be asking.
+  let keyboardOn = $state(false);
+  let keyboard: MidiInput | null = null;
+  /// Counts the openings and closings, so that access granted late to one
+  /// since given up is closed rather than kept.
+  let keyboardAttempt = 0;
+
   /// The formats this build of the engine reads, which decide what the file
   /// pickers accept, what a chosen file is read as, and which menus exist.
   /// Empty until the engine has been asked.
@@ -216,8 +226,46 @@
       }
       await offer();
     })();
-    return () => document.removeEventListener('visibilitychange', hidden);
+    void (async () => {
+      // Where permission was already given, so that nothing is asked for.
+      if (recallWanted() && (await allowed(navigator)) && !keyboardOn) await openKeyboard();
+    })();
+    return () => {
+      document.removeEventListener('visibilitychange', hidden);
+      closeKeyboard();
+    };
   });
+
+  async function openKeyboard() {
+    const attempt = ++keyboardAttempt;
+    keyboardOn = true;
+    try {
+      const opened = await listen(navigator, {
+        message: () => {},
+        sources: () => {},
+      });
+      if (attempt === keyboardAttempt) keyboard = opened;
+      else opened.close();
+    } catch {
+      if (attempt !== keyboardAttempt) return;
+      keyboardOn = false;
+      keepWanted(false);
+      status = m.status_midi_denied();
+    }
+  }
+
+  function closeKeyboard() {
+    keyboardAttempt += 1;
+    keyboard?.close();
+    keyboard = null;
+    keyboardOn = false;
+  }
+
+  function toggleKeyboard() {
+    keepWanted(!keyboardOn);
+    if (keyboardOn) closeKeyboard();
+    else void openKeyboard();
+  }
 
   async function offer() {
     recovering = await nextOrphan();
@@ -1883,6 +1931,9 @@
       onredo={redo}
       onimportmidi={() => importingMidi?.click()}
       onquantisation={openQuantisation}
+      {keyboardOffered}
+      {keyboardOn}
+      onkeyboard={toggleKeyboard}
       onpage={show}
       onzoom={zoomBy}
       onzoomto={zoomTo}

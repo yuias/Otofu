@@ -37,6 +37,9 @@
     onredo,
     onimportmidi,
     onquantisation,
+    keyboardOffered,
+    keyboardOn,
+    onkeyboard,
     onpage,
     onzoom,
     onzoomto,
@@ -83,6 +86,10 @@
     /// Quant Settings button — Finale's MIDI/Audio menu, named "MIDI" here
     /// since there is no audio menu to share it with.
     onquantisation: () => void;
+    /// Whether this browser has Web MIDI. The item is absent where it has not.
+    keyboardOffered: boolean;
+    keyboardOn: boolean;
+    onkeyboard: () => void;
     onpage: (index: number) => void;
     /// Steps the zoom in or out.
     onzoom: (direction: -1 | 1) => void;
@@ -181,13 +188,31 @@
         </Menubar.Content>
       </Menubar.Portal>
     </Menubar.Menu>
-    {#if hasMidi}
+    {#if hasMidi || keyboardOffered}
       <Menubar.Menu>
         <Menubar.Trigger class="menu-trigger">{m.menu_midi()}</Menubar.Trigger>
         <Menubar.Portal>
           <Menubar.Content class="menu" align="start" sideOffset={6} onCloseAutoFocus={focusPage}>
-            {@render item(m.menu_import_midi(), false, onimportmidi)}
-            {@render item(m.menu_quantisation(), false, onquantisation)}
+            {#if hasMidi}
+              {@render item(m.menu_import_midi(), false, onimportmidi)}
+              {@render item(m.menu_quantisation(), false, onquantisation)}
+            {/if}
+            {#if hasMidi && keyboardOffered}
+              <Menubar.Separator class="menu-separator" />
+            {/if}
+            {#if keyboardOffered}
+              <!-- Run after the menu has closed, as `item` does. -->
+              <Menubar.CheckboxItem
+                class="menu-item"
+                checked={keyboardOn}
+                onCheckedChange={() => setTimeout(onkeyboard)}
+              >
+                {#snippet children({ checked })}
+                  <span>{m.menu_midi_keyboard()}</span>
+                  {#if checked}<Icon name="check" size={14} />{/if}
+                {/snippet}
+              </Menubar.CheckboxItem>
+            {/if}
           </Menubar.Content>
         </Menubar.Portal>
       </Menubar.Menu>
