@@ -5,7 +5,7 @@ use otofu_engrave::EngraveOptions;
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_font::{NominalText, SmuflFont};
-use otofu_model::{Accidental, Beats, NoteValue};
+use otofu_model::{Accidental, Beats, Note, NotePlacement, NoteValue, NoteheadShape};
 use otofu_model::{
     Blank, Chord, Clef, Duration, Event, Id, Key, Measure, Part, Pitch, Rest, Score, SpannerKind,
     Staff, Step, TimeSignature, Transpose, TupletRatio, Voice,
@@ -1123,25 +1123,6 @@ fn pressing_past_the_written_range_is_refused() {
 }
 
 #[test]
-fn pressing_on_a_percussion_staff_is_refused() {
-    let font = font_or_skip!();
-    let score = blank(vec![Clef::PERCUSSION], TimeSignature::new(4, 4), 1);
-    let mut session = opened(score, font);
-    let mut keys = started(&session);
-
-    let pressed = tap(
-        &mut session,
-        &mut keys,
-        38,
-        with(NoteValue::Quarter, EntryMode::Overwrite),
-    );
-
-    assert_eq!(pressed, Pressed::Refused);
-    assert_eq!(session.revision(), 0);
-    assert_eq!(keys.caret(&session, None), at(0, zero()));
-}
-
-#[test]
 fn pressing_enters_in_the_voice_asked_for() {
     let font = font_or_skip!();
     let mut session = opened(treble(1), font);
@@ -1605,4 +1586,107 @@ fn chord_makes_one_undo_step_for_each_key() {
         assert_eq!(session.score(), &expected);
     }
     assert!(!session.can_undo());
+}
+
+fn drums() -> Score {
+    blank(vec![Clef::PERCUSSION], TimeSignature::new(4, 4), 2)
+}
+
+fn struck(display: (Step, i8), sound: u8) -> NotePlacement {
+    NotePlacement::Unpitched {
+        display: Some(display),
+        sound: Some(sound),
+    }
+}
+
+/// The place and head of every note of an event.
+fn drawn(event: &Event) -> Vec<(NotePlacement, NoteheadShape)> {
+    match event {
+        Event::Chord(chord) => chord
+            .notes
+            .iter()
+            .map(|note| (note.placement, note.head))
+            .collect(),
+        Event::Rest(_) => Vec::new(),
+    }
+}
+
+#[test]
+fn drum_goes_where_the_table_puts_it() {
+    let font = font_or_skip!();
+    let mut session = opened(drums(), font);
+    let mut keys = started(&session);
+    let quarter = with(NoteValue::Quarter, EntryMode::Overwrite);
+
+    entered(tap(&mut session, &mut keys, 38, quarter));
+
+    assert_eq!(
+        drawn(&events(&session, 0, 0)[0]),
+        [(struck((Step::C, 5), 38), NoteheadShape::Normal)]
+    );
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 4)));
+}
+
+#[test]
+fn drum_goes_where_the_part_already_writes_it() {
+    let font = font_or_skip!();
+    let mut score = drums();
+    let place = struck((Step::A, 4), 38);
+    let mut snare = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Whole));
+    snare.notes = vec![Note::placed(place)];
+    snare.notes[0].head = NoteheadShape::Diamond;
+    write(&mut score, 0, 1, vec![Event::Chord(snare)]);
+    let mut session = opened(score, font);
+    let mut keys = started(&session);
+
+    entered(tap(
+        &mut session,
+        &mut keys,
+        38,
+        with(NoteValue::Quarter, EntryMode::Overwrite),
+    ));
+
+    assert_eq!(
+        drawn(&events(&session, 0, 0)[0]),
+        [(place, NoteheadShape::Diamond)]
+    );
+}
+
+#[test]
+fn drum_keys_held_together_make_a_chord() {
+    let font = font_or_skip!();
+    let mut session = opened(drums(), font);
+    let mut keys = started(&session);
+    let quarter = with(NoteValue::Quarter, EntryMode::Overwrite);
+
+    entered(down(&mut session, &mut keys, 42, quarter));
+    entered(down(&mut session, &mut keys, 36, quarter));
+    // The other bass drum is written just as the one already there.
+    assert_eq!(down(&mut session, &mut keys, 35, quarter), Pressed::Ignored);
+
+    assert_eq!(
+        drawn(&events(&session, 0, 0)[0]),
+        [
+            (struck((Step::F, 4), 36), NoteheadShape::Normal),
+            (struck((Step::G, 5), 42), NoteheadShape::X),
+        ]
+    );
+}
+
+#[test]
+fn drum_key_no_instrument_has_is_refused() {
+    let font = font_or_skip!();
+    let mut session = opened(drums(), font);
+    let mut keys = started(&session);
+
+    let pressed = tap(
+        &mut session,
+        &mut keys,
+        20,
+        with(NoteValue::Quarter, EntryMode::Overwrite),
+    );
+
+    assert_eq!(pressed, Pressed::Refused);
+    assert_eq!(session.revision(), 0);
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
 }

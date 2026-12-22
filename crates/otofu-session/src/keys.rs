@@ -4,7 +4,9 @@ use crate::{BarRange, Changed, EntryMode, Mint, Session, Toward, is_tuplet_membe
 use otofu_engrave::staffpos;
 use otofu_model::{
     Beats, Chord, ClefShape, Command, Duration, EditError, Event, EventAt, Id, Key, Located,
-    Measure, Note, NoteValue, Part, Pitch, Spanner, SpannerKind, Step, TimeSignature, Voice,
+    Measure, Note, NotePlacement, NoteValue, Part, Pitch, Spanner, SpannerKind, Step,
+    TimeSignature, Voice,
+    percussion::{DRUM_KEYS, drum},
 };
 use serde::Serialize;
 use std::collections::{BTreeSet, HashSet};
@@ -368,11 +370,16 @@ impl KeyEntry {
         let Some(note) = session.keyed_note(start, key) else {
             return Ok(Pressed::Refused);
         };
-        if pieces[0]
-            .notes
-            .iter()
-            .any(|held| held.placement == note.placement)
-        {
+        // Two drums may share a line and a head, where a second note would
+        // only be drawn over the first.
+        let same = |held: &Note| match (held.placement, note.placement) {
+            (
+                NotePlacement::Unpitched { display, .. },
+                NotePlacement::Unpitched { display: at, .. },
+            ) => display == at && held.head == note.head,
+            (held, new) => held == new,
+        };
+        if pieces[0].notes.iter().any(same) {
             self.held.insert(key);
             return Ok(Pressed::Ignored);
         }
@@ -498,6 +505,32 @@ fn keyed_pitch(part: &Part, signature: &Key, key: u8) -> Option<Pitch> {
         })
 }
 
+/// The note a drum key is written as: where the part already writes that drum,
+/// since every score has its own layout, else where the drum table puts it.
+fn keyed_drum(part: &Part, key: u8) -> Option<Note> {
+    if !DRUM_KEYS.contains(&key) {
+        return None;
+    }
+    let written = part
+        .staves
+        .iter()
+        .flat_map(|staff| &staff.measures)
+        .flat_map(notes_of)
+        .find_map(|note| match note.placement {
+            NotePlacement::Unpitched { display, sound } if sound == Some(key) => {
+                Some((display, note.head))
+            }
+            _ => None,
+        });
+    let (display, head) = written.unwrap_or_else(|| drum(key));
+    let mut note = Note::placed(NotePlacement::Unpitched {
+        display,
+        sound: Some(key),
+    });
+    note.head = head;
+    Some(note)
+}
+
 /// Every note of a measure, graces included.
 fn notes_of(measure: &Measure) -> impl Iterator<Item = &Note> {
     measure
@@ -523,15 +556,16 @@ fn voice_of(voices: &[Voice], number: Option<u8>) -> Option<&Voice> {
 }
 
 impl Session {
-    /// The note a key enters at the caret, or `None` where it has none: on a
-    /// percussion staff, and outside the range a pitch is written in.
+    /// The note a key enters at the caret, or `None` where it has none: no drum
+    /// on a percussion staff, or outside the range a pitch is written in.
     fn keyed_note(&self, caret: Caret, key: u8) -> Option<Note> {
         let clef = self.clef_at(caret.part, caret.staff, caret.measure, caret.onset)?;
+        let part = &self.score.parts[caret.part];
         if clef.shape == ClefShape::Percussion {
-            return None;
+            return keyed_drum(part, key);
         }
         let signature = self.in_force(caret.part, caret.staff, caret.measure)?.key;
-        keyed_pitch(&self.score.parts[caret.part], &signature, key).map(Note::new)
+        keyed_pitch(part, &signature, key).map(Note::new)
     }
 
     /// The signs a batch would leave missing on a staff. Unlike a click, a key
