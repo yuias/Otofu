@@ -2,11 +2,11 @@
 
 use crate::{BarRange, Changed, EntryMode, Session, Toward, is_tuplet_member};
 use otofu_model::{
-    Beats, Chord, ClefShape, Duration, EditError, Event, EventAt, Id, Key, Located, Note,
-    NoteValue, Part, Pitch, Step, TimeSignature, Voice,
+    Beats, Chord, ClefShape, Command, Duration, EditError, Event, EventAt, Id, Key, Located,
+    Measure, Note, NoteValue, Part, Pitch, SpannerKind, Step, TimeSignature, Voice,
 };
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// A place in the score to enter at, exact where a click is approximate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,7 +299,10 @@ impl KeyEntry {
         let Some(entry) = entry else {
             return Ok(Pressed::Refused);
         };
-        let changed = session.apply(entry.commands)?;
+        let mut commands = entry.commands;
+        let signs = session.missing_signs(caret.part, caret.staff, &commands)?;
+        commands.extend(signs);
+        let changed = session.apply(commands)?;
         self.entered(session, &entry.entered);
         self.held.insert(key);
         Ok(Pressed::Entered(KeyedEntry {
@@ -387,6 +390,22 @@ fn keyed_pitch(part: &Part, signature: &Key, key: u8) -> Option<Pitch> {
         })
 }
 
+/// Every note of a measure, graces included.
+fn notes_of(measure: &Measure) -> impl Iterator<Item = &Note> {
+    measure
+        .voices
+        .iter()
+        .flat_map(|voice| &voice.events)
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord),
+            Event::Rest(_) => None,
+        })
+        .flat_map(|chord| {
+            let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+            graces.chain(&chord.notes)
+        })
+}
+
 /// The voice asked for, or the measure's first where none is.
 fn voice_of(voices: &[Voice], number: Option<u8>) -> Option<&Voice> {
     match number {
@@ -405,6 +424,65 @@ impl Session {
         }
         let signature = self.in_force(caret.part, caret.staff, caret.measure)?.key;
         keyed_pitch(&self.score.parts[caret.part], &signature, key).map(Note::new)
+    }
+
+    /// The signs a batch would leave missing on a staff. Unlike a click, a key
+    /// can name a note the signature does not have, which also changes how
+    /// the later notes of its bar read. Signs already printed stay.
+    fn missing_signs(
+        &self,
+        part: usize,
+        staff: usize,
+        commands: &[Command],
+    ) -> Result<Vec<Command>, EditError> {
+        let mut after = self.score.clone();
+        after.apply_all(commands.to_vec())?;
+        // Read after the batch, which may tie the pieces of what it enters.
+        let tied: HashSet<Id> = after.parts[part]
+            .spanners
+            .iter()
+            .filter(|spanner| spanner.kind == SpannerKind::Tie)
+            .map(|spanner| spanner.to)
+            .collect();
+        let present = &self.score.parts[part].staves[staff].measures;
+
+        let mut key = Key::default();
+        let mut time = TimeSignature::new(4, 4);
+        let mut signs = Vec::new();
+        for (index, measure) in after.parts[part].staves[staff].measures.iter().enumerate() {
+            if let Some(stated) = &measure.attributes.key {
+                key = stated.clone();
+            }
+            if let Some(stated) = &measure.attributes.time {
+                time = stated.clone();
+            }
+            // Equality leaves ids out, but a note put where a tied one stood
+            // has lost the tie that let it go without a sign.
+            let untouched = present.get(index).is_some_and(|held| {
+                held == measure
+                    && notes_of(held)
+                        .map(|note| note.id)
+                        .eq(notes_of(measure).map(|note| note.id))
+            });
+            if untouched {
+                continue;
+            }
+            let mut signed = measure.clone();
+            signed.write_accidentals(&key, &time, &tied);
+            signs.extend(
+                notes_of(measure)
+                    .zip(notes_of(&signed))
+                    .filter_map(|(note, wanted)| {
+                        (note.accidental.is_none() && wanted.accidental.is_some()).then_some(
+                            Command::SetAccidental {
+                                note: note.id,
+                                accidental: wanted.accidental,
+                            },
+                        )
+                    }),
+            );
+        }
+        Ok(signs)
     }
 
     /// A place named by its measure's id, which outlives a change of index.

@@ -5,7 +5,7 @@ use otofu_engrave::EngraveOptions;
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_font::{NominalText, SmuflFont};
-use otofu_model::{Beats, NoteValue};
+use otofu_model::{Accidental, Beats, NoteValue};
 use otofu_model::{
     Blank, Chord, Clef, Duration, Event, Id, Key, Measure, Part, Pitch, Rest, Score, SpannerKind,
     Staff, Step, TimeSignature, Transpose, TupletRatio, Voice,
@@ -1179,4 +1179,172 @@ fn pressing_in_a_part_view_writes_the_shown_part() {
 
     assert_eq!(pitches(&session, 1, 0)[0], natural(Step::C, 4));
     assert_eq!(pitches(&session, 0, 0), [None]);
+}
+
+const F: u8 = 65;
+const F_SHARP: u8 = 66;
+
+/// The signs printed in a bar of the first voice, `None` for a rest too.
+fn signs(session: &Session, measure: usize) -> Vec<Option<Accidental>> {
+    events(session, 0, measure)
+        .iter()
+        .map(|event| match event {
+            Event::Chord(chord) => chord.notes[0].accidental,
+            Event::Rest(_) => None,
+        })
+        .collect()
+}
+
+/// A quarter rest, an F natural with `accidental` printed, and a half rest.
+fn f_on_the_second_beat(accidental: Option<Accidental>) -> Score {
+    let mut f = Chord::single(Pitch::new(Step::F, 0, 4), Duration::new(NoteValue::Quarter));
+    f.notes[0].accidental = accidental;
+    let mut score = treble(2);
+    write(
+        &mut score,
+        0,
+        0,
+        vec![
+            rest_of(NoteValue::Quarter),
+            Event::Chord(f),
+            rest_of(NoteValue::Half),
+        ],
+    );
+    score
+}
+
+#[test]
+fn signs_are_printed_where_a_note_would_be_misread() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(2), font);
+    let mut keys = started(&session);
+    let quarter = with(NoteValue::Quarter, EntryMode::Overwrite);
+
+    for key in [F_SHARP, F_SHARP, F, F] {
+        entered(tap(&mut session, &mut keys, key, quarter));
+    }
+    // The barline puts the signature back in force.
+    for key in [F, F_SHARP] {
+        entered(tap(&mut session, &mut keys, key, quarter));
+    }
+
+    assert_eq!(
+        signs(&session, 0),
+        [
+            Some(Accidental::Sharp),
+            None,
+            Some(Accidental::Natural),
+            None
+        ]
+    );
+    assert_eq!(signs(&session, 1)[..2], [None, Some(Accidental::Sharp)]);
+}
+
+#[test]
+fn signs_follow_the_signature_of_an_earlier_bar_into_an_appended_one() {
+    let font = font_or_skip!();
+    // G major, stated in the first bar alone.
+    let mut score = keyed_score(1, None);
+    score.parts[0].staves[0].measures.truncate(1);
+    let mut session = opened(score, font);
+    let mut keys = started(&session);
+    tap(
+        &mut session,
+        &mut keys,
+        F_SHARP,
+        with(NoteValue::Whole, EntryMode::Overwrite),
+    );
+    let half = with(NoteValue::Half, EntryMode::Overwrite);
+
+    tap(&mut session, &mut keys, F, half);
+    tap(&mut session, &mut keys, F_SHARP, half);
+
+    assert_eq!(signs(&session, 0), [None]);
+    assert_eq!(
+        signs(&session, 1),
+        [Some(Accidental::Natural), Some(Accidental::Sharp)]
+    );
+}
+
+#[test]
+fn signs_are_added_to_a_later_note_and_undone_with_the_entry() {
+    let font = font_or_skip!();
+    let mut session = opened(f_on_the_second_beat(None), font);
+    let mut keys = started(&session);
+    let before = session.score().clone();
+
+    entered(tap(
+        &mut session,
+        &mut keys,
+        F_SHARP,
+        with(NoteValue::Quarter, EntryMode::Overwrite),
+    ));
+
+    assert_eq!(
+        signs(&session, 0)[..2],
+        [Some(Accidental::Sharp), Some(Accidental::Natural)]
+    );
+    session.undo().expect("a key to undo");
+    assert_eq!(session.score(), &before);
+    assert!(!session.can_undo());
+}
+
+#[test]
+fn signs_a_tied_piece_in_the_next_bar_prints_none() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(2), font);
+    let mut keys = started(&session);
+    for _ in 0..3 {
+        tap(
+            &mut session,
+            &mut keys,
+            60,
+            with(NoteValue::Quarter, EntryMode::Insert),
+        );
+    }
+
+    let tied = entered(tap(
+        &mut session,
+        &mut keys,
+        F_SHARP,
+        with(NoteValue::Half, EntryMode::Insert),
+    ));
+
+    assert_eq!(tied.entered.len(), 2);
+    assert_eq!(signs(&session, 0)[3], Some(Accidental::Sharp));
+    assert_eq!(signs(&session, 1)[0], None);
+
+    // Written over, the second piece loses the tie that excused it.
+    let mut keys = KeyEntry::default();
+    keys.start(&session, &tied.entered[1..], None, 0);
+    entered(tap(
+        &mut session,
+        &mut keys,
+        F_SHARP,
+        with(NoteValue::Quarter, EntryMode::Overwrite),
+    ));
+    assert!(session.score().parts[0].spanners.is_empty());
+    assert_eq!(signs(&session, 1)[0], Some(Accidental::Sharp));
+}
+
+#[test]
+fn signs_already_there_stay() {
+    let font = font_or_skip!();
+    // A reminder the usual rule would not print.
+    let score = f_on_the_second_beat(Some(Accidental::Natural));
+    let mut session = opened(score, font);
+    let mut keys = started(&session);
+
+    // An E flat leaves the F as it reads, and prints its own sign.
+    entered(tap(
+        &mut session,
+        &mut keys,
+        63,
+        with(NoteValue::Quarter, EntryMode::Overwrite),
+    ));
+
+    assert_eq!(
+        signs(&session, 0)[..2],
+        [Some(Accidental::Flat), Some(Accidental::Natural)]
+    );
 }
