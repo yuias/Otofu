@@ -48,7 +48,7 @@ mod insert;
 mod keys;
 
 pub use bars::{BarEdit, BarRefusal};
-pub use keys::Caret;
+pub use keys::{Caret, KeyEntry, KeyEvent};
 
 /// A drawn bar of a [`BarRange`], and the score's measures it stands for:
 /// several for a gathered rest.

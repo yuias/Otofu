@@ -1,0 +1,788 @@
+//! Entry from a keyboard: what its messages say, and where the next key goes.
+
+use otofu_document::Document;
+use otofu_engrave::EngraveOptions;
+use otofu_engrave::place::Spot;
+use otofu_engrave::staffpos::MIDDLE_POSITION;
+use otofu_font::{NominalText, SmuflFont};
+use otofu_model::{Beats, NoteValue};
+use otofu_model::{
+    Blank, Chord, Clef, Duration, Event, Id, Measure, Part, Pitch, Rest, Score, Staff, Step,
+    TimeSignature, TupletRatio, Voice,
+};
+use otofu_session::{
+    BarAt, BarRange, Caret, EntryMode, KeyEntry, KeyEvent, NewDocument, Session, Toward, View,
+};
+
+fn font() -> Option<SmuflFont> {
+    let assets = otofu_font::assets_dir()?;
+    Some(SmuflFont::load_bravura(&assets).expect("assets are there but unreadable"))
+}
+
+macro_rules! font_or_skip {
+    () => {
+        match font() {
+            Some(font) => font,
+            None => {
+                eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+                return;
+            }
+        }
+    };
+}
+
+fn opened(score: Score, font: SmuflFont) -> Session {
+    Session::open(
+        Document::new(score, EngraveOptions::default()),
+        font,
+        Box::new(NominalText),
+    )
+}
+
+fn beats(numerator: i64, denominator: i64) -> Beats {
+    Beats::new(numerator, denominator)
+}
+
+fn at(measure: usize, onset: Beats) -> Option<Caret> {
+    on(0, 0, measure, onset)
+}
+
+fn on(part: usize, staff: usize, measure: usize, onset: Beats) -> Option<Caret> {
+    Some(Caret {
+        part,
+        staff,
+        measure,
+        onset,
+    })
+}
+
+fn zero() -> Beats {
+    Beats::default()
+}
+
+fn note(step: Step, value: NoteValue) -> Event {
+    Event::Chord(Chord::single(Pitch::new(step, 0, 4), Duration::new(value)))
+}
+
+fn rest_of(value: NoteValue) -> Event {
+    Event::Rest(Rest::new(Duration::new(value)))
+}
+
+/// A score of one part with a staff for each clef, every bar a whole-bar rest.
+fn blank(clefs: Vec<Clef>, time: TimeSignature, bars: u32) -> Score {
+    Score::blank(&Blank {
+        clefs,
+        time,
+        measures: bars,
+        ..Blank::default()
+    })
+}
+
+fn treble(bars: u32) -> Score {
+    blank(vec![Clef::TREBLE], TimeSignature::new(4, 4), bars)
+}
+
+/// Writes `events` as the first voice of a bar.
+fn write(score: &mut Score, staff: usize, measure: usize, events: Vec<Event>) {
+    score.parts[0].staves[staff].measures[measure].voices[0].events = events;
+    score.assign_ids();
+}
+
+fn events(session: &Session, staff: usize, measure: usize) -> &[Event] {
+    &session.score().parts[0].staves[staff].measures[measure].voices[0].events
+}
+
+/// The id a selection names an event by: its note's, or the rest's own.
+fn pick(event: &Event) -> Id {
+    match event {
+        Event::Chord(chord) => chord.notes[0].id,
+        Event::Rest(rest) => rest.id,
+    }
+}
+
+fn picked(session: &Session, staff: usize, measure: usize, index: usize) -> Id {
+    pick(&events(session, staff, measure)[index])
+}
+
+/// Enters a note where the next key would go, as a key does.
+fn enter(
+    session: &mut Session,
+    keys: &mut KeyEntry,
+    value: NoteValue,
+    voice: Option<u8>,
+    mode: EntryMode,
+) -> Vec<Id> {
+    let caret = keys.caret(session, voice).expect("a caret");
+    let entry = session
+        .entry_at(caret, voice, note(Step::B, value), mode)
+        .expect("the entry should be taken");
+    session.apply(entry.commands).expect("a good batch");
+    keys.entered(session, &entry.entered);
+    entry.entered
+}
+
+fn quarter(session: &mut Session, keys: &mut KeyEntry) -> Vec<Id> {
+    enter(
+        session,
+        keys,
+        NoteValue::Quarter,
+        None,
+        EntryMode::Overwrite,
+    )
+}
+
+fn started(session: &Session) -> KeyEntry {
+    let mut keys = KeyEntry::default();
+    keys.start(session, &[], None, 0);
+    keys
+}
+
+#[test]
+fn decoding_reads_note_on_and_off_on_every_channel() {
+    for channel in [0, 1, 9, 15] {
+        assert_eq!(
+            KeyEvent::from_midi1(&[0x90 | channel, 60, 1]),
+            Some(KeyEvent::Down(60))
+        );
+        assert_eq!(
+            KeyEvent::from_midi1(&[0x90 | channel, 60, 0]),
+            Some(KeyEvent::Up(60))
+        );
+        assert_eq!(
+            KeyEvent::from_midi1(&[0x80 | channel, 127, 64]),
+            Some(KeyEvent::Up(127))
+        );
+    }
+}
+
+#[test]
+fn decoding_drops_every_other_message() {
+    let others: [&[u8]; 9] = [
+        &[0xF8],            // clock
+        &[0xFE],            // active sensing
+        &[0xB0, 64, 127],   // controller
+        &[0xE0, 0, 64],     // pitch bend
+        &[],                // nothing
+        &[0x90, 60],        // incomplete
+        &[0x90, 60, 64, 0], // more than one message
+        &[0x90, 0x80, 64],  // a status byte where the key goes
+        &[0x90, 60, 0x80],  // and where the velocity goes
+    ];
+    for message in others {
+        assert_eq!(KeyEvent::from_midi1(message), None, "{message:02X?}");
+    }
+}
+
+#[test]
+fn decoding_reads_only_midi1_channel_voice_words() {
+    for group in [0, 7, 15_u32] {
+        let word = |status: u32, velocity: u32| {
+            [0x2000_0000 | group << 24 | status << 16 | 60 << 8 | velocity]
+        };
+        assert_eq!(
+            KeyEvent::from_ump(&word(0x93, 100)),
+            Some(KeyEvent::Down(60))
+        );
+        assert_eq!(KeyEvent::from_ump(&word(0x93, 0)), Some(KeyEvent::Up(60)));
+        assert_eq!(KeyEvent::from_ump(&word(0x83, 100)), Some(KeyEvent::Up(60)));
+        assert_eq!(KeyEvent::from_ump(&word(0xB3, 100)), None);
+    }
+    // A MIDI 2.0 note on, a system message, and a word cut off or run on.
+    assert_eq!(KeyEvent::from_ump(&[0x4090_3C00, 0xFFFF_0000]), None);
+    assert_eq!(KeyEvent::from_ump(&[0x4090_3C40]), None);
+    assert_eq!(KeyEvent::from_ump(&[0x10F8_0000]), None);
+    assert_eq!(KeyEvent::from_ump(&[]), None);
+    assert_eq!(KeyEvent::from_ump(&[0x2090_3C40, 0x2090_3C40]), None);
+}
+
+#[test]
+fn start_with_nothing_selected_takes_the_first_bar_of_the_page_shown() {
+    let font = font_or_skip!();
+    let document = NewDocument {
+        measures: 200,
+        ..NewDocument::default()
+    }
+    .document();
+    let session = Session::open(document, font, Box::new(NominalText));
+    assert!(session.page_count() > 1);
+    let first_on =
+        |page: usize| session.layout().pages[page].systems[0].staves[0].measures[0].index;
+    assert!(first_on(1) > 0);
+
+    let mut keys = KeyEntry::default();
+    assert_eq!(keys.caret(&session, None), None);
+    keys.start(&session, &[], None, 1);
+    assert_eq!(keys.caret(&session, None), at(first_on(1), zero()));
+
+    // A page that has gone leaves the last one.
+    keys.start(&session, &[], None, 999);
+    let last = first_on(session.page_count() - 1);
+    assert_eq!(keys.caret(&session, None), at(last, zero()));
+}
+
+#[test]
+fn start_stays_after_the_last_entered_event_while_it_is_selected() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(2), font);
+    let mut keys = started(&session);
+    let first = quarter(&mut session, &mut keys);
+    let second = quarter(&mut session, &mut keys);
+
+    keys.start(&session, &second, None, 0);
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 2)));
+
+    // An earlier entry is a selection like any other.
+    keys.start(&session, &first, None, 0);
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+
+    // More than the last entry is not "just what was entered".
+    let first = quarter(&mut session, &mut keys);
+    let second = quarter(&mut session, &mut keys);
+    keys.start(&session, &[first[0], second[0]], None, 0);
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+
+    // Nothing selected forgets the entries.
+    quarter(&mut session, &mut keys);
+    keys.start(&session, &[], None, 0);
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+}
+
+#[test]
+fn start_takes_the_last_entry_that_still_exists() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(2), font);
+    let mut keys = started(&session);
+    let first = quarter(&mut session, &mut keys);
+    quarter(&mut session, &mut keys);
+    session.undo().expect("an entry to undo");
+
+    keys.start(&session, &first, None, 0);
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 4)));
+}
+
+#[test]
+fn start_on_a_selection_takes_the_earliest_event_of_the_upper_staff() {
+    let font = font_or_skip!();
+    let mut score = blank(vec![Clef::TREBLE, Clef::BASS], TimeSignature::new(4, 4), 2);
+    for staff in 0..2 {
+        for measure in 0..2 {
+            write(
+                &mut score,
+                staff,
+                measure,
+                vec![
+                    note(Step::C, NoteValue::Quarter),
+                    note(Step::D, NoteValue::Quarter),
+                    rest_of(NoteValue::Half),
+                ],
+            );
+        }
+    }
+    let part = score.parts[0].id;
+    let session = opened(score, font);
+    let mut keys = KeyEntry::default();
+
+    let selected = [
+        picked(&session, 0, 1, 0),
+        picked(&session, 1, 0, 1),
+        part,
+        picked(&session, 0, 0, 1),
+    ];
+    keys.start(&session, &selected, None, 0);
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 4)));
+
+    keys.start(
+        &session,
+        &[picked(&session, 0, 0, 1), picked(&session, 1, 0, 0)],
+        None,
+        0,
+    );
+    assert_eq!(keys.caret(&session, None), on(0, 1, 0, zero()));
+
+    // What has no place in the music is passed over.
+    keys.start(&session, &[part], None, 0);
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+}
+
+#[test]
+fn start_on_selected_bars_takes_the_first_bar_of_the_top_staff() {
+    let font = font_or_skip!();
+    let mut score = blank(vec![Clef::TREBLE, Clef::BASS], TimeSignature::new(4, 4), 4);
+    // Bars of nothing but rest are drawn as one, which is selected as one.
+    for measure in 0..4 {
+        write(
+            &mut score,
+            0,
+            measure,
+            vec![note(Step::C, NoteValue::Whole)],
+        );
+    }
+    let mut session = opened(score, font);
+    let mut keys = started(&session);
+    let bar = |staff: usize, measure: usize| BarAt {
+        part: 0,
+        staff,
+        measure,
+    };
+
+    let range = BarRange {
+        from: bar(1, 2),
+        to: bar(0, 1),
+        stack: false,
+    };
+    keys.start(&session, &[], Some(&range), 0);
+    assert_eq!(keys.caret(&session, None), at(1, zero()));
+
+    let lower = BarRange::one(bar(1, 3));
+    keys.start(&session, &[], Some(&lower), 0);
+    assert_eq!(keys.caret(&session, None), on(0, 1, 3, zero()));
+
+    // The bar holding just the last entry is still taken from its start.
+    keys.start(&session, &[], None, 0);
+    let entered = quarter(&mut session, &mut keys);
+    let range = BarRange::one(bar(0, 0));
+    keys.start(&session, &entered, Some(&range), 0);
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+}
+
+#[test]
+fn the_caret_follows_a_click_entry_undo_and_redo() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(4), font);
+    let mut keys = started(&session);
+    let caret = |keys: &KeyEntry, session: &Session| keys.caret(session, None);
+
+    quarter(&mut session, &mut keys);
+    assert_eq!(caret(&keys, &session), at(0, beats(1, 4)));
+    // A click elsewhere takes the caret with it.
+    let spot = Spot {
+        part: 0,
+        staff: 0,
+        measure: 2,
+        position: MIDDLE_POSITION,
+        before: beats(1, 2),
+        after: beats(1, 1),
+        across: 0.0,
+    };
+    let click = session
+        .entry(
+            spot,
+            None,
+            note(Step::E, NoteValue::Quarter),
+            EntryMode::Overwrite,
+        )
+        .expect("the entry should be taken");
+    session.apply(click.commands).expect("a good batch");
+    keys.entered(&session, &click.entered);
+    assert_eq!(caret(&keys, &session), at(2, beats(3, 4)));
+
+    for expected in [at(0, beats(1, 4)), at(0, zero())] {
+        session.undo().expect("an entry to undo");
+        keys.refresh(&session, 0);
+        assert_eq!(caret(&keys, &session), expected);
+    }
+    for expected in [at(0, beats(1, 4)), at(2, beats(3, 4))] {
+        session.redo().expect("an entry to redo");
+        keys.refresh(&session, 0);
+        assert_eq!(caret(&keys, &session), expected);
+    }
+}
+
+#[test]
+fn the_caret_goes_back_when_the_last_entry_is_deleted() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(2), font);
+    let mut keys = started(&session);
+    let first = quarter(&mut session, &mut keys);
+    let second = quarter(&mut session, &mut keys);
+
+    for (ids, onset) in [(second, beats(1, 4)), (first, zero())] {
+        let commands = session.deletion(&ids).expect("something to delete");
+        session.apply(commands).expect("a good batch");
+        keys.refresh(&session, 0);
+        assert_eq!(keys.caret(&session, None), at(0, onset));
+    }
+}
+
+#[test]
+fn the_caret_moves_with_a_dot_and_a_new_value() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(2), font);
+    let mut keys = started(&session);
+    let entered = quarter(&mut session, &mut keys);
+
+    let dot = session.dot_toggle(&entered).expect("a chord to dot");
+    session.apply(dot).expect("a good batch");
+    assert_eq!(keys.caret(&session, None), at(0, beats(3, 8)));
+
+    let half = session
+        .revaluing(&entered, NoteValue::Half)
+        .expect("room for a half");
+    session.apply(half).expect("a good batch");
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 2)));
+}
+
+#[test]
+fn the_caret_stands_after_a_toggled_rest() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(2), font);
+    let mut keys = started(&session);
+    quarter(&mut session, &mut keys);
+    let second = quarter(&mut session, &mut keys);
+    let toggle = |session: &mut Session, keys: &mut KeyEntry, id: Id| {
+        let commands = session.rest_toggle(&[id]).expect("something to toggle");
+        let changed = session.apply(commands).expect("a good batch");
+        keys.entered(session, &changed.added);
+    };
+
+    toggle(&mut session, &mut keys, second[0]);
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 2)));
+
+    // The half rest after them turns into a note that fills the bar.
+    let rest = picked(&session, 0, 0, 2);
+    toggle(&mut session, &mut keys, rest);
+    assert_eq!(keys.caret(&session, None), at(1, zero()));
+
+    session.undo().expect("a toggle to undo");
+    keys.refresh(&session, 0);
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 2)));
+    session.redo().expect("a toggle to redo");
+    keys.refresh(&session, 0);
+    assert_eq!(keys.caret(&session, None), at(1, zero()));
+}
+
+#[test]
+fn the_caret_crosses_a_barline_and_stays_at_the_end_of_the_score() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(2), font);
+    let mut keys = started(&session);
+    for _ in 0..4 {
+        quarter(&mut session, &mut keys);
+    }
+    assert_eq!(keys.caret(&session, None), at(1, zero()));
+
+    for _ in 0..4 {
+        quarter(&mut session, &mut keys);
+    }
+    // There is no bar to cross into until something adds one.
+    assert_eq!(keys.caret(&session, None), at(1, beats(1, 1)));
+}
+
+#[test]
+fn a_full_pickup_bar_is_left_beside_a_resting_staff() {
+    let font = font_or_skip!();
+    let mut score = blank(vec![Clef::TREBLE, Clef::BASS], TimeSignature::new(4, 4), 2);
+    write(&mut score, 0, 0, vec![rest_of(NoteValue::Quarter)]);
+    let mut session = opened(score, font);
+    let mut keys = started(&session);
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+
+    quarter(&mut session, &mut keys);
+    assert_eq!(keys.caret(&session, None), at(1, zero()));
+}
+
+#[test]
+fn a_free_bar_keeps_the_caret() {
+    let font = font_or_skip!();
+    let mut score = blank(vec![Clef::TREBLE], TimeSignature::Free, 2);
+    write(&mut score, 0, 0, Vec::new());
+    let mut session = opened(score, font);
+    let mut keys = started(&session);
+
+    for onset in [beats(1, 4), beats(1, 2)] {
+        enter(
+            &mut session,
+            &mut keys,
+            NoteValue::Quarter,
+            None,
+            EntryMode::Insert,
+        );
+        assert_eq!(keys.caret(&session, None), at(0, onset));
+    }
+}
+
+#[test]
+fn a_voice_change_inside_a_longer_note_moves_the_caret_to_its_start() {
+    let font = font_or_skip!();
+    let mut score = treble(1);
+    write(
+        &mut score,
+        0,
+        0,
+        vec![note(Step::C, NoteValue::Half), rest_of(NoteValue::Half)],
+    );
+    let measure = &mut score.parts[0].staves[0].measures[0];
+    let mut second = Voice::new(2);
+    second.events = vec![
+        note(Step::A, NoteValue::Eighth),
+        rest_of(NoteValue::Eighth),
+        rest_of(NoteValue::Quarter),
+        rest_of(NoteValue::Half),
+    ];
+    measure.voices.push(second);
+    score.assign_ids();
+    let eighth = pick(&score.parts[0].staves[0].measures[0].voices[1].events[0]);
+    let session = opened(score, font);
+    let mut keys = started(&session);
+    keys.entered(&session, &[eighth]);
+
+    assert_eq!(keys.caret(&session, Some(2)), at(0, beats(1, 8)));
+    assert_eq!(keys.caret(&session, Some(1)), at(0, zero()));
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+    // A voice the bar has not got has nothing to be inside.
+    assert_eq!(keys.caret(&session, Some(3)), at(0, beats(1, 8)));
+}
+
+#[test]
+fn a_tuplet_rest_is_not_entered_into_but_a_plain_rest_is() {
+    let font = font_or_skip!();
+    let triplet = Duration::Written {
+        value: NoteValue::Eighth,
+        dots: 0,
+        tuplet: Some(TupletRatio::new(3, 2)),
+    };
+    let mut score = treble(2);
+    write(
+        &mut score,
+        0,
+        0,
+        vec![
+            Event::Rest(Rest::new(triplet)),
+            Event::Rest(Rest::new(triplet)),
+            Event::Rest(Rest::new(triplet)),
+            rest_of(NoteValue::Quarter),
+            rest_of(NoteValue::Half),
+        ],
+    );
+    let mut second = Voice::new(2);
+    second.events = vec![note(Step::A, NoteValue::Eighth)];
+    score.parts[0].staves[0].measures[0].voices.push(second);
+    score.assign_ids();
+    let eighth = pick(&score.parts[0].staves[0].measures[0].voices[1].events[0]);
+    let session = opened(score, font);
+    let mut keys = started(&session);
+    keys.entered(&session, &[eighth]);
+
+    assert_eq!(keys.caret(&session, Some(1)), at(0, beats(1, 12)));
+    assert_eq!(keys.caret(&session, Some(2)), at(0, beats(1, 8)));
+}
+
+/// Two staves of two bars: quarters C and D with a half rest above, half
+/// notes below.
+fn two_staves() -> Score {
+    let mut score = blank(vec![Clef::TREBLE, Clef::BASS], TimeSignature::new(4, 4), 2);
+    for measure in 0..2 {
+        write(
+            &mut score,
+            0,
+            measure,
+            vec![
+                note(Step::C, NoteValue::Quarter),
+                note(Step::D, NoteValue::Quarter),
+                rest_of(NoteValue::Half),
+            ],
+        );
+        write(
+            &mut score,
+            1,
+            measure,
+            vec![
+                note(Step::G, NoteValue::Half),
+                note(Step::A, NoteValue::Half),
+            ],
+        );
+    }
+    score
+}
+
+#[test]
+fn each_arrow_from_a_selection_takes_the_caret_to_what_it_selects() {
+    let font = font_or_skip!();
+    let session = opened(two_staves(), font);
+    let upper = |measure, index| picked(&session, 0, measure, index);
+    let lower = |measure, index| picked(&session, 1, measure, index);
+    let mut keys = started(&session);
+
+    for (from, toward, to, caret) in [
+        (upper(0, 1), Toward::Next, upper(0, 2), at(0, beats(1, 2))),
+        (upper(0, 1), Toward::Previous, upper(0, 0), at(0, zero())),
+        (upper(0, 1), Toward::NextMeasure, upper(1, 0), at(1, zero())),
+        (
+            upper(1, 1),
+            Toward::PreviousMeasure,
+            upper(0, 0),
+            at(0, zero()),
+        ),
+        (upper(1, 1), Toward::Down, lower(1, 0), on(0, 1, 1, zero())),
+        (lower(1, 1), Toward::Up, upper(1, 2), at(1, beats(1, 2))),
+    ] {
+        // An entry made before the arrow must not outrank where it goes.
+        keys.entered(&session, &[upper(1, 0)]);
+        assert_eq!(
+            keys.step(&session, Some(from), toward, None),
+            Some(to),
+            "{toward:?}"
+        );
+        assert_eq!(keys.caret(&session, None), caret, "{toward:?}");
+    }
+
+    // With nowhere to go, the selection and the caret stay.
+    for toward in [Toward::Previous, Toward::PreviousMeasure, Toward::Up] {
+        assert_eq!(
+            keys.step(&session, Some(upper(0, 0)), toward, None),
+            None,
+            "{toward:?}"
+        );
+        assert_eq!(keys.caret(&session, None), at(1, beats(1, 2)), "{toward:?}");
+    }
+}
+
+#[test]
+fn each_arrow_with_nothing_selected_starts_from_the_caret() {
+    let font = font_or_skip!();
+    let session = opened(two_staves(), font);
+    let upper = |measure, index| picked(&session, 0, measure, index);
+    let lower = |measure, index| picked(&session, 1, measure, index);
+    let mut keys = KeyEntry::default();
+
+    // The caret stands on the second bar's D.
+    for (toward, to) in [
+        (Toward::Next, upper(1, 2)),
+        (Toward::Previous, upper(1, 0)),
+        (Toward::PreviousMeasure, upper(0, 0)),
+        (Toward::Down, lower(1, 0)),
+    ] {
+        keys.start(&session, &[upper(1, 1)], None, 0);
+        assert_eq!(
+            keys.step(&session, None, toward, None),
+            Some(to),
+            "{toward:?}"
+        );
+    }
+    keys.start(&session, &[upper(0, 1)], None, 0);
+    assert_eq!(
+        keys.step(&session, None, Toward::NextMeasure, None),
+        Some(upper(1, 0))
+    );
+    keys.start(&session, &[lower(0, 1)], None, 0);
+    assert_eq!(
+        keys.step(&session, None, Toward::Up, None),
+        Some(upper(0, 2))
+    );
+
+    // A voice the bar has not got steps through the bar's first.
+    keys.start(&session, &[upper(0, 1)], None, 0);
+    assert_eq!(
+        keys.step(&session, None, Toward::Previous, Some(2)),
+        Some(upper(0, 0))
+    );
+}
+
+#[test]
+fn right_at_the_end_puts_the_caret_after_the_last_event() {
+    let font = font_or_skip!();
+    let mut score = treble(1);
+    write(
+        &mut score,
+        0,
+        0,
+        vec![
+            note(Step::C, NoteValue::Half),
+            note(Step::D, NoteValue::Half),
+        ],
+    );
+    let session = opened(score, font);
+    let first = picked(&session, 0, 0, 0);
+    let last = picked(&session, 0, 0, 1);
+    let mut keys = KeyEntry::default();
+    keys.start(&session, &[first], None, 0);
+
+    assert_eq!(keys.step(&session, None, Toward::Next, None), Some(last));
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 2)));
+    assert_eq!(keys.step(&session, Some(last), Toward::Next, None), None);
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 1)));
+
+    // Left from there goes back onto the last note, not over it.
+    assert_eq!(
+        keys.step(&session, None, Toward::Previous, None),
+        Some(last)
+    );
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 2)));
+
+    // The caret after the first note stands on the last, which has nothing
+    // to its right.
+    keys.entered(&session, &[first]);
+    assert_eq!(keys.step(&session, None, Toward::Next, None), None);
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 1)));
+}
+
+/// Two parts of one treble staff and two bars of rest each.
+fn two_parts() -> Score {
+    let part = |source: &str| {
+        let measures = (1..=2)
+            .map(|number| {
+                let mut measure = Measure::new(number);
+                let mut voice = Voice::new(1);
+                voice.events.push(Event::Rest(Rest::new(Duration::Measure)));
+                measure.voices.push(voice);
+                measure
+            })
+            .collect();
+        Part {
+            source_id: source.into(),
+            staves: vec![Staff::new(measures)],
+            ..Part::default()
+        }
+    };
+    let mut score = Score {
+        parts: vec![part("P1"), part("P2")],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+#[test]
+fn a_part_view_keeps_the_caret_of_its_part_and_moves_any_other() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let (first, second) = (score.parts[0].id, score.parts[1].id);
+    let rest = score.parts[1].staves[0].measures[1].voices[0].events[0].id();
+    let mut session = opened(score, font);
+    let mut keys = KeyEntry::default();
+    keys.start(&session, &[rest], None, 0);
+    assert_eq!(keys.caret(&session, None), on(1, 0, 1, zero()));
+
+    session.set_view(View::Part(second)).expect("a part");
+    keys.refresh(&session, 0);
+    assert_eq!(keys.caret(&session, None), on(1, 0, 1, zero()));
+
+    session.set_view(View::Part(first)).expect("a part");
+    keys.refresh(&session, 0);
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+}
+
+#[test]
+fn an_undone_bar_sends_the_caret_to_the_top_of_the_page() {
+    let font = font_or_skip!();
+    let mut score = treble(1);
+    write(&mut score, 0, 0, vec![note(Step::C, NoteValue::Whole)]);
+    let mut session = opened(score, font);
+    let append = session
+        .entry_at(
+            at(0, beats(1, 1)).unwrap(),
+            None,
+            note(Step::D, NoteValue::Quarter),
+            EntryMode::Insert,
+        )
+        .expect("a bar is appended");
+    session.apply(append.commands).expect("a good batch");
+    let mut keys = KeyEntry::default();
+    keys.start(&session, &append.entered, None, 0);
+    assert_eq!(keys.caret(&session, None), at(1, zero()));
+
+    session.undo().expect("an entry to undo");
+    assert_eq!(keys.caret(&session, None), None);
+    keys.refresh(&session, 0);
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+}
