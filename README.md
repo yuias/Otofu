@@ -15,7 +15,8 @@ and desktop) built on it.
 - Export a score as MusicXML
 - Save a score and its layout settings as a `.otofu` document
 - Edit scores in the browser or in a desktop app for macOS and Windows
-- Enter notes from a MIDI keyboard (desktop app on macOS)
+- Enter notes from a MIDI keyboard (desktop app on macOS, and
+  browsers with Web MIDI)
 - PDF output with embedded, subsetted fonts; SMuFL music fonts (Bravura)
 
 See [docs/notation.md](docs/notation.md) for the notation that is engraved.

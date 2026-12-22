@@ -1,7 +1,9 @@
 # Entering notes from a MIDI keyboard
 
 In note entry, a key pressed on a connected MIDI keyboard enters its pitch,
-as a click on the staff would. The desktop app takes keys on macOS.
+as a click on the staff would. The desktop app takes keys on macOS, and the
+browser editor where the browser has Web MIDI
+([web-editor.md](web-editor.md#entering-notes)).
 
 It is step entry: a note gets the value chosen in the palette or by a digit,
 however long the key is held, and there is no metronome.

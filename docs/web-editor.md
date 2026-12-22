@@ -239,6 +239,13 @@ The **voice** buttons choose the voice; the default is the bar's own voice.
 After a click the entered note is selected, every tied piece of it, and one undo
 takes the whole click back.
 
+A **MIDI keyboard** enters notes too, as described in
+[midi-input.md](midi-input.md). MIDI, Use MIDI Keyboard turns it on, and the
+browser then asks for permission. The choice is remembered: on a later visit
+the keyboard is on at once if the permission still stands. The item is there
+only in a browser with Web MIDI, such as Chrome, Edge or Firefox; Safari has
+none.
+
 ## Editing text
 
 Double-clicking written text (title, credit, lyric, part name, staff text)
