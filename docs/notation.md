@@ -63,5 +63,7 @@ What the engraver draws today.
 - Margins that change from page to page; staff sizes that differ between the
   staves of one system
 
-Notation recognition and live MIDI input are out of scope. What the desktop app
-plays of a score is described in [playback.md](playback.md).
+Notation recognition and recording a performance as it is played are out of
+scope. What the desktop app plays of a score is described in
+[playback.md](playback.md), and entering notes from a MIDI keyboard in
+[midi-input.md](midi-input.md).

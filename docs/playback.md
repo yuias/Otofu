@@ -49,7 +49,8 @@ app on other systems have no playback and show no control for it.
   same way. A part that is renamed goes on with the instrument it has; the
   next Play sets up the new one, unless an instrument was chosen for it.
 - A note sounds for half a second when it is entered, clicked or moved, with
-  the instrument of its part. Entering sounds the note put in. A click on a
+  the instrument of its part. Entering sounds the note put in, from a
+  [MIDI keyboard](midi-input.md) as from a click. A click on a
   notehead sounds that note alone and a click on a stem its chord. The arrow
   keys and the end of a drag sound the notes moved, at their new pitch. At
   most ten notes sound at once; more stay silent. A rest, a slur and every

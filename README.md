@@ -15,6 +15,7 @@ and desktop) built on it.
 - Export a score as MusicXML
 - Save a score and its layout settings as a `.otofu` document
 - Edit scores in the browser or in a desktop app for macOS and Windows
+- Enter notes from a MIDI keyboard (desktop app on macOS)
 - PDF output with embedded, subsetted fonts; SMuFL music fonts (Bravura)
 
 See [docs/notation.md](docs/notation.md) for the notation that is engraved.
@@ -161,6 +162,7 @@ see [docs/formats.md](docs/formats.md).
 | `otofu-document` | The `.otofu` save format |
 | `otofu-playback` | What a score sounds like: bars in playing order, timed notes and tempo, without audio |
 | `otofu-audio` | Turns a performance into what the `nod` engine plays; kept out of the engine crates |
+| `otofu-midi-input` | Finds the connected MIDI keyboards and hands over their keys; kept out of the engine crates |
 | `otofu-session` | A document being edited: pages, undo stacks, hit testing |
 | `otofu-cli` | The `otofu` command |
 | `otofu-app` | The desktop editor |
@@ -176,6 +178,7 @@ see [docs/formats.md](docs/formats.md).
 - [Finale import](docs/musx-import.md)
 - [Save format versions](docs/document-versions.md)
 - [Playback](docs/playback.md)
+- [MIDI keyboard input](docs/midi-input.md)
 - [Web editor](docs/web-editor.md)
 - [Desktop app style](docs/app-style.md)
 

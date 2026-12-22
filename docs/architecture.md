@@ -18,6 +18,11 @@ way:
   `otofu-audio` hands a performance to the `nod` audio engine and is not an
   engine crate: no engine crate depends on it or on `nod`. See
   [playback.md](playback.md).
+- Entry from a MIDI keyboard is split the same way. `otofu-session` holds the
+  caret and decides what a key enters, for every front end. `otofu-midi-input`
+  finds the keyboards through `nod`'s MIDI interface and hands over their keys;
+  its `system` function is the one place that picks the platform's backend. See
+  [midi-input.md](midi-input.md).
 
 ## The browser build
 
