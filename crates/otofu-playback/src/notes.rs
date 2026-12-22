@@ -2,12 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use otofu_model::{
     Articulation, Beats, Chord, Clef, ClefShape, Event, Id, Located, Measure, Note, NotePlacement,
-    NoteheadShape, Part, Score, SpannerKind, Step, TimeSignature,
+    NoteheadShape, Part, Score, SpannerKind, Step, TimeSignature, percussion::DRUM_KEYS,
 };
 
 use crate::dynamics::Dynamics;
 use crate::order::ticks;
-use crate::sounds::{DRUM_KEYS, drum_key};
+use crate::sounds::drum_key;
 use crate::{Key, PPQ, PlayedBar, PlayedNote, Tick};
 
 /// What one grace chord lasts, at most: a 32nd note.

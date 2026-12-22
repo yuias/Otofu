@@ -325,7 +325,7 @@ fn chord_base_pitch(midi: u8, percussion: bool, key: &Key) -> Pitch {
 /// from the drum table instead.
 fn written_note(midi: u8, percussion: bool, key: &Key) -> Note {
     if percussion {
-        let (display, head) = percussion::drum(midi);
+        let (display, head) = otofu_model::percussion::drum(midi);
         Note {
             head,
             ..Note::placed(NotePlacement::Unpitched {

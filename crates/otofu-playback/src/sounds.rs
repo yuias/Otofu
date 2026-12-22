@@ -1,6 +1,4 @@
-use std::ops::RangeInclusive;
-
-use otofu_model::{Event, NotePlacement, NoteheadShape, Part, Score, Step};
+use otofu_model::{Event, NotePlacement, NoteheadShape, Part, Score, Step, percussion::DRUM_KEYS};
 
 /// What plays a part: a General MIDI program, counted from 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,11 +407,6 @@ pub fn part_sound(score: &Score, part: usize) -> PartSound {
     });
     PartSound { program }
 }
-
-/// The drum keys an instrument can be expected to have: General MIDI 2's. A
-/// source can state others, for an instrument of its own, and playing those
-/// would be silence.
-pub(crate) const DRUM_KEYS: RangeInclusive<u8> = 27..=87;
 
 /// The General MIDI drum key of a note of the part at `part`.
 ///

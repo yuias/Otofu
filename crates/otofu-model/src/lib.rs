@@ -16,6 +16,7 @@
 mod accidentals;
 pub mod duration;
 pub mod edit;
+pub mod percussion;
 pub mod pitch;
 pub mod score;
 
