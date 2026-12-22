@@ -18,6 +18,7 @@
     hovered = undefined,
     hoveredBar = undefined,
     pickedBars = [],
+    caret = null,
     muted = undefined,
     zoom = 4,
     dragged = new Set<number>(),
@@ -48,6 +49,8 @@
     /// the staff lines are drawn over the lines, which run the whole system.
     hoveredBar?: BarBox;
     pickedBars?: BarBox[];
+    /// Where a MIDI keyboard's next note goes, on this page.
+    caret?: { x: number; top: number; bottom: number } | null;
     /// A source not to draw at all, which is the text being typed over: the
     /// editor stands where it was, and two copies of a title would show.
     muted?: string;
@@ -336,6 +339,17 @@
     />
     {@render barLines(bar, 'picked')}
   {/each}
+  {#if caret}
+    <!-- Two screen pixels wide at any zoom. -->
+    <line
+      class="caret"
+      x1={caret.x}
+      y1={caret.top}
+      x2={caret.x}
+      y2={caret.bottom}
+      stroke-width={2 / zoom}
+    />
+  {/if}
   {#if box}
     <rect
       class="marquee"
@@ -394,8 +408,13 @@
   /* Drawn again on every click, so a press that landed on them would lose its
      element before the release, and the browser would drop the double-click. */
   .bar,
-  .bar-line {
+  .bar-line,
+  .caret {
     pointer-events: none;
+  }
+
+  .caret {
+    stroke: var(--selected);
   }
 
   .bar {

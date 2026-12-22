@@ -114,6 +114,14 @@
     bars?: PickedBars;
   };
 
+  /// Where the next key of a MIDI keyboard goes, as drawn (`CaretLine`).
+  type CaretLine = { page: number; x: number; top: number; bottom: number };
+  /// What a message of the keyboard did (`Pressed`).
+  type Pressed =
+    | 'Ignored'
+    | 'Refused'
+    | { Entered: { changed: Changed; entered: number[]; onset: Entry['onset'] } };
+
   type Box = { left: number; top: number; right: number; bottom: number };
 
   let engine: Otofu | null = $state(null);
@@ -191,6 +199,11 @@
   /// chosen, while the browser may still be asking.
   let keyboardOn = $state(false);
   let keyboard: MidiInput | null = null;
+  /// How many inputs are connected; none while the keyboard is off.
+  let keyboardSources = $state(0);
+  /// The engine's caret while entering. A copy, read again wherever it can have
+  /// moved, since nothing tells when the engine's state changes.
+  let caret: CaretLine | null = $state(null);
   /// Counts the openings and closings, so that access granted late to one
   /// since given up is closed rather than kept.
   let keyboardAttempt = 0;
@@ -241,8 +254,13 @@
     keyboardOn = true;
     try {
       const opened = await listen(navigator, {
-        message: () => {},
-        sources: () => {},
+        message: keyed,
+        sources: (count) => {
+          if (attempt !== keyboardAttempt) return;
+          keyboardSources = count;
+          // The release of a held key may never come from an input now gone.
+          engine?.keysReleased();
+        },
       });
       if (attempt === keyboardAttempt) keyboard = opened;
       else opened.close();
@@ -259,12 +277,61 @@
     keyboard?.close();
     keyboard = null;
     keyboardOn = false;
+    keyboardSources = 0;
+    engine?.keysReleased();
   }
 
   function toggleKeyboard() {
     keepWanted(!keyboardOn);
     if (keyboardOn) closeKeyboard();
     else void openKeyboard();
+  }
+
+  function readCaret() {
+    const line = entering ? engine?.caretLine(voice ?? undefined) : undefined;
+    caret = line ? JSON.parse(line) : null;
+  }
+
+  /// A message of the MIDI keyboard. A press enters a note only while the
+  /// window has the focus and nothing else takes input; a release counts either
+  /// way.
+  function keyed(bytes: Uint8Array) {
+    if (!engine || !entering) return;
+    // A MIDI message has no target, so the focused element says whether a menu
+    // or a field is in use.
+    const accept = takesInput(document.activeElement) && document.hasFocus();
+    let pressed: Pressed;
+    try {
+      pressed = JSON.parse(engine.key(bytes, accept, value, voice ?? undefined, entryMode));
+    } catch (error) {
+      status = `${error}`;
+      return;
+    }
+    if (pressed === 'Ignored') return;
+    if (pressed === 'Refused') {
+      status = m.status_refused();
+      return;
+    }
+    const { changed, entered, onset } = pressed.Entered;
+    settle(changed);
+    pickNotes(entered);
+    status = m.status_entered({
+      value: valueName(value),
+      onset: fraction(onset),
+      mode: modeName(entryMode),
+    });
+    // The page follows the caret, which may have left the note's page. A caret
+    // on a staff that is not drawn leaves the note to be shown.
+    const drawn = engine.drawnAt(entered[0]);
+    const shown: { page: number } | null = caret ?? (drawn ? JSON.parse(drawn) : null);
+    if (!shown) return;
+    if (shown.page !== index) show(shown.page);
+    tick().then(() => {
+      const target =
+        document.querySelector('svg .caret') ??
+        document.querySelector(`[data-source="${entered[0]}.0"]`);
+      target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
   }
 
   async function offer() {
@@ -619,6 +686,10 @@
       picks = [];
       index = 0;
       show(0);
+      // Entry mode outlasts the document, and the new engine's keys have no
+      // place to go yet.
+      if (entering) engine.keysStart('[]', undefined, index);
+      readCaret();
       fit = 'width';
       undoable = false;
       redoable = false;
@@ -713,13 +784,22 @@
   /// Switches between entering and selecting. Entering starts with nothing
   /// held, since a click is about to mean something else.
   function mode(enter: boolean) {
-    entering = enter;
     if (enter) {
+      // Only on switching on: asking again, with nothing held, would send the
+      // caret back to the start of the page. Read before the selection is
+      // cleared, since that says where to start.
+      if (!entering) {
+        engine?.keysStart(pickedIds, heldBars && JSON.stringify(heldBars.range), index);
+      }
+      entering = true;
       picks = [];
       announce();
     } else {
+      engine?.keysReleased();
+      entering = false;
       describe();
     }
+    readCaret();
   }
 
   function chooseValue(chosen: Enterable) {
@@ -734,6 +814,7 @@
 
   function chooseVoice(chosen: number | null) {
     voice = chosen;
+    readCaret();
     if (entering) announce();
   }
 
@@ -1154,19 +1235,26 @@
     const at: Entry = JSON.parse(going);
     const changed = edit(at.commands);
     if (!changed) return;
-    // The note that just went in is what the next gesture is about, so it is
-    // selected: a run of notes can be stepped or respelled without clicking
-    // each one again. Every piece of a note's ink carries the note itself,
-    // and a notehead is the first of them. `changed.added` would also name
-    // the music an insert moved on, so the entry's own list is used.
-    picks = at.entered
-      .map((id) => ({ key: `${id}.0`, id, nth: 0, role: 'Notehead', reading: readingOf(id) }))
-      .filter((pick) => pick.reading !== null && isNote(pick.reading));
+    engine.keysEntered(JSON.stringify(at.entered));
+    readCaret();
+    // `changed.added` would also name the music an insert moved on, so the
+    // entry's own list is used.
+    pickNotes(at.entered);
     status = m.status_entered({
       value: valueName(value),
       onset: fraction(at.onset),
       mode: modeName(used),
     });
+  }
+
+  /// Selects the notes just entered: they are what the next gesture is about,
+  /// so a run of notes can be stepped or respelled without clicking each one
+  /// again. Every piece of a note's ink carries the note itself, and a notehead
+  /// is the first of them.
+  function pickNotes(entered: number[]) {
+    picks = entered
+      .map((id) => ({ key: `${id}.0`, id, nth: 0, role: 'Notehead', reading: readingOf(id) }))
+      .filter((pick) => pick.reading !== null && isNote(pick.reading));
   }
 
   /// Sends a batch and draws again only what it says differs.
@@ -1204,6 +1292,8 @@
     if (changed.redraw.includes(index)) {
       show(index);
     }
+    engine?.keysRefresh(index);
+    readCaret();
     undoable = engine?.canUndo() ?? false;
     redoable = engine?.canRedo() ?? false;
     // The numbers and ids of the bars are read below, once the range is the
@@ -1402,8 +1492,13 @@
       }
       return [];
     });
-    if (entering) announce();
-    else describe();
+    if (entering) {
+      engine.keysEntered(JSON.stringify(changed.added));
+      readCaret();
+      announce();
+    } else {
+      describe();
+    }
   }
 
   /// The engine's own name for each direction action asks to move in.
@@ -1418,15 +1513,22 @@
 
   /// Moves the selection to the entry next to its last pick, the way
   /// Finale's own arrow keys do. Leaves everything as it is where the engine
-  /// finds nowhere to go — past the end of the score, say.
+  /// finds nowhere to go — past the end of the score, say. While entering, the
+  /// caret moves too, and with nothing held the move starts from it.
   function navigate(toward: string) {
-    if (!engine || picks.length === 0) return;
+    if (!engine) return;
     // From selected bars, the side the move leaves them by.
     const anchor = heldBars
       ? heldBars.ids.at(toward === 'Next' || toward === 'NextMeasure' ? -1 : 0)
-      : picks[picks.length - 1].id;
-    if (anchor === undefined) return;
-    const answer = engine.adjacent(anchor, toward);
+      : picks.at(-1)?.id;
+    let answer: string | undefined;
+    if (entering) {
+      answer = engine.keysStep(anchor, toward, voice ?? undefined);
+      // Past the last event the caret moves and the selection does not.
+      readCaret();
+    } else if (anchor !== undefined) {
+      answer = engine.adjacent(anchor, toward);
+    }
     if (!answer) return;
     const id: number = JSON.parse(answer);
     const reading = readingOf(id);
@@ -1963,6 +2065,7 @@
                   {hovered}
                   {hoveredBar}
                   {pickedBars}
+                  caret={keyboardSources > 0 && caret?.page === index ? caret : null}
                   {zoom}
                   dragged={draggedNotes}
                   {dragSteps}
