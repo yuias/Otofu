@@ -1,7 +1,33 @@
-//! Entering notes from a MIDI keyboard, given to the editor without a device.
+//! Entering notes from a MIDI keyboard, given to the editor or to a window
+//! whose keyboard is a fake.
 
-use otofu_app::{actions::Action, assets::Fonts, doc::Doc, editor::Editor, i18n::Locale};
+mod ui_font;
+
+use std::{
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+
+use eframe::egui::{self, ViewportEvent, ViewportId};
+use egui_kittest::{Harness, kittest::Queryable};
+use nod_midi_io::{
+    Error, MidiBackend, MidiInput, MidiInputCallback, MidiSourceId, MidiSourceInfo, OpenInputError,
+    midi1_to_ump,
+};
+use otofu_app::{
+    App,
+    actions::Action,
+    assets::Fonts,
+    doc::Doc,
+    editor::Editor,
+    i18n::{Locale, Msg, tr},
+    prefs::Prefs,
+    style,
+};
+use otofu_audio::manual::{Manual, Notes, noting_output};
 use otofu_drawlist::Point;
+use otofu_midi_input::Input;
 use otofu_model::{Beats, Event, Instrument, Located, NoteValue, Step, TimeSignature};
 use otofu_session::{KeyEvent, NewDocument};
 
@@ -273,4 +299,363 @@ fn editor_moves_the_caret_to_the_part_shown() {
         panic!("a note is picked");
     };
     assert_eq!(event.part, 1);
+}
+
+#[derive(Default)]
+struct Plugged {
+    sources: Vec<&'static str>,
+    callback: Option<Box<dyn MidiInputCallback>>,
+}
+
+/// A MIDI backend whose sources and keys the test decides.
+#[derive(Clone, Default)]
+struct Keyboard(Arc<Mutex<Plugged>>);
+
+impl Keyboard {
+    fn plug(&self, sources: &[&'static str]) {
+        self.0.lock().unwrap().sources = sources.to_vec();
+    }
+
+    /// Sends one message from a thread of its own, as a driver does, if the
+    /// keyboard is open.
+    fn send(&self, bytes: [u8; 3]) {
+        let held = Arc::clone(&self.0);
+        thread::spawn(move || {
+            let word = midi1_to_ump(0, &bytes).expect("a channel message");
+            if let Some(callback) = &mut held.lock().unwrap().callback {
+                callback.receive(0, &[word]);
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    fn down(&self, key: u8) {
+        self.send([0x90, key, 64]);
+    }
+
+    fn up(&self, key: u8) {
+        self.send([0x80, key, 0]);
+    }
+
+    fn open(&self) -> bool {
+        self.0.lock().unwrap().callback.is_some()
+    }
+}
+
+impl MidiBackend for Keyboard {
+    fn name(&self) -> &'static str {
+        "fake"
+    }
+
+    fn sources(&self) -> Result<Vec<MidiSourceInfo>, Error> {
+        let sources = &self.0.lock().unwrap().sources;
+        Ok(sources
+            .iter()
+            .map(|&name| MidiSourceInfo {
+                id: MidiSourceId(name.into()),
+                name: name.into(),
+            })
+            .collect())
+    }
+
+    fn open_input(
+        &self,
+        _: &[MidiSourceId],
+        callback: Box<dyn MidiInputCallback>,
+    ) -> Result<Box<dyn MidiInput>, OpenInputError> {
+        self.0.lock().unwrap().callback = Some(callback);
+        Ok(Box::new(Opened(self.clone())))
+    }
+}
+
+struct Opened(Keyboard);
+
+impl MidiInput for Opened {
+    fn set_sources(&mut self, _: &[MidiSourceId]) -> Result<(), Error> {
+        unreachable!("inputs are reopened instead")
+    }
+
+    fn close(&mut self) -> Result<(), Error> {
+        self.0.0.lock().unwrap().callback = None;
+        Ok(())
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+/// A window with one fake keyboard plugged in, and an output to sound on.
+struct Window {
+    harness: Harness<'static, App>,
+    keyboard: Keyboard,
+    manual: Manual,
+    notes: Notes,
+}
+
+/// `None` where the assets have not been fetched.
+fn window() -> Option<Window> {
+    let (Ok(fonts), Some(ui_fonts)) = (Fonts::load(), ui_font::ui_font()) else {
+        eprintln!("skipping: no fonts found; run scripts/fetch-assets.sh");
+        return None;
+    };
+    Locale::En.set();
+    let (output, manual, notes) = noting_output();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_context_setup(move |ctx| style::install(ctx, &ui_fonts))
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |_| {
+            let mut app = App::new(fonts, Prefs::default());
+            app.attach_playback(output);
+            app
+        });
+    let keyboard = Keyboard::default();
+    keyboard.plug(&["a"]);
+    let ctx = harness.ctx.clone();
+    let wake = Arc::new(move || ctx.request_repaint());
+    harness
+        .state_mut()
+        .attach_midi_input(Input::new(Box::new(keyboard.clone()), wake));
+    harness.run();
+    Some(Window {
+        harness,
+        keyboard,
+        manual,
+        notes,
+    })
+}
+
+impl Window {
+    fn perform(&mut self, action: Action) {
+        let ctx = self.harness.ctx.clone();
+        self.harness.state_mut().perform(&ctx, action);
+        self.harness.run();
+    }
+
+    /// Switches entry mode on, which opens the keyboard.
+    fn enter(&mut self) {
+        self.perform(Action::Enter);
+        assert!(self.keyboard.open());
+    }
+
+    /// A key struck and let go, and the frame that hears it.
+    fn strike(&mut self, key: u8) {
+        self.keyboard.down(key);
+        self.keyboard.up(key);
+        self.harness.step();
+    }
+
+    fn close(&mut self) {
+        self.harness
+            .input_mut()
+            .viewports
+            .entry(ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(ViewportEvent::Close);
+        self.harness.step();
+    }
+
+    fn click(&mut self, label: &str) {
+        self.harness.get_by_label(label).click();
+        self.harness.run();
+    }
+
+    /// The pitches of each event of the first bar of the top staff.
+    fn entered(&self) -> Vec<Vec<(Step, i8)>> {
+        pitches(&self.harness.state().editor, 0)
+            .into_iter()
+            .filter(|notes| !notes.is_empty())
+            .collect()
+    }
+
+    fn repaint_delay(&self) -> Duration {
+        self.harness.output().viewport_output[&ViewportId::ROOT].repaint_delay
+    }
+}
+
+#[test]
+fn window_enters_and_sounds_a_key_from_another_thread() {
+    let Some(mut window) = window() else { return };
+    window.enter();
+    let builds = window.harness.state().page.builds();
+
+    window.keyboard.down(60);
+    window.harness.step();
+
+    assert_eq!(window.entered(), [[(Step::C, 4)]]);
+    assert!(
+        window.harness.state().page.builds() > builds,
+        "the page is drawn again"
+    );
+    let mut buffer = vec![0.0_f32; 256 * 2];
+    window.manual.run_into(&mut buffer, 256, 2);
+    let begun: Vec<u8> = window
+        .notes
+        .take()
+        .into_iter()
+        .filter(|&(_, on, _, _)| on)
+        .map(|(_, _, _, key)| key)
+        .collect();
+    assert_eq!(begun, [60]);
+}
+
+#[test]
+fn window_ignores_keys_behind_a_dialog_a_notice_and_a_text_field() {
+    let Some(mut window) = window() else { return };
+    window.enter();
+
+    window.perform(Action::Preferences);
+    assert!(window.harness.state().dialog_open());
+    window.strike(60);
+    window.harness.key_press(egui::Key::Escape);
+    window.harness.run();
+    assert!(!window.harness.state().dialog_open());
+    assert!(window.entered().is_empty(), "nor once the dialog is gone");
+
+    // A field with the keyboard's focus, which is what typing in one is.
+    let field = egui::Id::unique("a field");
+    window
+        .harness
+        .ctx
+        .memory_mut(|memory| memory.request_focus(field));
+    assert!(window.harness.ctx.egui_wants_keyboard_input());
+    window.strike(60);
+    assert!(window.entered().is_empty());
+    window
+        .harness
+        .ctx
+        .memory_mut(|memory| memory.surrender_focus(field));
+    window.harness.run();
+
+    // An unsaved document asks before it closes.
+    window.strike(62);
+    window.close();
+    window.harness.run();
+    assert!(window.harness.state().asking());
+    window.strike(64);
+    assert_eq!(window.entered(), [[(Step::D, 4)]]);
+}
+
+#[test]
+fn window_drops_keys_queued_behind_an_answered_prompt() {
+    let Some(mut window) = window() else { return };
+    window.enter();
+    window.strike(60);
+    window.close();
+    window.harness.run();
+
+    // As with keys played at a file panel that the answer opened, which are
+    // still waiting when the frames go on.
+    window
+        .harness
+        .get_by_label(tr(Msg::AppUnsavedCancel))
+        .click();
+    window.harness.step();
+    assert!(!window.harness.state().asking());
+    window.strike(62);
+    assert_eq!(window.entered(), [[(Step::C, 4)]]);
+
+    window.strike(64);
+    assert_eq!(window.entered(), [[(Step::C, 4)], [(Step::E, 4)]]);
+}
+
+#[test]
+fn window_ignores_keys_without_the_focus_and_as_it_returns() {
+    let Some(mut window) = window() else { return };
+    window.enter();
+
+    window.harness.input_mut().focused = false;
+    window.harness.step();
+    window.strike(60);
+    assert!(window.entered().is_empty());
+
+    // Played while another program was in front, with no frame before the
+    // focus came back.
+    window.keyboard.down(62);
+    window.keyboard.up(62);
+    window.harness.input_mut().focused = true;
+    window.harness.step();
+    assert!(window.entered().is_empty());
+
+    window.strike(64);
+    assert_eq!(window.entered(), [[(Step::E, 4)]]);
+}
+
+#[test]
+fn window_does_not_hold_a_key_lifted_during_a_dialog() {
+    let Some(mut window) = window() else { return };
+    window.enter();
+    window.keyboard.down(60);
+    window.harness.step();
+
+    window.perform(Action::Preferences);
+    window.keyboard.up(60);
+    window.harness.step();
+    window.harness.key_press(egui::Key::Escape);
+    window.harness.run();
+    window.strike(64);
+
+    assert_eq!(window.entered(), [[(Step::C, 4)], [(Step::E, 4)]]);
+}
+
+#[test]
+fn window_does_not_hold_a_key_over_a_change_of_keyboards() {
+    let Some(mut window) = window() else { return };
+    window.enter();
+    window.keyboard.down(60);
+    window.harness.step();
+
+    // More than a second of frames, for the next look.
+    window.keyboard.plug(&["b"]);
+    window.harness.run_steps(6);
+    assert!(window.keyboard.open());
+    window.strike(64);
+
+    assert_eq!(window.entered(), [[(Step::C, 4)], [(Step::E, 4)]]);
+}
+
+#[test]
+fn window_opens_the_keyboard_only_while_entering() {
+    let Some(mut window) = window() else { return };
+    assert!(!window.keyboard.open());
+    window.enter();
+    window.perform(Action::Select);
+    assert!(!window.keyboard.open());
+
+    window.enter();
+    window.perform(Action::New);
+    window.click(tr(Msg::NewCreate));
+    assert!(!window.harness.state().editor.entering());
+    assert!(!window.keyboard.open());
+
+    window.enter();
+    window.close();
+    assert!(!window.keyboard.open());
+    window.harness.run_steps(6);
+    assert!(!window.keyboard.open(), "and stays closed");
+}
+
+#[test]
+fn window_wakes_within_a_second_only_while_entering() {
+    let Some(mut window) = window() else { return };
+    let idle = window.repaint_delay();
+    assert!(idle > Duration::from_secs(1));
+
+    window.enter();
+    assert!(window.repaint_delay() <= Duration::from_secs(1));
+    // With nothing plugged in too, or a keyboard would never be found.
+    window.keyboard.plug(&[]);
+    window.harness.run_steps(6);
+    assert!(!window.keyboard.open());
+    window.harness.run();
+    assert!(window.repaint_delay() <= Duration::from_secs(1));
+
+    window.perform(Action::Select);
+    assert_eq!(window.repaint_delay(), idle);
 }

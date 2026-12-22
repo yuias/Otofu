@@ -54,6 +54,7 @@ use eframe::egui;
 use i18n::{Msg, tr, trf};
 use menu::MenuModel;
 use otofu_audio::Output;
+use otofu_midi_input::{Heard, Input};
 use otofu_session::NewDocument;
 use page::PageView;
 use playback::Playback;
@@ -140,6 +141,10 @@ pub struct App {
     /// Attached by `main` where there is a sound device to play through, so a
     /// test's `App` has none and the window shows no Play button.
     playback: Option<Playback>,
+    /// MIDI keyboards, attached by `main` where the platform has them.
+    keyboards: Option<Input>,
+    /// Whether the window had the focus in the last frame.
+    had_focus: bool,
     /// The panel of instruments and volumes, which has the bar's button.
     sounds: sounds::Panel,
     schedule: Schedule,
@@ -180,6 +185,8 @@ impl App {
             closing: false,
             recovery: None,
             playback: None,
+            keyboards: None,
+            had_focus: false,
             sounds: sounds::Panel::default(),
             schedule,
             orphans: Vec::new(),
@@ -218,6 +225,37 @@ impl App {
     /// Plays through `output`, which opens its device at the first Play.
     pub fn attach_playback(&mut self, output: Output) {
         self.playback = Some(Playback::new(output));
+    }
+
+    /// Takes notes from `input`, whose keyboards are open only while entering.
+    pub fn attach_midi_input(&mut self, input: Input) {
+        self.keyboards = Some(input);
+    }
+
+    /// Opens or closes the keyboards with the entry mode, and gives the editor
+    /// what was played since the last frame. A press counts only where
+    /// `accept`.
+    fn hear_keyboards(&mut self, ctx: &egui::Context, accept: bool) {
+        let Some(keyboards) = &mut self.keyboards else {
+            return;
+        };
+        let now = ctx.input(|input| input.time);
+        if let Some(seconds) = keyboards.listen(self.editor.entering(), now) {
+            ctx.request_repaint_after(Duration::from_secs_f64(seconds));
+        }
+        // Everything is taken in every frame, so that no press waits to be
+        // entered later.
+        for heard in keyboards.heard() {
+            match heard {
+                Heard::Key(event) => {
+                    if self.editor.key(event, accept) {
+                        self.page.invalidate();
+                        ctx.request_repaint();
+                    }
+                }
+                Heard::SourcesChanged => self.editor.release_keys(),
+            }
+        }
     }
 
     /// Whether a score is playing. `None` without an output, where there is
@@ -682,6 +720,9 @@ impl eframe::App for App {
                 self.ask.get_or_insert(Ask::Unsaved(Leave::Close));
             } else {
                 self.close_playback();
+                // Dropped, which closes it, so that nothing later in this
+                // frame opens it again.
+                self.keyboards = None;
             }
         }
         #[cfg(target_os = "macos")]
@@ -733,6 +774,12 @@ impl eframe::App for App {
                 }
             }
         }
+        // After the actions, so that a key goes where they left the caret. Only
+        // with the focus in the last frame too: keys struck while another
+        // program was in front arrive together with its return.
+        let focused = ctx.input(|input| input.focused);
+        let had_focus = std::mem::replace(&mut self.had_focus, focused);
+        self.hear_keyboards(ctx, free && focused && had_focus);
         // After the actions, so that an edit made by one of them reaches the
         // music in the same frame. A note they entered or moved sounds before
         // the player is asked when it next needs a frame.
@@ -998,6 +1045,9 @@ impl eframe::App for App {
         // the next; egui would otherwise wait for the next input.
         if answer.is_some() || job.is_some() {
             ctx.request_repaint();
+            // A file panel holds up the frames, and the focus may be back
+            // before the next one: keys played at the panel must not count.
+            self.had_focus = false;
         }
         if let Some(job) = job {
             self.run(&ctx, job);

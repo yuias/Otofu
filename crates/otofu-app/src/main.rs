@@ -1,7 +1,10 @@
 // A release build on Windows has no console window behind the app's own.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::sync::Arc;
+
 use otofu_app::{App, assets::Fonts, prefs::Prefs, recovery::Recovery, ui_font::UiFont};
+use otofu_midi_input::Input;
 
 fn main() -> eframe::Result {
     let fonts = match Fonts::load() {
@@ -43,6 +46,11 @@ fn main() -> eframe::Result {
             app.attach_menu(cc);
             #[cfg(target_os = "macos")]
             app.attach_playback(otofu_audio::system());
+            if let Some(backend) = otofu_midi_input::system() {
+                let ctx = cc.egui_ctx.clone();
+                let wake = Arc::new(move || ctx.request_repaint());
+                app.attach_midi_input(Input::new(backend, wake));
+            }
             Ok(Box::new(app))
         }),
     )

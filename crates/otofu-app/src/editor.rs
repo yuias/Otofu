@@ -676,6 +676,11 @@ impl Editor {
         redraw
     }
 
+    /// Forgets which keys are held, when the release of one may never come.
+    pub fn release_keys(&mut self) {
+        self.keys.release_all();
+    }
+
     /// The ids of what is picked, each once: a note's notehead and its
     /// accidental are separate picks of one id. Selected bars are the notes
     /// and rests in them.
