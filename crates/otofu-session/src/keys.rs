@@ -1,9 +1,10 @@
 //! Entry from a keyboard, which has no point on the page to aim with.
 
-use crate::{BarRange, Changed, EntryMode, Session, Toward, is_tuplet_member};
+use crate::{BarRange, Changed, EntryMode, Mint, Session, Toward, is_tuplet_member};
+use otofu_engrave::staffpos;
 use otofu_model::{
     Beats, Chord, ClefShape, Command, Duration, EditError, Event, EventAt, Id, Key, Located,
-    Measure, Note, NoteValue, Part, Pitch, SpannerKind, Step, TimeSignature, Voice,
+    Measure, Note, NoteValue, Part, Pitch, Spanner, SpannerKind, Step, TimeSignature, Voice,
 };
 use serde::Serialize;
 use std::collections::{BTreeSet, HashSet};
@@ -72,14 +73,15 @@ pub struct With {
 /// What a key event did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Pressed {
-    /// A release, or a press that was not to be acted on.
+    /// A release, a press that was not to be acted on, or a note the chord
+    /// being held already has.
     Ignored,
     /// The note cannot go where the caret is; nothing changed.
     Refused,
     Entered(KeyedEntry),
 }
 
-/// A note a key has entered, already applied.
+/// A note a key has entered or added to a chord, already applied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct KeyedEntry {
     pub changed: Changed,
@@ -269,7 +271,8 @@ impl KeyEntry {
     }
 
     /// A key going down or up. A press is acted on only where `accept`; a
-    /// release always is.
+    /// release always is. A press made while a key of the last entered chord
+    /// is down joins that chord, whatever `with` says.
     pub fn key(
         &mut self,
         session: &mut Session,
@@ -285,6 +288,9 @@ impl KeyEntry {
                 return Ok(Pressed::Ignored);
             }
         };
+        if let Some((start, pieces)) = self.open_chord(session) {
+            return self.join(session, start, &pieces, key);
+        }
         // Resolved, not the raw end of the last entry: overwriting at the end
         // of a bar that has a next one would push that bar's music.
         let Some(caret) = self.caret(session, with.voice) else {
@@ -317,6 +323,108 @@ impl KeyEntry {
     /// Forgets which keys are held: mode left, sources changed.
     pub fn release_all(&mut self) {
         self.held.clear();
+    }
+
+    /// The chord a further key would join, as its tied pieces and the place it
+    /// starts at: the last entry, while a key of it is held and all of it
+    /// still stands. An undo takes it away and a redo brings it back.
+    fn open_chord(&self, session: &Session) -> Option<(Caret, Vec<Chord>)> {
+        if self.held.is_empty() {
+            return None;
+        }
+        let pieces = self
+            .trail
+            .last()?
+            .iter()
+            .map(|&id| {
+                let (at, _) = session.entry_position(id)?;
+                match session.score.event(at)? {
+                    Event::Chord(chord) => Some((at, chord.clone())),
+                    Event::Rest(_) => None,
+                }
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let at = pieces.first()?.0;
+        let start = Caret {
+            part: at.part,
+            staff: at.staff,
+            measure: at.measure,
+            onset: session.onset_of(at)?,
+        };
+        Some((start, pieces.into_iter().map(|(_, chord)| chord).collect()))
+    }
+
+    /// Adds the note of `key` to every piece of a chord, tying the new notes
+    /// as the pieces are.
+    fn join(
+        &mut self,
+        session: &mut Session,
+        start: Caret,
+        pieces: &[Chord],
+        key: u8,
+    ) -> Result<Pressed, EditError> {
+        // Written as at the chord's own place: the caret may already be in a
+        // bar with another signature.
+        let Some(note) = session.keyed_note(start, key) else {
+            return Ok(Pressed::Refused);
+        };
+        if pieces[0]
+            .notes
+            .iter()
+            .any(|held| held.placement == note.placement)
+        {
+            self.held.insert(key);
+            return Ok(Pressed::Ignored);
+        }
+
+        // From the bottom of the chord up, as the engraver orders its notes.
+        let height = |note: &Note| {
+            let alter = note.pitch().map(|pitch| pitch.alter_quarters);
+            (staffpos::diatonic(note), alter)
+        };
+        let mut mint = Mint(session.score.unminted());
+        let mut commands = Vec::new();
+        let mut entered = Vec::new();
+        let mut added = Vec::new();
+        for chord in pieces {
+            let index = chord
+                .notes
+                .iter()
+                .take_while(|held| height(held) < height(&note))
+                .count();
+            let id = mint.id();
+            commands.push(Command::InsertNote {
+                chord: chord.id,
+                index,
+                note: Note { id, ..note.clone() },
+            });
+            let mut notes: Vec<Id> = chord.notes.iter().map(|held| held.id).collect();
+            notes.insert(index, id);
+            entered.extend(notes);
+            added.push(id);
+        }
+        let next = added.iter().skip(1);
+        commands.extend(
+            added
+                .iter()
+                .zip(next)
+                .map(|(&from, &to)| Command::AddSpanner {
+                    spanner: Spanner {
+                        id: mint.id(),
+                        ..Spanner::new(SpannerKind::Tie, from, to)
+                    },
+                }),
+        );
+        let signs = session.missing_signs(start.part, start.staff, &commands)?;
+        commands.extend(signs);
+        let changed = session.apply(commands)?;
+        self.held.insert(key);
+        Ok(Pressed::Entered(KeyedEntry {
+            changed,
+            heard: added.into_iter().take(1).collect(),
+            entered,
+            onset: start.onset,
+        }))
     }
 
     /// The end of the latest entered event that still exists, else the origin:

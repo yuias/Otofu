@@ -1348,3 +1348,261 @@ fn signs_already_there_stay() {
         [Some(Accidental::Flat), Some(Accidental::Natural)]
     );
 }
+
+/// Presses a key and keeps it down.
+fn hold(session: &mut Session, keys: &mut KeyEntry, key: u8) -> Pressed {
+    down(
+        session,
+        keys,
+        key,
+        with(NoteValue::Quarter, EntryMode::Overwrite),
+    )
+}
+
+fn lift(session: &mut Session, keys: &mut KeyEntry, key: u8) {
+    keys.key(
+        session,
+        KeyEvent::Up(key),
+        true,
+        with(NoteValue::Quarter, EntryMode::Overwrite),
+    )
+    .expect("a release edits nothing");
+}
+
+/// Every note of each event of a bar of the first voice, a rest as none.
+fn chords(session: &Session, measure: usize) -> Vec<Vec<Option<Pitch>>> {
+    events(session, 0, measure)
+        .iter()
+        .map(|event| match event {
+            Event::Chord(chord) => chord.notes.iter().map(|note| note.pitch()).collect(),
+            Event::Rest(_) => Vec::new(),
+        })
+        .collect()
+}
+
+/// The ids of the notes of an event of the first voice.
+fn note_ids(session: &Session, measure: usize, index: usize) -> Vec<Id> {
+    match &events(session, 0, measure)[index] {
+        Event::Chord(chord) => chord.notes.iter().map(|note| note.id).collect(),
+        Event::Rest(_) => Vec::new(),
+    }
+}
+
+#[test]
+fn chord_of_held_keys_is_written_low_to_high_at_one_place() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+
+    for (key, place) in [(64, 0), (60, 0), (67, 2)] {
+        let entry = entered(hold(&mut session, &mut keys, key));
+
+        assert_eq!(entry.onset, zero(), "key {key}");
+        assert_eq!(entry.entered, note_ids(&session, 0, 0), "key {key}");
+        assert_eq!(entry.heard, [entry.entered[place]], "key {key}");
+        assert_eq!(keys.caret(&session, None), at(0, beats(1, 4)));
+    }
+
+    assert_eq!(
+        chords(&session, 0)[0],
+        [
+            natural(Step::C, 4),
+            natural(Step::E, 4),
+            natural(Step::G, 4)
+        ]
+    );
+}
+
+#[test]
+fn chord_takes_keys_until_all_of_them_are_lifted() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    for key in [60, 64, 67] {
+        hold(&mut session, &mut keys, key);
+    }
+    lift(&mut session, &mut keys, 60);
+    lift(&mut session, &mut keys, 64);
+
+    hold(&mut session, &mut keys, 72);
+    assert_eq!(chords(&session, 0)[0].len(), 4);
+
+    lift(&mut session, &mut keys, 67);
+    lift(&mut session, &mut keys, 72);
+    let next = entered(hold(&mut session, &mut keys, 62));
+
+    assert_eq!(next.onset, beats(1, 4));
+    assert_eq!(chords(&session, 0)[1], [natural(Step::D, 4)]);
+}
+
+#[test]
+fn chord_ignores_a_key_it_has_and_counts_it_as_held() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    hold(&mut session, &mut keys, 60);
+    hold(&mut session, &mut keys, 64);
+    let revision = session.revision();
+
+    assert_eq!(hold(&mut session, &mut keys, 60), Pressed::Ignored);
+    lift(&mut session, &mut keys, 60);
+    assert_eq!(hold(&mut session, &mut keys, 60), Pressed::Ignored);
+    assert_eq!(session.revision(), revision);
+
+    // The key that added nothing is the only one still down.
+    lift(&mut session, &mut keys, 64);
+    hold(&mut session, &mut keys, 67);
+    assert_eq!(chords(&session, 0)[0].len(), 3);
+}
+
+#[test]
+fn chord_tied_over_a_barline_takes_the_note_and_its_tie_in_each_piece() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(2), font);
+    let mut keys = started(&session);
+    for _ in 0..3 {
+        tap(
+            &mut session,
+            &mut keys,
+            60,
+            with(NoteValue::Quarter, EntryMode::Insert),
+        );
+    }
+    let half = with(NoteValue::Half, EntryMode::Insert);
+    down(&mut session, &mut keys, 60, half);
+    let before = session.score().clone();
+
+    let joined = entered(down(&mut session, &mut keys, F_SHARP, half));
+
+    let pieces = [note_ids(&session, 0, 3), note_ids(&session, 1, 0)];
+    assert_eq!(joined.entered, pieces.concat());
+    assert_eq!(joined.heard, [pieces[0][1]]);
+    assert_eq!(joined.onset, beats(3, 4));
+    assert_eq!(keys.caret(&session, None), at(1, beats(1, 4)));
+    let ties: Vec<[Id; 2]> = session.score().parts[0]
+        .spanners
+        .iter()
+        .filter(|spanner| spanner.kind == SpannerKind::Tie)
+        .map(|spanner| [spanner.from, spanner.to])
+        .collect();
+    assert_eq!(ties.len(), 2);
+    assert!(ties.contains(&[pieces[0][1], pieces[1][1]]));
+    let sign = |id| session.score().note(id).expect("a note").accidental;
+    assert_eq!(sign(pieces[0][1]), Some(Accidental::Sharp));
+    assert_eq!(sign(pieces[1][1]), None);
+
+    session.undo().expect("a join to undo");
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn chord_is_written_under_the_signature_of_its_own_bar() {
+    let font = font_or_skip!();
+    let mut score = treble(2);
+    // B flat major from the second bar, where the caret already stands.
+    score.parts[0].staves[0].measures[1].attributes.key = Some(Key::Fifths(-2));
+    let mut session = opened(score, font);
+    let mut keys = started(&session);
+    for _ in 0..3 {
+        tap(
+            &mut session,
+            &mut keys,
+            60,
+            with(NoteValue::Quarter, EntryMode::Overwrite),
+        );
+    }
+    hold(&mut session, &mut keys, 64);
+    assert_eq!(keys.caret(&session, None), at(1, zero()));
+
+    hold(&mut session, &mut keys, 61);
+
+    assert_eq!(
+        chords(&session, 0)[3],
+        [Some(Pitch::new(Step::C, 1, 4)), natural(Step::E, 4)]
+    );
+}
+
+#[test]
+fn chord_is_not_joined_after_its_undo() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    hold(&mut session, &mut keys, 60);
+    session.undo().expect("a key to undo");
+
+    let next = entered(hold(&mut session, &mut keys, 64));
+
+    assert_eq!(next.onset, zero());
+    assert_eq!(chords(&session, 0)[0], [natural(Step::E, 4)]);
+
+    // The new event is the chord a further key joins.
+    hold(&mut session, &mut keys, 67);
+    assert_eq!(chords(&session, 0)[0].len(), 2);
+}
+
+#[test]
+fn chord_is_closed_by_a_click_an_arrow_and_release_all() {
+    type Close = fn(&mut Session, &mut KeyEntry);
+    let click: Close = |session, keys| {
+        quarter(session, keys);
+    };
+    // Left from the first note goes nowhere, so the caret stays.
+    let arrow: Close = |session, keys| {
+        let first = picked(session, 0, 0, 0);
+        keys.step(session, Some(first), Toward::Previous, None);
+    };
+    let release: Close = |_, keys| keys.release_all();
+
+    for (name, close) in [("click", click), ("arrow", arrow), ("release", release)] {
+        let font = font_or_skip!();
+        let mut session = opened(treble(1), font);
+        let mut keys = started(&session);
+        hold(&mut session, &mut keys, 60);
+        close(&mut session, &mut keys);
+
+        entered(hold(&mut session, &mut keys, 64));
+
+        let bar = chords(&session, 0);
+        assert_eq!(bar[0], [natural(Step::C, 4)], "{name}");
+        assert!(bar.iter().all(|notes| notes.len() <= 1), "{name}");
+    }
+}
+
+#[test]
+fn chord_does_not_count_a_refused_key_as_held() {
+    let font = font_or_skip!();
+    let clarinet = Transpose {
+        chromatic: -2,
+        diatonic: -1,
+        octave_change: 0,
+    };
+    let mut session = opened(keyed_score(0, Some(clarinet)), font);
+    let mut keys = started(&session);
+    hold(&mut session, &mut keys, 60);
+
+    assert_eq!(hold(&mut session, &mut keys, 127), Pressed::Refused);
+    lift(&mut session, &mut keys, 60);
+    hold(&mut session, &mut keys, 64);
+
+    assert_eq!(chords(&session, 0)[0].len(), 1);
+    assert_eq!(chords(&session, 0)[1].len(), 1);
+}
+
+#[test]
+fn chord_makes_one_undo_step_for_each_key() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let mut steps = vec![session.score().clone()];
+    for key in [60, 64, 67] {
+        hold(&mut session, &mut keys, key);
+        steps.push(session.score().clone());
+    }
+    steps.pop();
+
+    while let Some(expected) = steps.pop() {
+        session.undo().expect("a key to undo");
+        assert_eq!(session.score(), &expected);
+    }
+    assert!(!session.can_undo());
+}
