@@ -14,8 +14,8 @@ use otofu_model::{
     NoteValue, Part, Pitch, Score, Staff, Step, Voice,
 };
 use otofu_session::{
-    BarAt, BarEdit, BarRange, BarRefusal, Changed, Entry, Held, NewDocument, PartView, Reading,
-    Session, View,
+    BarAt, BarEdit, BarRange, BarRefusal, CaretLine, Changed, Entry, Held, KeyedEntry, NewDocument,
+    PartView, Pressed, Reading, Session, View,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -423,6 +423,42 @@ fn a_bar_refusal_crosses_as_err() {
         let json = serde_json::to_string(&Err::<BarEdit, _>(refusal)).expect("writable");
         assert_eq!(json, format!(r#"{{"Err":"{name}"}}"#));
     }
+}
+
+#[test]
+fn what_a_key_did_crosses_as_serde_writes_it() {
+    let json = |pressed: &Pressed| serde_json::to_string(pressed).expect("writable");
+    assert_eq!(json(&Pressed::Ignored), r#""Ignored""#);
+    assert_eq!(json(&Pressed::Refused), r#""Refused""#);
+    let entry = KeyedEntry {
+        changed: Changed {
+            pages: 2,
+            redraw: vec![1],
+            added: vec![Id::UNASSIGNED],
+        },
+        entered: vec![Id::UNASSIGNED],
+        onset: Beats::new(3, 8),
+        heard: vec![Id::UNASSIGNED],
+    };
+    assert_eq!(
+        json(&Pressed::Entered(entry)),
+        concat!(
+            r#"{"Entered":{"changed":{"pages":2,"redraw":[1],"added":[0]},"#,
+            r#""entered":[0],"onset":[3,8],"heard":[0]}}"#
+        )
+    );
+}
+
+#[test]
+fn where_the_caret_of_keys_is_drawn_crosses_whole() {
+    let line = CaretLine {
+        page: 1,
+        x: 12.5,
+        top: 8.0,
+        bottom: 12.0,
+    };
+    let json = serde_json::to_string(&line).expect("writable");
+    assert_eq!(json, r#"{"page":1,"x":12.5,"top":8.0,"bottom":12.0}"#);
 }
 
 /// One staff of `count` bars, each a whole note, in one part.

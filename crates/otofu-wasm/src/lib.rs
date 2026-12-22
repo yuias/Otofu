@@ -36,7 +36,9 @@ use otofu_engrave::EngraveOptions;
 use otofu_engrave::layout::{MarkRole, Source};
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape};
-use otofu_session::{BarRange, EntryMode, NewDocument, Session, View};
+use otofu_session::{
+    BarRange, EntryMode, KeyEntry, KeyEvent, NewDocument, Pressed, Session, View, With,
+};
 use serde::{
     Serialize,
     de::{DeserializeOwned, IntoDeserializer},
@@ -55,6 +57,8 @@ pub struct Otofu {
     /// Which format version the document was read from. It describes the
     /// file, not the edit history, so the session does not hold it.
     origin: Origin,
+    /// Where a MIDI keyboard's next note goes, and which of its keys are held.
+    keys: KeyEntry,
 }
 
 /// One text face the engine was opened with, as the browser needs it.
@@ -139,6 +143,7 @@ impl Otofu {
             fonts,
             text,
             origin: opened.origin,
+            keys: KeyEntry::default(),
         })
     }
 
@@ -804,6 +809,106 @@ impl Otofu {
             .as_ref()
             .map(written)
             .transpose()
+    }
+
+    /// Entry mode was switched on with this selection, `page` shown. `ids` is
+    /// a JSON array, and `range` the selected bars where those are what is
+    /// held.
+    #[wasm_bindgen(js_name = keysStart)]
+    pub fn keys_start(
+        &mut self,
+        ids: &str,
+        range: Option<String>,
+        page: usize,
+    ) -> Result<(), JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        let range: Option<BarRange> = range
+            .map(|range| serde_json::from_str(&range))
+            .transpose()
+            .map_err(refused)?;
+        self.keys.start(&self.session, &ids, range.as_ref(), page);
+        Ok(())
+    }
+
+    /// Something other than a keyboard entered these notes or rests, so its
+    /// next note goes after them. `ids` is a JSON array.
+    #[wasm_bindgen(js_name = keysEntered)]
+    pub fn keys_entered(&mut self, ids: &str) -> Result<(), JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.keys.entered(&self.session, &ids);
+        Ok(())
+    }
+
+    /// An arrow while entering: what [`Otofu::adjacent`] does, taking the
+    /// caret along and starting from it with nothing selected. Answers the id
+    /// to select, or nothing to keep the selection.
+    #[wasm_bindgen(js_name = keysStep)]
+    pub fn keys_step(
+        &mut self,
+        selected: Option<f64>,
+        toward: &str,
+        voice: Option<u8>,
+    ) -> Result<Option<String>, JsError> {
+        let selected = selected.map(read_id).transpose()?;
+        self.keys
+            .step(&self.session, selected, read_name(toward)?, voice)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// Keeps the caret in what is shown, after an edit, an undo or a change of
+    /// view.
+    #[wasm_bindgen(js_name = keysRefresh)]
+    pub fn keys_refresh(&mut self, page: usize) {
+        self.keys.refresh(&self.session, page);
+    }
+
+    /// Forgets which keys are held, when the release of one may never come.
+    #[wasm_bindgen(js_name = keysReleased)]
+    pub fn keys_released(&mut self) {
+        self.keys.release_all();
+    }
+
+    /// Where the next key of `voice` goes, as `{"page", "x", "top",
+    /// "bottom"}`; nothing before [`Otofu::keys_start`] or where the staff it
+    /// is on is not drawn.
+    #[wasm_bindgen(js_name = caretLine)]
+    pub fn caret_line(&self, voice: Option<u8>) -> Result<Option<String>, JsError> {
+        self.keys
+            .caret(&self.session, voice)
+            .and_then(|caret| self.session.caret_line(&caret))
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// One MIDI message of a keyboard, entered as a click would with `value`,
+    /// `voice` and `mode`. A press is acted on only where `accept`; a release
+    /// always is. Answers `"Ignored"`, `"Refused"` or `{"Entered": {changed,
+    /// entered, onset, heard}}`; an entry is already applied.
+    pub fn key(
+        &mut self,
+        bytes: &[u8],
+        accept: bool,
+        value: &str,
+        voice: Option<u8>,
+        mode: &str,
+    ) -> Result<String, JsError> {
+        let with = With {
+            value: read_name(value)?,
+            voice,
+            mode: read_name(mode)?,
+        };
+        let pressed = match KeyEvent::from_midi1(bytes) {
+            Some(event) => self
+                .keys
+                .key(&mut self.session, event, accept, with)
+                .map_err(refused)?,
+            // Clock, pedals and the like.
+            None => Pressed::Ignored,
+        };
+        written(pressed)
     }
 
     /// The page an id is drawn on and the union of its hit boxes there, as
