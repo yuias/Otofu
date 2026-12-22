@@ -1,0 +1,13 @@
+[package]
+name = "otofu-midi-input"
+description = "Listens to the MIDI keyboards connected to the computer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nod-midi-io.workspace = true
+otofu-session.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nod-midi-coremidi.workspace = true
