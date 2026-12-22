@@ -786,3 +786,46 @@ fn an_undone_bar_sends_the_caret_to_the_top_of_the_page() {
     keys.refresh(&session, 0);
     assert_eq!(keys.caret(&session, None), at(0, zero()));
 }
+
+#[test]
+fn caret_line_is_as_high_as_its_own_staff() {
+    let font = font_or_skip!();
+    let session = opened(two_staves(), font);
+    let system = &session.layout().pages[0].systems[0];
+
+    for (staff, drawn) in system.staves.iter().enumerate() {
+        for (measure, onset) in [(0, zero()), (1, beats(3, 8)), (1, beats(1, 1))] {
+            let caret = on(0, staff, measure, onset).unwrap();
+            let line = session.caret_line(&caret).expect("drawn");
+            let head = session.playhead(measure, onset).expect("drawn");
+
+            assert_eq!((line.page, line.x), (head.page, head.x));
+            assert_eq!((line.top, line.bottom), (drawn.top, drawn.top + 4.0));
+        }
+    }
+
+    // The end of the last bar is at its right, past its last note.
+    let bar = system.staves[0].measures.last().expect("a bar");
+    let onset = |onset| session.caret_line(&on(0, 0, bar.index, onset).unwrap());
+    let end = onset(beats(1, 1)).expect("drawn").x;
+    assert!(end > onset(beats(3, 4)).expect("drawn").x && end <= bar.right);
+}
+
+#[test]
+fn caret_line_crosses_a_gathered_rest_and_is_none_for_a_hidden_part() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let (first, bars) = (score.parts[0].id, 2);
+    let mut session = opened(score, font);
+    session.set_view(View::Part(first)).expect("a part");
+    let drawn = &session.layout().pages[0].systems[0].staves[0].measures;
+    assert_eq!(drawn.len(), 1, "premise: the {bars} bars are one rest");
+    let (left, right) = (drawn[0].left, drawn[0].right);
+
+    let line = session
+        .caret_line(&on(0, 0, 1, zero()).unwrap())
+        .expect("drawn");
+
+    assert!(left < line.x && line.x < right);
+    assert_eq!(session.caret_line(&on(1, 0, 0, zero()).unwrap()), None);
+}

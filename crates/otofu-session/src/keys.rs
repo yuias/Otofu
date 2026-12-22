@@ -2,6 +2,7 @@
 
 use crate::{BarRange, Session, Toward, is_tuplet_member};
 use otofu_model::{Beats, Duration, Event, EventAt, Id, Located, TimeSignature, Voice};
+use serde::Serialize;
 use std::collections::BTreeSet;
 
 /// A place in the score to enter at, exact where a click is approximate.
@@ -12,6 +13,15 @@ pub struct Caret {
     pub measure: usize,
     /// From the start of the measure.
     pub onset: Beats,
+}
+
+/// The caret as drawn, in the page's staff spaces.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct CaretLine {
+    pub page: usize,
+    pub x: f32,
+    pub top: f32,
+    pub bottom: f32,
 }
 
 /// A key of a MIDI keyboard going down or up, by its note number.

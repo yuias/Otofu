@@ -48,7 +48,7 @@ mod insert;
 mod keys;
 
 pub use bars::{BarEdit, BarRefusal};
-pub use keys::{Caret, KeyEntry, KeyEvent};
+pub use keys::{Caret, CaretLine, KeyEntry, KeyEvent};
 
 /// A drawn bar of a [`BarRange`], and the score's measures it stands for:
 /// several for a gathered rest.
@@ -679,6 +679,41 @@ impl Session {
     /// gathered rest is one drawn bar, so the line crosses it in proportion
     /// to the measures passed. An onset past the bar's end stands at its end.
     pub fn playhead(&self, measure: usize, onset: Beats) -> Option<Playhead> {
+        let (page, system, x) = self.drawn_moment(measure, onset)?;
+        let (staff, last) = (system.staves.first()?, system.staves.last()?);
+        let (top, bottom) = (staff.top, last.top + (STAFF_LINES - 1) as f32);
+        Some(Playhead {
+            page,
+            x,
+            top,
+            bottom,
+            system: Rect::new(system.left, top, system.right, bottom),
+        })
+    }
+
+    /// Where a keyboard's next key goes, as drawn: as high as the caret's own
+    /// staff, at the x [`Session::playhead`] answers. `None` where the pages
+    /// leave that staff out.
+    pub fn caret_line(&self, caret: &Caret) -> Option<CaretLine> {
+        let (page, system, x) = self.drawn_moment(caret.measure, caret.onset)?;
+        let staff = system
+            .staves
+            .iter()
+            .find(|staff| (staff.part, staff.staff) == (caret.part, caret.staff))?;
+        Some(CaretLine {
+            page,
+            x,
+            top: staff.top,
+            bottom: staff.top + (STAFF_LINES - 1) as f32,
+        })
+    }
+
+    /// The page, the system and the x a moment is drawn at.
+    fn drawn_moment(
+        &self,
+        measure: usize,
+        onset: Beats,
+    ) -> Option<(usize, &otofu_engrave::layout::SystemLayout, f32)> {
         if measure >= self.score.measure_count() {
             return None;
         }
@@ -715,16 +750,7 @@ impl Session {
         let bars = Beats::from_integer((measure - drawn.index) as i64);
         let length = drawn.length * Beats::from_integer((next - drawn.index) as i64);
         let x = place::x_at(drawn, drawn.length * bars + onset, length);
-
-        let last = system.staves.last()?;
-        let (top, bottom) = (staff.top, last.top + (STAFF_LINES - 1) as f32);
-        Some(Playhead {
-            page,
-            x,
-            top,
-            bottom,
-            system: Rect::new(system.left, top, system.right, bottom),
-        })
+        Some((page, system, x))
     }
 
     /// What `range` holds, or `None` where the pages draw nothing of it: an
