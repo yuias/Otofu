@@ -9775,6 +9775,32 @@ fn articulation_toggle_leaves_the_order_of_marks_already_there() {
 }
 
 #[test]
+fn still_picked_keeps_a_mark_whose_neighbour_was_replaced() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![articulated(
+        Step::C,
+        &[Articulation::Staccato, Articulation::UpBow],
+    )]]);
+    let ids = bar_ids(&score, 1);
+    let session = opened(score, font);
+    let picks = [0, 1].map(|at| Source::attached(ids[0], Attached::Articulation, at));
+
+    for (mark, kept) in [
+        // In the staccato's place.
+        (Articulation::Staccatissimo, &picks[1..]),
+        // Before the up-bow, which moves.
+        (Articulation::Tenuto, &picks[..1]),
+        // The up-bow moves down into the place of the staccato.
+        (Articulation::Staccato, &[]),
+    ] {
+        let commands = session
+            .articulation_toggle(&ids, mark)
+            .expect("something to do");
+        assert_eq!(session.still_picked(&picks, &commands), kept, "{mark:?}");
+    }
+}
+
+#[test]
 fn articulation_toggle_replaces_the_mark_it_cannot_stand_with() {
     let font = font_or_skip!();
     let score = scored(vec![vec![articulated(

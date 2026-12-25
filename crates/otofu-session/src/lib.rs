@@ -3490,7 +3490,9 @@ impl Session {
                     let Event::Chord(had) = event else {
                         return true;
                     };
-                    articulations.get(..=at) == had.articulations.get(..=at)
+                    let had = &had.articulations;
+                    articulations.get(..=at) == had.get(..=at)
+                        || articulations.len() == had.len() && articulations[at] == had[at]
                 }
                 Command::SetFermata { event, fermata }
                     if kind == Attached::Fermata && *event == source.id =>
