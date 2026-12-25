@@ -36,7 +36,14 @@ fn enter(editor: &mut Editor, measure: usize, across: f32, down: f32) -> Id {
     let bar = &staff.measures[measure];
     let point = Point::new(bar.left + (bar.right - bar.left) * across, staff.top + down);
     let entry = session
-        .placing(0, point, NoteValue::Quarter, None, EntryMode::Overwrite)
+        .placing(
+            0,
+            point,
+            NoteValue::Quarter,
+            None,
+            EntryMode::Overwrite,
+            false,
+        )
         .expect("the point is on the staff");
     let changed = editor
         .doc_mut()

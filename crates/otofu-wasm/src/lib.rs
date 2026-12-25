@@ -978,7 +978,7 @@ impl Otofu {
         let value: NoteValue = read_name(value)?;
         let mode: EntryMode = read_name(mode)?;
         self.session
-            .placing(page, Point::new(x, y), value, voice, mode)
+            .placing(page, Point::new(x, y), value, voice, mode, false)
             .as_ref()
             .map(written)
             .transpose()

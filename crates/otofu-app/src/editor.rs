@@ -641,7 +641,7 @@ impl Editor {
         let entry = self
             .doc
             .session()
-            .placing(self.index, point, self.value, self.voice, mode);
+            .placing(self.index, point, self.value, self.voice, mode, false);
         let Some(entry) = entry else {
             let on_staff = self.doc.session().spot(self.index, point).is_some();
             self.status = if on_staff {

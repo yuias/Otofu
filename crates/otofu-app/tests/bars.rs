@@ -211,7 +211,14 @@ fn enter_note(harness: &mut Harness<'_, App>, measure: usize) -> Id {
     let bar = &staff.measures[measure];
     let point = Point::new(bar.left + (bar.right - bar.left) * 0.3, staff.top + 2.0);
     let entry = session
-        .placing(0, point, NoteValue::Quarter, None, EntryMode::Overwrite)
+        .placing(
+            0,
+            point,
+            NoteValue::Quarter,
+            None,
+            EntryMode::Overwrite,
+            false,
+        )
         .expect("the point is on the staff");
     let changed = harness
         .state_mut()

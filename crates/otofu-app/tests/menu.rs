@@ -325,7 +325,14 @@ fn the_page_menu_offers_marks_for_what_is_held() {
     let bar = &staff.measures[0];
     let point = Point::new(bar.left + (bar.right - bar.left) * 0.3, staff.top + 2.0);
     let entry = session
-        .placing(0, point, NoteValue::Quarter, None, EntryMode::Overwrite)
+        .placing(
+            0,
+            point,
+            NoteValue::Quarter,
+            None,
+            EntryMode::Overwrite,
+            false,
+        )
         .expect("the point is on the staff");
     let changed = editor
         .doc_mut()

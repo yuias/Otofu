@@ -4,7 +4,7 @@ use crate::{BarRange, Changed, EntryMode, Mint, Session, Toward, is_tuplet_membe
 use otofu_engrave::staffpos;
 use otofu_model::{
     Beats, Chord, ClefShape, Command, Duration, EditError, Event, EventAt, Id, Key, Located,
-    Measure, Note, NotePlacement, NoteValue, Part, Pitch, Score, Spanner, SpannerKind, Step,
+    Measure, Note, NotePlacement, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Step,
     TimeSignature, Voice,
     percussion::{DRUM_KEYS, drum},
 };
@@ -78,20 +78,22 @@ pub enum Pressed {
     /// A release, a press that was not to be acted on, or a note the chord
     /// being held already has.
     Ignored,
-    /// The note cannot go where the caret is; nothing changed.
+    /// The note or rest cannot go where the caret is; nothing changed.
     Refused,
     Entered(KeyedEntry),
 }
 
-/// A note a key has entered or added to a chord, already applied.
+/// A note a key has entered or added to a chord, or a rest, already applied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct KeyedEntry {
     pub changed: Changed,
-    /// Every note of the event, all tied pieces: what to select.
+    /// Every note of the event, all tied pieces, or each piece of a rest: what
+    /// to select.
     pub entered: Vec<Id>,
     /// From the start of the measure.
     pub onset: Beats,
-    /// The new note only, not its tied continuations: what to sound.
+    /// The new note only, not its tied continuations: what to sound. Empty for
+    /// a rest.
     pub heard: Vec<Id>,
 }
 
@@ -347,6 +349,26 @@ impl KeyEntry {
             heard: entry.entered.iter().take(1).copied().collect(),
             entered: entry.entered,
             onset: entry.onset,
+        }))
+    }
+
+    /// Enters a rest of `with.value` at the caret and moves past it.
+    pub fn rest(&mut self, session: &mut Session, with: With) -> Result<Pressed, EditError> {
+        let Some(caret) = self.caret(session, with.voice) else {
+            return Ok(Pressed::Ignored);
+        };
+        let rest = Event::Rest(Rest::new(Duration::new(with.value)));
+        let Some(entry) = session.entry_at(caret, with.voice, rest, with.mode) else {
+            return Ok(Pressed::Refused);
+        };
+        let changed = session.apply(entry.commands)?;
+        // This also lets go of held keys, so the next one starts a new chord.
+        self.entered(session, &entry.entered);
+        Ok(Pressed::Entered(KeyedEntry {
+            changed,
+            entered: entry.entered,
+            onset: entry.onset,
+            heard: Vec::new(),
         }))
     }
 

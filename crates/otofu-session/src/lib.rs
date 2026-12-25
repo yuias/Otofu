@@ -3826,7 +3826,7 @@ impl Session {
 
     /// What a click in entry mode takes: where the point falls, what a note
     /// put there is written as, and a chord of that one note and `value`
-    /// entered at the spot.
+    /// entered at the spot. With `rest`, a rest of `value` instead.
     ///
     /// Nothing is hit-tested: in this mode the click is about where the point
     /// is rather than about what is drawn there, which is the other half of
@@ -3842,11 +3842,17 @@ impl Session {
         value: NoteValue,
         voice: Option<u8>,
         mode: EntryMode,
+        rest: bool,
     ) -> Option<Entry> {
         let spot = self.spot(page, point)?;
-        let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(value));
-        chord.notes = vec![Note::placed(self.placement_at(spot)?)];
-        self.entry(spot, voice, Event::Chord(chord), mode)
+        let event = if rest {
+            Event::Rest(Rest::new(Duration::new(value)))
+        } else {
+            let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(value));
+            chord.notes = vec![Note::placed(self.placement_at(spot)?)];
+            Event::Chord(chord)
+        };
+        self.entry(spot, voice, event, mode)
     }
 
     /// The page an id is drawn on and the union of its hit boxes there, for a
@@ -3919,6 +3925,10 @@ impl Session {
     /// length or one ending on a closing clef, where the point is inside a
     /// tuplet or a tremolo pair, and where one would be left across a barline.
     ///
+    /// A rest written as long as the bar, entered at its start, is written as
+    /// a whole-bar rest, unless the bar is in free time or its voice is
+    /// overfull.
+    ///
     /// `voice` names which voice of the measure to put it in, or nothing for
     /// the measure's first. A voice the measure has not got yet is an empty
     /// one, since inserting creates it.
@@ -3983,6 +3993,22 @@ impl Session {
         exact: bool,
     ) -> Option<Entry> {
         let landing = self.landing(spot, voice, &event, exact)?;
+
+        // Only a whole-bar rest is centred, and gathered by a part view. This
+        // follows the landing, where the written value still sets the grid a
+        // click rounds to.
+        let bar = landing.time.measure_length();
+        if is_plain_rest(&event)
+            && matches!(event.duration(), Duration::Written { .. })
+            && event.whole_notes(&landing.time) == bar
+            && !matches!(landing.time, TimeSignature::Free)
+            // An onset at the end of a full bar is the start of the next one.
+            && (landing.onset == Beats::default() || landing.onset == bar)
+            && landing.filled <= bar
+            && let Event::Rest(rest) = &mut event
+        {
+            rest.duration = Duration::Measure;
+        }
 
         // Everything the batch inserts is named here rather than at apply
         // time, so that the entered notes are known before the batch runs.

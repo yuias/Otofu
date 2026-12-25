@@ -20,7 +20,7 @@ use otofu_session::{
     BarAt, BarRange, BarsTaken, Caret, Entry, EntryMode, Erasure, Marked, PartView, Reading,
     Session, Toward, View,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -5993,7 +5993,14 @@ fn a_click_in_entry_mode_places_a_note() {
     let spot = spot_of(&session, point.x, point.y);
     let placement = session.placement_at(spot).expect("the spot is on a staff");
     let entry = session
-        .placing(0, point, NoteValue::Quarter, None, EntryMode::Overwrite)
+        .placing(
+            0,
+            point,
+            NoteValue::Quarter,
+            None,
+            EntryMode::Overwrite,
+            false,
+        )
         .expect("the point is on the staff");
     assert_eq!(entry.onset, beats(1, 2));
     session.apply(entry.commands).expect("the bar takes it");
@@ -6014,12 +6021,20 @@ fn a_click_in_entry_mode_places_a_note() {
             Point::new(-50.0, -50.0),
             NoteValue::Quarter,
             None,
-            EntryMode::Overwrite
+            EntryMode::Overwrite,
+            false
         ),
         None
     );
     assert_eq!(
-        session.placing(9, point, NoteValue::Quarter, None, EntryMode::Overwrite),
+        session.placing(
+            9,
+            point,
+            NoteValue::Quarter,
+            None,
+            EntryMode::Overwrite,
+            false
+        ),
         None
     );
 }
@@ -9883,4 +9898,221 @@ fn fermata_toggle_takes_rests_and_leaves_an_imported_shape() {
     assert_restored(session.score(), &before);
     assert_eq!(session.fermata_toggle(&[]), None);
     assert!(!session.marked(&[]).fermata);
+}
+
+/// Part, staff, bar and voice number.
+type Place = (usize, usize, usize, u8);
+
+/// Whether the bar is in free time, what its metre holds and how long the
+/// voice runs.
+type Length = (bool, Beats, Beats);
+
+fn bar_lengths(score: &Score) -> BTreeMap<Place, Length> {
+    let mut lengths = BTreeMap::new();
+    for (part, held) in score.parts.iter().enumerate() {
+        for (staff, held) in held.staves.iter().enumerate() {
+            let mut time = TimeSignature::new(4, 4);
+            for (bar, measure) in held.measures.iter().enumerate() {
+                if let Some(stated) = &measure.attributes.time {
+                    time = stated.clone();
+                }
+                for voice in &measure.voices {
+                    lengths.insert(
+                        (part, staff, bar, voice.number),
+                        (
+                            matches!(time, TimeSignature::Free),
+                            time.measure_length(),
+                            voice.length(&time),
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    lengths
+}
+
+/// The span of each tuplet by part, staff and voice number, in score order,
+/// asserting that the flags stand at its two ends. One imported without flags
+/// has none to assert.
+fn tuplet_spans(score: &Score) -> BTreeMap<(usize, usize, u8), Vec<Beats>> {
+    let mut spans: BTreeMap<_, Vec<Beats>> = BTreeMap::new();
+    for (part, held) in score.parts.iter().enumerate() {
+        for (staff, held) in held.staves.iter().enumerate() {
+            let mut time = TimeSignature::new(4, 4);
+            for measure in &held.measures {
+                if let Some(stated) = &measure.attributes.time {
+                    time = stated.clone();
+                }
+                for voice in &measure.voices {
+                    let mut open: Option<Beats> = None;
+                    for event in &voice.events {
+                        let (start, stop) = match event {
+                            Event::Chord(chord) => (chord.tuplet_start, chord.tuplet_stop),
+                            Event::Rest(rest) => (rest.tuplet_start, rest.tuplet_stop),
+                        };
+                        if start {
+                            assert_eq!(open, None, "a tuplet starts inside another");
+                            open = Some(Beats::default());
+                        }
+                        let Some(span) = &mut open else {
+                            assert!(!stop, "a tuplet stops without a start");
+                            continue;
+                        };
+                        assert!(event.duration().tuplet().is_some(), "a tuplet is cut");
+                        *span += event.whole_notes(&time);
+                        if stop {
+                            spans
+                                .entry((part, staff, voice.number))
+                                .or_default()
+                                .extend(open.take());
+                        }
+                    }
+                    assert_eq!(open, None, "a tuplet is left open");
+                }
+            }
+        }
+    }
+    spans
+}
+
+/// Runs one edit and holds it to what entry must keep: each bar as long as it
+/// was or filled to its metre, each tuplet whole, and one undo to take it
+/// back. The edit is redone for the caller to look at.
+fn kept<T>(session: &mut Session, edit: impl FnOnce(&mut Session) -> T) -> T {
+    let json = |session: &Session| serde_json::to_string(session.score()).expect("a score");
+    let (before, lengths) = (json(session), bar_lengths(session.score()));
+    let spans = tuplet_spans(session.score());
+
+    let made = edit(session);
+
+    let after = bar_lengths(session.score());
+    for (place, &(free, metre, length)) in &after {
+        let held = lengths.get(place).map(|&(_, _, length)| length);
+        assert!(
+            free || length == metre || held == Some(length),
+            "{place:?} runs {length}, not {held:?} or {metre}"
+        );
+    }
+    assert!(lengths.keys().all(|place| after.contains_key(place)));
+    assert_eq!(tuplet_spans(session.score()), spans);
+
+    let edited = json(session);
+    session.undo().expect("one step to undo");
+    assert_eq!(json(session), before);
+    session.redo().expect("a step to redo");
+    assert_eq!(json(session), edited);
+    made
+}
+
+/// A point on the first staff of the first system, on the moment of a column.
+fn on_column(session: &Session, measure: usize, column: usize) -> Point {
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    Point::new(staff.measures[measure].columns[column].x, staff.top + 2.0)
+}
+
+/// Clicks a rest in, holding the edit to the invariants.
+fn click_rest(session: &mut Session, point: Point, value: NoteValue, mode: EntryMode) -> Entry {
+    let entry = session
+        .placing(0, point, value, None, mode, true)
+        .expect("the point is on the staff");
+    kept(session, |session| {
+        session
+            .apply(entry.commands.clone())
+            .expect("the bar takes it")
+    });
+    entry
+}
+
+#[test]
+fn rest_entered_by_a_click() {
+    let font = font_or_skip!();
+    let steps = [Step::C, Step::D, Step::E, Step::F];
+    let score = scored(vec![steps.map(quarter_at).to_vec()]);
+    for (mode, expected) in [
+        (EntryMode::Overwrite, [Some(Step::C), None, Some(Step::E)]),
+        (EntryMode::Insert, [Some(Step::C), None, Some(Step::D)]),
+    ] {
+        let Some(font) = self::font() else { return };
+        let mut session = opened(score.clone(), font);
+        let point = on_column(&session, 0, 1);
+
+        let entry = click_rest(&mut session, point, NoteValue::Quarter, mode);
+
+        assert_eq!(entry.onset, beats(1, 4), "{mode:?}");
+        let events = voice_events(&session, 0, 0);
+        assert_eq!(entry.entered, [events[1].id()], "{mode:?}");
+        assert_eq!(
+            events[1].duration(),
+            Duration::new(NoteValue::Quarter),
+            "{mode:?}"
+        );
+        let drawn: Vec<Option<Step>> = events[..3]
+            .iter()
+            .map(|event| match event {
+                Event::Chord(chord) => chord.notes[0].pitch().map(|pitch| pitch.step),
+                Event::Rest(_) => None,
+            })
+            .collect();
+        assert_eq!(drawn, expected, "{mode:?}");
+    }
+
+    // Off every staff there is nowhere to put a rest either.
+    let session = opened(score, font);
+    assert_eq!(
+        session.placing(
+            0,
+            Point::new(-50.0, -50.0),
+            NoteValue::Quarter,
+            None,
+            EntryMode::Overwrite,
+            true
+        ),
+        None
+    );
+}
+
+#[test]
+fn rest_entered_over_a_whole_bar_is_a_measure_rest() {
+    let font = font_or_skip!();
+    let steps = [Step::C, Step::D, Step::E, Step::F];
+    let full = scored(vec![steps.map(quarter_at).to_vec()]);
+    for mode in [EntryMode::Overwrite, EntryMode::Insert] {
+        let Some(font) = self::font() else { return };
+        let mut session = opened(full.clone(), font);
+        let point = on_column(&session, 0, 0);
+
+        click_rest(&mut session, point, NoteValue::Whole, mode);
+
+        assert_eq!(written(&session, 0, 0), [Duration::Measure], "{mode:?}");
+    }
+
+    // Half the bar is not the bar.
+    let mut session = opened(full, font);
+    let point = on_column(&session, 0, 0);
+    click_rest(&mut session, point, NoteValue::Half, EntryMode::Overwrite);
+    assert_eq!(written(&session, 0, 0)[0], Duration::new(NoteValue::Half));
+
+    // An overfull voice is not filled by a rest of the metre, and a bar in
+    // free time has no length for one to fill.
+    let mut over = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+        quarter_at(Step::F),
+        quarter_at(Step::G),
+    ]]);
+    let mut free = over.clone();
+    free.parts[0].staves[0].measures[0].attributes.time = Some(TimeSignature::Free);
+    over.assign_ids();
+    free.assign_ids();
+    for score in [over, free] {
+        let Some(font) = self::font() else { return };
+        let mut session = opened(score, font);
+        let point = on_column(&session, 0, 0);
+
+        click_rest(&mut session, point, NoteValue::Whole, EntryMode::Overwrite);
+
+        assert_eq!(written(&session, 0, 0)[0], Duration::new(NoteValue::Whole));
+    }
 }
