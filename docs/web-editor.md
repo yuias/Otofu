@@ -210,6 +210,22 @@ text is not a copy of bars in this file-format version, when a copied bar is
 not as long as the bar it would go in (4/4 matches 2/2; free time matches only
 free time), or when the staves have different numbers of bars.
 
+A third group of the page menu, menu only, sets what stands on the selected
+bars, on every staff:
+
+- Barline puts a single, double or final barline at the right of the last bar.
+  In place of a repeat sign it ends that repeat, and takes the endings of that
+  repeat off with it.
+- Repeat repeats exactly the selected bars; repeat signs inside them go.
+  Choosing it again takes the signs off, with the endings that belong to them.
+- 1st Ending makes the selected bars the first ending and closes the repeat on
+  the last of them. 2nd Ending does it for the bars right after a first ending,
+  and is refused with a message anywhere else, since those bars would never be
+  played. Choosing either again takes the bracket off.
+- Times Played shows only where the last bar closes a repeat.
+
+What applies is ticked, and the bars stay selected.
+
 Each key press is sent as one batch over the whole selection, so one undo
 reverses it.
 

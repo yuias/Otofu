@@ -232,6 +232,28 @@ export type BarAt = { part: number; staff: number; measure: number };
 /// or every staff between their measures for a `stack`.
 export type BarRange = { from: BarAt; to: BarAt; stack: boolean };
 
+/// A barline the page menu can put at the right of a bar.
+export type BarlineStyle = 'Regular' | 'Double' | 'Final';
+
+/// A change of what stands on the held bars, as `Otofu.change_bars` takes it.
+export type BarChange =
+  | { Barline: BarlineStyle }
+  | 'Repeat'
+  | { Times: number }
+  | 'FirstEnding'
+  | 'SecondEnding';
+
+/// What the page menu ticks for the held bars, as `Otofu.bar_marks` answers.
+/// `barline` can also be one the menu does not offer, and `times` is null
+/// where the last bar closes no repeat.
+export type BarMarks = {
+  barline: string;
+  repeat: boolean;
+  first_ending: boolean;
+  second_ending: boolean;
+  times: number | null;
+};
+
 /// What a command on bars sends, and the range to select once it is applied:
 /// the new bars after an insert, the pasted ones after a paste, nothing after
 /// a removal.
@@ -249,7 +271,8 @@ export type BarRefusal =
   | { Crosses: { number: number } }
   | 'FreeTime';
 
-/// What `Otofu.insert_bars`, `Otofu.remove_bars` and `Otofu.paste_bars` answer.
+/// What `Otofu.insert_bars`, `Otofu.remove_bars`, `Otofu.paste_bars` and
+/// `Otofu.change_bars` answer.
 export type BarAnswer = { Ok: BarEdit } | { Err: BarRefusal };
 
 /// How an entered note treats what stands where it goes: Insert moves the

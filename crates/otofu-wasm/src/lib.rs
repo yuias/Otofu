@@ -37,7 +37,7 @@ use otofu_engrave::layout::{MarkRole, Source};
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Accidental, Articulation, Command, Hairpin, Id, NoteValue, NoteheadShape};
 use otofu_session::{
-    BarRange, EntryMode, KeyEntry, KeyEvent, NewDocument, Pressed, Session, View, With,
+    BarChange, BarRange, EntryMode, KeyEntry, KeyEvent, NewDocument, Pressed, Session, View, With,
 };
 use serde::{
     Serialize,
@@ -367,6 +367,27 @@ impl Otofu {
     pub fn remove_bars(&self, range: &str) -> Result<String, JsError> {
         let range: BarRange = serde_json::from_str(range).map_err(refused)?;
         written(self.session.remove_bars(&range))
+    }
+
+    /// Makes `change`, one of the session's `BarChange`, to the bars of
+    /// `range` on every staff. Answers as [`Otofu::insert_bars`] does; no
+    /// commands where the bars already are that way.
+    pub fn change_bars(&self, range: &str, change: &str) -> Result<String, JsError> {
+        let range: BarRange = serde_json::from_str(range).map_err(refused)?;
+        let change: BarChange = serde_json::from_str(change).map_err(refused)?;
+        written(self.session.change_bars(&range, change))
+    }
+
+    /// What of that applies to the bars of `range`, for a menu to tick.
+    /// Answers nothing where the pages no longer draw any of it, or the staves
+    /// differ in length.
+    pub fn bar_marks(&self, range: &str) -> Result<Option<String>, JsError> {
+        let range: BarRange = serde_json::from_str(range).map_err(refused)?;
+        self.session
+            .bar_marks(&range)
+            .as_ref()
+            .map(written)
+            .transpose()
     }
 
     /// The bars of `range` as text for the clipboard, which another document

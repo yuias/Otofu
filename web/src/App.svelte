@@ -60,6 +60,9 @@
     HEADS,
     type Accidental,
     type BarAnswer,
+    type BarChange,
+    type BarlineStyle,
+    type BarMarks,
     type BarRange,
     type Changed,
     type Command,
@@ -459,6 +462,13 @@
       dynamic: null,
     };
   });
+  /// What the page menu ticks for the held bars; null without any. Names `ids`
+  /// so that it is read again after an edit that keeps the same bars.
+  const barMarks: BarMarks | null = $derived.by(() => {
+    void ids;
+    const answer = heldBars && engine?.bar_marks(JSON.stringify(heldBars.range));
+    return answer ? JSON.parse(answer) : null;
+  });
   const notes = $derived(holding.notes);
   const chords = $derived(holding.chords);
   const graces = $derived(holding.graces);
@@ -495,6 +505,16 @@
     ['fp', m.dynamic_fp()],
     ['sf', m.dynamic_sf()],
     ['sfz', m.dynamic_sfz()],
+  ]);
+  const barlineChoices: [BarlineStyle, string][] = $derived([
+    ['Regular', m.barline_single()],
+    ['Double', m.barline_double()],
+    ['Final', m.barline_final()],
+  ]);
+  const timesChoices: [number, string][] = $derived([
+    [2, m.times_2()],
+    [3, m.times_3()],
+    [4, m.times_4()],
   ]);
   const articulationChoices = $derived([
     ['Staccato', m.articulation_staccato()],
@@ -1424,6 +1444,11 @@
     );
   }
 
+  function changeBars(change: BarChange) {
+    if (!engine || !heldBars || entering) return;
+    barsDone(JSON.parse(engine.change_bars(JSON.stringify(heldBars.range), JSON.stringify(change))));
+  }
+
   /// Applies what a command on bars answered and selects the bars it names,
   /// or says why there was nothing to apply.
   function barsDone(answer: BarAnswer) {
@@ -2100,6 +2125,37 @@
   </ContextMenu.CheckboxItem>
 {/snippet}
 
+{#snippet menuChoices<Value extends string | number>(
+  title: string,
+  choices: [Value, string][],
+  current: Value | string | null,
+  run: (value: Value) => void,
+)}
+  <ContextMenu.Sub>
+    <ContextMenu.SubTrigger class="menu-item">
+      <span>{title}</span>
+      <Icon name="right" size={14} />
+    </ContextMenu.SubTrigger>
+    <ContextMenu.SubContent class="menu">
+      <!-- A `current` that is no choice ticks nothing. The ticked choice still acts. -->
+      <ContextMenu.RadioGroup value={`${current}`}>
+        {#each choices as [value, label] (value)}
+          <ContextMenu.RadioItem
+            value={`${value}`}
+            class="menu-item"
+            onSelect={() => setTimeout(() => run(value))}
+          >
+            {#snippet children({ checked })}
+              <span>{label}</span>
+              {#if checked}<Icon name="check" size={14} />{/if}
+            {/snippet}
+          </ContextMenu.RadioItem>
+        {/each}
+      </ContextMenu.RadioGroup>
+    </ContextMenu.SubContent>
+  </ContextMenu.Sub>
+{/snippet}
+
 <!-- Hidden, because a file input cannot be styled into a menu item; the
      menu clicks it. -->
 <input
@@ -2218,6 +2274,20 @@
                     {@render menuItem(m.ctx_insert_after(), () => editBars('after'), keysFor('insertBars'))}
                     {@render menuItem(m.ctx_remove_bars(), () => editBars('remove'), keysFor('removeBars'))}
                     <ContextMenu.Separator class="menu-separator" />
+                    {#if barMarks}
+                      {@render menuChoices(m.ctx_barline(), barlineChoices, barMarks.barline, (style) =>
+                        changeBars({ Barline: style }),
+                      )}
+                      {@render menuToggle(m.ctx_repeat(), () => changeBars('Repeat'), barMarks.repeat)}
+                      {@render menuToggle(m.ctx_first_ending(), () => changeBars('FirstEnding'), barMarks.first_ending)}
+                      {@render menuToggle(m.ctx_second_ending(), () => changeBars('SecondEnding'), barMarks.second_ending)}
+                      {#if barMarks.times !== null}
+                        {@render menuChoices(m.ctx_times(), timesChoices, barMarks.times, (times) =>
+                          changeBars({ Times: times }),
+                        )}
+                      {/if}
+                      <ContextMenu.Separator class="menu-separator" />
+                    {/if}
                   {/if}
                   {#if canDelete}
                     <!-- Delete only empties selected bars; the group above takes them out. -->
