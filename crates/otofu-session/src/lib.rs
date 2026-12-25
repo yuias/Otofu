@@ -4224,7 +4224,14 @@ impl Session {
                                 && onset < onsets[index] + events[index].whole_notes(&time)
                         })
                         .map_or((events.len(), filled), |index| (index, onsets[index]));
-                    (run.first, run.from, onset, Some(holding))
+                    // Rests before the caret may have been entered as they
+                    // stand, so they are not spelled again.
+                    let (first, from) = if exact {
+                        holding
+                    } else {
+                        (run.first, run.from)
+                    };
+                    (first, from, onset, Some(holding))
                 }
                 None => {
                     // A tie goes to the earlier start, since the comparison is

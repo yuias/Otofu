@@ -2094,3 +2094,31 @@ fn rest_at_the_caret_past_the_last_bar_is_a_measure_rest() {
         }
     }
 }
+
+#[test]
+fn rest_at_the_caret_stays_as_entered_before_the_next_entry() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let eighth = with(NoteValue::Eighth, EntryMode::Overwrite);
+
+    let entry = rest(&mut session, &mut keys, eighth);
+    let dots = session.dot_toggle(&entry.entered, 1).expect("room for it");
+    session.apply(dots).expect("a good batch");
+    let sixteenth = with(NoteValue::Sixteenth, EntryMode::Overwrite);
+    rest(&mut session, &mut keys, sixteenth);
+    rest(&mut session, &mut keys, eighth);
+    rest(&mut session, &mut keys, eighth);
+    quarter(&mut session, &mut keys);
+
+    assert_eq!(
+        values(&session, 0)[..5],
+        [
+            Duration::dotted(NoteValue::Eighth, 1),
+            Duration::new(NoteValue::Sixteenth),
+            Duration::new(NoteValue::Eighth),
+            Duration::new(NoteValue::Eighth),
+            Duration::new(NoteValue::Quarter),
+        ]
+    );
+}

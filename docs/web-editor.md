@@ -316,8 +316,8 @@ moves the caret past it, in the voice and the entry mode a click would use; what
 is already there is pushed or replaced as by a note. It does nothing outside
 note entry, and a key held down enters one rest. The rest is selected, every
 piece of it where it was split over a barline. A rest that fills a whole bar
-becomes a whole-bar rest, and in overwrite adjacent rests may be respelled as
-one. Each press is one undo step.
+becomes a whole-bar rest. In overwrite the silence after the caret may be spelled
+again, but not the rests before it. Each press is one undo step.
 
 **Insert** puts the note in and moves the later music of the same voice on the
 same staff later by its length:
