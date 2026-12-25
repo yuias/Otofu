@@ -261,6 +261,10 @@ a Japanese input method on (which reports every letter as `Process`).
 The palette's **enter** tool, or `e`, switches to note entry; Escape switches
 back. A digit picks the value of the next note.
 
+While entering, a **caret**, a line one staff high in the selection colour, is
+shown. A click goes where it is made and moves the caret after the note;
+[midi-input.md](midi-input.md#the-caret) says where else the caret goes.
+
 A click asks the engine where on the staff it fell, and the note goes in at
 that position:
 

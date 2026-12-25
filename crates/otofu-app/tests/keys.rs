@@ -691,7 +691,7 @@ fn caret_is_painted_on_its_staff_while_entering_with_a_keyboard() {
     assert_eq!(window.painted_caret(), None, "not outside the mode");
 
     window.enter();
-    let [top, bottom] = window.painted_caret().expect("a keyboard is there");
+    let [top, bottom] = window.painted_caret().expect("entering");
     assert_eq!(top.x, bottom.x);
     assert!((top.y - window.staff_top(0)).abs() < 0.5);
     let zoom = window.harness.state().editor.zoom();
@@ -724,16 +724,20 @@ fn caret_is_painted_on_its_staff_while_entering_with_a_keyboard() {
 }
 
 #[test]
-fn caret_is_not_painted_without_a_keyboard_or_on_another_page() {
+fn caret_is_painted_without_a_keyboard() {
     let Some(mut window) = window() else { return };
     window.keyboard.plug(&[]);
+    assert_eq!(window.painted_caret(), None, "not outside the mode");
     window.perform(Action::Enter);
-    assert_eq!(window.painted_caret(), None);
-    window.keyboard.plug(&["a"]);
-    window.harness.run_steps(6);
-    assert!(window.painted_caret().is_some(), "once one is plugged in");
+    assert!(!window.keyboard.open(), "premise: nothing is plugged in");
+    assert!(window.painted_caret().is_some());
     window.perform(Action::Select);
+    assert_eq!(window.painted_caret(), None);
+}
 
+#[test]
+fn caret_is_not_painted_on_another_page() {
+    let Some(mut window) = window() else { return };
     window.open_long();
     window.enter();
     assert!(window.painted_caret().is_some());

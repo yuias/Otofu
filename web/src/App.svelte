@@ -208,8 +208,6 @@
   /// chosen, while the browser may still be asking.
   let keyboardOn = $state(false);
   let keyboard: MidiInput | null = null;
-  /// How many inputs are connected; none while the keyboard is off.
-  let keyboardSources = $state(0);
   /// The engine's caret while entering. A copy, read again wherever it can have
   /// moved, since nothing tells when the engine's state changes.
   let caret: CaretLine | null = $state(null);
@@ -264,9 +262,8 @@
     try {
       const opened = await listen(navigator, {
         message: keyed,
-        sources: (count) => {
+        sources: () => {
           if (attempt !== keyboardAttempt) return;
-          keyboardSources = count;
           // The release of a held key may never come from an input now gone.
           engine?.keysReleased();
         },
@@ -286,7 +283,6 @@
     keyboard?.close();
     keyboard = null;
     keyboardOn = false;
-    keyboardSources = 0;
     engine?.keysReleased();
   }
 
@@ -2297,7 +2293,7 @@
                   {hovered}
                   {hoveredBar}
                   {pickedBars}
-                  caret={keyboardSources > 0 && caret?.page === index ? caret : null}
+                  caret={caret?.page === index ? caret : null}
                   {zoom}
                   dragged={draggedNotes}
                   {dragSteps}

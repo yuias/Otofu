@@ -29,8 +29,8 @@ export async function listen(
   nav: Navigator,
   on: {
     message: (bytes: Uint8Array) => void;
-    /// How many inputs are connected: at once, then whenever they change.
-    sources: (count: number) => void;
+    /// The connected inputs are known: at once, then whenever they change.
+    sources: () => void;
   },
 ): Promise<MidiInput> {
   const access = await nav.requestMIDIAccess({ sysex: false });
@@ -50,7 +50,7 @@ export async function listen(
     const ids = JSON.stringify(inputs.map((input) => input.id).sort());
     if (ids === known) return;
     known = ids;
-    on.sources(inputs.length);
+    on.sources();
   }
 
   access.onstatechange = follow;

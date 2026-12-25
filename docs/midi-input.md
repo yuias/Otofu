@@ -11,7 +11,8 @@ however long the key is held, and there is no metronome.
 ## Entering
 
 - A **caret**, a line one staff high in the selection colour, shows where the
-  next key goes. It is drawn while entering with a keyboard connected.
+  next key goes. It is drawn whenever entering, with or without a keyboard
+  connected.
 - A key uses the value, the voice and the insert or overwrite mode a click
   would use, and the caret moves past what it entered. It crosses barlines, and
   after the last bar the next key adds one, in overwrite too.
