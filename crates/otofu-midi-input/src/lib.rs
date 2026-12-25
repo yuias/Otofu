@@ -13,6 +13,11 @@ use otofu_session::KeyEvent;
 /// does not say when its sources change.
 const LOOK_EVERY: f64 = 1.0;
 
+/// How long a look may hold up the window. Windows can take seconds over the
+/// first list; a later look then finds it.
+#[cfg(windows)]
+const LOOK_WAIT: std::time::Duration = std::time::Duration::from_millis(30);
+
 /// The platform's MIDI, or `None` where there is no backend. Made on the main
 /// thread, whose run loop is what keeps Core MIDI's list of sources current.
 pub fn system() -> Option<Box<dyn MidiBackend>> {
@@ -21,6 +26,9 @@ pub fn system() -> Option<Box<dyn MidiBackend>> {
         Ok(backend) => return Some(Box::new(backend)),
         Err(error) => eprintln!("otofu: no MIDI input: {error}"),
     }
+    #[cfg(windows)]
+    return Some(Box::new(nod_midi_winmm::WinMmBackend::new(Some(LOOK_WAIT))));
+    #[cfg(not(windows))]
     None
 }
 

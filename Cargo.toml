@@ -26,14 +26,15 @@ otofu-playback = { path = "crates/otofu-playback" }
 otofu-audio = { path = "crates/otofu-audio" }
 otofu-midi-input = { path = "crates/otofu-midi-input" }
 
-nod-engine = { git = "ssh://git@github.com/yuias/nod.git", rev = "5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c" }
-nod-audio-io = { git = "ssh://git@github.com/yuias/nod.git", rev = "5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c" }
-nod-plugin = { git = "ssh://git@github.com/yuias/nod.git", rev = "5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c" }
-nod-plugin-au = { git = "ssh://git@github.com/yuias/nod.git", rev = "5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c" }
-nod-audio-coreaudio = { git = "ssh://git@github.com/yuias/nod.git", rev = "5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c" }
-nod-audio-null = { git = "ssh://git@github.com/yuias/nod.git", rev = "5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c" }
-nod-midi-io = { git = "ssh://git@github.com/yuias/nod.git", rev = "5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c" }
-nod-midi-coremidi = { git = "ssh://git@github.com/yuias/nod.git", rev = "5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c" }
+nod-engine = { git = "ssh://git@github.com/yuias/nod.git", rev = "0f1a72a4197ff5e04d1e8800430d1423e6f8c980" }
+nod-audio-io = { git = "ssh://git@github.com/yuias/nod.git", rev = "0f1a72a4197ff5e04d1e8800430d1423e6f8c980" }
+nod-plugin = { git = "ssh://git@github.com/yuias/nod.git", rev = "0f1a72a4197ff5e04d1e8800430d1423e6f8c980" }
+nod-plugin-au = { git = "ssh://git@github.com/yuias/nod.git", rev = "0f1a72a4197ff5e04d1e8800430d1423e6f8c980" }
+nod-audio-coreaudio = { git = "ssh://git@github.com/yuias/nod.git", rev = "0f1a72a4197ff5e04d1e8800430d1423e6f8c980" }
+nod-audio-null = { git = "ssh://git@github.com/yuias/nod.git", rev = "0f1a72a4197ff5e04d1e8800430d1423e6f8c980" }
+nod-midi-io = { git = "ssh://git@github.com/yuias/nod.git", rev = "0f1a72a4197ff5e04d1e8800430d1423e6f8c980" }
+nod-midi-coremidi = { git = "ssh://git@github.com/yuias/nod.git", rev = "0f1a72a4197ff5e04d1e8800430d1423e6f8c980" }
+nod-midi-winmm = { git = "ssh://git@github.com/yuias/nod.git", rev = "0f1a72a4197ff5e04d1e8800430d1423e6f8c980" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

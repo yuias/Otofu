@@ -2432,7 +2432,7 @@ dependencies = [
 [[package]]
 name = "nod-audio-coreaudio"
 version = "0.1.0"
-source = "git+ssh://git@github.com/yuias/nod.git?rev=5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c#5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c"
+source = "git+ssh://git@github.com/yuias/nod.git?rev=0f1a72a4197ff5e04d1e8800430d1423e6f8c980#0f1a72a4197ff5e04d1e8800430d1423e6f8c980"
 dependencies = [
  "nod-audio-io",
  "objc2-audio-toolbox",
@@ -2444,7 +2444,7 @@ dependencies = [
 [[package]]
 name = "nod-audio-io"
 version = "0.1.0"
-source = "git+ssh://git@github.com/yuias/nod.git?rev=5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c#5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c"
+source = "git+ssh://git@github.com/yuias/nod.git?rev=0f1a72a4197ff5e04d1e8800430d1423e6f8c980#0f1a72a4197ff5e04d1e8800430d1423e6f8c980"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2452,7 +2452,7 @@ dependencies = [
 [[package]]
 name = "nod-audio-null"
 version = "0.1.0"
-source = "git+ssh://git@github.com/yuias/nod.git?rev=5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c#5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c"
+source = "git+ssh://git@github.com/yuias/nod.git?rev=0f1a72a4197ff5e04d1e8800430d1423e6f8c980#0f1a72a4197ff5e04d1e8800430d1423e6f8c980"
 dependencies = [
  "nod-audio-io",
 ]
@@ -2460,7 +2460,7 @@ dependencies = [
 [[package]]
 name = "nod-engine"
 version = "0.1.0"
-source = "git+ssh://git@github.com/yuias/nod.git?rev=5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c#5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c"
+source = "git+ssh://git@github.com/yuias/nod.git?rev=0f1a72a4197ff5e04d1e8800430d1423e6f8c980#0f1a72a4197ff5e04d1e8800430d1423e6f8c980"
 dependencies = [
  "assert_no_alloc",
  "nod-audio-io",
@@ -2472,7 +2472,7 @@ dependencies = [
 [[package]]
 name = "nod-midi-coremidi"
 version = "0.1.0"
-source = "git+ssh://git@github.com/yuias/nod.git?rev=5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c#5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c"
+source = "git+ssh://git@github.com/yuias/nod.git?rev=0f1a72a4197ff5e04d1e8800430d1423e6f8c980#0f1a72a4197ff5e04d1e8800430d1423e6f8c980"
 dependencies = [
  "coremidi",
  "nod-midi-io",
@@ -2482,15 +2482,24 @@ dependencies = [
 [[package]]
 name = "nod-midi-io"
 version = "0.1.0"
-source = "git+ssh://git@github.com/yuias/nod.git?rev=5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c#5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c"
+source = "git+ssh://git@github.com/yuias/nod.git?rev=0f1a72a4197ff5e04d1e8800430d1423e6f8c980#0f1a72a4197ff5e04d1e8800430d1423e6f8c980"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
+name = "nod-midi-winmm"
+version = "0.1.0"
+source = "git+ssh://git@github.com/yuias/nod.git?rev=0f1a72a4197ff5e04d1e8800430d1423e6f8c980#0f1a72a4197ff5e04d1e8800430d1423e6f8c980"
+dependencies = [
+ "nod-midi-io",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "nod-plugin"
 version = "0.1.0"
-source = "git+ssh://git@github.com/yuias/nod.git?rev=5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c#5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c"
+source = "git+ssh://git@github.com/yuias/nod.git?rev=0f1a72a4197ff5e04d1e8800430d1423e6f8c980#0f1a72a4197ff5e04d1e8800430d1423e6f8c980"
 dependencies = [
  "nod-engine",
  "raw-window-handle",
@@ -2500,7 +2509,7 @@ dependencies = [
 [[package]]
 name = "nod-plugin-au"
 version = "0.1.0"
-source = "git+ssh://git@github.com/yuias/nod.git?rev=5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c#5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c"
+source = "git+ssh://git@github.com/yuias/nod.git?rev=0f1a72a4197ff5e04d1e8800430d1423e6f8c980#0f1a72a4197ff5e04d1e8800430d1423e6f8c980"
 dependencies = [
  "block2 0.6.2",
  "nod-engine",
@@ -3181,6 +3190,7 @@ version = "0.1.0"
 dependencies = [
  "nod-midi-coremidi",
  "nod-midi-io",
+ "nod-midi-winmm",
  "otofu-session",
 ]
 

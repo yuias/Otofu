@@ -11,3 +11,6 @@ otofu-session.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nod-midi-coremidi.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+nod-midi-winmm.workspace = true
