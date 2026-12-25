@@ -7,9 +7,11 @@
 //! `ReplaceMeasures` writes the lot, since a command for each bar or event
 //! would walk the score each time.
 //!
-//! Every moment keeps its distance from the start of the run, except where
-//! none of the bars holds a note: those stay one for one and take the new
-//! length.
+//! The division starts afresh with each stretch: at what has to stay on a
+//! barline, such as a repeat sign or a change of key. A pickup is left as it
+//! is. Within a stretch every moment keeps its distance from where it starts.
+//! Bars without a note stay one for one and take the new length where they end
+//! the score, or where none of the run has a note.
 
 use super::change::{needed, range_end, resign, restate};
 use super::insert::{chord_spelling, is_absorbable, parts_blocks, pieces, written_rests};
@@ -58,6 +60,9 @@ impl Held {
 struct Grid {
     /// Where each old bar starts, then where the run ends.
     starts: Vec<Beats>,
+    /// How long each old bar lasts, which is short of the next start where it
+    /// is filled out to a barline.
+    lengths: Vec<Beats>,
     /// Where each new bar starts, then where the last ends.
     edges: Vec<Beats>,
     /// For each stretch, which the division starts afresh with, its old bars
@@ -66,34 +71,54 @@ struct Grid {
     time: TimeSignature,
     /// The length of a full new bar.
     full: Beats,
+    /// How many old bars at the start stay as written: the pickup, if there is
+    /// one.
+    kept: usize,
 }
 
 impl Grid {
-    fn new(lengths: &[Beats], stretches: Vec<Range<usize>>, time: TimeSignature) -> Self {
-        let mut starts = vec![Beats::default()];
-        for &length in lengths {
-            starts.push(starts[starts.len() - 1] + length);
-        }
+    /// `stretches` cover the old bars in order. The one ending before the old
+    /// bar `filled` has its last new bar made full.
+    fn new(
+        lengths: Vec<Beats>,
+        stretches: Vec<Range<usize>>,
+        filled: Option<usize>,
+        kept: usize,
+        time: TimeSignature,
+    ) -> Self {
         let full = time.measure_length();
+        let mut starts = vec![Beats::default()];
         let mut edges = vec![Beats::default()];
         let stretches = stretches
             .into_iter()
             .map(|old| {
                 let first = edges.len() - 1;
-                let mut at = starts[old.start];
-                while at < starts[old.end] {
-                    at = (at + full).min(starts[old.end]);
+                let mut at = edges[first];
+                let mut end = at;
+                for &length in &lengths[old.clone()] {
+                    end += length;
+                    starts.push(end);
+                }
+                while at < end {
+                    at = (at + full).min(end);
                     edges.push(at);
+                }
+                if filled == Some(old.end) {
+                    let last = edges.len() - 1;
+                    edges[last] = edges[last - 1] + full;
+                    starts[old.end] = edges[last];
                 }
                 (old, first..edges.len() - 1)
             })
             .collect();
         Self {
             starts,
+            lengths,
             edges,
             stretches,
             time,
             full,
+            kept,
         }
     }
 
@@ -462,78 +487,94 @@ impl Session {
         spanners: &mut [Vec<Spanner>],
     ) -> Result<(Vec<Divided>, Grid), BarRefusal> {
         let full = time.measure_length();
+        let zero = Beats::default();
         let old_bars = sources.first().map_or(0, |source| source.old.len());
-        // With no note there is nothing whose moment to keep.
-        let silent = sources
-            .iter()
-            .flat_map(|source| source.old)
-            .all(|bar| notes_of(bar).next().is_none());
-
-        let (lengths, stretches): (Vec<Beats>, Vec<Range<usize>>) = if silent {
-            (
-                vec![full; old_bars],
-                (0..old_bars).map(|bar| bar..bar + 1).collect(),
-            )
-        } else {
-            let lengths = bar_lengths(sources, old_bars);
-            let pickup = a == 0 && lengths[0] < full && lengths[0] < longest_metre(sources, 0);
-            // A division that has to start afresh inside the run is not
-            // written yet, and neither is one that keeps a pickup.
-            if pickup || !self.boundaries(a, a + old_bars).is_empty() {
-                return Err(BarRefusal::Gone);
-            }
-            #[allow(clippy::single_range_in_vec_init)]
-            let whole = vec![0..old_bars];
-            (lengths, whole)
+        let noted = (0..old_bars).rfind(|&bar| {
+            sources
+                .iter()
+                .any(|source| notes_of(&source.old[bar]).next().is_some())
+        });
+        // The bars before this one hold the music that flows into the new
+        // ones. In the rest there is no note whose moment to keep.
+        let flowing = match noted {
+            Some(last) if ends => last + 1,
+            Some(_) => old_bars,
+            None => 0,
         };
+        let mut lengths = bar_lengths(sources, flowing);
+        lengths.resize(old_bars, full);
+        let pickup =
+            a == 0 && flowing > 0 && lengths[0] < full && lengths[0] < longest_metre(sources, 0);
+        let kept = usize::from(pickup);
 
-        let mut grid = Grid::new(&lengths, stretches, time.clone());
-        // The score ends on a full bar, unless it ended on a short one, which
-        // completes a pickup.
-        let fill = ends && !silent && lengths[old_bars - 1] >= longest_metre(sources, old_bars - 1);
-        if fill {
-            let bar = grid.bars() - 1;
-            grid.edges[bar + 1] = grid.edges[bar] + full;
+        let signs = self.boundaries(a, a + old_bars);
+        // Each quiet bar is a stretch of its own.
+        let mut cuts: BTreeSet<usize> = (flowing..old_bars).collect();
+        cuts.extend(&signs);
+        cuts.extend([0, kept, old_bars]);
+        let cuts: Vec<usize> = cuts.into_iter().collect();
+        let stretches: Vec<Range<usize>> = cuts.windows(2).map(|pair| pair[0]..pair[1]).collect();
+        // An imported metre of no beats can leave a stretch no time, which
+        // would give it no bar to hand its signs to.
+        if let Some(empty) = stretches
+            .iter()
+            .find(|old| lengths[(*old).clone()].iter().all(|&length| length == zero))
+        {
+            return Err(BarRefusal::Crosses {
+                number: sources[0].old[empty.start].number,
+            });
         }
+
+        // The score ends on a full bar, unless it ended on a short one, which
+        // completes a pickup, or closes a repeat, which would play the silence.
+        // Music followed by empty bars is filled out too, but not before a sign
+        // that leaves a bar short.
+        let fill = ends
+            && flowing > kept
+            && if flowing < old_bars {
+                !signs.contains(&flowing)
+            } else {
+                lengths[old_bars - 1] >= longest_metre(sources, old_bars - 1)
+                    && sources
+                        .iter()
+                        .all(|source| source.old[old_bars - 1].right_barline != Barline::RepeatEnd)
+            };
+        let grid = Grid::new(
+            lengths,
+            stretches,
+            fill.then_some(flowing),
+            kept,
+            time.clone(),
+        );
 
         let mut splits: Vec<Splits> = spanners.iter().map(|_| Splits::default()).collect();
         let mut staves = Vec::with_capacity(sources.len());
         for source in sources {
             let numbers: Vec<u32> = source.old.iter().map(|bar| bar.number).collect();
-            let (mut lines, spare) = if silent {
-                let quiet = source
-                    .old
-                    .iter()
-                    .zip(&source.times)
-                    .zip(&numbers)
-                    .map(|((bar, metre), &number)| {
-                        hushed(bar, metre, time).ok_or(BarRefusal::Crosses { number })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                lay(&quiet, &vec![time.clone(); old_bars], &grid.starts)
-            } else {
-                if let Some(bar) = cut_block(source, &grid) {
-                    return Err(BarRefusal::Crosses {
-                        number: numbers[bar],
-                    });
-                }
-                lay(source.old, &source.times, &grid.starts)
-            };
-            let end = grid.starts[old_bars];
-            if grid.edges[grid.bars()] > end {
-                line(&mut lines, spare).push(Item {
-                    bar: old_bars - 1,
-                    at: end,
-                    length: grid.edges[grid.bars()] - end,
-                    event: Event::Rest(Rest::new(Duration::Measure)),
+            if let Some(bar) = cut_block(source, &grid, kept..flowing) {
+                return Err(BarRefusal::Crosses {
+                    number: numbers[bar],
                 });
             }
+            let quiet = (flowing..old_bars)
+                .map(|bar| {
+                    hushed(&source.old[bar], &source.times[bar], time).ok_or(BarRefusal::Crosses {
+                        number: numbers[bar],
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let run: Vec<(&Measure, &TimeSignature)> = source.old[..flowing]
+                .iter()
+                .zip(&source.times)
+                .chain(quiet.iter().map(|bar| (bar, time)))
+                .collect();
+            let (lines, spare) = lay(&run, &grid);
 
             let (mut bars, carried) = cut(lines, &grid, &numbers, mint, &mut splits[source.part])?;
             let mut clefs = vec![None; grid.bars()];
             let past = place_clefs(source, &grid, &mut bars, &mut clefs);
             place_directions(carried, &grid, &mut bars);
-            for (bar, held) in bars.iter_mut().enumerate() {
+            for (bar, held) in bars.iter_mut().enumerate().skip(kept) {
                 // Named by the old bar it starts in.
                 let number = numbers[grid.old_at(grid.edges[bar])];
                 settle(held, &grid, bar, spare, mint).ok_or(BarRefusal::Crosses { number })?;
@@ -594,7 +635,7 @@ impl Session {
             .iter()
             .zip(staves)
             .map(|(source, (bars, clefs, past))| {
-                let mut bars = assemble(source, &grid, bars, clefs, silent, mint);
+                let mut bars = assemble(source, &grid, bars, clefs, flowing == 0, mint);
                 let mut key = source.entering.key.clone();
                 let mut before = HashMap::new();
                 for (old, metre) in source.old.iter().zip(&source.times) {
@@ -608,7 +649,7 @@ impl Session {
                     if let Some(stated) = &source.old[old.start].attributes.key {
                         key = stated.clone();
                     }
-                    for bar in &mut bars[new.clone()] {
+                    for bar in &mut bars[new.start.max(kept)..new.end] {
                         resign(bar, &key, time, &tied_after[source.part], &before);
                     }
                 }
@@ -793,32 +834,34 @@ fn line(lines: &mut Vec<Line>, number: u8) -> &mut Vec<Item> {
     &mut lines[at].items
 }
 
-/// The voices of one staff over the run, and the voice that takes the silence
-/// nothing else is written for. A whole-bar rest is given the length it has
-/// now, since it would take the new bar's.
-fn lay(measures: &[Measure], times: &[TimeSignature], starts: &[Beats]) -> (Vec<Line>, u8) {
-    let spare = measures
+/// The voices of one staff over the run, `run` holding each old bar and its
+/// metre, and the voice that takes the silence nothing else is written for. A
+/// whole-bar rest is given the length it has now, since it would take the new
+/// bar's.
+fn lay(run: &[(&Measure, &TimeSignature)], grid: &Grid) -> (Vec<Line>, u8) {
+    let spare = run
         .iter()
-        .flat_map(|bar| &bar.voices)
+        .flat_map(|(bar, _)| &bar.voices)
         .map(|voice| voice.number)
         .min()
         .unwrap_or(1);
+    let silence = |bar, at, length| Item {
+        bar,
+        at,
+        length,
+        event: Event::Rest(Rest::new(Duration::Measure)),
+    };
     let mut lines = Vec::new();
-    for (bar, (measure, time)) in measures.iter().zip(times).enumerate() {
-        let length = starts[bar + 1] - starts[bar];
+    for (bar, &(measure, time)) in run.iter().enumerate().skip(grid.kept) {
+        let (start, length) = (grid.starts[bar], grid.lengths[bar]);
         // A bar with nothing written is silence too, which needs a rest once it
         // shares a bar with music.
         if measure.voices.iter().all(|voice| voice.events.is_empty()) {
-            line(&mut lines, spare).push(Item {
-                bar,
-                at: starts[bar],
-                length,
-                event: Event::Rest(Rest::new(Duration::Measure)),
-            });
+            line(&mut lines, spare).push(silence(bar, start, length));
         }
         for voice in &measure.voices {
             let whole = is_whole_rest(voice.events.iter());
-            let mut at = starts[bar];
+            let mut at = start;
             for event in &voice.events {
                 let length = if whole {
                     length
@@ -834,14 +877,20 @@ fn lay(measures: &[Measure], times: &[TimeSignature], starts: &[Beats]) -> (Vec<
                 at += length;
             }
         }
+        // What fills a bar out to its barline.
+        let (end, next) = (start + length, grid.starts[bar + 1]);
+        if next > end {
+            line(&mut lines, spare).push(silence(bar, end, next - end));
+        }
     }
     (lines, spare)
 }
 
-/// The first old bar of a staff with a tuplet or a tremolo pair that a new
-/// barline would cut.
-fn cut_block(source: &Source, grid: &Grid) -> Option<usize> {
-    for (bar, (measure, time)) in source.old.iter().zip(&source.times).enumerate() {
+/// The first of the old bars `run` of a staff with a tuplet or a tremolo pair
+/// that a new barline would cut.
+fn cut_block(source: &Source, grid: &Grid, run: Range<usize>) -> Option<usize> {
+    let bars = source.old.iter().zip(&source.times).enumerate();
+    for (bar, (measure, time)) in bars.take(run.end).skip(run.start) {
         for voice in &measure.voices {
             let mut at = grid.starts[bar];
             let mut begun = at;
@@ -971,7 +1020,7 @@ fn cut(
                 carried.push(Carried {
                     at,
                     from: grid.starts[bar],
-                    to: grid.starts[bar + 1],
+                    to: grid.starts[bar] + grid.lengths[bar],
                     pieces: written.iter().map(|(.., piece)| piece.id()).collect(),
                     directions,
                 });
@@ -1020,7 +1069,7 @@ fn place_clefs(
     let mut changes: Vec<(Beats, Clef)> = Vec::new();
     for (bar, (measure, time)) in source.old.iter().zip(&source.times).enumerate() {
         let start = grid.starts[bar];
-        let length = grid.starts[bar + 1] - start;
+        let length = grid.lengths[bar];
         changes.extend(measure.attributes.clef.map(|clef| (start, clef)));
         changes.extend(
             measure
@@ -1041,6 +1090,11 @@ fn place_clefs(
     let mut running = source.entering.clef;
     let mut past = None;
     for (at, clef) in changes {
+        // The pickup keeps what is written in it.
+        if at < grid.edges[grid.kept] {
+            running = clef;
+            continue;
+        }
         let bar = grid.bar_of(at);
         let position = at - grid.edges[bar];
         if at >= grid.edges[grid.bars()] {
@@ -1305,6 +1359,10 @@ fn assemble(
         last.right_barline = closing.right_barline;
         last.ending_stop = closing.ending_stop;
         last.repeat_times = closing.repeat_times;
+    }
+    if grid.kept > 0 {
+        new[0].voices = old[0].voices.clone();
+        new[0].attributes.clef = old[0].attributes.clef;
     }
     // The first bar keeps what says whether the metre there is drawn.
     new[0].attributes.time = old[0].attributes.time.clone();

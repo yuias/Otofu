@@ -5,13 +5,17 @@ use otofu_document::{Document, lint};
 use otofu_engrave::EngraveOptions;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Articulation, BeamAction, Beats, Chord, Clef, ClefShape, Command, Direction,
-    DirectionKind, Duration, Event, Fermata, FermataShape, Fingering, Grace, Hairpin, Id, Key,
-    Lyric, LyricAlign, Measure, Note, NoteValue, Part, Pitch, Rest, Score, SourceBreak, Spanner,
-    SpannerKind, Staff, Step, Syllabic, TimeSignature, TimeSymbol, TupletRatio, Voice,
+    Accidental, Articulation, Barline, BeamAction, Beats, BreathShape, Chord, Clef, ClefShape,
+    Command, Direction, DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape,
+    Fingering, Grace, Hairpin, Id, Key, Lyric, LyricAlign, Measure, Note, NoteValue, Part, Pitch,
+    Rest, Score, SourceBreak, Spanner, SpannerKind, Staff, Step, Syllabic, TimeSignature,
+    TimeSymbol, TupletRatio, Voice,
 };
-use otofu_playback::{PPQ, perform};
-use otofu_session::{BarAt, BarChange, BarEdit, BarRange, BarRefusal, Session};
+use otofu_playback::{PPQ, bar_lengths, perform, played_order};
+use otofu_session::{BarAt, BarChange, BarEdit, BarRange, BarRefusal, Session, View};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -368,7 +372,10 @@ fn divide_keeps_marks_on_the_first_piece() {
             text: "2".to_owned(),
             placement: None,
         });
-        chord.articulations = vec![Articulation::Staccato];
+        chord.articulations = vec![
+            Articulation::Staccato,
+            Articulation::BreathMark(BreathShape::Comma),
+        ];
         chord.lyrics = vec![Lyric {
             number: 1,
             text: "la".to_owned(),
@@ -412,14 +419,16 @@ fn divide_keeps_marks_on_the_first_piece() {
     let (head, tail) = (chord_of(&mut head), chord_of(&mut tail));
     assert_eq!(head.duration, value(QUARTER));
     assert_eq!(head.id, before.id);
-    assert_eq!(head.articulations, before.articulations);
+    assert_eq!(head.articulations, before.articulations[..1]);
     assert_eq!(head.lyrics, before.lyrics);
     assert_eq!(head.graces, before.graces);
     assert_eq!(head.directions, before.directions);
     assert_eq!(head.notes[0].accidental, Some(Accidental::Sharp));
     assert_eq!(head.notes[0].fingering, before.notes[0].fingering);
     assert_eq!(head.fermata, None);
-    assert!(tail.articulations.is_empty() && tail.lyrics.is_empty() && tail.graces.is_empty());
+    // A breath is taken where the note ends.
+    assert_eq!(tail.articulations, before.articulations[1..]);
+    assert!(tail.lyrics.is_empty() && tail.graces.is_empty());
     assert!(tail.directions.is_empty());
     assert_eq!(tail.notes[0].accidental, None);
     assert_eq!(tail.notes[0].fingering, None);
@@ -1131,5 +1140,578 @@ fn divide_needs_a_unit_a_note_can_have() {
             .change_bars(&range(0, 0), metre(4, unit))
             .expect("nothing is asked for");
         assert!(edit.commands.is_empty());
+    }
+}
+
+/// How long each bar lasts in playback, in eighths.
+fn eighths(session: &Session) -> Vec<u64> {
+    bar_lengths(session.score())
+        .iter()
+        .map(|length| length / (PPQ / 2))
+        .collect()
+}
+
+/// Every note with the moments it starts at, repeats played.
+fn played(session: &Session) -> Vec<(Id, u64, String)> {
+    let order = played_order(session.score());
+    let mut starts: Vec<_> = perform(session.score(), &order)
+        .notes
+        .into_iter()
+        .map(|note| (note.id, note.start, format!("{:?}", note.key)))
+        .collect();
+    starts.sort();
+    starts
+}
+
+fn wholes(count: u32) -> Vec<Measure> {
+    (1..=count)
+        .map(|number| bar(number, vec![c(value(WHOLE))]))
+        .collect()
+}
+
+#[test]
+fn edge_repeat_leaves_a_short_bar() {
+    let font = font_or_skip!();
+    let mut upper = wholes(5);
+    let mut lower = wholes(5);
+    for measures in [&mut upper, &mut lower] {
+        measures[1].left_barline = Some(Barline::RepeatStart);
+        measures[2].ending_start = Some(vec![1]);
+        measures[2].ending_stop = Some(EndingStop::Hooked);
+        measures[2].right_barline = Barline::RepeatEnd;
+        measures[2].repeat_times = Some(2);
+        measures[3].ending_start = Some(vec![2]);
+        measures[3].ending_stop = Some(EndingStop::Open);
+    }
+    let mut session = open(score(vec![upper, lower]), font);
+    let began = played(&session);
+
+    change(&mut session, 0, 0, metre(3, 4));
+
+    // One bar before the repeat, one in it, one in each ending and one after,
+    // each of four beats: three and what is left over, but for the last.
+    assert_eq!(eighths(&session), vec![6, 2, 6, 2, 6, 2, 6, 2, 6, 6]);
+    assert_eq!(played(&session), began);
+    for part in 0..2 {
+        let measures = bars(&session, part);
+        let at = |found: fn(&Measure) -> bool| -> Vec<usize> {
+            (0..measures.len())
+                .filter(|&at| found(&measures[at]))
+                .collect()
+        };
+        assert_eq!(at(|bar| bar.left_barline.is_some()), vec![2]);
+        assert_eq!(at(|bar| bar.ending_start.is_some()), vec![4, 6]);
+        assert_eq!(at(|bar| bar.ending_stop.is_some()), vec![5, 7]);
+        assert_eq!(at(|bar| bar.right_barline == Barline::RepeatEnd), vec![5]);
+        assert_eq!(at(|bar| bar.repeat_times == Some(2)), vec![5]);
+        assert_eq!(at(|bar| bar.right_barline == Barline::Final), vec![9]);
+    }
+}
+
+#[test]
+fn edge_repeat_ending_the_score_is_not_filled() {
+    let font = font_or_skip!();
+    let mut fixture = score(vec![wholes(2)]);
+    fixture.parts[0].staves[0].measures[1].right_barline = Barline::RepeatEnd;
+    let mut session = open(fixture, font);
+    let began = played(&session);
+
+    change(&mut session, 0, 0, metre(3, 4));
+
+    assert_eq!(eighths(&session), vec![6, 6, 4]);
+    assert_eq!(played(&session), began);
+}
+
+#[test]
+fn edge_silent_short_bar_keeps_its_length() {
+    let font = font_or_skip!();
+    let measures = || {
+        let mut measures = wholes(3);
+        measures[1] = bar(2, vec![rest(Duration::Measure)]);
+        measures[1].right_barline = Barline::RepeatEnd;
+        measures
+    };
+    let mut session = open(score(vec![measures(), measures()]), font);
+    let began = played(&session);
+
+    change(&mut session, 0, 0, metre(3, 4));
+
+    // A whole-bar rest there would last three beats and delay what follows.
+    assert_eq!(eighths(&session), vec![6, 6, 4, 6, 6]);
+    for part in 0..2 {
+        assert_eq!(
+            written(&bars(&session, part)[2], 1),
+            vec![silence(value(HALF))]
+        );
+    }
+    assert_eq!(played(&session), began);
+}
+
+#[test]
+fn edge_key_change_stays_on_a_barline() {
+    let font = font_or_skip!();
+    let mut upper = wholes(4);
+    let mut signed = sharp(value(WHOLE));
+    chord_of(&mut signed).notes[0].accidental = Some(Accidental::Sharp);
+    upper[1] = bar(2, vec![signed]);
+    upper[2] = bar(3, vec![sharp(value(WHOLE))]);
+    upper[2].attributes.key = Some(Key::Fifths(1));
+    // Only the upper staff states the change.
+    let lower = wholes(4);
+    let mut session = open(score(vec![upper, lower]), font);
+    let began = starts(&session);
+
+    change(&mut session, 0, 0, metre(3, 4));
+
+    assert_eq!(eighths(&session), vec![6, 6, 4, 6, 6, 6]);
+    assert_eq!(starts(&session), began);
+    let stated: Vec<_> = bars(&session, 0)
+        .iter()
+        .map(|bar| bar.attributes.key.clone())
+        .collect();
+    assert_eq!(
+        stated,
+        vec![
+            Some(Key::C_MAJOR),
+            None,
+            None,
+            Some(Key::Fifths(1)),
+            None,
+            None
+        ]
+    );
+    // The F sharp before the change keeps its sign on the first piece.
+    let signs: Vec<_> = bars(&session, 0)[1..4]
+        .iter()
+        .flat_map(|bar| events(bar, 1))
+        .map(|event| notes(event)[0].accidental)
+        .collect();
+    // The second new bar writes it as two quarters.
+    assert_eq!(signs, vec![None, Some(Accidental::Sharp), None, None, None]);
+}
+
+#[test]
+fn edge_pickup_stays() {
+    let font = font_or_skip!();
+    let mut beamed = [c(value(EIGHTH)), c(value(EIGHTH))];
+    chord_of(&mut beamed[0]).beams = vec![BeamAction::Begin];
+    chord_of(&mut beamed[1]).beams = vec![BeamAction::End];
+    *beamed[1].clef_change_mut() = Some(Clef::ALTO);
+    let mut upper = wholes(3);
+    upper[0] = bar(0, beamed.to_vec());
+    let mut lower = wholes(3);
+    lower[0] = bar(0, vec![rest(Duration::Measure)]);
+    let fixture = score(vec![upper, lower]);
+    let kept: Vec<_> = fixture
+        .parts
+        .iter()
+        .map(|part| part.staves[0].measures[0].voices.clone())
+        .collect();
+    let mut session = open(fixture, font);
+    let began = starts(&session);
+
+    change(&mut session, 0, 0, metre(3, 4));
+
+    assert_eq!(eighths(&session), vec![2, 6, 6, 6]);
+    assert_eq!(starts(&session), began);
+    for (part, voices) in kept.iter().enumerate() {
+        let first = &bars(&session, part)[0];
+        assert_eq!(&first.voices, voices);
+        assert_eq!(first.attributes.time, Some(TimeSignature::new(3, 4)));
+        assert_eq!(first.attributes.clef, Some(Clef::TREBLE));
+    }
+    // The clef written in the pickup is not written again after it.
+    assert!(
+        bars(&session, 0)[1..].iter().all(|bar| {
+            bar.attributes.clef.is_none() && events(bar, 1)[0].clef_change().is_none()
+        })
+    );
+}
+
+#[test]
+fn edge_last_bar_completing_a_pickup_stays_short() {
+    let font = font_or_skip!();
+    let mut measures = wholes(4);
+    measures[0] = bar(0, vec![c(value(QUARTER))]);
+    measures[3] = bar(3, vec![c(dotted(HALF))]);
+    let mut session = open(score(vec![measures]), font);
+    let began = starts(&session);
+
+    change(&mut session, 0, 0, metre(3, 4));
+
+    assert_eq!(eighths(&session), vec![2, 6, 6, 6, 4]);
+    assert_eq!(written(&bars(&session, 0)[4], 1), vec![note(value(HALF))]);
+    assert_eq!(starts(&session), began);
+}
+
+#[test]
+fn edge_empty_score_keeps_its_bars() {
+    let font = font_or_skip!();
+    let empty = |number| bar(number, vec![rest(Duration::Measure)]);
+    let score_of = |notes: u32| {
+        let mut measures = wholes(notes);
+        measures.extend((notes + 1..=32).map(empty));
+        score(vec![measures.clone(), measures])
+    };
+    let mut session = open(score_of(0), font);
+    change(&mut session, 0, 0, metre(3, 4));
+    for part in 0..2 {
+        assert_eq!(bars(&session, part).len(), 32);
+        assert!(
+            bars(&session, part)
+                .iter()
+                .all(|bar| written(bar, 1) == vec![silence(Duration::Measure)])
+        );
+    }
+
+    // The music before them is divided and filled out, and they stay as many.
+    let font = font_or_skip!();
+    let mut session = open(score_of(2), font);
+    let began = starts(&session);
+    change(&mut session, 0, 0, metre(3, 4));
+    assert_eq!(eighths(&session), vec![6; 33]);
+    assert_eq!(starts(&session), began);
+    let measures = bars(&session, 1);
+    assert_eq!(
+        written(&measures[2], 1),
+        vec![note(value(HALF)), silence(value(QUARTER))]
+    );
+    assert!(
+        measures[3..]
+            .iter()
+            .all(|bar| written(bar, 1) == vec![silence(Duration::Measure)])
+    );
+    assert_eq!(
+        measures.iter().map(|bar| bar.number).collect::<Vec<_>>(),
+        (1..=33).collect::<Vec<_>>()
+    );
+    assert_eq!(measures[32].right_barline, Barline::Final);
+
+    // Before a sign that has to stay on a barline, the bar stays short.
+    let font = font_or_skip!();
+    let mut signed = score_of(2);
+    for part in &mut signed.parts {
+        part.staves[0].measures[1].right_barline = Barline::Double;
+    }
+    let mut session = open(signed, font);
+    change(&mut session, 0, 0, metre(3, 4));
+    assert_eq!(eighths(&session)[..4], [6, 6, 4, 6]);
+    assert_eq!(bars(&session, 0).len(), 33);
+    assert_eq!(bars(&session, 0)[2].right_barline, Barline::Double);
+}
+
+#[test]
+fn edge_part_view_gathers_rests() {
+    let font = font_or_skip!();
+    let mut resting: Vec<Measure> = (1..=5)
+        .map(|number| bar(number, vec![rest(value(HALF)), rest(value(HALF))]))
+        .collect();
+    resting[0].multiple_rest = Some(2);
+    let mut session = open(score(vec![wholes(5), resting]), font);
+    let part = session.score().parts[1].id;
+
+    change(&mut session, 0, 0, metre(2, 4));
+
+    session.set_view(View::Part(part)).expect("a part");
+    let lower = BarRange::one(BarAt {
+        part: 1,
+        staff: 0,
+        measure: 0,
+    });
+    let held = session.bars_held(&lower).expect("drawn");
+    assert_eq!((held.first, held.last), (1, 10));
+}
+
+#[test]
+fn edge_slurred_notes_perform_equally() {
+    let font = font_or_skip!();
+    let mut fixture = score(vec![vec![
+        bar(1, vec![c(value(HALF)), c(value(HALF))]),
+        bar(
+            2,
+            vec![c(value(QUARTER)), c(value(HALF)), c(value(QUARTER))],
+        ),
+    ]]);
+    let held = &fixture.parts[0].staves[0].measures;
+    let (from, to) = (events(&held[0], 1)[0].id(), events(&held[1], 1)[2].id());
+    fixture.parts[0].spanners = vec![Spanner::new(SpannerKind::Slur, from, to)];
+    fixture.assign_ids();
+    let mut session = open(fixture, font);
+    let began = perform(session.score(), &[0, 1]).notes;
+
+    change(&mut session, 0, 0, metre(3, 4));
+
+    // The second and third notes are each split at a new barline.
+    assert_eq!(curves(&session).len(), 3);
+    assert_eq!(perform(session.score(), &[0, 1, 2]).notes, began);
+}
+
+/// The metres each fixture is divided into.
+const METRES: [(u8, u8); 4] = [(3, 4), (2, 4), (6, 8), (5, 8)];
+
+/// Fixtures of plain music, of which at least one metre has to work, so that a
+/// refusal cannot hide a failure.
+const PLAIN: [&str; 6] = [
+    "articulations",
+    "beams",
+    "chord",
+    "single_voice",
+    "slurs",
+    "piano_two_staves",
+];
+
+/// Where a fixture's tempos change, though every mark keeps its moment.
+const OTHER_TEMPOS: [(&str, u8, u8); 7] = [
+    // A split note holds its fermata on the last piece alone.
+    ("fermatas", 3, 4),
+    ("fermatas", 6, 8),
+    ("fermatas", 5, 8),
+    // Playback reads a tempo word by the beat of the metre.
+    ("directions", 6, 8),
+    ("directions", 5, 8),
+    ("text_runs", 6, 8),
+    ("text_runs", 5, 8),
+];
+
+/// What the staves of a bar say has to stay on a barline after it.
+fn closes(score: &Score, at: usize, keys: &mut [Key]) -> bool {
+    let staves = score.parts.iter().flat_map(|part| &part.staves);
+    let mut found = false;
+    for (staff, key) in staves.zip(keys) {
+        let bar = &staff.measures[at];
+        if let Some(stated) = &bar.attributes.key {
+            *key = stated.clone();
+        }
+        found |= bar.right_barline != Barline::Regular || bar.ending_stop.is_some();
+        if let Some(next) = staff.measures.get(at + 1) {
+            found |= next.ending_start.is_some()
+                || next
+                    .left_barline
+                    .is_some_and(|line| line != Barline::Regular)
+                || next.attributes.key.as_ref().is_some_and(|next| next != key);
+        }
+    }
+    found
+}
+
+/// The bars from the first up to the next change of metre.
+fn run_of(score: &Score) -> usize {
+    let staves = || score.parts.iter().flat_map(|part| &part.staves);
+    let len = score.measure_count();
+    (1..len)
+        .find(|&at| {
+            staves().any(|staff| {
+                let mut stated = staff.measures[..at]
+                    .iter()
+                    .filter_map(|bar| bar.attributes.time.as_ref());
+                let held = stated.next_back().cloned();
+                let next = staff.measures[at].attributes.time.as_ref();
+                next.is_some_and(|next| Some(next) != held.as_ref())
+            })
+        })
+        .unwrap_or(len)
+}
+
+/// The metre each staff has in each of the first `count` bars.
+fn metres_of(score: &Score, count: usize) -> Vec<TimeSignature> {
+    let mut found = Vec::new();
+    for staff in score.parts.iter().flat_map(|part| &part.staves) {
+        let mut time = TimeSignature::new(4, 4);
+        for bar in &staff.measures[..count] {
+            time = bar.attributes.time.clone().unwrap_or(time);
+            found.push(time.clone());
+        }
+    }
+    found
+}
+
+/// Each note with the pieces tied to it and how long they are written
+/// together.
+fn chains(score: &Score) -> HashMap<Id, (Vec<Id>, Beats)> {
+    let mut lengths = HashMap::new();
+    for staff in score.parts.iter().flat_map(|part| &part.staves) {
+        let mut time = TimeSignature::new(4, 4);
+        for bar in &staff.measures {
+            time = bar.attributes.time.clone().unwrap_or(time);
+            for event in bar.voices.iter().flat_map(|voice| &voice.events) {
+                if let Event::Chord(chord) = event {
+                    let length = event.whole_notes(&time);
+                    lengths.extend(chord.notes.iter().map(|note| (note.id, length)));
+                }
+            }
+        }
+    }
+    let mut tied = HashMap::new();
+    for curve in score.parts.iter().flat_map(|part| &part.spanners) {
+        if curve.kind == SpannerKind::Tie {
+            tied.entry(curve.from).or_insert(curve.to);
+        }
+    }
+    lengths
+        .keys()
+        .map(|&head| {
+            let mut pieces = vec![head];
+            while let Some(&next) = tied.get(&pieces[pieces.len() - 1])
+                && !pieces.contains(&next)
+            {
+                pieces.push(next);
+            }
+            let written = pieces.iter().filter_map(|id| lengths.get(id)).sum();
+            (head, (pieces, written))
+        })
+        .collect()
+}
+
+/// What a divided score has to keep of the one it was made from.
+fn check(name: &str, old: &Score, new: &Score, time: &TimeSignature) {
+    let count = run_of(new);
+    let full = time.measure_length();
+    let before = metres_of(old, run_of(old));
+    // Bars of the right length stay as they are, short ones included.
+    if before.iter().any(|metre| metre.measure_length() != full) {
+        let ticks = (full * Beats::from_integer(4 * PPQ as i64)).to_integer() as u64;
+        let lengths = bar_lengths(new);
+        let first = old.parts[0].staves[0].measures[0].voices.clone();
+        let pickup = new.parts[0].staves[0].measures[0].voices == first && lengths[0] < ticks;
+        let staves = new.parts.iter().map(|part| part.staves.len()).sum();
+        let mut keys = vec![Key::C_MAJOR; staves];
+        for (at, &length) in lengths.iter().enumerate().take(count) {
+            let last = closes(new, at, &mut keys) || at + 1 == count;
+            assert!(length <= ticks, "{name}: bar {at} is overfull");
+            if !last && !(at == 0 && pickup) {
+                assert_eq!(length, ticks, "{name}: bar {at} is short");
+            }
+        }
+    }
+
+    let order = |score: &Score| -> Vec<usize> { (0..score.measure_count()).collect() };
+    let noted = old.parts.iter().flat_map(|part| &part.staves).any(|staff| {
+        staff.measures[..run_of(old)]
+            .iter()
+            .flat_map(|bar| &bar.voices)
+            .flat_map(|voice| &voice.events)
+            .any(|event| matches!(event, Event::Chord(_)))
+    });
+    if !noted || played_order(old) != order(old) {
+        return;
+    }
+    assert_eq!(played_order(new), order(new), "{name}");
+    let (was, is) = (perform(old, &order(old)), perform(new, &order(new)));
+    // The filled end plays on past the old one, where a hold may still let go.
+    let end: u64 = bar_lengths(old).iter().sum();
+    let mut tempos = is.tempos.clone();
+    tempos.retain(|tempo| tempo.at < end);
+    let other = OTHER_TEMPOS.contains(&(name, time.beats(), time.beat_type()));
+    assert_eq!(was.tempos != tempos, other, "{name}: {tempos:?}");
+    let (old_chains, new_chains) = (chains(old), chains(new));
+    let mut held: HashMap<Id, _> = is.notes.iter().map(|note| (note.id, note)).collect();
+    assert_eq!(was.notes.len(), is.notes.len(), "{name}: notes");
+    for note in &was.notes {
+        let now = held.remove(&note.id).expect(name);
+        assert_eq!((now.key, now.start), (note.key, note.start), "{name}");
+        assert_eq!(now.velocity, note.velocity, "{name}: {note:?}");
+        // A grace note has no chain.
+        let (Some(old_chain), Some(new_chain)) =
+            (old_chains.get(&note.id), new_chains.get(&note.id))
+        else {
+            assert_eq!(now.length, note.length, "{name}: {note:?}");
+            continue;
+        };
+        if old_chain.0 == new_chain.0 {
+            assert_eq!(now.length, note.length, "{name}: {note:?}");
+        } else {
+            assert_eq!(new_chain.1, old_chain.1, "{name}: {note:?}");
+        }
+    }
+}
+
+/// Divides one fixture into each of [`METRES`], answering what came of it.
+fn divided(name: &str, fixture: Score, font: SmuflFont) -> Vec<String> {
+    let mut session = open(fixture, font);
+    let before = json(&session);
+    METRES
+        .iter()
+        .map(|&(beats, unit)| {
+            let case = format!("{name} {beats}/{unit}");
+            let old = session.score().clone();
+            let edit = match session.change_bars(&range(0, 0), metre(beats, unit)) {
+                Ok(edit) => edit,
+                Err(refusal) => return format!("{case}: refused, {refusal:?}"),
+            };
+            if edit.commands.is_empty() {
+                return format!("{case}: unchanged");
+            }
+            session.apply(edit.commands).expect(&case);
+            assert_eq!(lint(session.score()), Vec::new(), "{case}");
+            check(
+                name,
+                &old,
+                session.score(),
+                &TimeSignature::new(beats, unit),
+            );
+            session.undo().expect(&case);
+            assert_eq!(json(&session), before, "{case}: undo");
+            format!("{case}: divided")
+        })
+        .collect()
+}
+
+#[test]
+fn every_fixture_keeps_its_starts() {
+    if font().is_none() {
+        eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+        return;
+    }
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../otofu-musicxml/tests/fixtures");
+    let mut files: Vec<_> = std::fs::read_dir(folder)
+        .expect("the fixtures are there")
+        .map(|entry| entry.expect("a fixture").path())
+        .collect();
+    files.sort();
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut outcomes: Vec<String> = std::thread::scope(|scope| {
+        let work = || {
+            let mut found = Vec::new();
+            while let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let name = file.file_stem().and_then(|stem| stem.to_str());
+                let name = name.expect("a name");
+                let fixture = otofu_musicxml::read_file(file).expect(name);
+                found.extend(divided(name, fixture, font().expect("just found")));
+            }
+            found
+        };
+        let held: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
+        held.into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    });
+    outcomes.sort();
+    println!("{}", outcomes.join("\n"));
+    let ended = |how: &str| {
+        outcomes
+            .iter()
+            .filter(|outcome| outcome.contains(how))
+            .count()
+    };
+    println!(
+        "{} divided, {} unchanged, {} refused",
+        ended(": divided"),
+        ended(": unchanged"),
+        ended(": refused")
+    );
+    assert_eq!(outcomes.len(), files.len() * METRES.len());
+    for name in PLAIN {
+        assert!(
+            outcomes
+                .iter()
+                .any(|outcome| outcome.starts_with(&format!("{name} "))
+                    && outcome.ends_with(": divided")),
+            "{name} is never divided"
+        );
     }
 }
