@@ -66,8 +66,7 @@ const END_OF_PIECE_HOLD: usize = 8;
 
 /// A position on the circle of fifths, folded to the range where a sharp
 /// spelling always wins over its flat mirror (F-sharp major, never G-flat).
-/// [`crate::build`] reuses this to shift a transposed part's written key.
-pub(crate) fn fold(x: i32) -> i8 {
+fn fold(x: i32) -> i8 {
     let wrapped = x.rem_euclid(12);
     (if wrapped > 6 { wrapped - 12 } else { wrapped }) as i8
 }

@@ -1890,6 +1890,41 @@ impl Transpose {
         };
         (by != Self::default()).then_some(by)
     }
+
+    /// The key a part transposing so writes where it sounds in `concert`. A
+    /// custom signature has no place on the circle of fifths to move from, so
+    /// it comes back as it is.
+    pub fn written_key(self, concert: &Key) -> Key {
+        self.moved_key(concert, -1)
+    }
+
+    /// The key that sounds where a part transposing so writes `written`. A key
+    /// that [`Transpose::written_key`] wrapped comes back as its enharmonic
+    /// twin.
+    pub fn concert_key(self, written: &Key) -> Key {
+        self.moved_key(written, 1)
+    }
+
+    fn moved_key(self, key: &Key, direction: i32) -> Key {
+        let Key::Fifths(fifths) = key else {
+            return key.clone();
+        };
+        // A semitone is seven steps round the circle of fifths. Folded to
+        // -5..=6, so that a sharp key wins over its flat mirror.
+        let turn = (i32::from(self.chromatic) * 7).rem_euclid(12);
+        let shift = if turn > 6 { turn - 12 } else { turn };
+        let moved = i32::from(*fifths) + direction * shift;
+        // Seven sharps or flats are written signatures, so only what passes
+        // them wraps; clamping would give the wrong number of accidentals.
+        let wrapped = if moved > 7 {
+            moved - 12
+        } else if moved < -7 {
+            moved + 12
+        } else {
+            moved
+        };
+        Key::Fifths(wrapped as i8)
+    }
 }
 
 /// One instrument or performer's music.
@@ -2272,6 +2307,39 @@ eq_ignoring_id!(Part, |a, b| a.source_id == b.source_id
 eq_ignoring_id!(Score, |a, b| a.info == b.info
     && a.parts == b.parts
     && a.groups == b.groups);
+
+#[cfg(test)]
+mod transposed_key_tests {
+    use super::*;
+
+    /// A B flat instrument, such as a clarinet.
+    const CLARINET: Transpose = Transpose {
+        chromatic: -2,
+        diatonic: -1,
+        octave_change: 0,
+    };
+
+    #[test]
+    fn a_clarinet_reads_two_sharps_more() {
+        for fifths in -7..=5 {
+            let concert = Key::Fifths(fifths);
+            let written = Key::Fifths(fifths + 2);
+            assert_eq!(CLARINET.written_key(&concert), written);
+            assert_eq!(CLARINET.concert_key(&written), concert);
+        }
+        let custom = Key::Custom(vec![(Step::F, Accidental::Sharp)]);
+        assert_eq!(CLARINET.written_key(&custom), custom);
+        assert_eq!(CLARINET.concert_key(&custom), custom);
+    }
+
+    #[test]
+    fn a_key_past_seven_wraps() {
+        // Eight sharps are written as four flats, and eight flats as four
+        // sharps.
+        assert_eq!(CLARINET.written_key(&Key::Fifths(6)), Key::Fifths(-4));
+        assert_eq!(CLARINET.concert_key(&Key::Fifths(-6)), Key::Fifths(4));
+    }
+}
 
 #[cfg(test)]
 mod identity_tests {

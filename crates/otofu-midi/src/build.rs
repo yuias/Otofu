@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use otofu_model::{
     Chord, Clef, Event, Grace, Id, Key, Measure, MeasureAttributes, Note, NotePlacement, NoteValue,
     Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, StemDirection, Step, TimeSignature,
-    Transpose, Voice,
+    Voice,
 };
 use otofu_quantise::{MetreMap, NoteAt, Performed, Quantised};
 
@@ -78,7 +78,10 @@ pub(crate) fn build(parsed: Parsed, options: &ImportOptions) -> Result<Score, Mi
         // The part's own written key follows its transposition; a
         // percussion staff carries no key at all regardless.
         let part_key_changes = match transpose {
-            Some(transpose) => written_key_changes(&key_changes, transpose),
+            Some(transpose) => key_changes
+                .iter()
+                .map(|(measure, key)| (*measure, transpose.written_key(key)))
+                .collect(),
             None => key_changes.clone(),
         };
         for (notes, clef) in staves.into_iter().zip(clefs) {
@@ -142,47 +145,6 @@ fn performed(notes: &[NoteEvent]) -> Vec<Performed<u8>> {
             payload: note.key,
         })
         .collect()
-}
-
-/// Shifts a concert-pitch key list to what a transposed part writes:
-/// `Key::Fifths(f)` becomes `Fifths(wrap(f - fold(chromatic * 7)))`, the
-/// circle-of-fifths distance a chromatic shift moves the signature by,
-/// wrapped back into `-7..=7` (8 becomes -4, A-flat major) rather than
-/// clamped, since a clamp would misspell every key past the wrap point as a
-/// signature with a wrong number of accidentals instead of its true
-/// enharmonic twin. `Key::Custom` names no fifths of its own, so it is left
-/// as the concert pitch wrote it.
-fn written_key_changes(key_changes: &[(usize, Key)], transpose: Transpose) -> Vec<(usize, Key)> {
-    let shift = infer::fold(i32::from(transpose.chromatic) * 7);
-    key_changes
-        .iter()
-        .map(|(measure, key)| {
-            let written = match key {
-                Key::Fifths(fifths) => {
-                    let shifted = i32::from(*fifths) - i32::from(shift);
-                    Key::Fifths(wrap_fifths(shifted))
-                }
-                Key::Custom(_) => key.clone(),
-            };
-            (*measure, written)
-        })
-        .collect()
-}
-
-/// Wraps a circle-of-fifths distance into `-7..=7`: `s > 7 -> s - 12`,
-/// `s < -7 -> s + 12`. Unlike [`infer::fold`] (which folds into `-5..=6` to
-/// pick a sharp spelling over its flat mirror), a written key signature may
-/// legitimately reach 7 sharps or 7 flats, so only the overflow past that
-/// range wraps.
-fn wrap_fifths(s: i32) -> i8 {
-    let wrapped = if s > 7 {
-        s - 12
-    } else if s < -7 {
-        s + 12
-    } else {
-        s
-    };
-    wrapped as i8
 }
 
 /// Turns one staff's quantised output — one voice, or two when Include Voice
