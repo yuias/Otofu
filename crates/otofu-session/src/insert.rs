@@ -182,7 +182,8 @@ pub(super) fn chord_spelling(
 
 /// Writes `held` as one event for each of `spelled` (a bar, a position in it
 /// and a duration), in order. The first keeps what it had, ids included, and
-/// the fermata goes to the last. The others are new events: a chord's notes
+/// what is read at a note's end, a fermata, breath mark or caesura, goes to the
+/// last. The others are new events: a chord's notes
 /// keep their placement and head but not the accidental, and nothing tied to
 /// the attack is repeated.
 pub(super) fn pieces(
@@ -202,6 +203,15 @@ pub(super) fn pieces(
                 Event::Rest(rest) => rest.duration = duration,
             }
             *piece.fermata_mut() = if index == last { fermata } else { None };
+            if let Event::Chord(chord) = &mut piece {
+                chord.articulations.retain(|mark| {
+                    if mark.follows_the_note() {
+                        index == last
+                    } else {
+                        index == 0
+                    }
+                });
+            }
             if index > 0 {
                 match &mut piece {
                     Event::Chord(chord) => {
@@ -213,7 +223,6 @@ pub(super) fn pieces(
                             note.fingering = None;
                         }
                         chord.beams.clear();
-                        chord.articulations.clear();
                         chord.lyrics.clear();
                         chord.graces.clear();
                         chord.arpeggio = None;
