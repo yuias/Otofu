@@ -24,6 +24,12 @@
     normal = 2;
   });
 
+  // Alt+9, which opens this, repeats while it is held, and what it types on a
+  // Mac would empty the field.
+  function kept(event: KeyboardEvent) {
+    if (event.altKey) event.preventDefault();
+  }
+
   function submit(event: SubmitEvent) {
     event.preventDefault();
     const clamped = (typed: number | null) => Math.min(16, Math.max(2, Math.round(typed ?? 2)));
@@ -50,12 +56,13 @@
               min="2"
               max="16"
               bind:value={actual}
+              onkeydown={kept}
               onfocus={(event) => event.currentTarget.select()}
             />
           </label>
           <label class="field">
             <span class="label">{m.tuplet_normal()}</span>
-            <input type="number" min="2" max="16" bind:value={normal} />
+            <input type="number" min="2" max="16" bind:value={normal} onkeydown={kept} />
           </label>
         </div>
 
