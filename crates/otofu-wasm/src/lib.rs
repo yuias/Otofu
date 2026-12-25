@@ -35,7 +35,7 @@ use otofu_drawlist::{Point, Rect};
 use otofu_engrave::EngraveOptions;
 use otofu_engrave::layout::{MarkRole, Source};
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
-use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape};
+use otofu_model::{Accidental, Articulation, Command, Hairpin, Id, NoteValue, NoteheadShape};
 use otofu_session::{
     BarRange, EntryMode, KeyEntry, KeyEvent, NewDocument, Pressed, Session, View, With,
 };
@@ -757,6 +757,55 @@ impl Otofu {
             .transpose()
     }
 
+    /// What drawing a hairpin, `"Crescendo"` or `"Diminuendo"`, over what is
+    /// picked takes, as one batch for `apply`: one for each part, on its top
+    /// held staff, or taking them off where every one is there. Where only
+    /// marks are picked, the hairpins among them are turned or taken off.
+    ///
+    /// `picks` is a JSON array of `{id, nth}`. Answers nothing where nothing
+    /// would change.
+    #[wasm_bindgen(js_name = hairpinToggle)]
+    pub fn hairpin_toggle(&self, picks: &str, shape: &str) -> Result<Option<String>, JsError> {
+        let picks: Vec<Source> = serde_json::from_str(picks).map_err(refused)?;
+        let shape: Hairpin = read_name(shape)?;
+        self.session
+            .hairpin_toggle(&picks, shape)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What writing the dynamic `text` over what is picked takes, as one batch
+    /// for `apply`: one for each part, on its top held staff, in place of the
+    /// one already there. `undefined` takes the dynamics off. Where only marks
+    /// are picked, the dynamics among them are changed.
+    ///
+    /// `picks` is a JSON array of `{id, nth}`. Answers nothing where nothing
+    /// would change.
+    #[wasm_bindgen(js_name = dynamicSet)]
+    pub fn dynamic_set(
+        &self,
+        picks: &str,
+        text: Option<String>,
+    ) -> Result<Option<String>, JsError> {
+        let picks: Vec<Source> = serde_json::from_str(picks).map_err(refused)?;
+        self.session
+            .dynamic_set(&picks, text.as_deref())
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// Those of `picks`, a JSON array of `{id, nth}`, that name the same thing
+    /// once `commands` are applied. Asked before `apply`, about a batch that
+    /// adds or takes off marks.
+    #[wasm_bindgen(js_name = stillPicked)]
+    pub fn still_picked(&self, picks: &str, commands: &str) -> Result<String, JsError> {
+        let picks: Vec<Source> = serde_json::from_str(picks).map_err(refused)?;
+        let commands: Vec<Command> = serde_json::from_str(commands).map_err(refused)?;
+        written(self.session.still_picked(&picks, &commands))
+    }
+
     /// What putting a breath mark after every held chord takes, as one batch
     /// for `apply`, or taking the breath marks off where every held chord has
     /// one. A caesura is left alone.
@@ -767,6 +816,36 @@ impl Otofu {
         let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
         self.session
             .breath_toggle(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What putting `mark`, as a bare name such as `"Staccato"`, on every held
+    /// chord takes, as one batch for `apply`, or taking it off where every one
+    /// has it. It takes the place of a mark it cannot stand with.
+    ///
+    /// Answers nothing where no chord is held.
+    #[wasm_bindgen(js_name = articulationToggle)]
+    pub fn articulation_toggle(&self, ids: &str, mark: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        let mark: Articulation = read_name(mark)?;
+        self.session
+            .articulation_toggle(&ids, mark)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What putting a fermata over every held chord and rest takes, as one
+    /// batch for `apply`, or taking them off where every one has one.
+    ///
+    /// Answers nothing where neither is held.
+    #[wasm_bindgen(js_name = fermataToggle)]
+    pub fn fermata_toggle(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .fermata_toggle(&ids)
             .as_ref()
             .map(written)
             .transpose()

@@ -38,6 +38,8 @@ export type Action =
   | 'dot'
   | 'tie'
   | 'slur'
+  | 'crescendo'
+  | 'diminuendo'
   | 'select'
   | 'enter'
   | 'entryMode'
@@ -90,6 +92,7 @@ const LABELS: Record<string, string> = {
   ArrowDown: '↓',
   ArrowRight: '→',
   ArrowLeft: '←',
+  Comma: ',',
   Period: '.',
   Backspace: '⌫',
   Delete: '⌦',

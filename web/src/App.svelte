@@ -450,7 +450,14 @@
   // Read like `holding`, for the same reason.
   const marked: Marked = $derived.by(() => {
     const answer = engine?.marked(JSON.stringify(ids));
-    return answer ? JSON.parse(answer) : { breath: false, cue: false, fingering: null };
+    return answer ? JSON.parse(answer) : {
+      breath: false,
+      articulations: [],
+      fermata: false,
+      cue: false,
+      fingering: null,
+      dynamic: null,
+    };
   });
   const notes = $derived(holding.notes);
   const chords = $derived(holding.chords);
@@ -475,6 +482,29 @@
     return first && isNote(first) ? first.Note.head : null;
   });
 
+  const dynamicChoices = $derived([
+    ['none', m.dynamic_none()],
+    ['ppp', m.dynamic_ppp()],
+    ['pp', m.dynamic_pp()],
+    ['p', m.dynamic_p()],
+    ['mp', m.dynamic_mp()],
+    ['mf', m.dynamic_mf()],
+    ['f', m.dynamic_f()],
+    ['ff', m.dynamic_ff()],
+    ['fff', m.dynamic_fff()],
+    ['fp', m.dynamic_fp()],
+    ['sf', m.dynamic_sf()],
+    ['sfz', m.dynamic_sfz()],
+  ]);
+  const articulationChoices = $derived([
+    ['Staccato', m.articulation_staccato()],
+    ['Staccatissimo', m.articulation_staccatissimo()],
+    ['Tenuto', m.articulation_tenuto()],
+    ['Accent', m.articulation_accent()],
+    ['Marcato', m.articulation_marcato()],
+    ['UpBow', m.articulation_up_bow()],
+    ['DownBow', m.articulation_down_bow()],
+  ]);
   const fingerChoices = $derived([
     ['none', m.fingering_none()],
     ['1', m.fingering_1()],
@@ -1864,6 +1894,15 @@
       return;
     }
 
+    if (
+      (chords.length > 0 || holding.rests.length > 0) &&
+      (action === 'crescendo' || action === 'diminuendo')
+    ) {
+      event.preventDefault();
+      hairpin(action === 'crescendo' ? 'Crescendo' : 'Diminuendo');
+      return;
+    }
+
     if (notes.length === 0) return;
     if (action === 'up' || action === 'down') {
       event.preventDefault();
@@ -1953,6 +1992,25 @@
     carryOut(engine?.slurToggle(pickedIds));
   }
 
+  /// What is selected, for the gestures that tell a mark from the note, chord
+  /// or rest it is written on. Selected bars hold no marks.
+  function sources(): string {
+    return JSON.stringify(
+      heldBars ? ids.map((id) => ({ id, nth: 0 })) : picks.map(({ id, nth }) => ({ id, nth })),
+    );
+  }
+
+  /// Draws a hairpin over the selection, or turns or takes off the one there.
+  function hairpin(shape: 'Crescendo' | 'Diminuendo') {
+    remark(engine?.hairpinToggle(sources(), shape));
+  }
+
+  /// Sets the dynamic to the one chosen from the context menu's Dynamic
+  /// submenu, or takes it off for "none".
+  function setDynamic(chosen: string) {
+    remark(engine?.dynamicSet(sources(), chosen === 'none' ? undefined : chosen));
+  }
+
   /// The same, for the notehead every selected note takes.
   function shape() {
     const first = readingOf(notes[0]);
@@ -1967,7 +2025,15 @@
   }
 
   function breath() {
-    carryOut(engine?.breathToggle(pickedIds));
+    remark(engine?.breathToggle(pickedIds));
+  }
+
+  function articulate(mark: string) {
+    remark(engine?.articulationToggle(pickedIds, mark));
+  }
+
+  function fermata() {
+    remark(engine?.fermataToggle(pickedIds));
   }
 
   function cue() {
@@ -1985,6 +2051,16 @@
   /// sent then.
   function carryOut(answer: string | undefined): Changed | null {
     return answer ? edit(JSON.parse(answer)) : null;
+  }
+
+  /// The same for marks, letting go of a selected mark that it took off or
+  /// moved.
+  function remark(answer: string | undefined) {
+    if (!engine || !answer) return;
+    const kept: Source[] = JSON.parse(engine.stillPicked(sources(), answer));
+    if (!carryOut(answer) || heldBars) return;
+    picks = picks.filter((pick) => kept.some(({ id, nth }) => id === pick.id && nth === pick.nth));
+    describe();
   }
 </script>
 
@@ -2180,11 +2256,51 @@
                       </ContextMenu.SubContent>
                     </ContextMenu.Sub>
                   {/if}
+                  {#if chords.length > 0 || holding.rests.length > 0}
+                    <ContextMenu.Sub>
+                      <ContextMenu.SubTrigger class="menu-item">
+                        <span>{m.ctx_dynamic()}</span>
+                        <Icon name="right" size={14} />
+                      </ContextMenu.SubTrigger>
+                      <ContextMenu.SubContent class="menu">
+                        <!-- An unlisted dynamic ticks nothing. The ticked choice still acts:
+                             None is ticked where only later notes have a dynamic. -->
+                        <ContextMenu.RadioGroup value={marked.dynamic ?? 'none'}>
+                          {#each dynamicChoices as [value, label] (value)}
+                            <ContextMenu.RadioItem
+                              {value}
+                              class="menu-item"
+                              onSelect={() => setTimeout(() => setDynamic(value))}
+                            >
+                              {#snippet children({ checked })}
+                                <span>{label}</span>
+                                {#if checked}<Icon name="check" size={14} />{/if}
+                              {/snippet}
+                            </ContextMenu.RadioItem>
+                          {/each}
+                        </ContextMenu.RadioGroup>
+                      </ContextMenu.SubContent>
+                    </ContextMenu.Sub>
+                    {@render menuItem(m.ctx_crescendo(), () => hairpin('Crescendo'), keysFor('crescendo'))}
+                    {@render menuItem(m.ctx_diminuendo(), () => hairpin('Diminuendo'), keysFor('diminuendo'))}
+                  {/if}
                   {#if chords.length > 0}
+                    <ContextMenu.Sub>
+                      <ContextMenu.SubTrigger class="menu-item">
+                        <span>{m.ctx_articulation()}</span>
+                        <Icon name="right" size={14} />
+                      </ContextMenu.SubTrigger>
+                      <ContextMenu.SubContent class="menu">
+                        {#each articulationChoices as [mark, label] (mark)}
+                          {@render menuToggle(label, () => articulate(mark), marked.articulations.includes(mark))}
+                        {/each}
+                      </ContextMenu.SubContent>
+                    </ContextMenu.Sub>
                     {@render menuToggle(m.ctx_breath(), breath, marked.breath)}
                   {/if}
-                  <!-- A rest can be a cue too. -->
+                  <!-- A rest can be a cue too, and hold a fermata. -->
                   {#if chords.length > 0 || holding.rests.length > 0}
+                    {@render menuToggle(m.ctx_fermata(), fermata, marked.fermata)}
                     {@render menuToggle(m.ctx_cue(), cue, marked.cue)}
                   {/if}
                   {#if notes.length > 0 && chords.length > 0}

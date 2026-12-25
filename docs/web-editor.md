@@ -137,6 +137,21 @@ handled by itself, and rests and grace notes take no curve. A tied note prints n
 sign; after a tie over a barline, the next note struck on that line or space
 prints its own. Delete takes off a selected tie or slur.
 
+`<` and `>` (Shift with the comma and period keys, whatever the layout prints on
+them) draw a crescendo and a diminuendo over the selected notes; the same key
+again takes the hairpin off. It ends where the last selected note starts, and one
+over a single note lasts as long as that note. Each part gets one hairpin, on the
+top staff selected, and it replaces those it overlaps in its voice. With only the
+hairpin selected, the other key turns it round, the same key takes it off, and so
+does Delete.
+
+The context menu's Dynamic puts a dynamic on the first selected note of each
+part, again on the top staff, in place of one already there; None takes the
+dynamics off everything selected. With only a dynamic selected, it changes that
+one. Articulation and Fermata put their mark on every selected chord, and a
+fermata on rests too, or take it off where all have it. Staccato and
+staccatissimo, accent and marcato, and up-bow and down-bow replace each other.
+
 A grace note selects its whole grace group; a digit sets the group's value, and
 grace notes take no dot.
 

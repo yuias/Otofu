@@ -207,9 +207,18 @@ export type Held = {
 };
 
 /// What the page menu ticks for a selection, as `Otofu.marked` answers:
-/// whether every held chord has a breath mark, whether every held chord and
-/// rest is a cue, and the first held note's fingering as written ("3", "12").
-export type Marked = { breath: boolean; cue: boolean; fingering: string | null };
+/// whether every held chord has a breath mark, the marks every held chord has,
+/// whether every held chord and rest has a fermata or is a cue, the first held
+/// note's fingering as written ("3", "12"), and the dynamic a choice would
+/// replace. A breath mark or caesura among the marks is an object, not a name.
+export type Marked = {
+  breath: boolean;
+  articulations: (string | object)[];
+  fermata: boolean;
+  cue: boolean;
+  fingering: string | null;
+  dynamic: string | null;
+};
 
 /// What Delete takes off when the selection holds marks, as `Otofu.erasure`
 /// answers: the batch for `apply`, and the notes and rests the marks were

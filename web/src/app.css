@@ -28,6 +28,8 @@ button {
 .menu {
   z-index: 20;
   min-width: 240px;
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
   padding: var(--space-3);
   box-sizing: border-box;
   display: flex;
@@ -44,6 +46,7 @@ button {
 
 .menu-item {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-6);
@@ -96,6 +99,7 @@ button {
 }
 
 .menu-separator {
+  flex: none;
   height: 1px;
   margin: var(--space-2) var(--space-3);
   background: var(--border);
