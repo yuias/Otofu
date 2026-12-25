@@ -710,8 +710,8 @@ impl Otofu {
     /// What dotting a selection takes, as one batch for `apply`: one dot on
     /// every held chord with a written duration, or none where the first of
     /// them already has one. Answers `{"Ok": commands}`, empty where no held
-    /// chord has a written duration, or `{"Err": reason}` where a measure
-    /// cannot take the change.
+    /// chord has a written duration, or `{"Err": reason}` where a measure or a
+    /// tuplet cannot take the change.
     #[wasm_bindgen(js_name = dotToggle)]
     pub fn dot_toggle(&self, ids: &str) -> Result<String, JsError> {
         let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;

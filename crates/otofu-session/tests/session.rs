@@ -5689,28 +5689,399 @@ fn a_dot_follows_the_first_chord() {
     assert_eq!(session.dot_toggle(&[whole]), Ok(Vec::new()));
 }
 
-#[test]
-fn a_tuplet_member_takes_a_dot_as_before() {
-    let font = font_or_skip!();
-    let triplet = Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2));
-    let mut events: Vec<Event> = [Step::C, Step::D, Step::E]
-        .into_iter()
-        .map(|step| Event::Chord(Chord::single(Pitch::new(step, 0, 4), triplet)))
-        .collect();
-    events.extend([quarter_at(Step::F), rest_of(NoteValue::Half)]);
-    let score = scored(vec![events]);
-    let member = chord_ids(&score, 0, 1).0;
-    let session = opened(score, font);
+/// `value`, `dots` times dotted, under a triplet's ratio.
+fn in_triplet(value: NoteValue, dots: u8) -> Duration {
+    Duration::dotted(value, dots).with_tuplet(TupletRatio::new(3, 2))
+}
 
-    // Set as asked, with the bar's rests left alone: the ratio is what a
-    // change inside a tuplet puts in question, not the rests.
-    assert_eq!(
-        session.dot_toggle(&[member]),
-        Ok(vec![Command::SetDuration {
-            event: member,
-            duration: Duration::dotted(NoteValue::Eighth, 1).with_tuplet(TupletRatio::new(3, 2)),
-        }])
+/// A member of a triplet: a note, or a rest where there is no step.
+fn member(step: Option<Step>, value: NoteValue) -> Event {
+    let duration = in_triplet(value, 0);
+    match step {
+        Some(step) => Event::Chord(Chord::single(Pitch::new(step, 0, 4), duration)),
+        None => Event::Rest(Rest::new(duration)),
+    }
+}
+
+/// `members` with the flags of one tuplet on its two ends.
+fn flagged(mut members: Vec<Event>) -> Vec<Event> {
+    match members.first_mut() {
+        Some(Event::Chord(chord)) => chord.tuplet_start = true,
+        Some(Event::Rest(rest)) => rest.tuplet_start = true,
+        None => {}
+    }
+    match members.last_mut() {
+        Some(Event::Chord(chord)) => chord.tuplet_stop = true,
+        Some(Event::Rest(rest)) => rest.tuplet_stop = true,
+        None => {}
+    }
+    members
+}
+
+/// One bar of four-four: the tuplet, then `after`.
+fn tuplet_bar(tuplet: Vec<Event>, after: Vec<Event>) -> Score {
+    scored(vec![tuplet.into_iter().chain(after).collect()])
+}
+
+/// Three flagged triplet eighths, a quarter and a half rest.
+fn triplet_score() -> Score {
+    let notes = [Step::C, Step::D, Step::E].map(|step| member(Some(step), NoteValue::Eighth));
+    tuplet_bar(
+        flagged(notes.to_vec()),
+        vec![quarter_at(Step::F), rest_of(NoteValue::Half)],
+    )
+}
+
+/// Applies a change that fits, holding it to the invariants.
+fn rewrite(session: &mut Session, change: Result<Vec<Command>, RhythmRefusal>) {
+    let commands = change.expect("there is room");
+    kept(session, |session| {
+        session.apply(commands).expect("the edit applies")
+    });
+}
+
+#[test]
+fn tuplet_member_keeps_its_ratio() {
+    let score = triplet_score();
+    let middle = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font_or_skip!());
+
+    let change = session.revaluing(&[middle], NoteValue::Sixteenth);
+    rewrite(&mut session, change);
+
+    let eighth = in_triplet(NoteValue::Eighth, 0);
+    let after = [
+        (false, Duration::new(NoteValue::Quarter)),
+        (true, Duration::new(NoteValue::Half)),
+    ];
+    let mut expected = vec![
+        (false, eighth),
+        (false, in_triplet(NoteValue::Sixteenth, 0)),
+        (false, eighth),
+        (true, in_triplet(NoteValue::Sixteenth, 0)),
+    ];
+    expected.extend(after);
+    assert_eq!(rhythm(&session), expected);
+
+    let change = session.dot_toggle(&[middle]);
+    rewrite(&mut session, change);
+
+    expected[1] = (false, in_triplet(NoteValue::Sixteenth, 1));
+    expected[3] = (true, in_triplet(NoteValue::ThirtySecond, 0));
+    assert_eq!(rhythm(&session), expected);
+}
+
+#[test]
+fn tuplet_member_takes_room_from_the_rests_inside() {
+    let quarter = in_triplet(NoteValue::Quarter, 0);
+    let after = || vec![quarter_at(Step::F), rest_of(NoteValue::Half)];
+    let plain = [
+        (false, Duration::new(NoteValue::Quarter)),
+        (true, Duration::new(NoteValue::Half)),
+    ];
+
+    // A rest between two notes gives up its place to the first.
+    let score = tuplet_bar(
+        flagged(vec![
+            member(Some(Step::C), NoteValue::Eighth),
+            member(None, NoteValue::Eighth),
+            member(Some(Step::E), NoteValue::Eighth),
+        ]),
+        after(),
     );
+    let first = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font_or_skip!());
+    let change = session.revaluing(&[first], NoteValue::Quarter);
+    rewrite(&mut session, change);
+    let mut expected = vec![(false, quarter), (false, in_triplet(NoteValue::Eighth, 0))];
+    expected.extend(plain);
+    assert_eq!(rhythm(&session), expected);
+
+    // The rest that closed the tuplet goes, and the note before it closes it.
+    let score = tuplet_bar(
+        flagged(vec![
+            member(Some(Step::C), NoteValue::Eighth),
+            member(Some(Step::D), NoteValue::Eighth),
+            member(None, NoteValue::Eighth),
+        ]),
+        after(),
+    );
+    let second = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font_or_skip!());
+    let change = session.revaluing(&[second], NoteValue::Quarter);
+    rewrite(&mut session, change);
+    let mut expected = vec![(false, in_triplet(NoteValue::Eighth, 0)), (false, quarter)];
+    expected.extend(plain);
+    assert_eq!(rhythm(&session), expected);
+
+    // One note left alone in its tuplet opens and closes it.
+    let score = tuplet_bar(
+        flagged(vec![
+            member(Some(Step::C), NoteValue::Quarter),
+            member(None, NoteValue::Eighth),
+        ]),
+        after(),
+    );
+    let only = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font_or_skip!());
+    let change = session.dot_toggle(&[only]);
+    rewrite(&mut session, change);
+    let mut expected = vec![(false, in_triplet(NoteValue::Quarter, 1))];
+    expected.extend(plain);
+    assert_eq!(rhythm(&session), expected);
+    let chord = chord_at(&session, 0);
+    assert!(chord.tuplet_start && chord.tuplet_stop);
+}
+
+#[test]
+fn tuplet_member_shortened_leaves_a_rest_at_the_end() {
+    let notes = [Step::C, Step::D, Step::E].map(|step| member(Some(step), NoteValue::Quarter));
+    let score = tuplet_bar(flagged(notes.to_vec()), vec![rest_of(NoteValue::Half)]);
+    let middle = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font_or_skip!());
+
+    let change = session.revaluing(&[middle], NoteValue::Sixteenth);
+    rewrite(&mut session, change);
+
+    // The third note moves earlier, and the silence is spelled from where it
+    // ends, counted from the start of the tuplet.
+    let quarter = in_triplet(NoteValue::Quarter, 0);
+    assert_eq!(
+        rhythm(&session),
+        vec![
+            (false, quarter),
+            (false, in_triplet(NoteValue::Sixteenth, 0)),
+            (false, quarter),
+            (true, in_triplet(NoteValue::Sixteenth, 0)),
+            (true, in_triplet(NoteValue::Eighth, 0)),
+            (true, Duration::new(NoteValue::Half)),
+        ]
+    );
+}
+
+#[test]
+fn tuplet_member_keeps_a_rest_that_says_something() {
+    let mut held = member(None, NoteValue::Eighth);
+    *held.fermata_mut() = Some(Fermata::default());
+    let dynamic = directed(member(None, NoteValue::Eighth), "p");
+    let mut changing = member(None, NoteValue::Eighth);
+    *changing.clef_change_mut() = Some(Clef::BASS);
+
+    for silent in [held, dynamic, changing] {
+        let score = tuplet_bar(
+            flagged(vec![
+                member(Some(Step::C), NoteValue::Eighth),
+                silent.clone(),
+                member(Some(Step::E), NoteValue::Eighth),
+            ]),
+            vec![quarter_at(Step::F), rest_of(NoteValue::Half)],
+        );
+        let (first, kept_rest) = (event_id(&score, 0, 0, 0), event_id(&score, 0, 0, 1));
+        let mut session = opened(score, font_or_skip!());
+
+        assert_eq!(
+            session.revaluing(&[first], NoteValue::Quarter),
+            Err(RhythmRefusal::NoRoomInTuplet)
+        );
+
+        // It moves earlier with what follows, and keeps what it says.
+        let change = session.revaluing(&[first], NoteValue::Sixteenth);
+        rewrite(&mut session, change);
+        let events = voice_events(&session, 0, 0);
+        assert_eq!(events[1].id(), kept_rest);
+        assert_eq!(events[1].fermata(), silent.fermata());
+        assert_eq!(events[1].directions(), silent.directions());
+        assert_eq!(events[1].clef_change(), silent.clef_change());
+        assert_eq!(
+            events[3].duration(),
+            in_triplet(NoteValue::Sixteenth, 0),
+            "the silence goes to the end of the tuplet"
+        );
+    }
+}
+
+#[test]
+fn tuplet_member_changes_with_a_plain_chord_of_its_bar() {
+    let half = || {
+        Event::Chord(Chord::single(
+            Pitch::new(Step::G, 0, 4),
+            Duration::new(NoteValue::Half),
+        ))
+    };
+    let bar = |third: Option<Step>| {
+        let tuplet = flagged(vec![
+            member(Some(Step::C), NoteValue::Eighth),
+            member(Some(Step::D), NoteValue::Eighth),
+            member(third, NoteValue::Eighth),
+        ]);
+        let mut events = vec![half()];
+        events.extend(tuplet);
+        events.push(rest_of(NoteValue::Quarter));
+        scored(vec![events])
+    };
+    let eighth = in_triplet(NoteValue::Eighth, 0);
+
+    // The bar's rests go after the tuplet, whose own last rest is taken up.
+    let score = bar(None);
+    let ids = [event_id(&score, 0, 0, 0), event_id(&score, 0, 0, 2)];
+    let mut session = opened(score, font_or_skip!());
+    let change = session.revaluing(&ids, NoteValue::Quarter);
+    rewrite(&mut session, change);
+    assert_eq!(
+        rhythm(&session),
+        vec![
+            (false, Duration::new(NoteValue::Quarter)),
+            (false, eighth),
+            (false, in_triplet(NoteValue::Quarter, 0)),
+            (true, Duration::new(NoteValue::Half)),
+        ]
+    );
+
+    // The tuplet's new rest stays ahead of the bar's, which follow one anchor.
+    let score = bar(Some(Step::E));
+    let ids = [event_id(&score, 0, 0, 0), event_id(&score, 0, 0, 3)];
+    let mut session = opened(score, font_or_skip!());
+    let change = session.revaluing(&ids, NoteValue::Sixteenth);
+    rewrite(&mut session, change);
+    assert_eq!(
+        rhythm(&session),
+        vec![
+            (false, Duration::new(NoteValue::Sixteenth)),
+            (false, eighth),
+            (false, eighth),
+            (false, in_triplet(NoteValue::Sixteenth, 0)),
+            (true, in_triplet(NoteValue::Sixteenth, 0)),
+            (true, Duration::new(NoteValue::Sixteenth)),
+            (true, Duration::new(NoteValue::Eighth)),
+            (true, Duration::new(NoteValue::Half)),
+        ]
+    );
+}
+
+#[test]
+fn tuplet_member_in_free_time_keeps_the_span() {
+    let mut score = triplet_score();
+    score.parts[0].staves[0].measures[0].attributes.time = Some(TimeSignature::Free);
+    let middle = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font_or_skip!());
+
+    assert_eq!(
+        session.revaluing(&[middle], NoteValue::Quarter),
+        Err(RhythmRefusal::NoRoomInTuplet)
+    );
+    let change = session.revaluing(&[middle], NoteValue::Sixteenth);
+    rewrite(&mut session, change);
+
+    assert_eq!(
+        rhythm(&session)[3],
+        (true, in_triplet(NoteValue::Sixteenth, 0))
+    );
+}
+
+#[test]
+fn tuplet_member_without_room_is_refused() {
+    let no_room = Err(RhythmRefusal::NoRoomInTuplet);
+    let score = triplet_score();
+    let ids: Vec<Id> = (0..4).map(|index| event_id(&score, 0, 0, index)).collect();
+    let session = opened(score, font_or_skip!());
+
+    assert_eq!(session.revaluing(&ids[1..2], NoteValue::Quarter), no_room);
+    assert_eq!(session.dot_toggle(&ids[1..2]), no_room);
+    // The plain chord has room, but the batch is one.
+    assert_eq!(session.revaluing(&ids[2..], NoteValue::Half), no_room);
+
+    // A flag without a ratio says nothing about the room there is.
+    let mut score = scored(vec![vec![quarter_at(Step::C), rest_of(NoteValue::Half)]]);
+    let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        panic!("a chord")
+    };
+    chord.tuplet_start = true;
+    let flag_only = chord.id;
+    let session = opened(score, font_or_skip!());
+    assert_eq!(session.revaluing(&[flag_only], NoteValue::Eighth), no_room);
+
+    // Half of the shortest value is left, which no rest is.
+    let shortest = NoteValue::TwoHundredFiftySixth;
+    let score = tuplet_bar(
+        flagged(vec![
+            member(Some(Step::C), shortest),
+            member(None, shortest),
+            member(Some(Step::E), shortest),
+        ]),
+        Vec::new(),
+    );
+    let first = event_id(&score, 0, 0, 0);
+    let session = opened(score, font_or_skip!());
+    assert_eq!(session.dot_toggle(&[first]), no_room);
+}
+
+#[test]
+fn tuplet_member_of_the_same_value_changes_nothing() {
+    let score = triplet_score();
+    let ids: Vec<Id> = (0..3).map(|index| event_id(&score, 0, 0, index)).collect();
+    let session = opened(score, font_or_skip!());
+
+    assert_eq!(session.revaluing(&ids, NoteValue::Eighth), Ok(Vec::new()));
+}
+
+#[test]
+fn tuplet_member_without_flags_stays_without() {
+    let notes = [Step::C, Step::D, Step::E].map(|step| member(Some(step), NoteValue::Eighth));
+    let score = tuplet_bar(
+        notes.to_vec(),
+        vec![quarter_at(Step::F), rest_of(NoteValue::Half)],
+    );
+    let last = event_id(&score, 0, 0, 2);
+    let mut session = opened(score, font_or_skip!());
+
+    let change = session.revaluing(&[last], NoteValue::Sixteenth);
+    rewrite(&mut session, change);
+
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(events[3].duration(), in_triplet(NoteValue::Sixteenth, 0));
+    let span: Beats = events[..4]
+        .iter()
+        .map(|event| event.whole_notes(&TimeSignature::new(4, 4)))
+        .sum();
+    assert_eq!(span, beats(1, 4));
+    assert!(events.iter().all(|event| match event {
+        Event::Chord(chord) => !chord.tuplet_start && !chord.tuplet_stop,
+        Event::Rest(rest) => !rest.tuplet_start && !rest.tuplet_stop,
+    }));
+}
+
+#[test]
+fn tremolo_and_tuplet_member_refuse_apart() {
+    let no_room = Err(RhythmRefusal::NoRoomInTuplet);
+    // A tremolo pair and a triplet side by side are not one block.
+    let mut events = tremolo_pair_score(3).parts[0].staves[0].measures[0].voices[0]
+        .events
+        .clone();
+    events.pop();
+    events.extend(flagged(
+        [Step::F, Step::G, Step::A]
+            .map(|step| member(Some(step), NoteValue::Eighth))
+            .to_vec(),
+    ));
+    events.push(rest_of(NoteValue::Quarter));
+    let score = scored(vec![events]);
+    let pair = event_id(&score, 0, 0, 1);
+    let triplet = event_id(&score, 0, 0, 2);
+    let mut session = opened(score, font_or_skip!());
+
+    assert_eq!(session.revaluing(&[pair], NoteValue::Quarter), no_room);
+    assert_eq!(session.dot_toggle(&[pair]), no_room);
+    // The value it is written in is no new one.
+    assert_eq!(session.revaluing(&[pair], NoteValue::Half), Ok(Vec::new()));
+    assert_eq!(
+        session.revaluing(&[pair, triplet], NoteValue::Sixteenth),
+        no_room
+    );
+
+    let before = voice_events(&session, 0, 0)[..2].to_vec();
+    let change = session.revaluing(&[triplet], NoteValue::Sixteenth);
+    rewrite(&mut session, change);
+    assert_eq!(voice_events(&session, 0, 0)[..2], before);
 }
 
 #[test]

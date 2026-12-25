@@ -51,6 +51,7 @@ mod hairpins;
 mod insert;
 mod keys;
 mod rebar;
+mod tuplet;
 
 pub use bars::{BarEdit, BarRefusal};
 pub use change::{BarChange, BarMarks};
@@ -3011,8 +3012,8 @@ impl Session {
     /// whole-measure rest and a captured length have no value to dot, and a
     /// chord keeps its value and its tuplet.
     ///
-    /// An empty batch where no held chord has a written duration, and
-    /// [`RhythmRefusal::NoRoom`] where a measure cannot take the change.
+    /// An empty batch where no held chord has a written duration, and a refusal
+    /// where a measure or a tuplet cannot take the change.
     pub fn dot_toggle(&self, ids: &[Id]) -> Result<Vec<Command>, RhythmRefusal> {
         let written: Vec<(Id, NoteValue, u8, Option<TupletRatio>)> = self
             .held(ids)
@@ -3647,21 +3648,24 @@ impl Session {
     /// [`Command::SetGraceValue`] on each held group of graces, which undo
     /// together.
     ///
-    /// The chords take the plain written value: any dot or tuplet they had is
-    /// gone, as it is where a value is chosen from the palette.
+    /// The chords take the written value without dots. A tuplet member keeps
+    /// its ratio.
     ///
-    /// An empty batch where nothing held would change, and
-    /// [`RhythmRefusal::NoRoom`] where a measure cannot take the change.
+    /// An empty batch where nothing held would change, and a refusal where a
+    /// measure or a tuplet cannot take the change.
     pub fn revaluing(&self, ids: &[Id], value: NoteValue) -> Result<Vec<Command>, RhythmRefusal> {
         let held = self.held(ids);
-        let duration = Duration::new(value);
+        let plain = Duration::new(value);
         let changes: Vec<(Id, Duration)> = held
             .chords
             .into_iter()
-            .filter(|&chord| {
-                matches!(self.read(chord), Some(Reading::Chord { duration: had, .. }) if had != duration)
+            .filter_map(|chord| match self.read(chord)? {
+                Reading::Chord { duration: had, .. } => {
+                    let duration = had.tuplet().map_or(plain, |ratio| plain.with_tuplet(ratio));
+                    (had != duration).then_some((chord, duration))
+                }
+                _ => None,
             })
-            .map(|event| (event, duration))
             .collect();
         let mut commands = self.resized(&changes)?;
         commands.extend(
@@ -3689,9 +3693,14 @@ impl Session {
     /// written over. A bar in free time has no length to fill, so it just
     /// grows or shrinks.
     ///
+    /// A tuplet is one stretch of fixed length in its bar, in free time too:
+    /// a change to a member is made room for inside it, by the same rule. A
+    /// two-note tremolo takes none.
+    ///
     /// [`RhythmRefusal::NoRoom`] where some bar has no room, which includes
-    /// silence that no written rest can spell, and an empty batch where nothing
-    /// would change.
+    /// silence that no written rest can spell,
+    /// [`RhythmRefusal::NoRoomInTuplet`] likewise for a tuplet, and an empty
+    /// batch where nothing would change.
     fn resized(&self, changes: &[(Id, Duration)]) -> Result<Vec<Command>, RhythmRefusal> {
         // A rest that says nothing at its moment: taking it up moves nothing
         // a reader would miss. A spacer stays, since the rests that replace
@@ -3704,8 +3713,8 @@ impl Session {
             .flat_map(|part| &part.spanners)
             .flat_map(|spanner| [spanner.from, spanner.to])
             .collect();
-        let absorbable = |event: &Event| {
-            is_plain_rest(event)
+        let silent = |event: &Event| {
+            matches!(event, Event::Rest(_))
                 && !is_spacer(event)
                 && event.fermata().is_none()
                 && event.clef_change().is_none()
@@ -3744,103 +3753,88 @@ impl Session {
                     .iter()
                     .map(|(&event, &duration)| Command::SetDuration { event, duration }),
             );
-            if matches!(time, TimeSignature::Free) {
-                continue;
-            }
 
-            let bar = time.measure_length();
-            let filled: Beats = voice.events.iter().map(|e| e.whole_notes(&time)).sum();
-            // Silence still to be written (positive) or push still to be
-            // taken up (negative), carried along the voice. `dirty` says a
-            // change reached it: a run of rests nothing reached is left as it
-            // was written, however it is spelled.
-            let mut slack = Beats::default();
-            let mut dirty = false;
-            let mut run: Vec<Id> = Vec::new();
-            let mut pos = Beats::default();
-            // The last event kept in place, which rests written after it are
-            // anchored to.
-            let mut anchor: Option<Id> = None;
-            let mut flush = |slack: &mut Beats,
-                             dirty: &mut bool,
-                             run: &mut Vec<Id>,
-                             pos: &mut Beats,
-                             anchor: &mut Option<Id>|
-             -> Result<(), RhythmRefusal> {
-                if !*dirty {
-                    *pos += *slack;
-                    *slack = Beats::default();
-                    if let Some(&last) = run.last() {
-                        *anchor = Some(last);
-                    }
-                    run.clear();
-                    return Ok(());
-                }
-                removes.extend(run.drain(..).map(|id| Command::RemoveEvent { id }));
-                if *slack < Beats::default() {
-                    return Ok(());
-                }
-                let rests =
-                    insert::written_rests(&time, *pos, *slack).ok_or(RhythmRefusal::NoRoom)?;
-                // Reversed onto one anchor, each lands ahead of the one
-                // inserted before it, so they end up in order.
-                inserts.extend(
-                    rests
-                        .into_iter()
-                        .rev()
-                        .map(|duration| Command::InsertEvent {
-                            voice: at,
-                            after: *anchor,
-                            event: Event::Rest(Rest::new(duration)),
-                        }),
-                );
-                *pos += *slack;
-                *slack = Beats::default();
-                *dirty = false;
-                Ok(())
-            };
-            for event in &voice.events {
-                let had = event.whole_notes(&time);
-                if absorbable(event) {
-                    slack += had;
-                    run.push(event.id());
+            // Each tuplet with a changed member, under where it starts.
+            let mut blocks = BTreeMap::new();
+            for (index, event) in voice.events.iter().enumerate() {
+                if !changed.contains_key(&event.id()) {
                     continue;
                 }
-                // Silence given up with no rest reached yet travels on, and
-                // what follows moves earlier.
-                if !(dirty && run.is_empty() && slack > Beats::default()) {
-                    flush(&mut slack, &mut dirty, &mut run, &mut pos, &mut anchor)?;
+                if voice.tremolo_pair_of(index).is_some() {
+                    return Err(RhythmRefusal::NoRoomInTuplet);
                 }
-                // A tuplet member's change would leave lengths no rest spells,
-                // and the block's own ratio is the question, so it is set
-                // as asked and left out of the accounting.
-                let now = match changed.get(&event.id()) {
-                    Some(_) if is_tuplet_member(event) => had,
-                    Some(&duration) => {
-                        let now = duration.whole_notes(&time);
-                        // Measured into the slack rather than `pos`: a push
-                        // still owed moves this event later.
-                        slack += had - now;
-                        dirty = true;
-                        now
+                if is_tuplet_member(event) {
+                    let range = tuplet::block(voice, index);
+                    blocks.insert(range.start, range);
+                }
+            }
+
+            let mut stretches = Vec::new();
+            let mut index = 0;
+            while index < voice.events.len() {
+                if let Some(range) = blocks.remove(&index) {
+                    index = range.end;
+                    let members = &voice.events[range];
+                    let (stands, flags) = tuplet::resized_block(members, &changed, &time, silent)?;
+                    sets.extend(flags);
+                    stretches.push(Stretch {
+                        had: members.iter().map(|e| e.whole_notes(&time)).sum(),
+                        now: None,
+                        absorbable: false,
+                        stands,
+                    });
+                    continue;
+                }
+                let event = &voice.events[index];
+                index += 1;
+                stretches.push(Stretch {
+                    had: event.whole_notes(&time),
+                    now: changed
+                        .get(&event.id())
+                        .map(|duration| duration.whole_notes(&time)),
+                    absorbable: silent(event) && !is_tuplet_member(event),
+                    stands: vec![Laid::Kept(event.id())],
+                });
+            }
+
+            let laid = if matches!(time, TimeSignature::Free) {
+                stretches
+                    .into_iter()
+                    .flat_map(|stretch| stretch.stands)
+                    .collect()
+            } else {
+                walk(stretches, time.measure_length(), |from, length| {
+                    let spelled = insert::written_rests(&time, from, length)?;
+                    Some(spelled.into_iter().map(Rest::new).collect())
+                })
+                .ok_or(RhythmRefusal::NoRoom)?
+            };
+
+            let mut kept = HashSet::new();
+            let mut after = None;
+            let mut new = Vec::new();
+            for piece in laid {
+                match piece {
+                    Laid::Kept(id) => {
+                        kept.insert(id);
+                        after = Some(id);
                     }
-                    None => had,
-                };
-                pos += now;
-                anchor = Some(event.id());
+                    Laid::New(rest) => new.push(Command::InsertEvent {
+                        voice: at,
+                        after,
+                        event: Event::Rest(rest),
+                    }),
+                }
             }
-            // `pos + slack` is always where the voice ended before, so a push
-            // nothing took up shows as `pos` running past it. It may use the
-            // unwritten end of a short voice but not cross the barline. Silence
-            // left over runs to where the voice ended, or to the barline where
-            // an overfull bar ran past it.
-            if pos > bar && pos > filled {
-                return Err(RhythmRefusal::NoRoom);
-            }
-            if slack > Beats::default() {
-                slack = (filled.min(bar) - pos).max(Beats::default());
-            }
-            flush(&mut slack, &mut dirty, &mut run, &mut pos, &mut anchor)?;
+            removes.extend(
+                voice
+                    .events
+                    .iter()
+                    .filter(|event| !kept.contains(&event.id()))
+                    .map(|event| Command::RemoveEvent { id: event.id() }),
+            );
+            // Backwards, so that rests sharing an anchor end up in order.
+            inserts.extend(new.into_iter().rev());
         }
         let mut commands = sets;
         commands.extend(removes);
@@ -4973,6 +4967,98 @@ fn broken_pair_duration(duration: Duration) -> Duration {
         },
         _ => duration,
     }
+}
+
+/// A stretch of a voice as [`walk`] reads it: one event, or a whole tuplet.
+struct Stretch {
+    had: Beats,
+    /// The length it is changed to.
+    now: Option<Beats>,
+    /// A rest that a push may take up, and that what a change frees may join.
+    absorbable: bool,
+    /// What stands for it unless it is taken up.
+    stands: Vec<Laid>,
+}
+
+/// One event of a voice as it will stand.
+enum Laid {
+    Kept(Id),
+    New(Rest),
+}
+
+/// The voice as it stands once the changed stretches have their new lengths,
+/// the absorbable rests giving up or taking in the difference. `limit` is what
+/// the stretches may run to, and `spell` writes silence from a position for a
+/// length. `None` where there is no room, or no rest spells the silence.
+fn walk(
+    stretches: Vec<Stretch>,
+    limit: Beats,
+    spell: impl Fn(Beats, Beats) -> Option<Vec<Rest>>,
+) -> Option<Vec<Laid>> {
+    let filled: Beats = stretches.iter().map(|stretch| stretch.had).sum();
+    let mut laid = Vec::new();
+    // Silence still to be written (positive) or push still to be taken up
+    // (negative), carried along the voice. `dirty` says a change reached it: a
+    // run of rests nothing reached is left as it was written, however it is
+    // spelled.
+    let mut slack = Beats::default();
+    let mut dirty = false;
+    let mut run: Vec<Stretch> = Vec::new();
+    let mut pos = Beats::default();
+    let flush = |slack: &mut Beats,
+                 dirty: &mut bool,
+                 run: &mut Vec<Stretch>,
+                 pos: &mut Beats,
+                 laid: &mut Vec<Laid>|
+     -> Option<()> {
+        if !*dirty {
+            *pos += *slack;
+            *slack = Beats::default();
+            laid.extend(run.drain(..).flat_map(|stretch| stretch.stands));
+            return Some(());
+        }
+        run.clear();
+        if *slack < Beats::default() {
+            return Some(());
+        }
+        laid.extend(spell(*pos, *slack)?.into_iter().map(Laid::New));
+        *pos += *slack;
+        *slack = Beats::default();
+        *dirty = false;
+        Some(())
+    };
+    for stretch in stretches {
+        if stretch.absorbable {
+            slack += stretch.had;
+            run.push(stretch);
+            continue;
+        }
+        // Silence given up with no rest reached yet travels on, and what
+        // follows moves earlier.
+        if !(dirty && run.is_empty() && slack > Beats::default()) {
+            flush(&mut slack, &mut dirty, &mut run, &mut pos, &mut laid)?;
+        }
+        if let Some(now) = stretch.now {
+            // Measured into the slack rather than `pos`: a push still owed
+            // moves this event later.
+            slack += stretch.had - now;
+            dirty = true;
+        }
+        pos += stretch.now.unwrap_or(stretch.had);
+        laid.extend(stretch.stands);
+    }
+    // `pos + slack` is always where the voice ended before, so a push nothing
+    // took up shows as `pos` running past it. It may use the unwritten end of a
+    // short voice but not cross the limit. Silence left over runs to where the
+    // voice ended, or to the limit where an overfull bar ran past it.
+    if pos > limit && pos > filled {
+        return None;
+    }
+    if slack > Beats::default() {
+        slack = (filled.min(limit) - pos).max(Beats::default());
+    }
+    flush(&mut slack, &mut dirty, &mut run, &mut pos, &mut laid)?;
+    Some(laid)
 }
 
 /// A rest refilling freed time: a spacer where every event it replaces held

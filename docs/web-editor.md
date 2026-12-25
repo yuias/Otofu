@@ -165,6 +165,12 @@ overfilled or a note written over, and the status line says there is no room. It
 is refused the same way where no written rest could spell the silence left, as
 beside an incomplete tuplet. A bar in free time grows or shrinks instead.
 
+In a tuplet a note keeps the ratio when it takes a value or a dot, and the
+tuplet keeps its length, in free time too: a longer note takes up the rests after
+it inside the tuplet, and a shorter one moves the later members earlier and
+leaves rests at the end. What does not fit is refused, and the status line says
+there is no room in the tuplet. A two-note tremolo takes no new value or dot.
+
 Delete takes the selected notes and rests out of the bar; what follows them in
 the bar moves earlier and rests fill the bar up again at its end. A rest
 already at the end of a bar is that fill, so deleting it changes nothing. In a
