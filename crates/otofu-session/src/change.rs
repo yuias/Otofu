@@ -1,10 +1,18 @@
 //! Changes of what stands on the bars a [`BarRange`] chooses: barlines,
-//! repeat signs and endings. Like the other commands on bars these reach every
-//! staff of the score, and the range stays selected.
+//! repeat signs, endings and clefs. Barlines, repeats and endings reach every
+//! staff of the score, as the other commands on bars do; a clef reaches the
+//! selected staves alone. The range stays selected.
+//!
+//! A clef, key or metre holds over several selected bars, or from a single one
+//! up to where the music next changes it.
 
-use super::{BarEdit, BarRange, BarRefusal, Session};
-use otofu_model::{Barline, Command, EndingStop, Measure};
+use super::{BarEdit, BarRange, BarRefusal, InForce, Session};
+use otofu_model::{
+    Barline, Beats, Clef, ClefShape, Command, EndingStop, Event, Measure, MeasureAttributes,
+    TimeSignature,
+};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 /// A change of what stands on the selected bars.
@@ -22,6 +30,8 @@ pub enum BarChange {
     /// Makes the selected bars the ending after a first one, or takes their
     /// bracket off.
     SecondEnding,
+    /// The clef from the first selected bar, on the selected staves.
+    Clef(Clef),
 }
 
 /// What the page menu ticks for selected bars.
@@ -33,6 +43,10 @@ pub struct BarMarks {
     pub second_ending: bool,
     /// `None` where the last bar closes no repeat.
     pub times: Option<u8>,
+    /// At the first bar; `None` where the selected staves differ.
+    pub clef: Option<Clef>,
+    /// Whether a selected staff takes a clef: not a percussion staff.
+    pub takes_clef: bool,
 }
 
 /// One ending of the score as playback reads it, any staff counting.
@@ -47,9 +61,10 @@ struct Ending<'a> {
 }
 
 impl Session {
-    /// Makes `change` to the bars `range` covers, on every staff of the score.
-    /// No commands where the bars already are that way or cannot take it.
-    /// A second ending with no first one before it is refused.
+    /// Makes `change` to the bars `range` covers: on every staff of the score,
+    /// but for a clef, which goes on the selected staves. No commands where the
+    /// bars already are that way or cannot take it. A second ending with no
+    /// first one before it is refused.
     pub fn change_bars(&self, range: &BarRange, change: BarChange) -> Result<BarEdit, BarRefusal> {
         let span = self.span(range).ok_or(BarRefusal::Gone)?;
         let len = self.even_len().ok_or(BarRefusal::Uneven)?;
@@ -212,6 +227,12 @@ impl Session {
                     }
                 }
             }
+            BarChange::Clef(clef) if clef.shape != ClefShape::Percussion => {
+                self.write_clef(range, &span, len, clef, &mut commands, &mut cuts);
+            }
+            // A percussion staff's notes sound as drums, so its clef is not one
+            // to choose.
+            BarChange::Clef(_) => {}
         }
         // An ending left following one that goes would never be played.
         for next in 1..endings.len() {
@@ -263,8 +284,9 @@ impl Session {
         Some(self.marks_of(range, &span))
     }
 
-    /// Read from the top staff shown, as the engraver reads endings and repeat
-    /// counts. `range` must be drawn and `span` within every staff.
+    /// Barlines, repeats and endings are read from the top staff shown, as the
+    /// engraver reads endings and repeat counts; the clef from the selected
+    /// staves. `range` must be drawn and `span` within every staff.
     fn marks_of(&self, range: &BarRange, span: &Range<usize>) -> BarMarks {
         let (part, staff) = self.rows(&BarRange {
             stack: true,
@@ -296,7 +318,167 @@ impl Session {
             second_ending: bracket
                 .is_some_and(|numbers| !numbers.is_empty() && !numbers.contains(&1)),
             times: closes.then(|| last.repeat_times.unwrap_or(2)),
+            clef: self.shared_clef(range, span.start),
+            takes_clef: !self.clef_rows(range, span.start).is_empty(),
         }
+    }
+
+    /// The selected staves that take a clef, each with the one it has at the
+    /// start of the measure `at`. A percussion staff takes none.
+    fn clef_rows(&self, range: &BarRange, at: usize) -> Vec<((usize, usize), Clef)> {
+        self.rows(range)
+            .into_iter()
+            .filter_map(|(part, staff)| {
+                let clef = self.clef_at(part, staff, at, Beats::default())?;
+                (clef.shape != ClefShape::Percussion).then_some(((part, staff), clef))
+            })
+            .collect()
+    }
+
+    /// The clef every selected staff that takes one has at the measure `at`.
+    fn shared_clef(&self, range: &BarRange, at: usize) -> Option<Clef> {
+        let rows = self.clef_rows(range, at);
+        let (_, first) = *rows.first()?;
+        rows.iter().all(|&(_, clef)| clef == first).then_some(first)
+    }
+
+    /// Writes what makes `clef` hold over the bars of `span`, or from its one
+    /// bar up to the next clef change, which can lie inside a bar. `cuts`
+    /// takes the measures a clef is newly written in.
+    fn write_clef(
+        &self,
+        range: &BarRange,
+        span: &Range<usize>,
+        len: usize,
+        clef: Clef,
+        commands: &mut Vec<Command>,
+        cuts: &mut Vec<usize>,
+    ) {
+        let a = span.start;
+        let rows: Vec<_> = self
+            .clef_rows(range, a)
+            .into_iter()
+            .map(|(row, _)| row)
+            .collect();
+        // What each staff has in force after the first bar, which a later bar
+        // has to differ from to change it.
+        let running: Vec<_> = rows
+            .iter()
+            .filter_map(|&(part, staff)| self.entering(part, staff, a + 1))
+            .collect();
+        let (end, onset) = range_end(span, len, |at| {
+            rows.iter()
+                .zip(&running)
+                .filter_map(|(&(part, staff), force)| {
+                    let bar = &self.score.parts[part].staves[staff].measures[at];
+                    if bar
+                        .attributes
+                        .clef
+                        .is_some_and(|stated| stated != force.clef)
+                    {
+                        return Some(Beats::default());
+                    }
+                    bar.clef_changes(&force.time)
+                        .into_iter()
+                        .find(|&(_, change)| change != force.clef)
+                        .map(|(onset, _)| onset)
+                })
+                .min()
+        });
+
+        let mut written = BTreeSet::new();
+        for &(part, staff) in &rows {
+            let (Some(before), Some(after)) = (
+                self.entering(part, staff, a),
+                self.entering(part, staff, end),
+            ) else {
+                continue;
+            };
+            // The bar after the end too, which an end inside a bar can reach.
+            let held = &self.score.parts[part].staves[staff].measures[a..len.min(end + 2)];
+            let mut bars = held.to_vec();
+            let over = end - a;
+            for event in bars[..over]
+                .iter_mut()
+                .flat_map(|bar| &mut bar.voices)
+                .flat_map(|voice| &mut voice.events)
+            {
+                *event.clef_change_mut() = None;
+            }
+            let opening = (a > 0).then_some(&before.clef);
+            let field: ClefField = |attributes| &mut attributes.clef;
+            if onset == Beats::default() {
+                let changes = bars
+                    .get(over)
+                    .map_or_else(Vec::new, |bar| bar.clef_changes(&after.time));
+                // A change on the bar's first note already says what it reads.
+                let own = changes.first().is_some_and(|&(at, _)| at == onset);
+                let restated = (!own).then_some(&after.clef);
+                restate(&mut bars, over, &clef, opening, restated, field);
+                // A change to the clef that now runs into it says nothing.
+                if let Some(next) = bars.get_mut(over)
+                    && next.attributes.clef.is_none()
+                    && let Some(&(at, first)) = changes.first()
+                    && first == clef
+                {
+                    let time = next.attributes.time.clone().unwrap_or(after.time);
+                    clear_clef_changes(next, &time, at);
+                }
+            } else {
+                restate(&mut bars[..over], over, &clef, opening, None, field);
+                end_clef(&mut bars[over..], after, onset, clef);
+            }
+
+            let (mut old_clef, mut new_clef) = (before.clef, before.clef);
+            let mut time = before.time;
+            for (at, (old, new)) in (a..).zip(held.iter().zip(&bars)) {
+                if let Some(stated) = &old.attributes.time {
+                    time = stated.clone();
+                }
+                if old.attributes != new.attributes {
+                    commands.push(Command::SetAttributes {
+                        measure: old.id,
+                        attributes: new.attributes.clone(),
+                    });
+                    if new.attributes.clef.is_some() && new.attributes.clef != old.attributes.clef {
+                        written.insert(at);
+                    }
+                }
+                let old_start = old.attributes.clef.unwrap_or(old_clef);
+                let new_start = new.attributes.clef.unwrap_or(new_clef);
+                let (old_changes, new_changes) = (old.clef_changes(&time), new.clef_changes(&time));
+                for (old_voice, new_voice) in old.voices.iter().zip(&new.voices) {
+                    let mut onset = Beats::default();
+                    for (was, is) in old_voice.events.iter().zip(&new_voice.events) {
+                        if was.clef_change() != is.clef_change() {
+                            commands.push(Command::SetClefChange {
+                                event: was.id(),
+                                clef: is.clef_change(),
+                            });
+                            if is.clef_change().is_some() {
+                                written.insert(at);
+                            }
+                        }
+                        // The source gave the height as a pitch, which another
+                        // clef would put somewhere else on the staff.
+                        if let Event::Rest(rest) = was
+                            && rest.position.is_some()
+                            && clef_from(old_start, &old_changes, onset)
+                                != clef_from(new_start, &new_changes, onset)
+                        {
+                            commands.push(Command::SetRestPosition {
+                                rest: rest.id,
+                                position: None,
+                            });
+                        }
+                        onset += was.whole_notes(&time);
+                    }
+                }
+                old_clef = old_changes.last().map_or(old_start, |&(_, clef)| clef);
+                new_clef = new_changes.last().map_or(new_start, |&(_, clef)| clef);
+            }
+        }
+        cuts.extend(written);
     }
 
     /// The endings of the score in order, `len` being its measures.
@@ -404,6 +586,122 @@ impl Session {
         }
         commands
     }
+}
+
+/// The attribute [`restate`] writes for a clef.
+type ClefField = fn(&mut MeasureAttributes) -> &mut Option<Clef>;
+
+/// Where a clef, key or metre chosen for `span` stops holding: at its end, or
+/// for a single bar at the first later change on any staff concerned, or else
+/// at the end of the score. `change` answers how far into a measure that change
+/// lies, or `None` where no staff changes there.
+fn range_end(
+    span: &Range<usize>,
+    len: usize,
+    change: impl Fn(usize) -> Option<Beats>,
+) -> (usize, Beats) {
+    if span.len() > 1 {
+        return (span.end, Beats::default());
+    }
+    (span.end..len)
+        .find_map(|at| Some((at, change(at)?)))
+        .unwrap_or((len, Beats::default()))
+}
+
+/// Rewrites what one staff's `bars` state, in one of their attributes, so that
+/// `value` holds over the first `over` of them. The first states it unless
+/// `before` is it already, and the others nothing. The bar after them, where
+/// `bars` has one, states `after` if it states nothing of its own, and nothing
+/// that `value` already says. `before` is `None` on the first bar of the score,
+/// which states its own, and `after` where the next bar needs no statement.
+fn restate<T: Clone + PartialEq>(
+    bars: &mut [Measure],
+    over: usize,
+    value: &T,
+    before: Option<&T>,
+    after: Option<&T>,
+    field: fn(&mut MeasureAttributes) -> &mut Option<T>,
+) {
+    for (at, bar) in bars.iter_mut().take(over).enumerate() {
+        *field(&mut bar.attributes) = (at == 0 && before != Some(value)).then(|| value.clone());
+    }
+    if let Some(next) = bars.get_mut(over) {
+        let stated = field(&mut next.attributes);
+        match stated {
+            Some(own) if own == value => *stated = None,
+            Some(_) => {}
+            None => *stated = after.filter(|&after| after != value).cloned(),
+        }
+    }
+}
+
+/// Ends `clef` at `onset` inside the first of `bars`, past which the staff
+/// reads as it did; `entering` is what the bar inherited. A staff with no
+/// change of its own at that moment has one written on the first event from
+/// there on, or on the next bar where nothing starts that late.
+fn end_clef(bars: &mut [Measure], entering: InForce, onset: Beats, clef: Clef) {
+    let Some((bar, later)) = bars.split_first_mut() else {
+        return;
+    };
+    let time = bar.attributes.time.clone().unwrap_or(entering.time);
+    let start = bar.attributes.clef.unwrap_or(entering.clef);
+    let was = clef_from(start, &bar.clef_changes(&time), onset);
+    // What the bar states before that moment is inside the range.
+    bar.attributes.clef = None;
+    let mut next: Option<(Beats, usize, usize)> = None;
+    for (voice, held) in bar.voices.iter_mut().enumerate() {
+        let mut at = Beats::default();
+        for (index, event) in held.events.iter_mut().enumerate() {
+            if at < onset {
+                *event.clef_change_mut() = None;
+            } else if next.is_none_or(|(first, ..)| at < first) {
+                next = Some((at, voice, index));
+            }
+            at += event.whole_notes(&time);
+        }
+    }
+    let Some((at, voice, index)) = next else {
+        // No note reads a clef between that moment and the barline.
+        if let Some(following) = later.first() {
+            let own = following
+                .clef_changes(&time)
+                .first()
+                .is_some_and(|&(at, _)| at == Beats::default());
+            let after = (!own).then_some(&was);
+            let field: ClefField = |attributes| &mut attributes.clef;
+            restate(later, 0, &clef, None, after, field);
+        }
+        return;
+    };
+    match bar.clef_changes(&time).iter().find(|(held, _)| *held == at) {
+        // One that becomes what already runs into it says nothing.
+        Some(&(_, stated)) if stated == clef => clear_clef_changes(bar, &time, at),
+        Some(_) => {}
+        None if was != clef => *bar.voices[voice].events[index].clef_change_mut() = Some(was),
+        None => {}
+    }
+}
+
+/// Takes the clef change off every event of `bar` that starts at `onset`.
+fn clear_clef_changes(bar: &mut Measure, time: &TimeSignature, onset: Beats) {
+    for voice in &mut bar.voices {
+        let mut at = Beats::default();
+        for event in &mut voice.events {
+            if at == onset {
+                *event.clef_change_mut() = None;
+            }
+            at += event.whole_notes(time);
+        }
+    }
+}
+
+/// The clef at `onset` of a bar that starts in `start` and holds `changes`.
+fn clef_from(start: Clef, changes: &[(Beats, Clef)], onset: Beats) -> Clef {
+    changes
+        .iter()
+        .rev()
+        .find(|(at, _)| *at <= onset)
+        .map_or(start, |&(_, clef)| clef)
 }
 
 /// Writes the barline at the right of `bar`. A count of times says nothing once
