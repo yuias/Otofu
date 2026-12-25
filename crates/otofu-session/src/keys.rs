@@ -316,10 +316,7 @@ impl KeyEntry {
         let Some(entry) = entry else {
             return Ok(Pressed::Refused);
         };
-        let mut commands = entry.commands;
-        let signs = session.missing_signs(caret.part, caret.staff, &commands)?;
-        commands.extend(signs);
-        let changed = session.apply(commands)?;
+        let changed = session.apply(entry.commands)?;
         self.entered(session, &entry.entered);
         self.held.insert(key);
         Ok(Pressed::Entered(KeyedEntry {
@@ -630,10 +627,10 @@ impl Session {
         })
     }
 
-    /// The signs a batch would leave missing on a staff. Unlike a click, a key
-    /// can name a note the signature does not have, which also changes how
-    /// the later notes of its bar read. Signs already printed stay.
-    fn missing_signs(
+    /// The signs a batch would leave missing on a staff, in the bars it
+    /// changes: a note put in changes how the later ones on its line read.
+    /// Signs already printed stay.
+    pub(crate) fn missing_signs(
         &self,
         part: usize,
         staff: usize,

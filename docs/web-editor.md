@@ -214,6 +214,10 @@ that position:
 - On a note, the position is rounded to the nearest start of a note or rest.
 - On a percussion staff, an unpitched note is entered at the clicked position.
 
+The note takes the pitch the key signature gives its line or space. It prints a
+sign where an earlier one in the bar would make it read otherwise, and so does
+any later note whose reading the entry changes.
+
 What happens to the music already there depends on the entry mode. Entry starts
 in **insert**. The palette's insert and overwrite buttons, or `i` while
 entering, switch between the two. Option-click (macOS) or Alt-click (Windows

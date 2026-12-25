@@ -3750,6 +3750,94 @@ fn an_edit_elsewhere_leaves_a_tie_across_staves() {
 }
 
 #[test]
+fn an_entered_note_prints_the_sign_an_earlier_one_makes_needed() {
+    for mode in [EntryMode::Insert, EntryMode::Overwrite] {
+        let font = font_or_skip!();
+        let score = scored(vec![vec![
+            signed_at(Step::F, 1, Some(Accidental::Sharp)),
+            rest_of(NoteValue::Quarter),
+            rest_of(NoteValue::Half),
+        ]]);
+        let mut session = opened(score, font);
+        let caret = Caret {
+            part: 0,
+            staff: 0,
+            measure: 0,
+            onset: beats(1, 4),
+        };
+        let entry = session
+            .entry_at(caret, None, quarter_at(Step::F), mode)
+            .expect("enters");
+        session.apply(entry.commands).expect("the edit applies");
+        assert_eq!(
+            spelling(&session, entry.entered[0]),
+            (0, Some(Accidental::Natural))
+        );
+    }
+}
+
+#[test]
+fn inserting_signs_what_it_pushes_over_the_barline() {
+    let sharp = Some(Accidental::Sharp);
+    let natural = Some(Accidental::Natural);
+    let enter = |score: &Score, value: NoteValue| -> Option<Vec<(i8, Option<Accidental>)>> {
+        let mut session = opened(score.clone(), font()?);
+        let caret = Caret {
+            part: 0,
+            staff: 0,
+            measure: 0,
+            onset: beats(0, 1),
+        };
+        let event = Event::Chord(Chord::single(
+            Pitch::new(Step::G, 0, 4),
+            Duration::new(value),
+        ));
+        let entry = session
+            .entry_at(caret, None, event, EntryMode::Insert)
+            .expect("enters");
+        session.apply(entry.commands).expect("the edit applies");
+        let read = voice_events(&session, 1, 0)
+            .iter()
+            .filter_map(|event| match event {
+                Event::Chord(chord) => Some(spelling(&session, chord.notes[0].id)),
+                Event::Rest(_) => None,
+            })
+            .collect();
+        session.undo().expect("one step");
+        assert_restored(session.score(), score);
+        Some(read)
+    };
+    let plain = || quarter_at(Step::F);
+    let sharpened = |sign| signed_at(Step::F, 1, sign);
+
+    // The F sharp is split over the barline, before an F natural.
+    let _ = font_or_skip!();
+    let score = scored(vec![
+        vec![plain(), plain(), plain(), sharpened(sharp)],
+        vec![plain()],
+    ]);
+    let read = enter(&score, NoteValue::Eighth).expect("the font is there");
+    assert_eq!(read, [(1, None), (0, natural)]);
+
+    // The second of a tied pair is pushed over it, before another F sharp.
+    let mut score = scored(vec![vec![
+        plain(),
+        sharpened(sharp),
+        sharpened(None),
+        sharpened(None),
+    ]]);
+    let (from, to) = (chord_ids(&score, 0, 1).1[0], chord_ids(&score, 0, 2).1[0]);
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, from, to));
+    score.assign_ids();
+    let read = enter(&score, NoteValue::Quarter).expect("the font is there");
+    assert_eq!(read, [(1, sharp)], "one quarter goes over");
+    let read = enter(&score, NoteValue::Half).expect("the font is there");
+    assert_eq!(read, [(1, None), (1, sharp)]);
+}
+
+#[test]
 fn a_tie_does_not_run_over_a_rest_an_edit_opens() {
     let font = font_or_skip!();
     // C D E F#~ | F#: losing the C pulls the F sharp away from the barline,

@@ -3662,6 +3662,19 @@ impl Session {
         self.entry_in(spot, voice, event, mode, true)
     }
 
+    /// The batch of an entry with its ties mended and the signs it needs: the
+    /// entered note may stand after another sign on its line, and one pushed or
+    /// split over a barline no longer has the signs of its old bar to be read
+    /// by.
+    fn signed(&self, spot: Spot, commands: Vec<Command>) -> Vec<Command> {
+        let mut commands = self.mended(commands);
+        // A batch the score refuses goes on as it is, for `apply` to report.
+        if let Ok(signs) = self.missing_signs(spot.part, spot.staff, &commands) {
+            commands.extend(signs);
+        }
+        commands
+    }
+
     fn entry_in(
         &self,
         spot: Spot,
@@ -3684,7 +3697,7 @@ impl Session {
                     && landing.onset == landing.filled));
         if mode == EntryMode::Insert || at_end {
             let mut entry = self.insertion(spot, &landing, event, &mut mint)?;
-            entry.commands = self.mended(entry.commands);
+            entry.commands = self.signed(spot, entry.commands);
             return Some(entry);
         }
         let entered = match &event {
@@ -3770,7 +3783,7 @@ impl Session {
         }
         Some(Entry {
             onset,
-            commands: self.mended(commands),
+            commands: self.signed(spot, commands),
             entered,
         })
     }
