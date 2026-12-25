@@ -14,13 +14,14 @@
 //! bar, tied where it is a chord. Where the staff ends before the push is
 //! absorbed, bars are appended to every staff of the score.
 //!
-//! A tuplet or a tremolo pair is moved whole and never cut, so one is refused
-//! where the entry would land inside it or where it would end up across a
-//! barline. A bar in free time has no length to fill: the push stops at the
-//! start of one and it takes in what reaches it, and an entry made in one just
-//! stands at its onset, cutting the rest that holds it, and the bar grows by
-//! its length. A whole-bar rest there that is joined by other events is
-//! written as the whole rest it lasts.
+//! A tuplet or a tremolo pair is moved whole and never cut, so an entry is
+//! refused where it would cut one or leave one across a barline. One that
+//! goes into a tuplet rather than between its events does not come here. A bar
+//! in free time has no length to fill: the push stops at the start of one and
+//! it takes in what reaches it, and an entry made in one just stands at its
+//! onset, cutting the rest that holds it, and the bar grows by its length. A
+//! whole-bar rest there that is joined by other events is written as the whole
+//! rest it lasts.
 
 use super::{
     Entry, Landing, Mint, Session, as_length, filled_value, is_plain_rest, is_spacer,
@@ -337,10 +338,11 @@ impl Session {
     /// that outlasts the staff appends bars to every staff of the score, which
     /// needs the staves to be of one length and none to end on a closing clef.
     /// A tuplet or tremolo pair the push meets is moved whole, so an entry
-    /// inside one, or one that would leave it across a barline, is refused. A
-    /// bar in free time ends the push, which it takes in as extra length. A
-    /// chord that cannot be spelled in written values where it is cut is
-    /// refused too, and so is a plan that would write a rest no written value
+    /// inside one, or one that would leave it across a barline, is refused;
+    /// [`Session::entry`] fills a tuplet without coming here. A bar in free
+    /// time ends the push, which it takes in as extra length. A chord that
+    /// cannot be spelled in written values where it is cut is refused too, and
+    /// so is a plan that would write a rest no written value
     /// expresses, which an incomplete tuplet moved off its place leaves.
     /// Anything else answers `None`.
     pub(super) fn insertion(

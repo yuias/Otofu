@@ -585,7 +585,7 @@ fn a_voice_change_inside_a_longer_note_moves_the_caret_to_its_start() {
 }
 
 #[test]
-fn a_tuplet_rest_is_not_entered_into_but_a_plain_rest_is() {
+fn the_caret_moves_to_the_start_of_a_tuplet_rest_it_falls_in() {
     let font = font_or_skip!();
     let triplet = Duration::Written {
         value: NoteValue::Eighth,

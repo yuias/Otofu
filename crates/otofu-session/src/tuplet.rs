@@ -5,8 +5,9 @@
 
 use super::insert::{self, parts_blocks};
 use super::{
-    Caret, EntryMode, Laid, Mint, RhythmRefusal, Session, Stretch, bar_walk, is_spacer,
-    is_tuplet_member, mended_beams, rehomed, relaid, spot_at, walk,
+    Caret, Entry, EntryMode, Laid, Landing, Mint, RhythmRefusal, Session, Silence, Stretch,
+    as_length, bar_walk, is_spacer, is_tuplet_member, mended_beams, pointed, rehomed, relaid,
+    spot_at, walk,
 };
 use otofu_engrave::place::Spot;
 use otofu_model::{
@@ -549,6 +550,187 @@ impl Session {
         commands.extend(removes);
         self.rebeam(&mut commands, &touched);
         Ok(self.mended(commands))
+    }
+
+    /// The tuplet the moment `spot` means is in, as indices into the voice,
+    /// and where in the bar an entered `value` starts in it. An `exact` onset
+    /// is kept. A point on a note rounds to the nearest start of a member, and
+    /// one on a rest to the start of a rest around it or the grid of the value
+    /// in the tuplet's own time, where the value fits in those rests if it fits
+    /// anywhere in them. `None` where the moment is in no tuplet, which a
+    /// two-note tremolo is not, or is nearest the end of one.
+    pub(super) fn place_in_tuplet(
+        &self,
+        spot: Spot,
+        landing: &Landing,
+        value: NoteValue,
+        exact: bool,
+    ) -> Option<(Range<usize>, Beats)> {
+        let Landing {
+            events,
+            ref onsets,
+            ref time,
+            ..
+        } = *landing;
+        let wanted = pointed(spot);
+        let end = |index: usize| onsets[index] + events[index].whole_notes(time);
+        let pointed_at = (0..events.len())
+            .find(|&index| as_length(onsets[index]) <= wanted && wanted < as_length(end(index)))?;
+        let voice = self.score.parts[spot.part].staves[spot.staff].measures[spot.measure]
+            .voices
+            .iter()
+            .find(|voice| voice.number == landing.at.number)?;
+        if !is_tuplet_member(&events[pointed_at]) || voice.tremolo_pair_of(pointed_at).is_some() {
+            return None;
+        }
+        let members = block(voice, pointed_at);
+        let start = onsets[members.start];
+
+        let gap = |onset: Beats| (as_length(onset) - wanted).abs();
+        let onset = if exact {
+            spot.before
+        } else if let Event::Rest(rest) = &events[pointed_at] {
+            let resting = |index: &usize| matches!(events[*index], Event::Rest(_));
+            let first = (members.start..pointed_at)
+                .rev()
+                .take_while(resting)
+                .last()
+                .unwrap_or(pointed_at);
+            let last = (pointed_at + 1..members.end)
+                .take_while(resting)
+                .last()
+                .unwrap_or(pointed_at);
+            let plain = Duration::new(value);
+            let step = rest
+                .duration
+                .tuplet()
+                .map_or(plain, |ratio| plain.with_tuplet(ratio));
+            let step = step.whole_notes(time);
+            let grid = std::iter::successors(Some(start), |&at| Some(at + step))
+                .take_while(|&at| at < end(last))
+                .filter(|&at| at >= onsets[first]);
+            onsets[first..=last]
+                .iter()
+                .copied()
+                .chain(grid)
+                .filter(|&at| at + step <= end(last))
+                .min_by(|&a, &b| gap(a).total_cmp(&gap(b)))
+                .unwrap_or(onsets[pointed_at])
+        } else {
+            // Past the middle of the last note is the place after the tuplet,
+            // as past the middle of any note is the place after it.
+            let after = end(members.end - 1);
+            onsets[members.clone()]
+                .iter()
+                .copied()
+                .chain([after])
+                .min_by(|&a, &b| gap(a).total_cmp(&gap(b)))
+                .filter(|&onset| onset < after)?
+        };
+        Some((members, onset))
+    }
+
+    /// What putting `event` in at the landing's onset, inside the tuplet of
+    /// `members`, takes: it takes the ratio, the members it overlaps are
+    /// written over, and what is left of them is silence, so the tuplet keeps
+    /// its span. `None` where the event runs past the tuplet, where insert
+    /// mode would write over a note, where a member has no ratio and where no
+    /// rest spells what is left.
+    pub(super) fn enter_in_tuplet(
+        &self,
+        landing: Landing,
+        members: Range<usize>,
+        mut event: Event,
+        mode: EntryMode,
+        mint: &mut Mint<impl Iterator<Item = Id>>,
+    ) -> Option<Entry> {
+        let Landing {
+            events,
+            ref onsets,
+            ref time,
+            onset,
+            ..
+        } = landing;
+        let tuplet = &events[members.clone()];
+        // A flag without a ratio leaves no inside time to account in.
+        let ratios: Option<Vec<TupletRatio>> = tuplet
+            .iter()
+            .map(|member| member.duration().tuplet())
+            .collect();
+        let ratio = *ratios?.first()?;
+        let inside = Beats::new(ratio.actual.into(), ratio.normal.into());
+
+        let duration = event.duration().with_tuplet(ratio);
+        match &mut event {
+            Event::Chord(chord) => chord.duration = duration,
+            Event::Rest(rest) => rest.duration = duration,
+        }
+        let after = onset + event.whole_notes(time);
+        let end = |index: usize| onsets[index] + events[index].whole_notes(time);
+        if after > end(members.end - 1) {
+            return None;
+        }
+        let first = members.clone().find(|&index| end(index) > onset)?;
+        let last = members.clone().rfind(|&index| onsets[index] < after)? + 1;
+        // Insert deletes no note, and pushes nothing within a tuplet.
+        if mode == EntryMode::Insert
+            && events[first..last]
+                .iter()
+                .any(|held| matches!(held, Event::Chord(_)))
+        {
+            return None;
+        }
+
+        mint.adopt(&mut event);
+        let entered = match &event {
+            Event::Chord(chord) => chord.notes.iter().map(|note| note.id).collect(),
+            Event::Rest(rest) => vec![rest.id],
+        };
+        let start = onsets[members.start];
+        let run = Silence {
+            first,
+            last,
+            from: onsets[first],
+            to: end(last - 1),
+        };
+        let mut commands = self.write_over(&landing, run, event, mint, |from, length| {
+            inside_rests(ratio, (from - start) * inside, length * inside)
+        })?;
+
+        // Only the ends of the tuplet carry flags, so where an end is written
+        // over, the event that now stands there takes them, and the style.
+        let (opens, _, style) = flags(&tuplet[0]);
+        let (_, closes, _) = flags(&tuplet[tuplet.len() - 1]);
+        let written: Vec<&mut Event> = commands
+            .iter_mut()
+            .filter_map(|command| match command {
+                Command::InsertEvent { event, .. } => Some(event),
+                _ => None,
+            })
+            .collect();
+        let count = written.len();
+        // The run goes in backwards, so its last event comes first.
+        for (index, event) in written.into_iter().enumerate() {
+            let start = opens && first == members.start && index + 1 == count;
+            let stop = closes && last == members.end && index == 0;
+            let style = if start { style } else { TupletStyle::default() };
+            match event {
+                Event::Chord(chord) => {
+                    (chord.tuplet_start, chord.tuplet_stop) = (start, stop);
+                    chord.tuplet_style = style;
+                }
+                Event::Rest(rest) => {
+                    (rest.tuplet_start, rest.tuplet_stop) = (start, stop);
+                    rest.tuplet_style = style;
+                }
+            }
+        }
+
+        Some(Entry {
+            onset,
+            commands,
+            entered,
+        })
     }
 
     /// Where the chords and rests held by `ids` stand, in score order.

@@ -342,8 +342,9 @@ same staff later by its length:
   beamed by the time signature. A bar in free time keeps its written beams,
   since nothing beams it otherwise; a group the move splits or leaves with
   one note is rewritten so that every group still has a start and an end.
-- A tuplet or a two-chord tremolo moves whole. An entry inside one, or a move
-  that would carry one across a barline, is refused.
+- A tuplet or a two-chord tremolo moves whole. A move that would carry one
+  across a barline is refused, and so is an entry inside a tremolo. Entry inside
+  a tuplet is described below.
 - A bar in free time takes what reaches it as extra length, and the move stops
   there; entering into such a bar makes it longer.
 - An entry that would need appended bars is refused when the staves have
@@ -351,7 +352,18 @@ same staff later by its length:
 
 **Overwrite** replaces what the note covers, so the bar keeps its length; the
 rest of a note it cuts short becomes rests. A note that would run past the end
-of the bar, or cut into a tuplet, is not entered.
+of the bar, or that starts before a tuplet and runs into it, is not entered.
+
+**Inside a tuplet** the entered note or rest takes the tuplet's ratio, and the
+tuplet keeps its length, so nothing outside it moves. A click on a rest goes to
+the nearest place among the rests there that has room for the chosen value; a
+click on a note goes to the nearest note or rest of the tuplet, or after the
+tuplet past the middle of its last note. In insert it fills rests only, and no
+note is replaced: on a note that opens the tuplet, a click or the caret puts it
+before the tuplet instead and pushes the tuplet later. In
+overwrite it replaces whatever of the tuplet it covers, and what is left of
+those is written as rests. A value that runs past the end of the tuplet is
+refused, never cut.
 
 The **voice** buttons choose the voice; the default is the bar's own voice.
 After a click the entered note is selected, every tied piece of it, and one undo

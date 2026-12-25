@@ -2,13 +2,17 @@
 
 use otofu_document::Document;
 use otofu_engrave::EngraveOptions;
+use otofu_engrave::place::Spot;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    BeamAction, Beats, Blank, Chord, Clef, Direction, DirectionKind, Duration, Event, Fermata,
-    FermataShape, Id, Key, Lyric, LyricAlign, NoteValue, Pitch, Rest, Score, Spanner, SpannerKind,
-    Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
+    BeamAction, Beats, Blank, Chord, Clef, Command, Direction, DirectionKind, Duration, Event,
+    Fermata, FermataShape, Id, Key, Lyric, LyricAlign, NoteValue, Pitch, Rest, Score, Spanner,
+    SpannerKind, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletNumber,
+    TupletRatio, TupletStyle, Voice,
 };
-use otofu_session::{EntryMode, KeyEntry, KeyEvent, Pressed, RhythmRefusal, Session, With};
+use otofu_session::{
+    Caret, Entry, EntryMode, KeyEntry, KeyEvent, Pressed, RhythmRefusal, Session, With,
+};
 use std::collections::BTreeMap;
 
 fn font() -> Option<SmuflFont> {
@@ -246,19 +250,17 @@ fn spans(spans: &[Beats]) -> Spans {
         .collect()
 }
 
-/// Applies `change` and holds it to what an edit must keep: each bar as long
-/// as it was or filled to its metre, the tuplets then `expected` and no
-/// others, no rest without a written value, and one undo to take it back.
-fn kept(
-    session: &mut Session,
-    expected: Spans,
-    change: Result<Vec<otofu_model::Command>, RhythmRefusal>,
-) {
-    let json = |session: &Session| serde_json::to_string(session.score()).expect("a score");
-    let commands = change.expect("there is room");
+fn json(session: &Session) -> String {
+    serde_json::to_string(session.score()).expect("a score")
+}
+
+/// Runs `edit` and holds it to what an edit must keep: each bar as long as it
+/// was or filled to its metre, the tuplets then `expected` and no others, no
+/// rest without a written value, and one undo to take it back.
+fn keeping<T>(session: &mut Session, expected: Spans, edit: impl FnOnce(&mut Session) -> T) -> T {
     let (before, lengths) = (json(session), bar_lengths(session.score()));
 
-    session.apply(commands).expect("the edit applies");
+    let answer = edit(session);
 
     let after = bar_lengths(session.score());
     for (place, &(free, metre, length)) in &after {
@@ -277,6 +279,19 @@ fn kept(
     assert_eq!(json(session), before);
     session.redo().expect("a step to redo");
     assert_eq!(json(session), edited);
+    answer
+}
+
+/// [`keeping`], of a change not yet applied.
+fn kept(
+    session: &mut Session,
+    expected: Spans,
+    change: Result<Vec<otofu_model::Command>, RhythmRefusal>,
+) {
+    let commands = change.expect("there is room");
+    keeping(session, expected, |session| {
+        session.apply(commands).expect("the edit applies");
+    });
 }
 
 const MODES: [Option<EntryMode>; 3] = [Some(EntryMode::Insert), Some(EntryMode::Overwrite), None];
@@ -1138,4 +1153,641 @@ fn take_in_free_time() {
     let change = session.take_tuplet(&held);
     kept(&mut session, Spans::new(), change);
     assert_eq!(shown(&session, 0), "C8 r8 r4 F4");
+}
+
+fn with(value: NoteValue, mode: EntryMode) -> With {
+    With {
+        value,
+        voice: None,
+        mode,
+    }
+}
+
+const ENTRY_MODES: [EntryMode; 2] = [EntryMode::Insert, EntryMode::Overwrite];
+
+/// Keys that have started with nothing selected, so at the first bar.
+fn started(session: &Session) -> KeyEntry {
+    let mut keys = KeyEntry::default();
+    keys.start(session, &[], None, 0);
+    keys
+}
+
+/// A caret at `onset` of the first bar.
+fn standing(onset: Beats) -> Caret {
+    Caret {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        onset,
+    }
+}
+
+/// Presses a key, which stays down.
+fn down(
+    session: &mut Session,
+    keys: &mut KeyEntry,
+    key: u8,
+    with: With,
+) -> otofu_session::KeyedEntry {
+    let expected = tuplet_spans(session.score());
+    let pressed = keeping(session, expected, |session| {
+        keys.key(session, KeyEvent::Down(key), true, with)
+    });
+    match pressed {
+        Ok(Pressed::Entered(entry)) => entry,
+        other => panic!("key {key} is not entered: {other:?}"),
+    }
+}
+
+fn tap(session: &mut Session, keys: &mut KeyEntry, key: u8, with: With) {
+    down(session, keys, key, with);
+    keys.key(session, KeyEvent::Up(key), true, with)
+        .expect("a release");
+}
+
+/// A spot in the first bar, `across` of the way from `before` to `after`.
+fn spot(before: Beats, after: Beats, across: f32) -> Spot {
+    Spot {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        position: 4,
+        before,
+        after,
+        across,
+    }
+}
+
+/// A spot `fraction` of the way through a first quarter.
+fn in_first_quarter(fraction: f32) -> Spot {
+    spot(beats(0, 1), beats(1, 4), fraction)
+}
+
+fn entering(value: NoteValue) -> Event {
+    note(Step::G, value)
+}
+
+/// Applies what `entry` answered, which is to leave every tuplet its span.
+fn put(session: &mut Session, entry: Option<Entry>) -> Entry {
+    let entry = entry.expect("the entry is taken");
+    let expected = tuplet_spans(session.score());
+    let commands = entry.commands.clone();
+    keeping(session, expected, |session| {
+        session.apply(commands).expect("the entry applies");
+    });
+    entry
+}
+
+/// A 4/4 bar opening with a triplet of eighths holding `members`.
+fn triplet_bar(members: Vec<Event>) -> Score {
+    use NoteValue::{Half, Quarter};
+    scored(vec![joined(vec![
+        tupled(TRIPLET, members),
+        vec![rest(Quarter), rest(Half)],
+    ])])
+}
+
+fn empty_triplet() -> Vec<Event> {
+    use NoteValue::Eighth;
+    vec![rest(Eighth), rest(Eighth), rest(Eighth)]
+}
+
+fn begun_triplet() -> Vec<Event> {
+    use NoteValue::Eighth;
+    vec![note(Step::C, Eighth), rest(Eighth), rest(Eighth)]
+}
+
+#[test]
+fn inside_two_keys_complete_a_triplet() {
+    let _font = font_or_skip!();
+    use NoteValue::Eighth;
+    for mode in ENTRY_MODES {
+        let empty = || vec![Event::Rest(Rest::new(Duration::Measure))];
+        let mut session = opened(scored(vec![empty(), empty()]));
+        let mut keys = started(&session);
+        let with = with(Eighth, mode);
+        let first = down(&mut session, &mut keys, 60, with);
+        let change = session.make_tuplet(&first.entered, TRIPLET, Some(mode));
+        kept(&mut session, spans(&[beats(1, 4)]), change);
+        keys.entered(&session, &first.entered);
+        keys.key(&mut session, KeyEvent::Up(60), true, with)
+            .expect("a release");
+
+        // Two keys held together make a chord at the second place.
+        let second = down(&mut session, &mut keys, 63, with);
+        assert_eq!(second.onset, beats(1, 12), "{mode:?}");
+        let chord = down(&mut session, &mut keys, 69, with);
+        assert_eq!(chord.entered.len(), 2);
+        for key in [63, 69] {
+            keys.key(&mut session, KeyEvent::Up(key), true, with)
+                .expect("a release");
+        }
+        // The same black key on the last place, tied to the one before it.
+        tap(&mut session, &mut keys, 63, with);
+        let [from, to] = [1, 2].map(|index| events(&session, 0)[index].ids()[1]);
+        session
+            .apply(vec![Command::AddSpanner {
+                spanner: Spanner::new(SpannerKind::Tie, from, to),
+            }])
+            .expect("the tie goes on");
+        assert_eq!(
+            keys.caret(&session, None).map(|caret| caret.onset),
+            Some(beats(1, 4))
+        );
+        tap(&mut session, &mut keys, 64, with);
+
+        assert_eq!(
+            shown(&session, 0),
+            "[C8/3:2 E8/3:2 E8/3:2] E8 r8 r2",
+            "{mode:?}"
+        );
+        let Event::Chord(altered) = &events(&session, 0)[1] else {
+            panic!("a chord");
+        };
+        assert!(altered.notes[0].accidental.is_some());
+        assert_eq!(ties(&session), 1);
+    }
+}
+
+#[test]
+fn inside_a_click_lands_on_the_nearest_place() {
+    let _font = font_or_skip!();
+    use NoteValue::Eighth;
+    let session = opened(triplet_bar(empty_triplet()));
+    // A point on a rest rounds to the grid of the value in the tuplet, and
+    // stays within the rests.
+    for (across, onset) in [(0.1, 0), (0.3, 1), (0.6, 2), (0.95, 2)] {
+        let entry = session.entry(
+            in_first_quarter(across),
+            None,
+            entering(Eighth),
+            EntryMode::Insert,
+        );
+        assert_eq!(
+            entry.map(|entry| entry.onset),
+            Some(beats(onset, 12)),
+            "{across}"
+        );
+    }
+
+    // On a note it rounds to the nearest member.
+    let notes = vec![note(Step::C, Eighth), note(Step::D, Eighth), rest(Eighth)];
+    let mut session = opened(triplet_bar(notes));
+    for (across, onset) in [(0.1, 0), (0.25, 1), (0.45, 1), (0.6, 2)] {
+        let entry = session.entry(
+            in_first_quarter(across),
+            None,
+            entering(Eighth),
+            EntryMode::Overwrite,
+        );
+        assert_eq!(
+            entry.map(|entry| entry.onset),
+            Some(beats(onset, 12)),
+            "{across}"
+        );
+    }
+    // Insert puts a click on the first note before the tuplet.
+    let on_second = session.entry(
+        in_first_quarter(0.4),
+        None,
+        entering(Eighth),
+        EntryMode::Insert,
+    );
+    assert_eq!(on_second, None);
+    let entry = session.entry(
+        in_first_quarter(0.1),
+        None,
+        entering(Eighth),
+        EntryMode::Insert,
+    );
+    put(&mut session, entry);
+    assert_eq!(shown(&session, 0), "G8 [C8/3:2 D8/3:2 r8/3:2] r8 r2");
+}
+
+#[test]
+fn inside_a_click_finds_the_place_a_longer_value_fits() {
+    let _font = font_or_skip!();
+    use NoteValue::{Eighth, Quarter};
+    // A quarter fits only from the second place, whichever rest is clicked.
+    let notes = vec![note(Step::C, Eighth), rest(Eighth), rest(Eighth)];
+    for mode in ENTRY_MODES {
+        for across in [0.4, 0.6, 0.9] {
+            let mut session = opened(triplet_bar(notes.clone()));
+            let entry = session.entry(in_first_quarter(across), None, entering(Quarter), mode);
+            put(&mut session, entry);
+            assert_eq!(
+                shown(&session, 0),
+                "[C8/3:2 G4/3:2] r4 r2",
+                "{mode:?} {across}"
+            );
+        }
+    }
+}
+
+#[test]
+fn inside_a_click_past_the_last_note_goes_after_the_tuplet() {
+    let _font = font_or_skip!();
+    use NoteValue::Eighth;
+    let notes = [Step::C, Step::D, Step::E].map(|step| note(step, Eighth));
+    for mode in ENTRY_MODES {
+        let mut session = opened(triplet_bar(notes.to_vec()));
+        let entry = session.entry(in_first_quarter(0.95), None, entering(Eighth), mode);
+        put(&mut session, entry);
+        assert_eq!(
+            shown(&session, 0),
+            "[C8/3:2 D8/3:2 E8/3:2] G8 r8 r2",
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn inside_a_quarter_fills_two_places() {
+    let _font = font_or_skip!();
+    use NoteValue::{Eighth, Quarter};
+    for mode in ENTRY_MODES {
+        let mut session = opened(triplet_bar(empty_triplet()));
+        let entry = session.entry(in_first_quarter(0.1), None, entering(Quarter), mode);
+        put(&mut session, entry);
+        assert_eq!(shown(&session, 0), "[G4/3:2 r8/3:2] r4 r2", "{mode:?}");
+        let caret = standing(beats(1, 6));
+        let entry = session.entry_at(caret, None, entering(Eighth), mode);
+        put(&mut session, entry);
+        assert_eq!(shown(&session, 0), "[G4/3:2 G8/3:2] r4 r2");
+
+        let mut session = opened(triplet_bar(begun_triplet()));
+        let caret = standing(beats(1, 12));
+        let entry = session.entry_at(caret, None, entering(Quarter), mode);
+        put(&mut session, entry);
+        assert_eq!(shown(&session, 0), "[C8/3:2 G4/3:2] r4 r2", "{mode:?}");
+    }
+
+    // The only places of a quarter are the first and third, so a click on a
+    // rest between two notes takes the rest's own start.
+    let members = vec![note(Step::C, Eighth), rest(Eighth), note(Step::E, Eighth)];
+    let mut session = opened(triplet_bar(members));
+    let entry = session.entry(
+        in_first_quarter(0.5),
+        None,
+        entering(Quarter),
+        EntryMode::Overwrite,
+    );
+    assert_eq!(put(&mut session, entry).onset, beats(1, 12));
+    assert_eq!(shown(&session, 0), "[C8/3:2 G4/3:2] r4 r2");
+}
+
+#[test]
+fn inside_a_sixteenth_leaves_a_sixteenth_rest() {
+    let _font = font_or_skip!();
+    use NoteValue::{Eighth, Sixteenth};
+    for mode in ENTRY_MODES {
+        let mut session = opened(triplet_bar(begun_triplet()));
+        let last = events(&session, 0)[2].id();
+        let caret = standing(beats(1, 12));
+        let entry = session.entry_at(caret, None, entering(Sixteenth), mode);
+        put(&mut session, entry);
+        assert_eq!(
+            shown(&session, 0),
+            "[C8/3:2 G16/3:2 r16/3:2 r8/3:2] r4 r2",
+            "{mode:?}"
+        );
+        assert_eq!(events(&session, 0)[3].id(), last);
+
+        // Off the grid of its value, the caret's onset is kept.
+        let caret = standing(beats(1, 8));
+        let entry = session.entry_at(caret, None, entering(Eighth), mode);
+        put(&mut session, entry);
+        assert_eq!(shown(&session, 0), "[C8/3:2 G16/3:2 G8/3:2 r16/3:2] r4 r2");
+    }
+}
+
+#[test]
+fn inside_too_long_is_refused() {
+    let _font = font_or_skip!();
+    use NoteValue::{Eighth, Half, Quarter};
+    let mut session = opened(triplet_bar(begun_triplet()));
+    let before = json(&session);
+    for mode in ENTRY_MODES {
+        for (onset, value) in [(beats(1, 6), Quarter), (beats(1, 12), Half)] {
+            let caret = standing(onset);
+            let entry = session.entry_at(caret, None, entering(value), mode);
+            assert_eq!(entry, None, "{mode:?} {value:?}");
+        }
+        let mut keys = started(&session);
+        let first = events(&session, 0)[0].id();
+        keys.entered(&session, &[first]);
+        let pressed = keys.key(&mut session, KeyEvent::Down(60), true, with(Half, mode));
+        assert_eq!(pressed, Ok(Pressed::Refused));
+    }
+    assert_eq!(json(&session), before);
+
+    // A flag without a ratio leaves no tuplet to fill.
+    let mut flagged = note(Step::C, Eighth);
+    let Event::Chord(chord) = &mut flagged else {
+        panic!("a chord");
+    };
+    chord.tuplet_start = true;
+    let session = opened(scored(vec![vec![flagged, rest(Eighth)]]));
+    let caret = standing(beats(0, 1));
+    let entry = session.entry_at(caret, None, entering(Eighth), EntryMode::Overwrite);
+    assert_eq!(entry, None);
+}
+
+#[test]
+fn inside_insert_never_replaces_a_note() {
+    let _font = font_or_skip!();
+    use NoteValue::{Eighth, Quarter};
+    let members = vec![note(Step::C, Eighth), rest(Eighth), note(Step::E, Eighth)];
+    let mut session = opened(triplet_bar(members));
+    for (onset, event) in [
+        (beats(1, 6), entering(Eighth)),
+        (beats(1, 6), rest(Eighth)),
+        (beats(1, 12), entering(Quarter)),
+    ] {
+        let caret = standing(onset);
+        let entry = session.entry_at(caret, None, event, EntryMode::Insert);
+        assert_eq!(entry, None, "{onset}");
+    }
+
+    let last = events(&session, 0)[2].clone();
+    let caret = standing(beats(1, 12));
+    let entry = session.entry_at(caret, None, entering(Eighth), EntryMode::Insert);
+    put(&mut session, entry);
+    assert_eq!(shown(&session, 0), "[C8/3:2 G8/3:2 E8/3:2] r4 r2");
+    assert_eq!(events(&session, 0)[2], last);
+    assert_eq!(events(&session, 0)[2].id(), last.id());
+
+    let click = in_first_quarter(0.75);
+    let entry = session.entry(click, None, entering(Eighth), EntryMode::Insert);
+    assert_eq!(entry, None);
+}
+
+#[test]
+fn inside_overwrite_replaces_a_note() {
+    let _font = font_or_skip!();
+    use NoteValue::{Eighth, Quarter};
+    let mut members = vec![
+        note(Step::C, Eighth),
+        note(Step::D, Eighth),
+        note(Step::D, Eighth),
+    ];
+    members[1].directions_mut().push(dynamic("p"));
+    let plain = triplet_bar(members);
+
+    // A curve on the note replaced goes with it.
+    let mut tied = plain.clone();
+    tie(&mut tied, (0, 1), (0, 2));
+    let mut slurred = plain.clone();
+    let [from, to] =
+        [0, 1].map(|index| plain.parts[0].staves[0].measures[0].voices[0].events[index].id());
+    slurred.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Slur, from, to));
+    slurred.assign_ids();
+    for score in [tied, slurred] {
+        let mut session = opened(score);
+        let at = standing(beats(1, 12));
+        let entry = session.entry_at(at, None, entering(Eighth), EntryMode::Overwrite);
+        put(&mut session, entry);
+        assert_eq!(shown(&session, 0), "[C8/3:2 G8/3:2 D8/3:2] r4 r2");
+        assert_eq!(events(&session, 0)[1].directions(), [dynamic("p")]);
+        assert_eq!(session.score().parts[0].spanners, []);
+    }
+
+    let mut session = opened(plain);
+    let at = standing(beats(0, 1));
+    let entry = session.entry_at(at, None, entering(Quarter), EntryMode::Overwrite);
+    put(&mut session, entry);
+    assert_eq!(shown(&session, 0), "[G4/3:2 D8/3:2] r4 r2");
+    assert_eq!(
+        events(&session, 0)[0].directions(),
+        [dynamic("p")].map(|mut p| {
+            // It stays at its moment, now past the start of the note it is on.
+            p.offset = beats(1, 12);
+            p
+        })
+    );
+}
+
+#[test]
+fn inside_a_rest_moves_the_caret_on() {
+    let _font = font_or_skip!();
+    use NoteValue::{Eighth, Quarter};
+    for mode in ENTRY_MODES {
+        let mut session = opened(triplet_bar(begun_triplet()));
+        let mut keys = started(&session);
+        let first = events(&session, 0)[0].id();
+        keys.entered(&session, &[first]);
+        for onset in [beats(1, 6), beats(1, 4)] {
+            let expected = tuplet_spans(session.score());
+            let pressed = keeping(&mut session, expected, |session| {
+                keys.rest(session, with(Eighth, mode))
+            });
+            let Ok(Pressed::Entered(entry)) = pressed else {
+                panic!("the rest goes in: {pressed:?}");
+            };
+            assert_eq!(entry.entered.len(), 1);
+            assert!(entry.heard.is_empty());
+            assert_eq!(
+                keys.caret(&session, None).map(|caret| caret.onset),
+                Some(onset),
+                "{mode:?}"
+            );
+        }
+        assert_eq!(shown(&session, 0), "[C8/3:2 r8/3:2 r8/3:2] r4 r2");
+
+        let caret = standing(beats(1, 12));
+        let entry = session.entry_at(caret, None, rest(Quarter), mode);
+        put(&mut session, entry);
+        assert_eq!(shown(&session, 0), "[C8/3:2 r4/3:2] r4 r2");
+    }
+}
+
+#[test]
+fn inside_the_next_entry_goes_after_the_tuplet() {
+    let _font = font_or_skip!();
+    use NoteValue::{Eighth, Quarter};
+    let second = [Step::E, Step::F, Step::A].map(|step| note(step, Eighth));
+
+    // Room for a tuplet asked for right before another one: insert pushes the
+    // other, and overwrite does not write over it.
+    for opening in [note(Step::E, Eighth), rest(Eighth)] {
+        let mut after = second.to_vec();
+        after[0] = opening;
+        let score = scored(vec![joined(vec![
+            vec![note(Step::C, Eighth)],
+            tupled(TRIPLET, after),
+            vec![rest(Quarter), rest(Quarter), rest(Eighth)],
+        ])]);
+        let mut session = opened(score);
+        let held = ids(&session, 0, &[0]);
+        assert_eq!(
+            session.make_tuplet(&held, TRIPLET, Some(EntryMode::Overwrite)),
+            Err(RhythmRefusal::NoRoom)
+        );
+        let change = session.make_tuplet(&held, TRIPLET, Some(EntryMode::Insert));
+        kept(&mut session, spans(&[beats(1, 4), beats(1, 4)]), change);
+        assert!(shown(&session, 0).starts_with("[C8/3:2 r8/3:2 r8/3:2] ["));
+    }
+
+    for (mode, expected) in [
+        (
+            EntryMode::Insert,
+            "[C8/3:2 D8/3:2 E8/3:2] G8 [E8/3:2 F8/3:2 A8/3:2] r8 r4",
+        ),
+        (
+            EntryMode::Overwrite,
+            "[C8/3:2 D8/3:2 E8/3:2] [G8/3:2 F8/3:2 A8/3:2] r4 r4",
+        ),
+    ] {
+        let mut session = opened(scored(vec![joined(vec![
+            tupled(TRIPLET, begun_triplet()),
+            tupled(TRIPLET, second.to_vec()),
+            vec![rest(Quarter), rest(Quarter)],
+        ])]));
+        let mut keys = started(&session);
+        let first = events(&session, 0)[0].id();
+        keys.entered(&session, &[first]);
+        let with = with(Eighth, mode);
+        tap(&mut session, &mut keys, 62, with);
+        tap(&mut session, &mut keys, 64, with);
+        let expected_spans = if mode == EntryMode::Insert {
+            // The second tuplet moves whole.
+            tuplet_spans(session.score())
+        } else {
+            spans(&[beats(1, 4), beats(1, 4)])
+        };
+        let pressed = keeping(&mut session, expected_spans, |session| {
+            keys.key(session, KeyEvent::Down(67), true, with)
+        });
+        assert!(matches!(pressed, Ok(Pressed::Entered(_))), "{pressed:?}");
+        assert_eq!(shown(&session, 0), expected, "{mode:?}");
+    }
+}
+
+/// A style that hides the number, which a tuplet must not lose.
+fn hidden() -> TupletStyle {
+    TupletStyle {
+        number: TupletNumber::Hidden,
+        ..TupletStyle::default()
+    }
+}
+
+fn hiding(mut members: Vec<Event>) -> Vec<Event> {
+    match members.first_mut() {
+        Some(Event::Chord(chord)) => chord.tuplet_style = hidden(),
+        Some(Event::Rest(rest)) => rest.tuplet_style = hidden(),
+        None => {}
+    }
+    members
+}
+
+fn style(event: &Event) -> TupletStyle {
+    match event {
+        Event::Chord(chord) => chord.tuplet_style,
+        Event::Rest(rest) => rest.tuplet_style,
+    }
+}
+
+#[test]
+fn inside_the_first_place_keeps_start_and_style() {
+    let _font = font_or_skip!();
+    use NoteValue::{Eighth, Half, Quarter};
+    let score = scored(vec![joined(vec![
+        hiding(tupled(TRIPLET, empty_triplet())),
+        vec![rest(Quarter), rest(Half)],
+    ])]);
+
+    for mode in ENTRY_MODES {
+        let mut session = opened(score.clone());
+        let others = ids(&session, 0, &[1, 2]);
+        let entry = session.entry(in_first_quarter(0.1), None, entering(Eighth), mode);
+        put(&mut session, entry);
+        assert_eq!(
+            shown(&session, 0),
+            "[G8/3:2 r8/3:2 r8/3:2] r4 r2",
+            "{mode:?}"
+        );
+        assert_eq!(style(&events(&session, 0)[0]), hidden());
+        assert_eq!(ids(&session, 0, &[1, 2]), others);
+
+        // The other end carries its flag over in the same way.
+        let entry = session.entry_at(standing(beats(1, 12)), None, entering(Quarter), mode);
+        put(&mut session, entry);
+        assert_eq!(shown(&session, 0), "[G8/3:2 G4/3:2] r4 r2");
+    }
+
+    // The caret at the start fills a first rest too, in either mode.
+    let at_start = standing(beats(0, 1));
+    for mode in ENTRY_MODES {
+        let mut session = opened(score.clone());
+        let entry = session.entry_at(at_start, None, entering(Eighth), mode);
+        put(&mut session, entry);
+        assert_eq!(shown(&session, 0), "[G8/3:2 r8/3:2 r8/3:2] r4 r2");
+        assert_eq!(style(&events(&session, 0)[0]), hidden());
+    }
+
+    // A tuplet written without flags stays without.
+    let mut bare = empty_triplet();
+    for event in &mut bare {
+        if let Event::Rest(rest) = event {
+            rest.duration = rest.duration.with_tuplet(TRIPLET);
+        }
+    }
+    bare.extend([rest(Quarter), rest(Half)]);
+    let mut session = opened(scored(vec![bare]));
+    let entry = session.entry_at(at_start, None, entering(Eighth), EntryMode::Overwrite);
+    put(&mut session, entry);
+    assert_eq!(shown(&session, 0), "G8/3:2 r8/3:2 r8/3:2 r4 r2");
+}
+
+#[test]
+fn inside_a_tremolo_is_still_refused() {
+    let _font = font_or_skip!();
+    use NoteValue::{Half, Quarter};
+    let paired = Duration::new(Half).with_tuplet(TREMOLO_PAIR_RATIO);
+    let mut first = Chord::single(Pitch::new(Step::C, 0, 4), paired);
+    first.tremolo = Some(Tremolo::alternating(3));
+    let session = opened(scored(vec![vec![
+        Event::Chord(first),
+        written(Step::E, paired),
+        rest(Half),
+    ]]));
+    for mode in ENTRY_MODES {
+        for onset in [beats(1, 4), beats(3, 8)] {
+            let entry = session.entry_at(standing(onset), None, entering(Quarter), mode);
+            assert_eq!(entry, None, "{mode:?} {onset}");
+        }
+    }
+    let entry = session.entry_at(
+        standing(beats(0, 1)),
+        None,
+        entering(Quarter),
+        EntryMode::Overwrite,
+    );
+    assert_eq!(entry, None);
+}
+
+#[test]
+fn inside_delete_keeps_a_hidden_number_hidden() {
+    let _font = font_or_skip!();
+    use NoteValue::{Eighth, Half, Quarter};
+    let notes = [Step::C, Step::D, Step::E].map(|step| note(step, Eighth));
+    let score = scored(vec![joined(vec![
+        hiding(tupled(TRIPLET, notes.to_vec())),
+        vec![rest(Quarter), rest(Half)],
+    ])]);
+    let first = score.parts[0].staves[0].measures[0].voices[0].events[0].ids()[1];
+    for delete in [true, false] {
+        let mut session = opened(score.clone());
+        let change = if delete {
+            session.deletion(&[first])
+        } else {
+            session.rest_toggle(&[first])
+        };
+        let change = change.expect("there is something to do");
+        kept(&mut session, spans(&[beats(1, 4)]), Ok(change));
+        assert_eq!(shown(&session, 0), "[r8/3:2 D8/3:2 E8/3:2] r4 r2");
+        assert_eq!(style(&events(&session, 0)[0]), hidden(), "{delete}");
+    }
 }

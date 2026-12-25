@@ -2041,6 +2041,7 @@ impl Session {
                     let mut rest = Rest::new(chord.duration);
                     rest.tuplet_start = chord.tuplet_start;
                     rest.tuplet_stop = chord.tuplet_stop;
+                    rest.tuplet_style = chord.tuplet_style;
                     rest.directions = chord.directions.clone();
                     rest.clef_change = chord.clef_change;
                     // A fermata is held over the onset, not the note, so it
@@ -2435,6 +2436,7 @@ impl Session {
                 let mut rest = Rest::new(chord.duration);
                 rest.tuplet_start = chord.tuplet_start;
                 rest.tuplet_stop = chord.tuplet_stop;
+                rest.tuplet_style = chord.tuplet_style;
                 rest.directions = chord.directions.clone();
                 rest.clef_change = chord.clef_change;
                 // Unlike a clef change, a fermata belongs to the note being
@@ -3922,22 +3924,33 @@ impl Session {
     /// since a voice is a bare sequence and the model keeps no onsets; past
     /// the last event of a full voice it rounds to that last event.
     ///
-    /// In overwrite, either way, everything starting before the new event ends
-    /// is replaced, together with the rests right after it, and the stretch is
-    /// written again as rests before the event, the event, and rests up to
-    /// where the replaced stretch ended. A curve ending on a replaced chord
-    /// goes with it.
+    /// **Into a tuplet**, which a two-note tremolo is not, the event takes the
+    /// ratio and the tuplet keeps its span. A point on a rest is rounded to
+    /// the start of a rest or the grid of the entered value counted from the
+    /// tuplet's start, where the event fits in the rests there if it fits at
+    /// all, and a point on a note to the nearest start of a member, or to the
+    /// place after the tuplet. Overwrite replaces every member the event overlaps. Insert
+    /// takes up rests only, except on a note that opens the tuplet, where the
+    /// event goes before the tuplet and pushes it. What is left of a member
+    /// written over is silence, and the other members stay. An event running
+    /// past the tuplet answers `None`.
+    ///
+    /// Outside a tuplet, on a note or into silence, overwrite replaces
+    /// everything starting before the new event ends, together with the rests
+    /// right after it, and writes the stretch again as rests before the event,
+    /// the event, and rests up to where the replaced stretch ended. A curve
+    /// ending on a replaced chord goes with it.
     ///
     /// Overwrite answers `None` where the event would run past both the
-    /// written voice and the bar, or would cut into a tuplet or a two-chord
-    /// tremolo pair. Insert splits what would straddle a barline into tied
-    /// pieces, and appends bars to every staff where the rests of the staff
-    /// to its end cannot absorb the push. It moves a tuplet or a tremolo pair
-    /// whole, and a bar in free time takes in what reaches it without a push
+    /// written voice and the bar, or would cut into a tuplet from outside or
+    /// into a two-chord tremolo pair. Insert splits what would straddle a
+    /// barline into tied pieces, and appends bars to every staff where the
+    /// rests of the staff to its end cannot absorb the push. It moves a tuplet
+    /// or a tremolo pair whole, and a bar in free time takes in what reaches it without a push
     /// going further. It answers `None` where a chord cannot be spelled in
     /// written values at the cut, where appending needs staves of unequal
     /// length or one ending on a closing clef, where the point is inside a
-    /// tuplet or a tremolo pair, and where one would be left across a barline.
+    /// tremolo pair, and where one or a tuplet would be left across a barline.
     ///
     /// A rest written as long as the bar, entered at its start, is written as
     /// a whole-bar rest, unless the bar is in free time or its voice is
@@ -3960,10 +3973,11 @@ impl Session {
     /// stands, rather than rounded as the point of a click is.
     ///
     /// In silence the onset is kept even off the grid of the entered value.
-    /// Within a note it still rounds to the start of an event. At or past the
-    /// end of the bar, and at the end of a voice in free time, there is
-    /// nothing to write over, so both modes insert: into the next bar, one
-    /// appended where the staff has none, or onto the end of the free bar.
+    /// Within a note it still rounds to the start of an event. In a tuplet it
+    /// is kept as it is. At or past the end of the bar, and at the end of a
+    /// voice in free time, there is nothing to write over, so both modes
+    /// insert: into the next bar, one appended where the staff has none, or
+    /// onto the end of the free bar.
     pub fn entry_at(
         &self,
         caret: Caret,
@@ -4013,6 +4027,34 @@ impl Session {
         mint: &mut Mint<impl Iterator<Item = Id>>,
     ) -> Option<Entry> {
         let landing = self.landing(spot, voice, &event, exact)?;
+
+        // A tuplet keeps its length, so what is entered in one is placed by
+        // rules of its own. Only a plain written value is: room for a new
+        // tuplet is asked for with an exact rest, which may stand right before
+        // another one.
+        if let Duration::Written {
+            value,
+            tuplet: None,
+            ..
+        } = event.duration()
+            && let Some((members, onset)) = self.place_in_tuplet(spot, &landing, value, exact)
+        {
+            // Insert replaces no note, so on one that opens the tuplet it goes
+            // before the tuplet.
+            let held = &landing.events[members.start];
+            let before = mode == EntryMode::Insert
+                && onset < landing.onsets[members.start] + held.whole_notes(&landing.time)
+                && matches!(held, Event::Chord(_));
+            if !before {
+                return self.enter_in_tuplet(
+                    Landing { onset, ..landing },
+                    members,
+                    event,
+                    mode,
+                    mint,
+                );
+            }
+        }
 
         // Only a whole-bar rest is centred, and gathered by a part view. This
         // follows the landing, where the written value still sets the grid a
@@ -4093,24 +4135,20 @@ impl Session {
             return None;
         }
 
-        // A curve with an end on a chord written over goes with it, since the
-        // model refuses to remove an event a curve still ends on.
-        let replaced: BTreeSet<Id> = events[first..last].iter().flat_map(Event::ids).collect();
-        let mut commands: Vec<Command> = self
-            .score
-            .parts
-            .iter()
-            .flat_map(|part| &part.spanners)
-            .filter(|spanner| replaced.contains(&spanner.from) || replaced.contains(&spanner.to))
-            .map(|spanner| Command::RemoveSpanner { id: spanner.id })
-            .collect();
         let run = Silence {
             first,
             last,
             from,
             to,
         };
-        commands.extend(self.write_over(&landing, run, event, mint));
+        let commands = self.write_over(&landing, run, event, mint, |from, length| {
+            Some(
+                time.rests(from, length)
+                    .into_iter()
+                    .map(Rest::new)
+                    .collect(),
+            )
+        })?;
         // An onset no written value reaches, a triplet's in another voice say,
         // would leave rests that cannot be written, which insert refuses too.
         // The entered rest may have no written value: [`Session::make_tuplet`]
@@ -4249,13 +4287,16 @@ impl Session {
 
     /// Writes a stretch of a voice again with an event standing in it at
     /// `onset`: rests before it, the event, rests after it up to `run.to`.
+    /// `spell` writes the silence from a moment for a length, and `None` there
+    /// is the answer here.
     fn write_over(
         &self,
         landing: &Landing,
         run: Silence,
         mut event: Event,
         mint: &mut Mint<impl Iterator<Item = Id>>,
-    ) -> Vec<Command> {
+        spell: impl Fn(Beats, Beats) -> Option<Vec<Rest>>,
+    ) -> Option<Vec<Command>> {
         let Landing {
             at,
             events,
@@ -4265,10 +4306,24 @@ impl Session {
         } = *landing;
         let length = event.whole_notes(time);
 
-        let mut standing: Vec<Event> = time
-            .rests(run.from, onset - run.from)
+        // A curve with an end on a chord written over goes with it, since the
+        // model refuses to remove an event a curve still ends on.
+        let replaced: BTreeSet<Id> = events[run.first..run.last]
+            .iter()
+            .flat_map(Event::ids)
+            .collect();
+        let mut commands: Vec<Command> = self
+            .score
+            .parts
+            .iter()
+            .flat_map(|part| &part.spanners)
+            .filter(|spanner| replaced.contains(&spanner.from) || replaced.contains(&spanner.to))
+            .map(|spanner| Command::RemoveSpanner { id: spanner.id })
+            .collect();
+
+        let mut standing: Vec<Event> = spell(run.from, onset - run.from)?
             .into_iter()
-            .map(|duration| Event::Rest(Rest::new(duration)))
+            .map(Event::Rest)
             .collect();
 
         // A fermata belongs to the onset it sits on: only the event that
@@ -4287,11 +4342,7 @@ impl Session {
         standing.push(event);
         let after = onset + length;
         if after < run.to {
-            standing.extend(
-                time.rests(after, run.to - after)
-                    .into_iter()
-                    .map(|duration| Event::Rest(Rest::new(duration))),
-            );
+            standing.extend(spell(after, run.to - after)?.into_iter().map(Event::Rest));
         }
 
         // A dynamic under a whole-measure rest is common at a section start,
@@ -4352,18 +4403,14 @@ impl Session {
         // one `after` and so go in backwards, each landing in front of the one
         // before it.
         let anchor = run.first.checked_sub(1).map(|index| events[index].id());
-        let mut commands: Vec<Command> = standing
-            .into_iter()
-            .rev()
-            .map(|mut event| {
-                mint.adopt(&mut event);
-                Command::InsertEvent {
-                    voice: at,
-                    after: anchor,
-                    event,
-                }
-            })
-            .collect();
+        commands.extend(standing.into_iter().rev().map(|mut event| {
+            mint.adopt(&mut event);
+            Command::InsertEvent {
+                voice: at,
+                after: anchor,
+                event,
+            }
+        }));
         commands.extend(
             events[run.first..run.last]
                 .iter()
@@ -4373,7 +4420,7 @@ impl Session {
             chord: voice_after[index].id(),
             beams,
         }));
-        commands
+        Some(commands)
     }
 
     /// What a measure is read under, which is whatever was last written at or

@@ -477,7 +477,7 @@ impl Otofu {
     ///
     /// `voice` names which voice of the measure to put it in, or nothing for
     /// the measure's first. Answers nothing where overwrite would overfill the
-    /// bar, or where either mode would cut into a tuplet.
+    /// bar, or where the event does not fit in the tuplet it would go into.
     pub fn entry(
         &self,
         spot: &str,
