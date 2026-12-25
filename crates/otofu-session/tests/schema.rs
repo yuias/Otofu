@@ -14,8 +14,8 @@ use otofu_model::{
     NoteValue, Part, Pitch, Score, Staff, Step, Voice,
 };
 use otofu_session::{
-    BarAt, BarEdit, BarRange, BarRefusal, CaretLine, Changed, Entry, Held, KeyedEntry, NewDocument,
-    PartView, Pressed, Reading, Session, View,
+    BarAt, BarEdit, BarRange, BarRefusal, CaretLine, Changed, Entry, Held, KeyedEntry, Marked,
+    NewDocument, PartView, Pressed, Reading, Session, View,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -111,6 +111,20 @@ fn what_a_selection_holds_crosses_whole() {
     assert_eq!(
         serde_json::from_str::<Held>(&json).expect("and readable"),
         held
+    );
+}
+
+#[test]
+fn what_the_menu_ticks_crosses_whole() {
+    let marked = Marked {
+        dynamic: Some("mf".into()),
+        ..Marked::default()
+    };
+    let json = serde_json::to_string(&marked).expect("serialisable");
+    assert!(json.contains(r#""dynamic":"mf""#), "{json}");
+    assert_eq!(
+        serde_json::from_str::<Marked>(&json).expect("and readable"),
+        marked
     );
 }
 

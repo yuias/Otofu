@@ -50,6 +50,7 @@ mod insert;
 mod keys;
 
 pub use bars::{BarEdit, BarRefusal};
+use curves::places;
 pub use keys::{Caret, CaretLine, KeyEntry, KeyEvent, KeyedEntry, Pressed, With};
 use keys::{notes_of, sign_context, voice_of};
 
@@ -361,6 +362,9 @@ pub struct Marked {
     pub cue: bool,
     /// The first held chord note's fingering as written ("3", "12").
     pub fingering: Option<String>,
+    /// The dynamic a choice would replace: the first there is where
+    /// [`Session::dynamic_set`] would write, part by part.
+    pub dynamic: Option<String>,
 }
 
 /// What Delete takes when the selection holds marks and nothing that names a
@@ -3139,6 +3143,35 @@ impl Session {
             .collect()
     }
 
+    /// What is held on the top held staff of each part: its chords, or its
+    /// rests where no chord is held there, each under its voice number and
+    /// place.
+    fn top_held(&self, ids: &[Id]) -> Vec<BTreeMap<(u8, EventAt), Id>> {
+        let holds = self.held(ids);
+        let places = places(&self.score);
+        // Ordered so that the first group of a part is that of its top staff,
+        // its chords before its rests.
+        type Groups = BTreeMap<(usize, bool), BTreeMap<(u8, EventAt), Id>>;
+        let mut parts: BTreeMap<usize, Groups> = BTreeMap::new();
+        let chords = holds.chords.iter().map(|&id| (id, false));
+        for (id, rest) in chords.chain(holds.rests.iter().map(|&id| (id, true))) {
+            let Some(&at) = places.get(&id) else {
+                continue;
+            };
+            let measure = &self.score.parts[at.part].staves[at.staff].measures[at.measure];
+            parts
+                .entry(at.part)
+                .or_default()
+                .entry((at.staff, rest))
+                .or_default()
+                .insert((measure.voices[at.voice].number, at), id);
+        }
+        parts
+            .into_values()
+            .filter_map(|groups| groups.into_values().next())
+            .collect()
+    }
+
     /// What Shift-click takes in entry mode: the note at `point` added to the
     /// chord nearest it in `voice`, or in the bar's first voice. It joins that
     /// chord alone, not the ones tied to it, and unlike other entries
@@ -3235,6 +3268,112 @@ impl Session {
         (!commands.is_empty()).then_some(commands)
     }
 
+    /// Where a new dynamic goes, one event for each part: the earliest of
+    /// what [`Session::top_held`] answers. Of those starting together, one
+    /// with a dynamic comes before one without, then the lowest voice. With
+    /// each is the place of its dynamic among its directions.
+    fn dynamic_targets(&self, ids: &[Id]) -> Vec<(Id, Option<usize>)> {
+        self.top_held(ids)
+            .into_iter()
+            .filter_map(|events| {
+                // Onsets are worked out in the first held bar alone.
+                let bar = events.keys().map(|&(_, at)| at.measure).min()?;
+                events
+                    .into_iter()
+                    .filter(|&((_, at), _)| at.measure == bar)
+                    .filter_map(|((voice, at), id)| {
+                        let dynamic = self
+                            .score
+                            .event(at)?
+                            .directions()
+                            .iter()
+                            .position(is_dynamic);
+                        Some(((self.onset_of(at)?, dynamic.is_none(), voice), id, dynamic))
+                    })
+                    .min_by_key(|&(order, ..)| order)
+                    .map(|(_, id, dynamic)| (id, dynamic))
+            })
+            .collect()
+    }
+
+    /// Writes the dynamic `text` over what is held, once for each part on its
+    /// top held staff: on the first held chord, or rest where no chord is held.
+    /// A dynamic already there takes the text and keeps everything else about
+    /// it. No text takes the dynamics off every held chord and rest.
+    ///
+    /// With marks alone held, one or more of them a dynamic, those dynamics
+    /// are set or taken off instead.
+    ///
+    /// `None` where nothing would change.
+    pub fn dynamic_set(&self, held: &[Source], text: Option<&str>) -> Option<Vec<Command>> {
+        // The directions to change, by event. An event with none gets one.
+        let mut changes: BTreeMap<Id, BTreeSet<usize>> = BTreeMap::new();
+        if held.iter().all(|source| source.attachment().is_some()) {
+            for source in held {
+                if let Some((Attached::Direction, index)) = source.attachment()
+                    && self
+                        .event_of(source.id)
+                        .and_then(|event| event.directions().get(index))
+                        .is_some_and(is_dynamic)
+                {
+                    changes.entry(source.id).or_default().insert(index);
+                }
+            }
+        }
+        if changes.is_empty() {
+            let ids: Vec<Id> = held.iter().map(|source| source.id).collect();
+            if text.is_some() {
+                for (event, dynamic) in self.dynamic_targets(&ids) {
+                    changes.entry(event).or_default().extend(dynamic);
+                }
+            } else {
+                for event in self.held_events(&ids) {
+                    let dynamics = event
+                        .directions()
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, direction)| is_dynamic(direction))
+                        .map(|(index, _)| index);
+                    changes.insert(event.id(), dynamics.collect());
+                }
+            }
+        }
+
+        let commands: Vec<Command> = changes
+            .into_iter()
+            .filter_map(|(event, indices)| {
+                let had = self.event_of(event)?.directions();
+                let mut directions: Vec<Direction> = had
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, direction)| {
+                        if !indices.contains(&index) {
+                            return Some(direction.clone());
+                        }
+                        text.map(|text| Direction {
+                            kind: DirectionKind::Dynamic(text.to_owned()),
+                            ..direction.clone()
+                        })
+                    })
+                    .collect();
+                if let Some(text) = text
+                    && indices.is_empty()
+                {
+                    directions.push(Direction {
+                        kind: DirectionKind::Dynamic(text.to_owned()),
+                        placement: None,
+                        source_height: None,
+                        offset: Beats::from_integer(0),
+                        shift: 0,
+                        align: None,
+                    });
+                }
+                (directions != had).then_some(Command::SetDirections { event, directions })
+            })
+            .collect();
+        (!commands.is_empty()).then_some(commands)
+    }
+
     /// Makes every held chord and rest a cue, or makes them full size where
     /// every one already is. An event whose `cue` already equals the target is
     /// left alone, an imported sounding cue included. Anything sent says
@@ -3325,6 +3464,15 @@ impl Session {
                 .find(|&note| matches!(self.read(note), Some(Reading::Note { chord: Some(_), .. })))
                 .and_then(|note| self.score.note(note)?.fingering.as_ref())
                 .map(|fingering| fingering.text.clone()),
+            dynamic: self
+                .dynamic_targets(ids)
+                .into_iter()
+                .find_map(|(event, dynamic)| {
+                    match &self.event_of(event)?.directions()[dynamic?].kind {
+                        DirectionKind::Dynamic(text) => Some(text.clone()),
+                        _ => None,
+                    }
+                }),
         }
     }
 
@@ -4318,6 +4466,10 @@ fn lowest(chord: &Chord) -> &Note {
         .iter()
         .min_by_key(|note| staffpos::diatonic(note))
         .expect("a chord holds at least one note")
+}
+
+fn is_dynamic(direction: &Direction) -> bool {
+    matches!(direction.kind, DirectionKind::Dynamic(_))
 }
 
 /// Whether an event holds its place without being seen, which

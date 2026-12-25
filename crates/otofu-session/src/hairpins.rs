@@ -3,7 +3,6 @@
 
 use crate::Session;
 use crate::bars::paired;
-use crate::curves::places;
 use otofu_engrave::layout::{Attached, Source};
 use otofu_model::{
     Beats, Command, Direction, DirectionKind, Event, EventAt, Hairpin, Id, Located, Staff,
@@ -216,28 +215,6 @@ impl Session {
                 }
             }
 
-            let ids: Vec<Id> = held.iter().map(|source| source.id).collect();
-            let holds = self.held(&ids);
-            let places = places(&self.score);
-            // Ordered so that the first group of a part is that of its top
-            // staff, its chords before its rests, in the lowest voice.
-            type Groups = BTreeMap<(usize, bool, u8), BTreeMap<EventAt, Id>>;
-            let mut parts: BTreeMap<usize, Groups> = BTreeMap::new();
-            let chords = holds.chords.iter().map(|&id| (id, false));
-            for (id, rest) in chords.chain(holds.rests.iter().map(|&id| (id, true))) {
-                let Some(&at) = places.get(&id) else {
-                    continue;
-                };
-                let measure = &self.score.parts[at.part].staves[at.staff].measures[at.measure];
-                let group = (at.staff, rest, measure.voices[at.voice].number);
-                parts
-                    .entry(at.part)
-                    .or_default()
-                    .entry(group)
-                    .or_default()
-                    .insert(at, id);
-            }
-
             // The onset and length of the event at `at`.
             let timed = |at: EventAt| {
                 let time = self.in_force(at.part, at.staff, at.measure)?.time;
@@ -250,12 +227,16 @@ impl Session {
                 Some((onset, events[at.event].whole_notes(&time)))
             };
             let mut aims = Vec::new();
-            for groups in parts.into_values() {
-                let Some(((staff, _, voice), events)) = groups.into_iter().next() else {
+            let ids: Vec<Id> = held.iter().map(|source| source.id).collect();
+            for events in self.top_held(&ids) {
+                // The lowest voice alone, whose events come first.
+                let Some((&(voice, from), &first)) = events.first_key_value() else {
                     continue;
                 };
-                let (Some((&from, &first)), Some((&to, &last))) =
-                    (events.first_key_value(), events.last_key_value())
+                let Some((&(_, to), &last)) = events
+                    .iter()
+                    .take_while(|&(&(number, _), _)| number == voice)
+                    .last()
                 else {
                     continue;
                 };
@@ -266,7 +247,7 @@ impl Session {
                 } else {
                     Beats::from_integer(0)
                 };
-                let (wedges, stops) = wedges(&self.score.parts[from.part].staves[staff]);
+                let (wedges, stops) = wedges(&self.score.parts[from.part].staves[from.staff]);
                 aims.push(Aim {
                     voice,
                     first,

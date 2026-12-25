@@ -6725,7 +6725,7 @@ fn marked_reports_what_the_menu_ticks() {
         Marked {
             breath: true,
             cue: true,
-            fingering: None,
+            ..Marked::default()
         },
         "a chord held by its own id has no first note's fingering"
     );
@@ -6735,6 +6735,7 @@ fn marked_reports_what_the_menu_ticks() {
             breath: true,
             cue: true,
             fingering: Some("12".into()),
+            ..Marked::default()
         },
         "the first held note's fingering, as written"
     );
@@ -6743,7 +6744,7 @@ fn marked_reports_what_the_menu_ticks() {
         Marked {
             breath: true,
             cue: true,
-            fingering: None,
+            ..Marked::default()
         },
         "a rest counts for the cue and not for the breath mark"
     );
@@ -6757,7 +6758,7 @@ fn marked_reports_what_the_menu_ticks() {
         Marked {
             breath: false,
             cue: true,
-            fingering: None,
+            ..Marked::default()
         },
         "a rest alone has no breath mark to tick"
     );
@@ -9387,4 +9388,245 @@ fn hairpin_keys_leave_the_other_directions_of_an_event_as_they_are() {
         [dynamic, words("dolce"), opens(1, Hairpin::Diminuendo)]
     );
     assert_eq!(kinds_at(&session, 2), [closes(1)]);
+}
+
+fn sources(ids: &[Id]) -> Vec<Source> {
+    ids.iter().copied().map(Source::new).collect()
+}
+
+fn press_dynamic(session: &mut Session, held: &[Source], text: Option<&str>) {
+    let commands = session.dynamic_set(held, text).expect("something changes");
+    apply_once_each(session, commands);
+}
+
+fn dynamic(text: &str) -> DirectionKind {
+    DirectionKind::Dynamic(text.to_owned())
+}
+
+/// The dynamics of a part, each with the staff, bar, voice and event it is on.
+fn dynamics_of(session: &Session, part: usize) -> Vec<((usize, usize, usize, usize), String)> {
+    let mut found = Vec::new();
+    for (staff, held) in session.score().parts[part].staves.iter().enumerate() {
+        for (measure, held) in held.measures.iter().enumerate() {
+            for (voice, held) in held.voices.iter().enumerate() {
+                for (event, held) in held.events.iter().enumerate() {
+                    for direction in held.directions() {
+                        if let DirectionKind::Dynamic(text) = &direction.kind {
+                            found.push(((staff, measure, voice, event), text.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn dynamic_set_goes_on_the_first_held_chord_after_a_rest() {
+    let font = font_or_skip!();
+    let score = scored(vec![
+        vec![
+            rest_of(NoteValue::Quarter),
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+        ],
+        vec![quarter_at(Step::E)],
+    ]);
+    let mut held = bar_ids(&score, 3);
+    held.push(event_id(&score, 1, 0, 0));
+    held.reverse();
+    let rest = event_id(&score, 0, 0, 0);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    assert_eq!(session.marked(&held).dynamic, None);
+    press_dynamic(&mut session, &sources(&held), Some("mf"));
+    assert_eq!(dynamics_of(&session, 0), [((0, 0, 0, 1), "mf".into())]);
+    assert_eq!(session.marked(&held).dynamic.as_deref(), Some("mf"));
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+
+    press_dynamic(&mut session, &sources(&[rest]), Some("p"));
+    assert_eq!(dynamics_of(&session, 0), [((0, 0, 0, 0), "p".into())]);
+}
+
+#[test]
+fn dynamic_set_replaces_the_dynamic_there_and_keeps_the_rest_of_it() {
+    let font = font_or_skip!();
+    let mut score = marked_hairpin();
+    let below = |event: &mut Event| event.directions_mut()[0].placement = Some(Placement::Below);
+    below(&mut score.parts[0].staves[0].measures[0].voices[0].events[0]);
+    let held = bar_ids(&score, 3);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    assert_eq!(session.marked(&held).dynamic.as_deref(), Some("p"));
+    assert_eq!(session.dynamic_set(&sources(&held), Some("p")), None);
+
+    press_dynamic(&mut session, &sources(&held), Some("sfz"));
+    let first = &voice_events(&session, 0, 0)[0];
+    assert_eq!(first.directions()[0].placement, Some(Placement::Below));
+    assert_eq!(
+        kinds_at(&session, 0),
+        [dynamic("sfz"), opens(1, Hairpin::Crescendo), words("dolce")]
+    );
+    assert_eq!(kinds_at(&session, 2), [closes(1)]);
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn dynamic_set_writes_a_piano_once_on_the_upper_staff() {
+    let font = font_or_skip!();
+    let mut score = scored_full(
+        vec![Clef::TREBLE, Clef::BASS],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![vec![quarter_at(Step::C), quarter_at(Step::D)]],
+    );
+    score.parts[0].staves[1].measures[0].voices[0].events =
+        vec![directed(quarter_at(Step::E), "f"), quarter_at(Step::F)];
+    score.assign_ids();
+    let held: Vec<Id> = score.parts[0]
+        .staves
+        .iter()
+        .flat_map(|staff| &staff.measures[0].voices[0].events)
+        .map(Event::id)
+        .collect();
+    let mut session = opened(score, font);
+
+    assert_eq!(
+        session.marked(&held).dynamic,
+        None,
+        "the lower staff's dynamic is not what a choice replaces"
+    );
+    press_dynamic(&mut session, &sources(&held), Some("p"));
+    assert_eq!(
+        dynamics_of(&session, 0),
+        [((0, 0, 0, 0), "p".into()), ((1, 0, 0, 0), "f".into())]
+    );
+}
+
+#[test]
+fn dynamic_set_writes_each_part_once() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let held: Vec<Id> = (0..2).map(|part| first_note_of(&score, part)).collect();
+    let mut session = opened(score, font);
+    assert_eq!(dynamics_of(&session, 0), []);
+    assert_eq!(dynamics_of(&session, 1), []);
+
+    press_dynamic(&mut session, &sources(&held[1..]), Some("f"));
+    assert_eq!(
+        session.marked(&held).dynamic.as_deref(),
+        Some("f"),
+        "only the second part has one to replace"
+    );
+    press_dynamic(&mut session, &sources(&held), Some("pp"));
+    assert_eq!(dynamics_of(&session, 0), [((0, 0, 0, 0), "pp".into())]);
+    assert_eq!(dynamics_of(&session, 1), [((0, 0, 0, 0), "pp".into())]);
+}
+
+#[test]
+fn dynamic_set_takes_the_earliest_of_two_voices_then_one_with_a_dynamic() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::D)]]);
+    let mut second = Voice::new(2);
+    second.events = vec![directed(quarter_at(Step::A), "f"), quarter_at(Step::B)];
+    score.parts[0].staves[0].measures[0].voices.push(second);
+    score.assign_ids();
+    let upper = bar_ids(&score, 2);
+    let lower: Vec<Id> = score.parts[0].staves[0].measures[0].voices[1]
+        .events
+        .iter()
+        .map(Event::id)
+        .collect();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press_dynamic(&mut session, &sources(&[upper[0], lower[0]]), Some("p"));
+    assert_eq!(dynamics_of(&session, 0), [((0, 0, 1, 0), "p".into())]);
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+
+    press_dynamic(&mut session, &sources(&[upper[1], lower[1]]), Some("p"));
+    assert_eq!(dynamics_of(&session, 0)[0], ((0, 0, 0, 1), "p".into()));
+    session.undo().expect("one step");
+
+    // The second voice starts first here.
+    press_dynamic(&mut session, &sources(&[upper[1], lower[0]]), Some("mp"));
+    assert_eq!(dynamics_of(&session, 0), [((0, 0, 1, 0), "mp".into())]);
+}
+
+#[test]
+fn dynamic_set_to_none_clears_every_held_event() {
+    let font = font_or_skip!();
+    let mut score = scored_full(
+        vec![Clef::TREBLE, Clef::BASS],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![vec![
+            directed(quarter_at(Step::C), "p"),
+            directed(rest_of(NoteValue::Quarter), "f"),
+        ]],
+    );
+    let mut low = directed(quarter_at(Step::E), "ff");
+    low.directions_mut().push(direction(words("dolce")));
+    score.parts[0].staves[1].measures[0].voices[0].events = vec![low];
+    score.assign_ids();
+    let held: Vec<Id> = score.parts[0]
+        .staves
+        .iter()
+        .flat_map(|staff| &staff.measures[0].voices[0].events)
+        .map(Event::id)
+        .collect();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press_dynamic(&mut session, &sources(&held), None);
+    assert_eq!(dynamics_of(&session, 0), []);
+    assert_eq!(
+        session.score().parts[0].staves[1].measures[0].voices[0].events[0].directions(),
+        [direction(words("dolce"))]
+    );
+    assert_eq!(session.dynamic_set(&sources(&held), None), None);
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn dynamic_set_changes_the_picked_dynamics_together() {
+    let font = font_or_skip!();
+    let mut first = directed(directed(quarter_at(Step::C), "p"), "f");
+    first.directions_mut().insert(1, direction(words("dolce")));
+    let score = scored(vec![vec![
+        first,
+        directed(quarter_at(Step::D), "mf"),
+        directed(quarter_at(Step::E), "pp"),
+    ]]);
+    let ids = bar_ids(&score, 3);
+    let pick = |event: usize, index| Source::attached(ids[event], Attached::Direction, index);
+    // The words and a repeated pick change nothing.
+    let held = [pick(0, 0), pick(0, 1), pick(0, 2), pick(1, 0), pick(1, 0)];
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press_dynamic(&mut session, &held, Some("ff"));
+    assert_eq!(
+        kinds_at(&session, 0),
+        [dynamic("ff"), words("dolce"), dynamic("ff")]
+    );
+    assert_eq!(kinds_at(&session, 1), [dynamic("ff")]);
+    assert_eq!(kinds_at(&session, 2), [dynamic("pp")]);
+    assert_eq!(session.dynamic_set(&held, Some("ff")), None);
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+
+    press_dynamic(&mut session, &held, None);
+    assert_eq!(kinds_at(&session, 0), [words("dolce")]);
+    assert_eq!(kinds_at(&session, 1), []);
+    assert_eq!(kinds_at(&session, 2), [dynamic("pp")]);
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
 }
