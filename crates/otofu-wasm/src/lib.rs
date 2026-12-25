@@ -1084,6 +1084,24 @@ impl Otofu {
         written(pressed)
     }
 
+    /// A rest of `value` where the next key of `voice` goes. Answers as
+    /// [`Otofu::key`] does.
+    #[wasm_bindgen(js_name = keysRest)]
+    pub fn keys_rest(
+        &mut self,
+        value: &str,
+        voice: Option<u8>,
+        mode: &str,
+    ) -> Result<String, JsError> {
+        let with = With {
+            value: read_name(value)?,
+            voice,
+            mode: read_name(mode)?,
+        };
+        let pressed = self.keys.rest(&mut self.session, with).map_err(refused)?;
+        written(pressed)
+    }
+
     /// The page an id is drawn on and the union of its hit boxes there, as
     /// `{"page", "rect"}`; nothing where nothing drawn answers to it.
     #[wasm_bindgen(js_name = drawnAt)]

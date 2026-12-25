@@ -16,8 +16,10 @@ however long the key is held, and there is no metronome.
 - A key uses the value, the voice and the insert or overwrite mode a click
   would use, and the caret moves past what it entered. It crosses barlines, and
   after the last bar the next key adds one, in overwrite too.
-- A note that cannot go there, such as one across a barline in overwrite, is
-  refused in the status line and the caret stays.
+- `0`, on the computer keyboard, enters a rest of the chosen value at the caret
+  and moves the caret past it, with or without a keyboard connected.
+- A note or rest that cannot go there, such as one across a barline in
+  overwrite, is refused in the status line and the caret stays.
 - A key pressed while a key of the last chord is still down joins that chord.
   There is no timing rule, so notes played legato become a chord: lift each key
   before the next note.
@@ -34,7 +36,8 @@ controllers are ignored.
 
 - Entry starts after the last note entered if that is still selected, else at
   the start of the earliest thing selected, else at the first bar of the page.
-- A click that enters a note moves the caret after it.
+- A click that enters a note moves the caret after it, as `0` does with its
+  rest.
 - An arrow key selects as usual and moves the caret to the start of what it
   selects. With nothing selected it starts from the caret. Right at the end of
   the music puts the caret after the last note.

@@ -17,7 +17,7 @@
   import TrackMappingDialog from './components/TrackMappingDialog.svelte';
   import VersionNoticeDialog from './components/VersionNoticeDialog.svelte';
   import Icon from './components/Icon.svelte';
-  import { durationName, headName, roleName, stemName, valueName } from './lib/labels';
+  import { durationName, headName, restName, roleName, stemName, valueName } from './lib/labels';
   import { applyPaper, recallPaper, type Paper } from './lib/paper';
   import { recallPdf, type PdfChoice } from './lib/pdf';
   import { printPdf } from './lib/print';
@@ -125,7 +125,7 @@
 
   /// Where the next key of a MIDI keyboard goes, as drawn (`CaretLine`).
   type CaretLine = { page: number; x: number; top: number; bottom: number };
-  /// What a message of the keyboard did (`Pressed`).
+  /// What a message of the keyboard, or the rest key, did (`Pressed`).
   type Pressed =
     | 'Ignored'
     | 'Refused'
@@ -305,13 +305,33 @@
     // A MIDI message has no target, so the focused element says whether a menu
     // or a field is in use.
     const accept = takesInput(document.activeElement) && document.hasFocus();
-    let pressed: Pressed;
+    let answer: string;
     try {
-      pressed = JSON.parse(engine.key(bytes, accept, value, voice ?? undefined, entryMode));
+      answer = engine.key(bytes, accept, value, voice ?? undefined, entryMode);
     } catch (error) {
       status = `${error}`;
       return;
     }
+    answered(answer, false);
+  }
+
+  /// The rest key: a rest of the chosen value goes in at the caret.
+  function enterRest() {
+    if (!engine) return;
+    let answer: string;
+    try {
+      answer = engine.keysRest(value, voice ?? undefined, entryMode);
+    } catch (error) {
+      status = `${error}`;
+      return;
+    }
+    answered(answer, true);
+  }
+
+  /// Selects and shows what a key entered, or says why it did not.
+  function answered(answer: string, rest: boolean) {
+    if (!engine) return;
+    const pressed: Pressed = JSON.parse(answer);
     if (pressed === 'Ignored') return;
     if (pressed === 'Refused') {
       status = m.status_refused();
@@ -321,7 +341,7 @@
     settle(changed);
     pickNotes(entered);
     status = m.status_entered({
-      value: valueName(value),
+      value: (rest ? restName : valueName)(value),
       onset: fraction(onset),
       mode: modeName(entryMode),
     });
@@ -1345,14 +1365,23 @@
     describe();
   }
 
-  /// Selects the notes just entered: they are what the next gesture is about,
-  /// so a run of notes can be stepped or respelled without clicking each one
-  /// again. Every piece of a note's ink carries the note itself, and a notehead
-  /// is the first of them.
+  /// Selects the notes and rests just entered: they are what the next gesture
+  /// is about, so a run of notes can be stepped or respelled without clicking
+  /// each one again. Every piece of a note's ink carries the note itself, and a
+  /// notehead is the first of them.
   function pickNotes(entered: number[]) {
-    picks = entered
-      .map((id) => ({ key: `${id}.0`, id, nth: 0, role: 'Notehead', reading: readingOf(id) }))
-      .filter((pick) => pick.reading !== null && isNote(pick.reading));
+    picks = entered.flatMap((id): Picked[] => {
+      const reading = readingOf(id);
+      if (reading && isNote(reading)) {
+        return [{ key: `${id}.0`, id, nth: 0, role: 'Notehead', reading }];
+      }
+      // A chord's own id and its rest's answer no reading a note does; the
+      // rest's is the only one of those worth picking up again.
+      if (!reading) {
+        return [{ key: `${id}.0`, id, nth: 0, role: 'Rest', reading: null }];
+      }
+      return [];
+    });
   }
 
   /// Sends a batch and draws again only what it says differs.
@@ -1614,18 +1643,7 @@
     if (!answer) return;
     const changed = edit(JSON.parse(answer));
     if (!changed) return;
-    picks = changed.added.flatMap((id): Picked[] => {
-      const reading = readingOf(id);
-      if (reading && isNote(reading)) {
-        return [{ key: `${id}.0`, id, nth: 0, role: 'Notehead', reading }];
-      }
-      // A chord's own id and its rest's answer no reading a note does; the
-      // rest's is the only one of those worth picking up again.
-      if (!reading) {
-        return [{ key: `${id}.0`, id, nth: 0, role: 'Rest', reading: null }];
-      }
-      return [];
-    });
+    pickNotes(changed.added);
     if (entering) {
       engine.keysEntered(JSON.stringify(changed.added));
       readCaret();
@@ -1937,6 +1955,14 @@
     if (action === 'rest') {
       event.preventDefault();
       restToggle();
+      return;
+    }
+    if (action === 'enterRest') {
+      // There is no caret to act at outside entry, and a key held a moment too
+      // long must not enter several.
+      if (!entering) return;
+      event.preventDefault();
+      if (!event.repeat) enterRest();
       return;
     }
     const toward = TOWARD[action];

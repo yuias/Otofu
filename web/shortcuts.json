@@ -64,6 +64,10 @@
   "stem": { "bindings": [{ "code": "KeyL" }] },
   "stemAuto": { "bindings": [{ "code": "KeyL", "shift": true }] },
   "dot": { "bindings": [{ "code": "Period" }, { "code": "NumpadDecimal" }] },
+  "enterRest": {
+    "why": "A digit that picks no value, for an entry without a pitch. It acts at the caret, so only while entering.",
+    "bindings": [{ "code": "Digit0" }, { "code": "Numpad0" }]
+  },
   "tie": {
     "why": "The initial of the word. It is none of A to G, which stay free for entering notes by name.",
     "bindings": [{ "code": "KeyT" }]

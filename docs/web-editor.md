@@ -259,7 +259,8 @@ a Japanese input method on (which reports every letter as `Process`).
 ## Entering notes
 
 The palette's **enter** tool, or `e`, switches to note entry; Escape switches
-back. A digit picks the value of the next note.
+back. A digit picks the value of the next note, and `0` enters a rest of that
+value.
 
 While entering, a **caret**, a line one staff high in the selection colour, is
 shown. A click goes where it is made and moves the caret after the note;
@@ -287,6 +288,14 @@ Shift-click adds the note to the nearest chord of the voice instead, whatever th
 mode. It takes the chord's value and leaves the rhythm alone, so it is refused
 where a rest is nearest, and also on a line or space the chord already uses. It
 joins that one chord, not the ones tied to it, and is selected by itself.
+
+`0`, also on the numpad, enters a rest of the chosen value at the caret and
+moves the caret past it, in the voice and the entry mode a click would use; what
+is already there is pushed or replaced as by a note. It does nothing outside
+note entry, and a key held down enters one rest. The rest is selected, every
+piece of it where it was split over a barline. A rest that fills a whole bar
+becomes a whole-bar rest, and in overwrite adjacent rests may be respelled as
+one. Each press is one undo step.
 
 **Insert** puts the note in and moves the later music of the same voice on the
 same staff later by its length:

@@ -20,13 +20,14 @@ use otofu_app::{
     actions::Action,
     assets::Fonts,
     doc::Doc,
-    editor::Editor,
+    editor::{Editor, Effect},
     i18n::{Locale, Msg, tr},
     prefs::Prefs,
     style,
 };
 use otofu_audio::manual::{Manual, Notes, noting_output};
 use otofu_drawlist::Point;
+use otofu_engrave::layout::MarkRole;
 use otofu_midi_input::Input;
 use otofu_model::{Beats, Event, Instrument, Located, NoteValue, Step, TimeSignature};
 use otofu_session::{KeyEvent, NewDocument};
@@ -156,7 +157,7 @@ fn editor_says_a_key_was_refused_and_stays_saved() {
     editor.perform(Action::EntryMode);
     let before = editor.doc().session().score().clone();
     assert!(!editor.key(KeyEvent::Down(60), true));
-    assert_eq!(editor.status(), "A note cannot go there");
+    assert_eq!(editor.status(), "That cannot go there");
     assert_eq!(*editor.doc().session().score(), before);
     assert!(!editor.doc().unsaved());
 }
@@ -198,6 +199,87 @@ fn editor_shows_the_page_an_entry_runs_onto() {
     strike(&mut editor, 60);
     assert_eq!(editor.index(), 1);
     assert!(editor.take_reveal().is_some());
+}
+
+#[test]
+fn zero_enters_a_rest_and_selects_it() {
+    let Some(mut editor) = blank(2) else { return };
+    editor.perform(Action::Enter);
+    let before = serde_json::to_string(editor.doc().session().score()).unwrap();
+    assert_eq!(editor.perform(Action::EnterRest), Effect::Redraw);
+    let once = serde_json::to_string(editor.doc().session().score()).unwrap();
+    assert_eq!(editor.perform(Action::EnterRest), Effect::Redraw);
+    assert!(editor.doc().unsaved());
+    assert!(editor.take_heard().is_empty(), "a rest sounds nothing");
+    assert_eq!(editor.status(), "Quarter rest at 1/4 · Insert");
+
+    let events = &editor.doc().session().score().parts[0].staves[0].measures[0].voices[0].events;
+    let second = events[1].id();
+    let picks: Vec<_> = editor
+        .picks()
+        .iter()
+        .map(|pick| (pick.source.id, pick.role))
+        .collect();
+    assert_eq!(picks, [(second, MarkRole::Rest)]);
+
+    // The caret is after the second rest, so a key lands there.
+    strike(&mut editor, 60);
+    let quarter = Beats::new(1, 4);
+    assert_eq!(
+        bar(&editor, 0)[..3],
+        [
+            (vec![], quarter),
+            (vec![], quarter),
+            (vec![(Step::C, 4)], quarter)
+        ]
+    );
+
+    for expected in [None, Some(&once), Some(&before)] {
+        editor.perform(Action::Undo);
+        if let Some(expected) = expected {
+            let now = serde_json::to_string(editor.doc().session().score()).unwrap();
+            assert_eq!(&now, expected);
+        }
+    }
+}
+
+#[test]
+fn zero_follows_the_caret_to_the_next_page() {
+    let Some(mut editor) = blank(300) else { return };
+    let point = {
+        let systems = &editor.doc().session().layout().pages[0].systems;
+        let staff = &systems.last().expect("a page has systems").staves[0];
+        // The last bar but one of the page.
+        let measure = &staff.measures[staff.measures.len() - 2];
+        Point::new(measure.right - 2.5, staff.top + 2.0)
+    };
+    editor.choose_value(NoteValue::Whole);
+    editor.perform(Action::Enter);
+    editor.click(point, false, false);
+    assert_eq!(editor.index(), 0);
+    assert!(editor.take_reveal().is_none());
+
+    // Fills the page's last bar, which leaves the caret on the next page.
+    editor.perform(Action::EnterRest);
+    assert_eq!(editor.index(), 1);
+    assert!(editor.take_reveal().is_some());
+}
+
+#[test]
+fn zero_does_nothing_outside_entry() {
+    let Some(mut editor) = blank(2) else { return };
+    editor.perform(Action::Enter);
+    editor.perform(Action::EnterRest);
+    // The rest stays selected, and there is no caret any more.
+    editor.perform(Action::Select);
+    let before = serde_json::to_string(editor.doc().session().score()).unwrap();
+    let status = editor.status();
+    let picks = editor.picks().len();
+    assert_eq!(editor.perform(Action::EnterRest), Effect::None);
+    let now = serde_json::to_string(editor.doc().session().score()).unwrap();
+    assert_eq!(now, before);
+    assert_eq!(editor.status(), status);
+    assert_eq!(editor.picks().len(), picks);
 }
 
 #[test]

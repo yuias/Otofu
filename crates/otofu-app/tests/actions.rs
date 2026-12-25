@@ -337,6 +337,27 @@ fn a_held_space_does_not_play_again() {
 }
 
 #[test]
+fn a_held_zero_enters_one_rest() {
+    let zero = |repeat| Event::Key {
+        key: Key::Num0,
+        physical_key: Some(Key::Num0),
+        pressed: true,
+        repeat,
+        modifiers: Modifiers::NONE,
+    };
+    // The numpad's 0 arrives as this key too.
+    for native_menu in [false, true] {
+        assert_eq!(
+            pressed(&[zero(false), zero(true), zero(true)], true, native_menu),
+            [Action::EnterRest]
+        );
+        assert!(pressed(&[zero(true)], true, native_menu).is_empty());
+    }
+    assert_eq!(Action::from_name("enterRest"), Some(Action::EnterRest));
+    assert_eq!(Action::EnterRest.keys(false), ["0"]);
+}
+
+#[test]
 fn clipboard_events_and_play_arrive_together() {
     let space = press(Key::Space, Some(Key::Space), Modifiers::NONE);
     assert_eq!(

@@ -9,7 +9,8 @@ use otofu_engrave::{
 };
 use otofu_font::TextMetrics;
 use otofu_model::{
-    Accidental, Clef, Command, Event, Hairpin, Id, Located, NoteValue, NoteheadShape, ScoreInfo,
+    Accidental, Clef, Command, EditError, Event, Hairpin, Id, Located, NoteValue, NoteheadShape,
+    ScoreInfo,
 };
 use otofu_playback::Moment;
 use otofu_session::{
@@ -110,6 +111,8 @@ enum Status {
     Entering,
     Entered {
         value: NoteValue,
+        /// Whether a rest went in rather than a note.
+        rest: bool,
         onset: otofu_model::Beats,
         /// The mode that click used, which an Option click turns around.
         mode: EntryMode,
@@ -494,10 +497,22 @@ impl Editor {
                     ],
                 )
             }
-            Status::Entered { value, onset, mode } => trf(
+            Status::Entered {
+                value,
+                rest,
+                onset,
+                mode,
+            } => trf(
                 Msg::StatusEntered,
                 &[
-                    ("value", &status::value_name(*value)),
+                    (
+                        "value",
+                        &if *rest {
+                            status::rest_name(*value)
+                        } else {
+                            status::value_name(*value)
+                        },
+                    ),
                     ("onset", &status::fraction(*onset)),
                     ("mode", entry_mode_name(*mode)),
                 ],
@@ -672,6 +687,7 @@ impl Editor {
         }
         self.status = Status::Entered {
             value: self.value,
+            rest: false,
             onset: entry.onset,
             mode,
         };
@@ -709,13 +725,25 @@ impl Editor {
     /// note only while entering and where `accept`; a release always counts.
     /// Returns whether the page shown has to be drawn again.
     pub fn key(&mut self, event: KeyEvent, accept: bool) -> bool {
-        let with = With {
+        let accept = accept && self.entering;
+        let with = self.with();
+        let pressed = self.doc.key(&mut self.keys, event, accept, with);
+        self.keyed(pressed, false)
+    }
+
+    /// What a key enters is written with.
+    fn with(&self) -> With {
+        With {
             value: self.value,
             voice: self.voice,
             mode: self.mode,
-        };
-        let accept = accept && self.entering;
-        let entry = match self.doc.key(&mut self.keys, event, accept, with) {
+        }
+    }
+
+    /// Selects and shows what a key entered, or says why it did not. Returns
+    /// whether the page shown has to be drawn again.
+    fn keyed(&mut self, pressed: Result<Pressed, EditError>, rest: bool) -> bool {
+        let entry = match pressed {
             Ok(Pressed::Entered(entry)) => entry,
             Ok(Pressed::Refused) => {
                 self.status = Status::Refused;
@@ -731,13 +759,14 @@ impl Editor {
         self.picks = entry
             .entered
             .iter()
-            .map(|&id| self.pick(Source::new(id), MarkRole::Notehead))
+            .filter_map(|&id| self.owner_pick(id))
             .collect();
         // Added rather than replaced: several keys may arrive before the
         // window next asks what to sound.
         self.heard.extend(entry.heard);
         self.status = Status::Entered {
             value: self.value,
+            rest,
             onset: entry.onset,
             mode: self.mode,
         };
@@ -1627,6 +1656,16 @@ impl Editor {
             Action::Value(value) => {
                 let commands = self.doc.session().revaluing(&self.ids(), value);
                 self.carry_out(commands)
+            }
+            Action::EnterRest if self.entering => {
+                let with = self.with();
+                let pressed = self.doc.rest(&mut self.keys, with);
+                // Already settled, and the status says what went in.
+                return if self.keyed(pressed, true) {
+                    Effect::Redraw
+                } else {
+                    Effect::None
+                };
             }
             // The bars stay selected, as places rather than what filled them.
             Action::Delete | Action::Rest if self.bars().is_some() => {

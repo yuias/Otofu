@@ -20,6 +20,11 @@ export function valueName(value: NoteValue): string {
   return lookup(`value_${value}`, value);
 }
 
+/// The rest of a value a palette button gives; no other can be entered.
+export function restName(value: NoteValue): string {
+  return lookup(`rest_${value}`, value);
+}
+
 export function stemName(stem: StemDirection): string {
   return lookup(`stem_${stem}`, stem);
 }

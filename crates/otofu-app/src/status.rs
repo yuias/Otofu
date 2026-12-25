@@ -41,6 +41,11 @@ pub fn value_name(value: NoteValue) -> String {
     named("value", &value)
 }
 
+/// The rest of a value a palette button gives; no other can be entered.
+pub fn rest_name(value: NoteValue) -> String {
+    named("rest", &value)
+}
+
 /// A kind of mark as the catalogue names it.
 pub fn role_name(role: MarkRole) -> String {
     named("role", &role)

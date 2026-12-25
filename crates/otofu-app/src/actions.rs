@@ -59,6 +59,8 @@ pub enum Action {
     Stem,
     StemAuto,
     Dot,
+    /// Enters a rest at the caret; only while entering.
+    EnterRest,
     Select,
     Enter,
     /// Switches between inserting and overwriting while entering.
@@ -161,6 +163,7 @@ impl Action {
             "stem" => Action::Stem,
             "stemAuto" => Action::StemAuto,
             "dot" => Action::Dot,
+            "enterRest" => Action::EnterRest,
             "select" => Action::Select,
             "enter" => Action::Enter,
             "entryMode" => Action::EntryMode,
@@ -292,7 +295,8 @@ pub fn table() -> impl Iterator<Item = (Action, &'static [Binding])> {
 /// from egui's own events for them.
 ///
 /// Holding Space sends repeats, which would toggle playback every few
-/// milliseconds, so a repeated key gives neither play action.
+/// milliseconds, so a repeated key gives neither play action. Nor does it give
+/// a rest, which a key held a moment too long would enter several of.
 ///
 /// egui-winit turns primary+X, C and V into `Event::Cut`, `Event::Copy` and
 /// `Event::Paste` and sends no key, so the events are what arrives. A key for
@@ -348,7 +352,11 @@ pub fn pressed(events: &[egui::Event], mac: bool, native_menu: bool) -> Vec<Acti
         if let Some((action, at)) = found
             && !(matches!(action, Action::Cut | Action::Copy | Action::Paste) && has(action))
             && !(native_menu && at == 0 && action.in_menu())
-            && !(*repeat && matches!(action, Action::Play | Action::PlayFromStart))
+            && !(*repeat
+                && matches!(
+                    action,
+                    Action::Play | Action::PlayFromStart | Action::EnterRest
+                ))
         {
             actions.push(action);
         }

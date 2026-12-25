@@ -218,6 +218,13 @@ impl Doc {
         Ok(pressed)
     }
 
+    /// Has `keys` enter a rest; like [`Doc::key`], unsaved only if it did.
+    pub fn rest(&mut self, keys: &mut KeyEntry, with: With) -> Result<Pressed, EditError> {
+        let pressed = keys.rest(&mut self.session, with)?;
+        self.unsaved |= matches!(pressed, Pressed::Entered(_));
+        Ok(pressed)
+    }
+
     /// Shows the score or one part. Not an edit, so the unsaved flag stays as
     /// it was; `None` where `view` names no part of the score.
     pub fn show_view(&mut self, view: View) -> Option<Changed> {
