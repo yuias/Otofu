@@ -4567,7 +4567,7 @@ fn measure_is_silent(
                         })
                             && rest.clef_change.is_none()
                             && rest.fermata.is_none()
-                            && rest_fills_measure(rest, voice, drawn_voices(measure))
+                            && rest_fills_measure(rest, voice, drawn_voices(measure), &time_at(score, *key, index))
                 )
             })
         })
@@ -4924,7 +4924,7 @@ fn plan_measure(
                     spans.push((onset, event.whole_notes(time)));
                 }
                 let fills_measure = match event {
-                    Event::Rest(rest) => rest_fills_measure(rest, voice, voice_count),
+                    Event::Rest(rest) => rest_fills_measure(rest, voice, voice_count, time),
                     Event::Chord(_) => false,
                 };
                 let extent = event_extent(
@@ -5883,7 +5883,6 @@ fn fills_whole_measure(voice: &Voice) -> bool {
     matches!(voice.events.as_slice(), [Event::Rest(rest)] if rest.duration == Duration::Measure)
 }
 
-/// Whether a rest stands for its entire measure.
 /// How many voices of a measure draw anything; see [`voice_slot`]. A measure
 /// none of whose voices draws anything counts every voice, as before.
 fn drawn_voices(measure: &Measure) -> usize {
@@ -5905,9 +5904,30 @@ fn voice_is_drawn(voice: &Voice) -> bool {
     })
 }
 
-fn rest_fills_measure(rest: &Rest, voice: &Voice, voice_count: usize) -> bool {
+/// Whether a rest stands for its entire measure. One of a written value does
+/// where it is alone in a bar of `time` that it fills: in a bar shorter than its
+/// metre, such as the one before a repeat sign, it is read as its own value.
+fn rest_fills_measure(
+    rest: &Rest,
+    voice: &Voice,
+    voice_count: usize,
+    time: &TimeSignature,
+) -> bool {
     rest.visible
-        && (rest.duration == Duration::Measure || (voice_count == 1 && voice.events.len() == 1))
+        && (rest.duration == Duration::Measure
+            || voice_count == 1
+                && voice.events.len() == 1
+                && (*time == TimeSignature::Free
+                    || rest.duration.whole_notes(time) >= time.measure_length()))
+}
+
+/// The metre in force at a measure.
+fn time_at(score: &Score, key: StaffKey, index: usize) -> TimeSignature {
+    (0..=index)
+        .rev()
+        .filter_map(|at| measure_of(score, key, at))
+        .find_map(|measure| measure.attributes.time.clone())
+        .unwrap_or_else(|| TimeSignature::new(4, 4))
 }
 
 fn dots_width(metrics: &Metrics, dots: u8) -> f32 {
@@ -10270,7 +10290,7 @@ fn emit_measure(
                         }
                     }
                     Event::Rest(rest) => {
-                        let fills = rest_fills_measure(rest, voice, voice_count);
+                        let fills = rest_fills_measure(rest, voice, voice_count, &attributes.time);
                         collect_directions(
                             &mut SpanCollector {
                                 staff: context.staff_index,
@@ -10701,7 +10721,7 @@ fn placed_rests_at(
                 && let Some(y) =
                     rest_source_y(rest, staff_top, &readings[peer_index][event_index].clef)
             {
-                let glyph = rest_glyph(rest, rest_fills_measure(rest, peer, voice_count));
+                let glyph = rest_glyph(rest, rest_fills_measure(rest, peer, voice_count, time));
                 let scale = if rest.cue { metrics.cue_scale } else { 1.0 };
                 let (above, below) = metrics.vertical_extent(glyph);
                 extents.push((y + above * scale, y + below * scale));
@@ -21487,6 +21507,26 @@ mod tests {
             running,
             [None, None, Some(opened), None, None, Some(second)]
         );
+    }
+
+    #[test]
+    fn a_lone_rest_shorter_than_its_metre_keeps_its_value() {
+        let time = TimeSignature::new(3, 4);
+        let fills = |duration: Duration, time: &TimeSignature| {
+            let rest = Rest::new(duration);
+            let mut voice = Voice::new(1);
+            voice.events.push(Event::Rest(rest.clone()));
+            rest_fills_measure(&rest, &voice, 1, time)
+        };
+        assert!(fills(Duration::Measure, &time));
+        assert!(fills(Duration::dotted(NoteValue::Half, 1), &time));
+        assert!(fills(Duration::new(NoteValue::Whole), &time));
+        assert!(fills(
+            Duration::new(NoteValue::Half),
+            &TimeSignature::new(2, 4)
+        ));
+        assert!(!fills(Duration::new(NoteValue::Half), &time));
+        assert!(!fills(Duration::new(NoteValue::Quarter), &time));
     }
 
     #[test]
