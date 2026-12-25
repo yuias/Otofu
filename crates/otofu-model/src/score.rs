@@ -72,15 +72,6 @@ impl ClefShape {
             Self::C | Self::Percussion => 4 * 7,
         }
     }
-
-    pub const fn glyph_name(self) -> &'static str {
-        match self {
-            Self::G => "gClef",
-            Self::F => "fClef",
-            Self::C => "cClef",
-            Self::Percussion => "unpitchedPercussionClef1",
-        }
-    }
 }
 
 /// A clef placed on a specific staff line.
@@ -118,6 +109,26 @@ impl Clef {
         line: 3,
         octave_change: 0,
     };
+
+    /// The SMuFL glyph, with the small 8 or 15 that tells an octave clef from
+    /// the plain one.
+    pub const fn glyph_name(self) -> &'static str {
+        match (self.shape, self.octave_change) {
+            (ClefShape::G, -1) => "gClef8vb",
+            (ClefShape::G, 1) => "gClef8va",
+            (ClefShape::G, -2) => "gClef15mb",
+            (ClefShape::G, 2) => "gClef15ma",
+            (ClefShape::F, -1) => "fClef8vb",
+            (ClefShape::F, 1) => "fClef8va",
+            (ClefShape::F, -2) => "fClef15mb",
+            (ClefShape::F, 2) => "fClef15ma",
+            (ClefShape::C, -1) => "cClef8vb",
+            (ClefShape::G, _) => "gClef",
+            (ClefShape::F, _) => "fClef",
+            (ClefShape::C, _) => "cClef",
+            (ClefShape::Percussion, _) => "unpitchedPercussionClef1",
+        }
+    }
 
     /// The diatonic position sitting on the staff's bottom line.
     ///

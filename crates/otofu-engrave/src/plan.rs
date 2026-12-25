@@ -4156,7 +4156,7 @@ const CLEF_CHANGE_SCALE: f32 = 0.75;
 
 /// Room a clef change needs to the left of the event carrying it.
 fn clef_change_lead(metrics: &Metrics, clef: &Clef) -> f32 {
-    metrics.width(clef.shape.glyph_name()) * CLEF_CHANGE_SCALE + CLEF_CHANGE_GAP
+    metrics.width(clef.glyph_name()) * CLEF_CHANGE_SCALE + CLEF_CHANGE_GAP
 }
 
 /// Gap between the ink of a clef standing at a measure's end and the ink of
@@ -4168,7 +4168,7 @@ const END_CLEF_GAP: f32 = 0.36;
 /// Where a clef change's ink starts and stops, to the left and right of the
 /// glyph's origin, at the size it is drawn.
 fn clef_change_ink(metrics: &Metrics, clef: &Clef) -> (f32, f32) {
-    let (left, right) = metrics.horizontal_extent(clef.shape.glyph_name());
+    let (left, right) = metrics.horizontal_extent(clef.glyph_name());
     (left * CLEF_CHANGE_SCALE, right * CLEF_CHANGE_SCALE)
 }
 
@@ -4257,7 +4257,7 @@ fn closing_clef(
 }
 
 fn clef_width(metrics: &Metrics, clef: &Clef) -> f32 {
-    metrics.width(clef.shape.glyph_name())
+    metrics.width(clef.glyph_name())
 }
 
 fn key_width(metrics: &Metrics, clef: &Clef, key: &Key) -> f32 {
@@ -9794,7 +9794,7 @@ fn emit_measure(
         x += barline_width(metrics, form);
     }
     if at_system_start {
-        let glyph = attributes.clef.shape.glyph_name();
+        let glyph = attributes.clef.glyph_name();
         let line_position = (i32::from(attributes.clef.line) - 1) * 2;
         Marks::of(&mut layout.marks, furniture).push(GlyphMark {
             role: MarkRole::Clef,
@@ -10126,7 +10126,7 @@ fn emit_measure(
                     let line_position = (i32::from(clef.line) - 1) * 2;
                     Marks::of(&mut layout.marks, Source::new(event.id())).push(GlyphMark {
                         role: MarkRole::Clef,
-                        glyph: clef.shape.glyph_name(),
+                        glyph: clef.glyph_name(),
                         position: Point::new(
                             column_positions[voice_index][index] - lead,
                             staff_top + staffpos::offset(line_position),
@@ -10428,7 +10428,7 @@ fn emit_measure(
         let line_position = (i32::from(next.clef.line) - 1) * 2;
         Marks::of(&mut layout.marks, owner).push(GlyphMark {
             role: MarkRole::Clef,
-            glyph: next.clef.shape.glyph_name(),
+            glyph: next.clef.glyph_name(),
             position: Point::new(
                 right - barline_width(metrics, closing_barline) - END_CLEF_GAP - ink_right,
                 staff_top + staffpos::offset(line_position),
@@ -10450,7 +10450,7 @@ fn emit_measure(
         let line_position = (i32::from(clef.line) - 1) * 2;
         Marks::of(&mut layout.marks, furniture).push(GlyphMark {
             role: MarkRole::Clef,
-            glyph: clef.shape.glyph_name(),
+            glyph: clef.glyph_name(),
             position: Point::new(
                 right - barline_width(metrics, closing_barline) - END_CLEF_GAP - ink_right,
                 staff_top + staffpos::offset(line_position),
@@ -21407,9 +21407,7 @@ mod tests {
         let clef = marks
             .iter()
             .find_map(|mark| match &mark.kind {
-                MarkKind::Glyph(glyph) if glyph.glyph == Clef::BASS.shape.glyph_name() => {
-                    Some(glyph)
-                }
+                MarkKind::Glyph(glyph) if glyph.glyph == Clef::BASS.glyph_name() => Some(glyph),
                 _ => None,
             })
             .expect("the mid-measure clef change should be drawn");
@@ -21474,6 +21472,54 @@ mod tests {
     }
 
     #[test]
+    fn an_octave_clef_carries_its_figure() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).expect("the font should load");
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let octave = |clef: Clef, octave_change| Clef {
+            octave_change,
+            ..clef
+        };
+
+        for (clef, glyph) in [
+            (octave(Clef::TREBLE, -1), "gClef8vb"),
+            (octave(Clef::TREBLE, 1), "gClef8va"),
+            (octave(Clef::TREBLE, -2), "gClef15mb"),
+            (octave(Clef::TREBLE, 2), "gClef15ma"),
+            (octave(Clef::BASS, -1), "fClef8vb"),
+            (octave(Clef::BASS, 1), "fClef8va"),
+            (octave(Clef::BASS, -2), "fClef15mb"),
+            (octave(Clef::BASS, 2), "fClef15ma"),
+            (octave(Clef::ALTO, -1), "cClef8vb"),
+        ] {
+            assert!(metrics.width(glyph) > 0.0, "the font has {glyph}");
+            // At the start of a system, and as a change.
+            for (clefs, scale) in [
+                ([(clef, false), (clef, false)], 1.0),
+                ([(Clef::ALTO, false), (clef, false)], CLEF_CHANGE_SCALE),
+            ] {
+                let layout = engrave(
+                    &clef_bars_score(&clefs),
+                    &font,
+                    &otofu_font::NominalText,
+                    &EngraveOptions::default(),
+                );
+                let measures = &layout.pages[0].systems[0].staves[0].measures;
+                assert!(
+                    measures
+                        .iter()
+                        .flat_map(clef_glyphs)
+                        .any(|drawn| drawn.glyph == glyph && drawn.scale == scale),
+                    "{glyph} at {scale}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_clef_change_inside_a_system_stands_before_the_previous_barline() {
         let Some(assets) = otofu_font::assets_dir() else {
             eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
@@ -21504,7 +21550,7 @@ mod tests {
         );
         let change = drawn
             .iter()
-            .find(|glyph| glyph.glyph == Clef::BASS.shape.glyph_name())
+            .find(|glyph| glyph.glyph == Clef::BASS.glyph_name())
             .expect("the bass clef should be drawn in bar 1, before its barline");
         assert_eq!(change.scale, CLEF_CHANGE_SCALE);
         let (_, ink_right) = clef_change_ink(&metrics, &Clef::BASS);
@@ -21554,7 +21600,7 @@ mod tests {
         let drawn = clef_glyphs(last);
         let courtesy = drawn
             .iter()
-            .find(|glyph| glyph.glyph == Clef::BASS.shape.glyph_name())
+            .find(|glyph| glyph.glyph == Clef::BASS.glyph_name())
             .expect("the bass clef should be announced at the end of the first system");
         assert_eq!(courtesy.scale, CLEF_CHANGE_SCALE);
         let (ink_left, ink_right) = clef_change_ink(&metrics, &Clef::BASS);
@@ -21590,7 +21636,7 @@ mod tests {
         let opens_second = &systems[1].staves[0].measures[0];
         let drawn = clef_glyphs(opens_second);
         assert_eq!(drawn.len(), 1);
-        assert_eq!(drawn[0].glyph, Clef::BASS.shape.glyph_name());
+        assert_eq!(drawn[0].glyph, Clef::BASS.glyph_name());
         assert_eq!(drawn[0].scale, 1.0);
     }
 
@@ -21704,7 +21750,7 @@ mod tests {
         let opens = &changed[1].staves[1].measures[0];
         let drawn = clef_glyphs(opens);
         assert_eq!(drawn.len(), 1);
-        assert_eq!(drawn[0].glyph, Clef::BASS.shape.glyph_name());
+        assert_eq!(drawn[0].glyph, Clef::BASS.glyph_name());
         assert_eq!(drawn[0].scale, 1.0);
     }
 
@@ -21796,7 +21842,7 @@ mod tests {
         assert_eq!(drawn.len(), 2, "the opening clef and the closing one");
         let closing = drawn
             .iter()
-            .find(|glyph| glyph.glyph == Clef::BASS.shape.glyph_name())
+            .find(|glyph| glyph.glyph == Clef::BASS.glyph_name())
             .expect("the bass clef should be drawn before the final barline");
         assert_eq!(closing.scale, CLEF_CHANGE_SCALE);
 
