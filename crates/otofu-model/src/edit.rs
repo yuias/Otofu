@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::mem;
 
 use crate::duration::{Duration, NoteValue, NoteheadShape};
-use crate::pitch::Accidental;
+use crate::pitch::{Accidental, Step};
 use crate::score::{
     Arpeggio, Articulation, Barline, BeamAction, Chord, Clef, Direction, EndingStop, Event,
     Fermata, Fingering, Grace, Id, Lyric, Measure, MeasureAttributes, Note, NotePlacement,
@@ -279,6 +279,16 @@ fn locate_in_event(event: &Event, id: Id, at: EventAt) -> Option<Located> {
     }
 }
 
+/// Every id a bar answers to: its own and its events'.
+fn ids_in_bar(bar: &Measure) -> impl Iterator<Item = Id> + '_ {
+    std::iter::once(bar.id).chain(
+        bar.voices
+            .iter()
+            .flat_map(|voice| &voice.events)
+            .flat_map(Event::ids),
+    )
+}
+
 /// Names a voice: which measure it is in, and its own number.
 ///
 /// A `Voice` has no id and does not need one. A measure belongs to exactly one
@@ -344,6 +354,22 @@ pub enum Command {
     },
     RemoveMeasure {
         at: usize,
+    },
+    /// Puts `measures` (by part, then staff) in place of `at..at + removed` on
+    /// every staff, and gives each part the curves in `spanners` (its whole
+    /// list). One command for a whole run, since an insert or a removal per bar
+    /// would walk the score each time. What carries no id is given one.
+    /// Inverts to itself with the old bars and lists.
+    ///
+    /// Checks before changing anything: `OutOfRange` for a bad range or shape
+    /// (every staff takes the same number of bars), `Taken` for an id used
+    /// outside the replaced bars or twice, `Unknown` for a curve end that is
+    /// not there in its part.
+    ReplaceMeasures {
+        at: usize,
+        removed: usize,
+        measures: Vec<Vec<Vec<Measure>>>,
+        spanners: Vec<Vec<Spanner>>,
     },
 
     /// The part is the one holding the ends, so it is not named.
@@ -454,6 +480,11 @@ pub enum Command {
     SetRestVisible {
         rest: Id,
         visible: bool,
+    },
+    /// Where the source put a rest; `None` leaves it to the engraver.
+    SetRestPosition {
+        rest: Id,
+        position: Option<(Step, i8)>,
     },
     /// The clef, the key and the metre together, because each is an `Option`
     /// meaning "inherit" and three commands could not express setting one
@@ -592,6 +623,12 @@ impl Score {
             Command::RemoveNote { id } => self.remove_note(id),
             Command::InsertMeasure { at, measures } => self.insert_measure(at, measures),
             Command::RemoveMeasure { at } => self.remove_measure(at),
+            Command::ReplaceMeasures {
+                at,
+                removed,
+                measures,
+                spanners,
+            } => self.replace_measures(at, removed, measures, spanners),
             Command::AddSpanner { spanner } => self.add_spanner(spanner),
             Command::RemoveSpanner { id } => self.remove_spanner(id),
 
@@ -718,6 +755,10 @@ impl Score {
             Command::SetRestVisible { rest, visible } => Ok(Command::SetRestVisible {
                 rest,
                 visible: mem::replace(&mut self.rest_mut(rest)?.visible, visible),
+            }),
+            Command::SetRestPosition { rest, position } => Ok(Command::SetRestPosition {
+                rest,
+                position: mem::replace(&mut self.rest_mut(rest)?.position, position),
             }),
             Command::SetAttributes {
                 measure,
@@ -1263,6 +1304,108 @@ impl Score {
         Ok(Command::InsertMeasure { at, measures })
     }
 
+    fn replace_measures(
+        &mut self,
+        at: usize,
+        removed: usize,
+        measures: Vec<Vec<Vec<Measure>>>,
+        spanners: Vec<Vec<Spanner>>,
+    ) -> Result<Command, EditError> {
+        let end = at.checked_add(removed).ok_or(EditError::OutOfRange(at))?;
+        if self
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .any(|staff| end > staff.measures.len())
+        {
+            return Err(EditError::OutOfRange(end));
+        }
+        // One count for every staff: the inverse has only one `removed`.
+        let added = measures.iter().flatten().next().map_or(0, Vec::len);
+        let shaped = spanners.len() == self.parts.len()
+            && measures.len() == self.parts.len()
+            && measures.iter().zip(&self.parts).all(|(staves, part)| {
+                staves.len() == part.staves.len() && staves.iter().all(|bars| bars.len() == added)
+            });
+        if !shaped {
+            return Err(EditError::OutOfRange(at));
+        }
+
+        // The replaced bars' ids and the curves' may come back.
+        let leaving: HashSet<Id> = self
+            .parts
+            .iter()
+            .flat_map(|part| {
+                let bars = part
+                    .staves
+                    .iter()
+                    .flat_map(|staff| &staff.measures[at..end]);
+                part.spanners
+                    .iter()
+                    .map(|spanner| spanner.id)
+                    .chain(bars.flat_map(ids_in_bar))
+            })
+            .collect();
+        let staying: HashSet<Id> = self.ids().filter(|id| !leaving.contains(id)).collect();
+        let mut seen = HashSet::new();
+        if let Some(id) = measures
+            .iter()
+            .flatten()
+            .flatten()
+            .flat_map(ids_in_bar)
+            .chain(spanners.iter().flatten().map(|spanner| spanner.id))
+            .find(|&id| id.is_assigned() && (staying.contains(&id) || !seen.insert(id)))
+        {
+            return Err(EditError::Taken(id));
+        }
+        for ((part, staves), curves) in self.parts.iter().zip(&measures).zip(&spanners) {
+            let ends: HashSet<Id> = part
+                .staves
+                .iter()
+                .flat_map(|staff| staff.measures[..at].iter().chain(&staff.measures[end..]))
+                .chain(staves.iter().flatten())
+                .flat_map(|bar| &bar.voices)
+                .flat_map(|voice| &voice.events)
+                .flat_map(Event::ids)
+                .collect();
+            if let Some(id) = curves
+                .iter()
+                .flat_map(|curve| [curve.from, curve.to])
+                .find(|id| !id.is_assigned() || !ends.contains(id))
+            {
+                return Err(EditError::Unknown(id));
+            }
+        }
+
+        let measures = self
+            .parts
+            .iter_mut()
+            .zip(measures)
+            .map(|(part, staves)| {
+                part.staves
+                    .iter_mut()
+                    .zip(staves)
+                    .map(|(staff, bars)| staff.measures.splice(at..end, bars).collect())
+                    .collect()
+            })
+            .collect();
+        let spanners = self
+            .parts
+            .iter_mut()
+            .zip(spanners)
+            .map(|(part, curves)| mem::replace(&mut part.spanners, curves))
+            .collect();
+        // Also moves the counter past ids named ahead, which an undo takes out
+        // of the score and a redo brings back.
+        self.assign_ids();
+        Ok(Command::ReplaceMeasures {
+            at,
+            removed: added,
+            measures,
+            spanners,
+        })
+    }
+
     fn add_spanner(&mut self, spanner: Spanner) -> Result<Command, EditError> {
         self.refuse_if_taken([spanner.id])?;
         let wants = |id: Id, found: Located| match (spanner.kind, found) {
@@ -1327,7 +1470,7 @@ impl Score {
 mod tests {
     use super::*;
     use crate::duration::{Beats, Duration, NoteValue};
-    use crate::pitch::{Pitch, Step};
+    use crate::pitch::Pitch;
     use crate::score::{
         Articulation, Barline, BeamAction, Chord, Clef, Direction, DirectionKind, EndingStop,
         FermataShape, GlissandoLine, Grace, Key, Lyric, LyricAlign, Measure, MeasureAttributes,
@@ -1386,6 +1529,7 @@ mod tests {
 
         let rest = || {
             let mut rest = Rest::new(Duration::new(NoteValue::Half));
+            rest.position = Some((Step::G, 4));
             rest.directions = vec![Direction {
                 kind: DirectionKind::Words {
                     text: "dolce".to_owned(),
@@ -1546,6 +1690,25 @@ mod tests {
                     chord: at.chord,
                     index: 1,
                     note: Note::new(Pitch::new(Step::G, 0, 4)),
+                },
+            ),
+            (
+                "ReplaceMeasures",
+                Command::ReplaceMeasures {
+                    at: 0,
+                    removed: 2,
+                    measures: vec![vec![
+                        vec![measure_of(3, half(Step::F))],
+                        vec![measure_of(3, half(Step::A))],
+                    ]],
+                    spanners: vec![Vec::new()],
+                },
+            ),
+            (
+                "SetRestPosition",
+                Command::SetRestPosition {
+                    rest: at.rest,
+                    position: Some((Step::D, 5)),
                 },
             ),
             (
@@ -1944,6 +2107,189 @@ mod tests {
             .expect_err("a shift past u32 should be refused");
         assert_eq!(error, EditError::OutOfRange(1));
         assert_eq!(edited, held);
+    }
+
+    fn saved(score: &Score) -> String {
+        serde_json::to_string(score).expect("a score serialises")
+    }
+
+    #[test]
+    fn replace_measures_changes_the_number_of_bars() {
+        let before = score();
+        // The second bar of both staves, for more, fewer and as many bars.
+        for count in [3, 0, 1] {
+            let mut ahead = before.unminted();
+            let mut next = || ahead.next().expect("ids never run out");
+            // Two chords named ahead and tied, as a split note is, among
+            // things that carry no id.
+            let mut upper: Vec<Measure> = (0..count)
+                .map(|number| measure_of(2 + number, half(Step::F)))
+                .collect();
+            let lower: Vec<Measure> = (0..count)
+                .map(|number| measure_of(2 + number, half(Step::A)))
+                .collect();
+            let mut spanners = before.parts[0].spanners.clone();
+            let mut named_ahead = Vec::new();
+            if count > 1 {
+                for bar in &mut upper[..2] {
+                    let Event::Chord(chord) = &mut bar.voices[0].events[0] else {
+                        unreachable!("a chord was put there")
+                    };
+                    chord.id = next();
+                    chord.notes[0].id = next();
+                    named_ahead.extend([chord.id, chord.notes[0].id]);
+                }
+                spanners.push(Spanner::new(
+                    SpannerKind::Tie,
+                    named_ahead[1],
+                    named_ahead[3],
+                ));
+            }
+
+            let mut edited = before.clone();
+            let inverse = edited
+                .apply(Command::ReplaceMeasures {
+                    at: 1,
+                    removed: 1,
+                    measures: vec![vec![upper, lower]],
+                    spanners: vec![spanners],
+                })
+                .unwrap_or_else(|error| panic!("{count} bars were refused: {error}"));
+
+            for staff in &edited.parts[0].staves {
+                assert_eq!(staff.measures.len(), 1 + count as usize);
+            }
+            let ids: Vec<Id> = edited.ids().collect();
+            assert!(ids.iter().all(|id| id.is_assigned()));
+            assert_eq!(ids.iter().collect::<HashSet<_>>().len(), ids.len());
+            assert!(named_ahead.iter().all(|id| ids.contains(id)));
+
+            let after = saved(&edited);
+            let redo = edited
+                .apply(inverse)
+                .unwrap_or_else(|error| panic!("{count} bars were not undone: {error}"));
+            assert_eq!(saved(&edited), saved(&before), "{count} bars");
+            // The redo still holds the ids, so they are not handed out again.
+            let fresh = edited.unminted().next().expect("ids never run out");
+            assert!(named_ahead.iter().all(|&id| id.number() < fresh.number()));
+            edited
+                .apply(redo)
+                .unwrap_or_else(|error| panic!("{count} bars were not redone: {error}"));
+            assert_eq!(saved(&edited), after, "{count} bars");
+        }
+    }
+
+    #[test]
+    fn replace_measures_refuses_before_changing() {
+        let before = score();
+        let at = named(&before);
+        let fresh = before.unminted().next().expect("ids never run out");
+        let spanners = before.parts[0].spanners.clone();
+        let bars = |upper: Vec<Measure>, lower: Vec<Measure>| vec![vec![upper, lower]];
+        let bar = || measure_of(2, half(Step::F));
+        let bar_with = |id: Id| {
+            let mut bar = bar();
+            bar.id = id;
+            bar
+        };
+        let replace = |at: usize, removed: usize, measures, spanners| Command::ReplaceMeasures {
+            at,
+            removed,
+            measures,
+            spanners,
+        };
+        // The fault is on the last staff wherever it can be, so that a write
+        // made as the checks go would show.
+        let second =
+            |lower: Measure| replace(1, 1, bars(vec![bar()], vec![lower]), vec![spanners.clone()]);
+        let good = || bars(vec![bar()], vec![bar()]);
+        let mut short = before.clone();
+        short.parts[0].staves[1].measures.pop();
+        let mut curve = spanners[0];
+        curve.id = fresh;
+
+        for (score, command, expected) in [
+            (
+                &before,
+                replace(1, 2, good(), vec![spanners.clone()]),
+                EditError::OutOfRange(3),
+            ),
+            (
+                &before,
+                replace(1, usize::MAX, good(), vec![spanners.clone()]),
+                EditError::OutOfRange(1),
+            ),
+            // Past the end of one staff only.
+            (
+                &short,
+                replace(1, 1, good(), vec![spanners.clone()]),
+                EditError::OutOfRange(2),
+            ),
+            (
+                &before,
+                replace(1, 1, Vec::new(), vec![spanners.clone()]),
+                EditError::OutOfRange(1),
+            ),
+            (
+                &before,
+                replace(1, 1, vec![vec![vec![bar()]]], vec![spanners.clone()]),
+                EditError::OutOfRange(1),
+            ),
+            (
+                &before,
+                replace(
+                    1,
+                    1,
+                    bars(vec![bar()], vec![bar(), bar()]),
+                    vec![spanners.clone()],
+                ),
+                EditError::OutOfRange(1),
+            ),
+            (
+                &before,
+                replace(1, 1, good(), Vec::new()),
+                EditError::OutOfRange(1),
+            ),
+            // Held by a kept bar, by a part, and twice by what comes in.
+            (
+                &before,
+                second(bar_with(at.measure)),
+                EditError::Taken(at.measure),
+            ),
+            (
+                &before,
+                second(bar_with(at.part)),
+                EditError::Taken(at.part),
+            ),
+            (
+                &before,
+                replace(
+                    1,
+                    1,
+                    bars(vec![bar_with(fresh)], vec![bar_with(fresh)]),
+                    vec![spanners.clone()],
+                ),
+                EditError::Taken(fresh),
+            ),
+            (
+                &before,
+                replace(1, 1, good(), vec![vec![curve, curve]]),
+                EditError::Taken(fresh),
+            ),
+            // The tie's ends go out with their bar and do not come back.
+            (
+                &before,
+                replace(0, 1, good(), vec![spanners.clone()]),
+                EditError::Unknown(spanners[0].from),
+            ),
+        ] {
+            let mut edited = score.clone();
+            let error = edited
+                .apply(command.clone())
+                .expect_err("this should be refused");
+            assert_eq!(error, expected, "{command:?}");
+            assert_eq!(saved(&edited), saved(score), "{command:?}");
+        }
     }
 
     #[test]
