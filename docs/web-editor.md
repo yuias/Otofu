@@ -220,6 +220,15 @@ bars, on every staff but for the clef:
   changes: accidentals are written again for the new key. The key is the one the
   top selected staff writes; a transposing part gets the key that sounds the
   same.
+- Time Signature… asks for the beats in a bar and the beat unit, starting from
+  the metre in force at the first selected bar. It holds over one bar or several
+  as Clef and Key do, and the music is divided into bars of the new length: a
+  note across a new barline becomes tied notes, and the last bar of the score is
+  filled with rests. A bar can come out short before a repeat, an ending, a
+  double or final barline, a key change or the end of the selected bars. Where
+  only empty bars are divided, they keep their number. It is refused, with a
+  message and no change, for music in free time and where a tuplet or a length
+  cannot be cut at a new barline.
 - Barline puts a single, double or final barline at the right of the last bar.
   In place of a repeat sign it ends that repeat, and takes the endings of that
   repeat off with it.
@@ -231,7 +240,9 @@ bars, on every staff but for the clef:
   played. Choosing either again takes the bracket off.
 - Times Played shows only where the last bar closes a repeat.
 
-What applies is ticked, and the bars stay selected.
+What applies is ticked, and the bars stay selected. After a change of metre the
+selection is the bars the selected music now fills, or the first of them where
+one bar was selected.
 
 With one note or rest selected instead of bars, Clef sets the clef from that
 note up to the next clef change, inside a bar or at a barline, and the clef in

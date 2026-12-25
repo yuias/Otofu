@@ -13,6 +13,7 @@
   import StatusBar, { type Hint } from './components/StatusBar.svelte';
   import ToolPalette from './components/ToolPalette.svelte';
   import TopBar, { type Fit } from './components/TopBar.svelte';
+  import TimeSignatureDialog from './components/TimeSignatureDialog.svelte';
   import TrackMappingDialog from './components/TrackMappingDialog.svelte';
   import VersionNoticeDialog from './components/VersionNoticeDialog.svelte';
   import Icon from './components/Icon.svelte';
@@ -87,6 +88,7 @@
     type Reading,
     type ScoreInfo,
     type StaffMapping,
+    type TimeSignature,
     type View,
   } from './lib/commands';
 
@@ -404,6 +406,10 @@
   let pendingMidi: File | null = $state(null);
   let midiOpen = $state(false);
   let pdfOpen = $state(false);
+  let timeOpen = $state(false);
+  /// What `TimeSignatureDialog` was opened on: the held range, and the metre
+  /// in force at its first bar.
+  let timeAsked: { range: string; time: TimeSignature } | null = $state(null);
   let layoutOpen = $state(false);
   /// The settings `LayoutDialog` opens with, read fresh from the engine each
   /// time it is asked to open, the same as `editingInfo`.
@@ -1473,6 +1479,20 @@
     barsDone(JSON.parse(engine.change_bars(JSON.stringify(heldBars.range), JSON.stringify(change))));
   }
 
+  /// Opens the Time Signature dialog for the held bars.
+  function openTime() {
+    if (!heldBars || !barMarks || entering) return;
+    timeAsked = { range: JSON.stringify(heldBars.range), time: barMarks.time };
+    timeOpen = true;
+  }
+
+  /// What the Time Signature dialog sends on OK.
+  function applyTime(change: BarChange) {
+    // A file that finished loading behind the dialog holds other bars, or none.
+    if (JSON.stringify(heldBars?.range) !== timeAsked?.range) return;
+    changeBars(change);
+  }
+
   /// Writes `clef` from the one note or rest held up to the next clef change.
   function changeClefHere(clef: Clef) {
     if (!clefHere) return;
@@ -1828,7 +1848,7 @@
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || typing) return false;
+    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || timeOpen || typing) return false;
     if (!engine) return false;
     // The window hears every key, including the ones meant for the controls:
     // a field and an open menu take all of them. A selection can make a text
@@ -2315,6 +2335,7 @@
                           changeBars({ Key: fifths }),
                         )}
                       {/if}
+                      {@render menuItem(m.ctx_time(), openTime)}
                       {@render menuChoices(m.ctx_barline(), barlineChoices, barMarks.barline, (style) =>
                         changeBars({ Barline: style }),
                       )}
@@ -2523,6 +2544,7 @@
     }}
   />
   <PdfExportDialog bind:open={pdfOpen} onexport={writePdf} />
+  <TimeSignatureDialog bind:open={timeOpen} time={timeAsked?.time ?? null} onapply={applyTime} />
   {#if recovering}
     <RecoveryDialog
       bind:open={recoverOpen}

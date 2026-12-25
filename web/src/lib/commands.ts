@@ -245,7 +245,13 @@ export type BarChange =
   | { Clef: Clef }
   /// By how many sharps, flats counting negative, as the top held staff
   /// writes it.
-  | { Key: number };
+  | { Key: number }
+  /// The music is divided into bars of this metre; `unit` is a power of two.
+  | { Time: { beats: number; unit: number } };
+
+/// A metre as the engine holds it: `groups` has one entry for each addend of
+/// an additive one.
+export type TimeSignature = 'Free' | { Measured: { groups: number[]; beat_type: number } };
 
 /// What the page menu ticks for the held bars, as `Otofu.bar_marks` answers.
 /// `barline` can also be one the menu does not offer, and `times` is null
@@ -260,6 +266,8 @@ export type BarMarks = {
   clef: Clef | null;
   takes_clef: boolean;
   key: { Fifths: number } | { Custom: unknown } | null;
+  /// At the first bar.
+  time: TimeSignature;
 };
 
 /// What a command on bars sends, and the range to select once it is applied:
