@@ -1648,7 +1648,11 @@ impl Editor {
                 self.remark(commands)
             }
             Action::Dot => {
-                let edit = self.doc.session().dot_toggle(&self.ids());
+                let edit = self.doc.session().dot_toggle(&self.ids(), 1);
+                self.apply_rhythm(edit)
+            }
+            Action::DoubleDot => {
+                let edit = self.doc.session().dot_toggle(&self.ids(), 2);
                 self.apply_rhythm(edit)
             }
             Action::Stem => {

@@ -462,7 +462,7 @@ fn the_caret_moves_with_a_dot_and_a_new_value() {
     let mut keys = started(&session);
     let entered = quarter(&mut session, &mut keys);
 
-    let dot = session.dot_toggle(&entered).expect("a chord to dot");
+    let dot = session.dot_toggle(&entered, 1).expect("a chord to dot");
     session.apply(dot).expect("a good batch");
     assert_eq!(keys.caret(&session, None), at(0, beats(3, 8)));
 

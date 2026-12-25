@@ -38,8 +38,9 @@ export function durationName(duration: Duration): string {
   if (duration === 'Measure') return m.duration_measure();
   if ('Exact' in duration) return m.duration_exact({ fraction: fraction(duration.Exact) });
   const value = valueName(duration.Written.value);
-  // One dot is the only one a key writes; more are said as a count of marks.
+  // Only an import writes more than two, said as a count of marks.
   const dots = duration.Written.dots ?? 0;
   if (dots === 0) return value;
-  return dots === 1 ? m.value_dotted({ value }) : `${value}${'.'.repeat(dots)}`;
+  if (dots === 1) return m.value_dotted({ value });
+  return dots === 2 ? m.value_double_dotted({ value }) : `${value}${'.'.repeat(dots)}`;
 }

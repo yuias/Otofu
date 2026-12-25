@@ -102,6 +102,8 @@ pub enum Action {
     Breath,
     /// The page menu's Cue Note, a toggle.
     Cue,
+    /// The page menu's Double Dot, a toggle.
+    DoubleDot,
     /// A choice from the page menu's Fingering submenu: a finger, or `None` for none.
     Fingering(Option<u8>),
     /// A choice from the page menu's Dynamic submenu, or `None` for none.

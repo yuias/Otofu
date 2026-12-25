@@ -156,6 +156,10 @@ staccatissimo, accent and marcato, and up-bow and down-bow replace each other.
 A grace note selects its whole grace group; a digit sets the group's value, and
 grace notes take no dot.
 
+The `.` key puts one dot on the selected chords, or takes their dots off where
+the first of them has any. The context menu's Double Dot puts two, or takes them
+off where all have two; no key does.
+
 A dot or a longer value pushes what follows later, and the plain rests after the
 chord in its bar give up the room; a shorter value pulls what follows earlier, as
 Delete does, and the length joins the first rests after the chord or the end of

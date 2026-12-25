@@ -208,14 +208,15 @@ export type Held = {
 
 /// What the page menu ticks for a selection, as `Otofu.marked` answers:
 /// whether every held chord has a breath mark, the marks every held chord has,
-/// whether every held chord and rest has a fermata or is a cue, the first held
-/// note's fingering as written ("3", "12"), and the dynamic a choice would
-/// replace. A breath mark or caesura among the marks is an object, not a name.
+/// whether every held chord and rest has a fermata or is a cue, whether every
+/// held chord with a written value has two dots, the first held note's
+/// fingering as written ("3", "12"), and the dynamic a choice would replace. A breath mark or caesura among the marks is an object, not a name.
 export type Marked = {
   breath: boolean;
   articulations: (string | object)[];
   fermata: boolean;
   cue: boolean;
+  double_dot: boolean;
   fingering: string | null;
   dynamic: string | null;
 };

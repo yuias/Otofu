@@ -288,6 +288,48 @@ fn no_room_for_a_dot_says_so() {
 }
 
 #[test]
+fn double_dot_from_the_menu_is_ticked() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    select(&mut editor, notes[0], false);
+    let before = editor.doc().session().score().clone();
+    let ticked = |editor: &Editor| {
+        context(editor).into_iter().find_map(|entry| match entry {
+            Entry::Item(item) if item.action == Action::DoubleDot => item.checked,
+            _ => None,
+        })
+    };
+    let dots = |editor: &Editor| match editor.doc().session().read(chord_of(editor, notes[0])) {
+        Some(Reading::Chord {
+            duration: Duration::Written { dots, .. },
+            ..
+        }) => dots,
+        other => panic!("expected a written chord, not {other:?}"),
+    };
+    assert_eq!(ticked(&editor), Some(false));
+
+    assert_eq!(editor.perform(Action::DoubleDot), Effect::Redraw);
+    assert_eq!(dots(&editor), 2);
+    assert_eq!(ticked(&editor), Some(true));
+    assert_eq!(editor.perform(Action::DoubleDot), Effect::Redraw);
+    assert_eq!(dots(&editor), 0);
+    assert_eq!(ticked(&editor), Some(false));
+
+    // The key takes both off.
+    editor.perform(Action::DoubleDot);
+    assert_eq!(editor.perform(Action::Dot), Effect::Redraw);
+    assert_eq!(dots(&editor), 0);
+
+    editor.perform(Action::Undo);
+    assert_eq!(dots(&editor), 2);
+    for _ in 0..3 {
+        editor.perform(Action::Undo);
+    }
+    assert_eq!(editor.doc().session().score(), &before);
+}
+
+#[test]
 fn delete_then_undo_restores_everything() {
     let Some(Setup { mut editor, notes }) = setup(&[2.0, 3.0]) else {
         return;

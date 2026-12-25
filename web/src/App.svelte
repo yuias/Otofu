@@ -488,6 +488,7 @@
       articulations: [],
       fermata: false,
       cue: false,
+      double_dot: false,
       fingering: null,
       dynamic: null,
     };
@@ -2077,14 +2078,18 @@
     edit(JSON.parse(answer));
   }
 
-  /// Dots every selected chord, or takes the dot off where the first of them
-  /// already has one — the same rule as the stem, for the same reason.
+  /// Dots every selected chord, or takes the dots off where the first of them
+  /// already has any — the same rule as the stem, for the same reason.
   ///
-  /// One dot and no more. A double dot is rare enough that it belongs with the
-  /// panel that will set a tuplet, and a key that cycles 0, 1, 2 makes the
-  /// common case cost two presses.
+  /// The key does not cycle 0, 1, 2, which would make taking a dot off, the
+  /// common case, cost two presses; two dots are a menu item of their own.
   function dot() {
-    rhythmDone(engine?.dotToggle(pickedIds));
+    rhythmDone(engine?.dotToggle(pickedIds, 1));
+  }
+
+  /// Two dots on every selected chord, or none where all have two.
+  function doubleDot() {
+    rhythmDone(engine?.dotToggle(pickedIds, 2));
   }
 
   /// Flips every selected chord's stem to the direction opposite the first of
@@ -2414,6 +2419,7 @@
                   {/if}
                   {#if chords.length > 0}
                     {@render menuItem(m.ctx_dot(), dot, keysFor('dot'))}
+                    {@render menuToggle(m.ctx_double_dot(), doubleDot, marked.double_dot)}
                     {@render menuItem(m.ctx_stem_flip(), turn, keysFor('stem'))}
                     {@render menuItem(m.ctx_stem_auto(), autoStem, keysFor('stemAuto'))}
                     {@render menuItem(m.ctx_tie(), tie, keysFor('tie'))}

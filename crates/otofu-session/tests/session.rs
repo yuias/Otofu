@@ -5664,7 +5664,9 @@ fn a_dot_follows_the_first_chord() {
 
     // The first has no dot, so both take one, and the half rest after them
     // gives up the room.
-    let commands = session.dot_toggle(&ids).expect("the quarters are dotted");
+    let commands = session
+        .dot_toggle(&ids, 1)
+        .expect("the quarters are dotted");
     session.apply(commands).expect("the edit applies");
     assert_eq!(
         rhythm(&session),
@@ -5673,7 +5675,7 @@ fn a_dot_follows_the_first_chord() {
 
     // The first has one, so the dot comes off it alone; the second moves up
     // to meet it and the silence joins the rest at the end.
-    let commands = session.dot_toggle(&ids[..1]).expect("the dot comes off");
+    let commands = session.dot_toggle(&ids[..1], 1).expect("the dot comes off");
     session.apply(commands).expect("the edit applies");
     assert_eq!(
         rhythm(&session),
@@ -5686,7 +5688,186 @@ fn a_dot_follows_the_first_chord() {
     );
 
     // A selection with no written value has nothing to dot.
-    assert_eq!(session.dot_toggle(&[whole]), Ok(Vec::new()));
+    assert_eq!(session.dot_toggle(&[whole], 1), Ok(Vec::new()));
+}
+
+#[test]
+fn double_dot_goes_on_and_off() {
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        rest_of(NoteValue::Half),
+    ]]);
+    let ids: Vec<Id> = (0..2).map(|index| chord_ids(&score, 0, index).0).collect();
+    let mut session = opened(score, font_or_skip!());
+    let quarter = Duration::new(NoteValue::Quarter);
+    let two = Duration::dotted(NoteValue::Quarter, 2);
+    let without = [
+        (false, quarter),
+        (false, quarter),
+        (true, Duration::new(NoteValue::Half)),
+    ];
+    let with = [
+        (false, two),
+        (false, two),
+        (true, Duration::new(NoteValue::Eighth)),
+    ];
+    assert!(!session.marked(&ids).double_dot);
+
+    let change = session.dot_toggle(&ids, 2);
+    rewrite(&mut session, change);
+    assert_eq!(rhythm(&session), with);
+    assert!(session.marked(&ids).double_dot);
+
+    let change = session.dot_toggle(&ids, 2);
+    rewrite(&mut session, change);
+    assert_eq!(rhythm(&session), without);
+
+    // The key takes both dots off.
+    let change = session.dot_toggle(&ids, 2);
+    rewrite(&mut session, change);
+    let change = session.dot_toggle(&ids, 1);
+    rewrite(&mut session, change);
+    assert_eq!(rhythm(&session), without);
+
+    // The tick needs two dots on every one, and a value to have them on.
+    let change = session.dot_toggle(&ids[..1], 2);
+    rewrite(&mut session, change);
+    assert!(session.marked(&ids[..1]).double_dot);
+    assert!(!session.marked(&ids).double_dot);
+    assert!(!session.marked(&[]).double_dot);
+}
+
+#[test]
+fn double_dot_replaces_one_dot() {
+    let score = scored(vec![vec![
+        Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 4),
+            Duration::dotted(NoteValue::Quarter, 1),
+        )),
+        rest_of(NoteValue::Eighth),
+        quarter_at(Step::D),
+        rest_of(NoteValue::Quarter),
+    ]]);
+    let ids = [chord_ids(&score, 0, 0).0, chord_ids(&score, 0, 2).0];
+    let mut session = opened(score, font_or_skip!());
+
+    // One dot is not two, so both take two.
+    assert!(!session.marked(&ids[..1]).double_dot);
+    let change = session.dot_toggle(&ids, 2);
+    rewrite(&mut session, change);
+
+    let two = Duration::dotted(NoteValue::Quarter, 2);
+    assert_eq!(
+        rhythm(&session),
+        vec![
+            (false, two),
+            (true, Duration::new(NoteValue::Sixteenth)),
+            (false, two),
+            (true, Duration::new(NoteValue::Sixteenth)),
+        ]
+    );
+}
+
+#[test]
+fn double_dot_does_what_its_tick_says() {
+    let two = Duration::dotted(NoteValue::Quarter, 2);
+    let score = scored(vec![vec![
+        Event::Chord(Chord::single(Pitch::new(Step::C, 0, 4), two)),
+        rest_of(NoteValue::Sixteenth),
+        quarter_at(Step::D),
+        rest_of(NoteValue::Quarter),
+    ]]);
+    let (first, second) = (chord_ids(&score, 0, 0).0, chord_ids(&score, 0, 2).0);
+    let rest = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font_or_skip!());
+
+    // A rest beside a note takes no dots, so it has no say in the tick.
+    assert!(session.marked(&[first, rest]).double_dot);
+    // One note without them: no tick, and the other keeps its own.
+    assert!(!session.marked(&[first, second]).double_dot);
+    let change = session.dot_toggle(&[first, second], 2);
+    rewrite(&mut session, change);
+
+    assert_eq!(
+        rhythm(&session),
+        vec![
+            (false, two),
+            (true, Duration::new(NoteValue::Sixteenth)),
+            (false, two),
+            (true, Duration::new(NoteValue::Sixteenth)),
+        ]
+    );
+    assert!(session.marked(&[first, second]).double_dot);
+}
+
+#[test]
+fn double_dot_without_room_is_refused() {
+    let eighth = Duration::new(NoteValue::Eighth);
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        rest_of(NoteValue::Eighth),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+        Event::Chord(Chord::single(Pitch::new(Step::F, 0, 4), eighth)),
+    ]]);
+    let first = chord_ids(&score, 0, 0).0;
+    let session = opened(score, font_or_skip!());
+
+    // The eighth rest is room for one dot and not for two.
+    assert!(session.dot_toggle(&[first], 1).is_ok());
+    assert_eq!(session.dot_toggle(&[first], 2), Err(RhythmRefusal::NoRoom));
+}
+
+#[test]
+fn double_dot_inside_a_tuplet() {
+    let score = tuplet_bar(
+        flagged(vec![
+            member(Some(Step::C), NoteValue::Quarter),
+            member(None, NoteValue::Quarter),
+            member(None, NoteValue::Quarter),
+        ]),
+        vec![rest_of(NoteValue::Half)],
+    );
+    let first = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font_or_skip!());
+
+    let change = session.dot_toggle(&[first], 2);
+    rewrite(&mut session, change);
+    let outside = (true, Duration::new(NoteValue::Half));
+    assert_eq!(
+        rhythm(&session),
+        vec![
+            (false, in_triplet(NoteValue::Quarter, 2)),
+            (true, in_triplet(NoteValue::Sixteenth, 0)),
+            (true, in_triplet(NoteValue::Quarter, 0)),
+            outside,
+        ]
+    );
+    assert!(session.marked(&[first]).double_dot);
+
+    let change = session.dot_toggle(&[first], 2);
+    rewrite(&mut session, change);
+    let quarter_rest = (true, in_triplet(NoteValue::Quarter, 0));
+    assert_eq!(
+        rhythm(&session),
+        vec![
+            (false, in_triplet(NoteValue::Quarter, 0)),
+            quarter_rest,
+            quarter_rest,
+            outside,
+        ]
+    );
+
+    // With notes in the other two places there is none.
+    let notes = [Step::C, Step::D, Step::E].map(|step| member(Some(step), NoteValue::Quarter));
+    let score = tuplet_bar(flagged(notes.to_vec()), vec![rest_of(NoteValue::Half)]);
+    let first = event_id(&score, 0, 0, 0);
+    let session = opened(score, font_or_skip!());
+    assert_eq!(
+        session.dot_toggle(&[first], 2),
+        Err(RhythmRefusal::NoRoomInTuplet)
+    );
 }
 
 /// `value`, `dots` times dotted, under a triplet's ratio.
@@ -5763,7 +5944,7 @@ fn tuplet_member_keeps_its_ratio() {
     expected.extend(after);
     assert_eq!(rhythm(&session), expected);
 
-    let change = session.dot_toggle(&[middle]);
+    let change = session.dot_toggle(&[middle], 1);
     rewrite(&mut session, change);
 
     expected[1] = (false, in_triplet(NoteValue::Sixteenth, 1));
@@ -5824,7 +6005,7 @@ fn tuplet_member_takes_room_from_the_rests_inside() {
     );
     let only = event_id(&score, 0, 0, 0);
     let mut session = opened(score, font_or_skip!());
-    let change = session.dot_toggle(&[only]);
+    let change = session.dot_toggle(&[only], 1);
     rewrite(&mut session, change);
     let mut expected = vec![(false, in_triplet(NoteValue::Quarter, 1))];
     expected.extend(plain);
@@ -5986,7 +6167,7 @@ fn tuplet_member_without_room_is_refused() {
     let session = opened(score, font_or_skip!());
 
     assert_eq!(session.revaluing(&ids[1..2], NoteValue::Quarter), no_room);
-    assert_eq!(session.dot_toggle(&ids[1..2]), no_room);
+    assert_eq!(session.dot_toggle(&ids[1..2], 1), no_room);
     // The plain chord has room, but the batch is one.
     assert_eq!(session.revaluing(&ids[2..], NoteValue::Half), no_room);
 
@@ -6012,7 +6193,7 @@ fn tuplet_member_without_room_is_refused() {
     );
     let first = event_id(&score, 0, 0, 0);
     let session = opened(score, font_or_skip!());
-    assert_eq!(session.dot_toggle(&[first]), no_room);
+    assert_eq!(session.dot_toggle(&[first], 1), no_room);
 }
 
 #[test]
@@ -6070,7 +6251,7 @@ fn tremolo_and_tuplet_member_refuse_apart() {
     let mut session = opened(score, font_or_skip!());
 
     assert_eq!(session.revaluing(&[pair], NoteValue::Quarter), no_room);
-    assert_eq!(session.dot_toggle(&[pair]), no_room);
+    assert_eq!(session.dot_toggle(&[pair], 1), no_room);
     // The value it is written in is no new one.
     assert_eq!(session.revaluing(&[pair], NoteValue::Half), Ok(Vec::new()));
     assert_eq!(
@@ -6099,8 +6280,8 @@ fn a_longer_value_does_not_overfill_a_bar() {
 
     // Four quarters fill 4/4: nothing after any of them can give way.
     let no_room = Err(RhythmRefusal::NoRoom);
-    assert_eq!(session.dot_toggle(&ids[..1]), no_room);
-    assert_eq!(session.dot_toggle(&ids[3..]), no_room);
+    assert_eq!(session.dot_toggle(&ids[..1], 1), no_room);
+    assert_eq!(session.dot_toggle(&ids[3..], 1), no_room);
     assert_eq!(session.revaluing(&ids[1..2], NoteValue::Half), no_room);
 
     // A shorter value pulls what follows earlier, as deleting does, and the
@@ -6131,7 +6312,7 @@ fn a_longer_value_does_not_overfill_a_bar() {
     ]]);
     let first = chord_ids(&score, 0, 0).0;
     let mut session = opened(score, font_or_skip!());
-    let commands = session.dot_toggle(&[first]).expect("the rest gives way");
+    let commands = session.dot_toggle(&[first], 1).expect("the rest gives way");
     session.apply(commands).expect("the edit applies");
     assert_eq!(
         rhythm(&session),
@@ -6143,7 +6324,7 @@ fn a_longer_value_does_not_overfill_a_bar() {
         ]
     );
     // Taking the dot off gives the rest back where it was.
-    let commands = session.dot_toggle(&[first]).expect("the dot comes off");
+    let commands = session.dot_toggle(&[first], 1).expect("the dot comes off");
     session.apply(commands).expect("the edit applies");
     assert_eq!(
         rhythm(&session),
@@ -6171,7 +6352,7 @@ fn a_change_needing_an_unwritable_rest_is_refused() {
     let session = opened(score, font);
 
     let no_room = Err(RhythmRefusal::NoRoom);
-    assert_eq!(session.dot_toggle(&[note]), no_room);
+    assert_eq!(session.dot_toggle(&[note], 1), no_room);
     assert_eq!(session.revaluing(&[note], NoteValue::Eighth), no_room);
 }
 

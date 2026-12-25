@@ -380,6 +380,8 @@ pub struct Marked {
     pub fermata: bool,
     /// Some chord or rest is held and every one is a cue.
     pub cue: bool,
+    /// Some chord with a written value is held and every one has two dots.
+    pub double_dot: bool,
     /// The first held chord note's fingering as written ("3", "12").
     pub fingering: Option<String>,
     /// The dynamic a choice would replace: the first there is where
@@ -3005,16 +3007,18 @@ impl Session {
 
     /// What dotting a selection takes, as one batch.
     ///
-    /// One dot on every held chord that has a written duration, or none where
-    /// the first of them already has one — the same rule as the stem, for the
-    /// same reason. One dot and no more: a double dot is rare enough that a key
-    /// cycling 0, 1, 2 would make the common case cost two presses. A
+    /// `dots` is 1 for the key and 2 for the menu item. With 1 the first held
+    /// chord with a written duration decides for all of them, the same rule as
+    /// the stem, for the same reason: they take one dot if it has none and lose
+    /// their dots otherwise. With 2 they take two, or lose them where all have
+    /// two, which is what the menu ticks. The key does not cycle 0, 1, 2, which
+    /// would make taking a dot off, the common case, cost two presses. A
     /// whole-measure rest and a captured length have no value to dot, and a
     /// chord keeps its value and its tuplet.
     ///
     /// An empty batch where no held chord has a written duration, and a refusal
     /// where a measure or a tuplet cannot take the change.
-    pub fn dot_toggle(&self, ids: &[Id]) -> Result<Vec<Command>, RhythmRefusal> {
+    pub fn dot_toggle(&self, ids: &[Id], dots: u8) -> Result<Vec<Command>, RhythmRefusal> {
         let written: Vec<(Id, NoteValue, u8, Option<TupletRatio>)> = self
             .held(ids)
             .chords
@@ -3035,7 +3039,12 @@ impl Session {
         let Some(&(_, _, first, _)) = written.first() else {
             return Ok(Vec::new());
         };
-        let dots = u8::from(first == 0);
+        let off = if dots == 1 {
+            first != 0
+        } else {
+            written.iter().all(|&(_, _, had, _)| had == dots)
+        };
+        let dots = if off { 0 } else { dots };
         let changes: Vec<(Id, Duration)> = written
             .into_iter()
             .filter(|&(_, _, had, _)| had != dots)
@@ -3624,6 +3633,13 @@ impl Session {
                     Event::Chord(chord) => chord.cue,
                     Event::Rest(rest) => rest.cue,
                 }),
+            double_dot: {
+                let mut written = chords
+                    .iter()
+                    .filter(|chord| chord.duration.value().is_some())
+                    .peekable();
+                written.peek().is_some() && written.all(|chord| chord.duration.dots() == 2)
+            },
             fingering: self
                 .held(ids)
                 .notes

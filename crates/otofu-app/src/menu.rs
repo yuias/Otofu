@@ -365,6 +365,7 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
         top.push(plain(Action::Rest, Msg::CtxRest));
     }
 
+    let marked = editor.marked();
     let mut kinds = Vec::new();
     if notes {
         kinds.push(plain(Action::Sharp, Msg::CtxSharp));
@@ -373,6 +374,10 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
     }
     if chords {
         kinds.push(plain(Action::Dot, Msg::CtxDot));
+        kinds.push(Entry::Item(Item {
+            checked: Some(marked.double_dot),
+            ..item(Action::DoubleDot, Msg::CtxDoubleDot)
+        }));
         kinds.push(plain(Action::Stem, Msg::CtxStemFlip));
         kinds.push(plain(Action::StemAuto, Msg::CtxStemAuto));
         kinds.push(plain(Action::Tie, Msg::CtxTie));
@@ -395,7 +400,6 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
     }
 
     if notes || chords || rests {
-        let marked = editor.marked();
         if chords || rests {
             let none = (None, Msg::DynamicNone);
             let dynamics = DYNAMICS.map(|(dynamic, text)| (Some(dynamic), text));

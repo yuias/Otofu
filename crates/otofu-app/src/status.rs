@@ -68,6 +68,7 @@ fn duration_name(duration: Duration) -> String {
             match dots {
                 0 => value,
                 1 => trf(Msg::ValueDotted, &[("value", &value)]),
+                2 => trf(Msg::ValueDoubleDotted, &[("value", &value)]),
                 dots => format!("{value}{}", ".".repeat(dots.into())),
             }
         }
