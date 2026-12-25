@@ -1298,6 +1298,48 @@ fn direction_a_hairpin_on_the_last_chord_of_a_second_voice_round_trips() {
 }
 
 #[test]
+fn direction_two_voices_hairpins_under_one_number_round_trip() {
+    let zero = Beats::from_integer(0);
+    let start = || {
+        direction_of(
+            DirectionKind::HairpinStart {
+                number: 1,
+                shape: Hairpin::Crescendo,
+            },
+            zero,
+            0,
+        )
+    };
+    let stop = |offset| direction_of(DirectionKind::HairpinStop { number: 1 }, offset, 0);
+    let quarters = |octave, count| vec![note(Step::C, octave, NoteValue::Quarter); count];
+
+    // Voice 1's last quarter is the bar's latest event and has a mark after
+    // it, so its marks are written after voice 2, whose hairpin is still open.
+    let mut upper = quarters(5, 4);
+    upper[0].directions = vec![start()];
+    upper[3].directions = vec![stop(zero), start(), stop(Beats::new(1, 4))];
+    let mut lower = quarters(4, 2);
+    lower.push(note(Step::C, 4, NoteValue::Half));
+    lower[2].directions = vec![start()];
+    let mut first = measure_of(
+        1,
+        Some(Clef::TREBLE),
+        upper.into_iter().map(Event::Chord).collect(),
+    );
+    let mut second = Voice::new(2);
+    second.events = lower.into_iter().map(Event::Chord).collect();
+    first.voices.push(second);
+    let mut closing = note(Step::C, 5, NoteValue::Whole);
+    closing.directions = vec![stop(zero)];
+    let next = measure_of(2, None, vec![Event::Chord(closing)]);
+
+    assert_round_trips(
+        "direction_two_voices_hairpins_under_one_number_round_trip",
+        &score_of(vec![Staff::new(vec![first, next])]),
+    );
+}
+
+#[test]
 fn direction_a_rehearsal_mark_keeps_its_enclosure() {
     let zero = Beats::from_integer(0);
     let mut chord = note(Step::C, 5, NoteValue::Quarter);

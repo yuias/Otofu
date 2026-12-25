@@ -773,7 +773,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                     if deferred_at != Some((voice_index, position)) {
                         for held in event.directions() {
                             let offset = ticks(held.offset, divisions);
-                            direction::write(xml, held, bar.staff, offset);
+                            direction::write(xml, held, bar.staff, *number, offset);
                         }
                     }
                     // The reader starts a line on the first chord after it, and
@@ -798,10 +798,11 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                 }
             }
             if let Some((voice_index, position, onset)) = deferred {
-                for held in bar.voices[voice_index].events[position].directions() {
+                let Voice { number, events } = &bar.voices[voice_index];
+                for held in events[position].directions() {
                     // Where it falls, from where the cursor stands.
                     let offset = onset + ticks(held.offset, divisions) - cursor;
-                    direction::write(xml, held, bar.staff, offset);
+                    direction::write(xml, held, bar.staff, *number, offset);
                 }
             }
             // A clef after the staff's last note is the one that closes the

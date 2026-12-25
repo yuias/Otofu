@@ -19,7 +19,7 @@ const DYNAMICS: [&str; 26] = [
 /// One direction, or one chord name, in front of the note it hangs on. `staff`
 /// is the one its event's voice belongs to, and `offset` is where it falls
 /// from the cursor, in ticks.
-pub(super) fn write(xml: &mut Xml, direction: &Direction, staff: usize, offset: i64) {
+pub(super) fn write(xml: &mut Xml, direction: &Direction, staff: usize, voice: u8, offset: i64) {
     let Direction {
         kind,
         placement,
@@ -200,17 +200,20 @@ pub(super) fn write(xml: &mut Xml, direction: &Direction, staff: usize, offset: 
         DirectionKind::Harmony(_) => unreachable!("a chord name is written above"),
     }
     xml.close("direction-type");
-    offset_and_staff(xml, staff, offset);
-    xml.close("direction");
-}
-
-/// The tail both a direction and a chord name end in. A zero offset is left
-/// out, as the reader takes an absent one as zero.
-fn offset_and_staff(xml: &mut Xml, staff: usize, offset: i64) {
+    // The reader takes an absent offset as zero.
     if offset != 0 {
         xml.text("offset", &[], &offset.to_string());
     }
+    // Hairpins of two voices can share a number, and one that belongs to the
+    // end of the bar is written after the later voices.
+    if matches!(
+        kind,
+        DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. }
+    ) {
+        xml.text("voice", &[], &voice.to_string());
+    }
     xml.text("staff", &[], &(staff + 1).to_string());
+    xml.close("direction");
 }
 
 fn harmony(
@@ -264,7 +267,10 @@ fn harmony(
         );
         xml.close("degree");
     }
-    offset_and_staff(xml, staff, offset);
+    if offset != 0 {
+        xml.text("offset", &[], &offset.to_string());
+    }
+    xml.text("staff", &[], &(staff + 1).to_string());
     xml.close("harmony");
 }
 

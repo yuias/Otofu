@@ -607,6 +607,9 @@ type Starts = BTreeMap<(usize, u8), Vec<(Beats, Beats, usize)>>;
 struct HairpinStart {
     staff: usize,
     number: u8,
+    /// The `<voice>` of its `<direction>`, which tells it from one of the same
+    /// number open in another voice.
+    written: Option<String>,
     /// Not stopped yet.
     open: bool,
     /// The voice of the event it went to, once it has one.
@@ -968,12 +971,14 @@ impl<'a> PartReader<'a> {
                                 }
                             }
                         }
+                        let written = child.child_text("voice");
                         for (direction, relative_shift) in directions {
                             let hairpin = match direction.kind {
                                 DirectionKind::HairpinStart { number, .. } => {
                                     bar.hairpins.push(HairpinStart {
                                         staff,
                                         number,
+                                        written: written.map(str::to_owned),
                                         open: true,
                                         voice: None,
                                     });
@@ -981,7 +986,12 @@ impl<'a> PartReader<'a> {
                                 }
                                 DirectionKind::HairpinStop { number } => {
                                     let closed = bar.hairpins.iter().rposition(|start| {
-                                        start.open && (start.staff, start.number) == (staff, number)
+                                        start.open
+                                            && (start.staff, start.number) == (staff, number)
+                                            && match (start.written.as_deref(), written) {
+                                                (Some(start), Some(stop)) => start == stop,
+                                                _ => true,
+                                            }
                                     });
                                     if let Some(closed) = closed {
                                         bar.hairpins[closed].open = false;
