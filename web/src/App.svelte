@@ -489,6 +489,7 @@
       fermata: false,
       cue: false,
       double_dot: false,
+      tuplet: false,
       fingering: null,
       dynamic: null,
     };

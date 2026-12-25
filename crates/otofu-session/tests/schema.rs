@@ -121,6 +121,7 @@ fn what_the_menu_ticks_crosses_whole() {
         articulations: vec![Articulation::Staccato],
         fermata: true,
         double_dot: true,
+        tuplet: true,
         dynamic: Some("mf".into()),
         ..Marked::default()
     };
@@ -130,6 +131,7 @@ fn what_the_menu_ticks_crosses_whole() {
         "{json}"
     );
     assert!(json.contains(r#""double_dot":true"#), "{json}");
+    assert!(json.contains(r#""tuplet":true"#), "{json}");
     assert!(json.contains(r#""dynamic":"mf""#), "{json}");
     assert_eq!(
         serde_json::from_str::<Marked>(&json).expect("and readable"),

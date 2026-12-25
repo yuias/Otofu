@@ -217,6 +217,7 @@ export type Marked = {
   fermata: boolean;
   cue: boolean;
   double_dot: boolean;
+  tuplet: boolean;
   fingering: string | null;
   dynamic: string | null;
 };

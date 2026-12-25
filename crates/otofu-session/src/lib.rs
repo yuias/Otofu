@@ -383,6 +383,9 @@ pub struct Marked {
     /// Some chord with a written value is held and every one has two dots;
     /// with no chord held, the same of the rests.
     pub double_dot: bool,
+    /// Some chord or rest is held and every one is in a tuplet, which a
+    /// two-note tremolo is not.
+    pub tuplet: bool,
     /// The first held chord note's fingering as written ("3", "12").
     pub fingering: Option<String>,
     /// The dynamic a choice would replace: the first there is where
@@ -3603,7 +3606,9 @@ impl Session {
                 Event::Rest(_) => None,
             })
             .collect();
+        let places = self.held_places(ids);
         Marked {
+            tuplet: !places.is_empty() && places.iter().all(|&at| self.in_tuplet(at)),
             breath: !chords.is_empty()
                 && chords.iter().all(|chord| {
                     chord
@@ -3716,26 +3721,7 @@ impl Session {
         changes: &[(Id, Duration)],
         held: &HashSet<Id>,
     ) -> Result<Vec<Command>, RhythmRefusal> {
-        // A rest that says nothing at its moment: taking it up moves nothing
-        // a reader would miss. A spacer stays, since the rests that replace
-        // it would show, and so does a rest a line (an octave line, say) ends
-        // on, which the model refuses to remove.
-        let spanned: BTreeSet<Id> = self
-            .score
-            .parts
-            .iter()
-            .flat_map(|part| &part.spanners)
-            .flat_map(|spanner| [spanner.from, spanner.to])
-            .collect();
-        let silent = |event: &Event| {
-            matches!(event, Event::Rest(_))
-                && !is_spacer(event)
-                && event.fermata().is_none()
-                && event.clef_change().is_none()
-                && event.directions().is_empty()
-                && !spanned.contains(&event.id())
-                && !held.contains(&event.id())
-        };
+        let silent = self.silence(held);
 
         let mut by_voice: BTreeMap<(usize, usize, usize, usize), BTreeMap<Id, Duration>> =
             BTreeMap::new();
@@ -3790,7 +3776,7 @@ impl Session {
                 if let Some(range) = blocks.remove(&index) {
                     index = range.end;
                     let members = &voice.events[range];
-                    let (stands, flags) = tuplet::resized_block(members, &changed, &time, silent)?;
+                    let (stands, flags) = tuplet::resized_block(members, &changed, &time, &silent)?;
                     sets.extend(flags);
                     stretches.push(Stretch {
                         had: members.iter().map(|e| e.whole_notes(&time)).sum(),
@@ -3812,44 +3798,10 @@ impl Session {
                 });
             }
 
-            let laid = if matches!(time, TimeSignature::Free) {
-                stretches
-                    .into_iter()
-                    .flat_map(|stretch| stretch.stands)
-                    .collect()
-            } else {
-                walk(stretches, time.measure_length(), |from, length| {
-                    let spelled = insert::written_rests(&time, from, length)?;
-                    Some(spelled.into_iter().map(Rest::new).collect())
-                })
-                .ok_or(RhythmRefusal::NoRoom)?
-            };
-
-            let mut kept = HashSet::new();
-            let mut after = None;
-            let mut new = Vec::new();
-            for piece in laid {
-                match piece {
-                    Laid::Kept(id) => {
-                        kept.insert(id);
-                        after = Some(id);
-                    }
-                    Laid::New(rest) => new.push(Command::InsertEvent {
-                        voice: at,
-                        after,
-                        event: Event::Rest(rest),
-                    }),
-                }
-            }
-            removes.extend(
-                voice
-                    .events
-                    .iter()
-                    .filter(|event| !kept.contains(&event.id()))
-                    .map(|event| Command::RemoveEvent { id: event.id() }),
-            );
-            // Backwards, so that rests sharing an anchor end up in order.
-            inserts.extend(new.into_iter().rev());
+            let laid = bar_walk(stretches, &time)?;
+            let (removed, inserted) = relaid(at, &voice.events, laid);
+            removes.extend(removed);
+            inserts.extend(inserted);
         }
         let mut commands = sets;
         commands.extend(removes);
@@ -3859,6 +3811,31 @@ impl Session {
         } else {
             self.mended(commands)
         })
+    }
+
+    /// Which rests a change of rhythm may take up: one that says nothing at
+    /// its moment, so that taking it up moves nothing a reader would miss, and
+    /// is not among `held`.
+    fn silence<'a>(&self, held: &'a HashSet<Id>) -> impl Fn(&Event) -> bool + 'a {
+        // A spacer stays, since the rests that replace it would show, and so
+        // does a rest a line (an octave line, say) ends on, which the model
+        // refuses to remove.
+        let spanned: BTreeSet<Id> = self
+            .score
+            .parts
+            .iter()
+            .flat_map(|part| &part.spanners)
+            .flat_map(|spanner| [spanner.from, spanner.to])
+            .collect();
+        move |event: &Event| {
+            matches!(event, Event::Rest(_))
+                && !is_spacer(event)
+                && event.fermata().is_none()
+                && event.clef_change().is_none()
+                && event.directions().is_empty()
+                && !spanned.contains(&event.id())
+                && !held.contains(&event.id())
+        }
     }
 
     /// What a click in entry mode takes: where the point falls, what a note
@@ -3976,7 +3953,7 @@ impl Session {
         event: Event,
         mode: EntryMode,
     ) -> Option<Entry> {
-        self.entry_in(spot, voice, event, mode, false)
+        self.signed_entry(spot, voice, event, mode, false)
     }
 
     /// [`Session::entry`] with the event starting exactly where the caret
@@ -3994,18 +3971,21 @@ impl Session {
         event: Event,
         mode: EntryMode,
     ) -> Option<Entry> {
-        let spot = Spot {
-            part: caret.part,
-            staff: caret.staff,
-            measure: caret.measure,
-            // Entry does not read it: the event already says where its notes
-            // stand.
-            position: staffpos::MIDDLE_POSITION,
-            before: caret.onset,
-            after: caret.onset,
-            across: 0.0,
-        };
-        self.entry_in(spot, voice, event, mode, true)
+        self.signed_entry(spot_at(caret), voice, event, mode, true)
+    }
+
+    fn signed_entry(
+        &self,
+        spot: Spot,
+        voice: Option<u8>,
+        event: Event,
+        mode: EntryMode,
+        exact: bool,
+    ) -> Option<Entry> {
+        let mut mint = Mint(self.score.unminted());
+        let mut entry = self.entry_in(spot, voice, event, mode, exact, &mut mint)?;
+        entry.commands = self.signed(spot, entry.commands);
+        Some(entry)
     }
 
     /// The batch of an entry with its ties mended and the signs it needs: the
@@ -4021,6 +4001,8 @@ impl Session {
         commands
     }
 
+    /// The batch of an entry as it is before [`Session::signed`], for a caller
+    /// that changes it first and names what it adds from the same `mint`.
     fn entry_in(
         &self,
         spot: Spot,
@@ -4028,6 +4010,7 @@ impl Session {
         mut event: Event,
         mode: EntryMode,
         exact: bool,
+        mint: &mut Mint<impl Iterator<Item = Id>>,
     ) -> Option<Entry> {
         let landing = self.landing(spot, voice, &event, exact)?;
 
@@ -4051,16 +4034,13 @@ impl Session {
         // time, so that the entered notes are known before the batch runs.
         // Naming only some of them would let the rest be minted the same
         // numbers at apply time.
-        let mut mint = Mint(self.score.unminted());
         mint.adopt(&mut event);
         let at_end = exact
             && (landing.onset >= landing.time.measure_length().max(landing.filled)
                 || (matches!(landing.time, TimeSignature::Free)
                     && landing.onset == landing.filled));
         if mode == EntryMode::Insert || at_end {
-            let mut entry = self.insertion(spot, &landing, event, &mut mint)?;
-            entry.commands = self.signed(spot, entry.commands);
-            return Some(entry);
+            return self.insertion(spot, &landing, event, mint);
         }
         let entered = match &event {
             Event::Chord(chord) => chord.notes.iter().map(|note| note.id).collect(),
@@ -4130,14 +4110,16 @@ impl Session {
             from,
             to,
         };
-        commands.extend(self.write_over(&landing, run, event, &mut mint));
+        commands.extend(self.write_over(&landing, run, event, mint));
         // An onset no written value reaches, a triplet's in another voice say,
         // would leave rests that cannot be written, which insert refuses too.
+        // The entered rest may have no written value: [`Session::make_tuplet`]
+        // asks for room with one, and replaces it.
         let unwritable = |command: &Command| {
             matches!(
                 command,
                 Command::InsertEvent { event: Event::Rest(rest), .. }
-                    if matches!(rest.duration, Duration::Exact(_))
+                    if matches!(rest.duration, Duration::Exact(_)) && !entered.contains(&rest.id)
             )
         };
         if exact && commands.iter().any(unwritable) {
@@ -4145,7 +4127,7 @@ impl Session {
         }
         Some(Entry {
             onset,
-            commands: self.signed(spot, commands),
+            commands,
             entered,
         })
     }
@@ -5099,6 +5081,67 @@ fn walk(
     }
     flush(&mut slack, &mut dirty, &mut run, &mut pos, &mut laid)?;
     Some(laid)
+}
+
+/// The events of a bar as they will stand, from its voice's stretches. A bar
+/// in free time has no length to fill, so it just grows or shrinks.
+fn bar_walk(stretches: Vec<Stretch>, time: &TimeSignature) -> Result<Vec<Laid>, RhythmRefusal> {
+    if matches!(time, TimeSignature::Free) {
+        return Ok(stretches
+            .into_iter()
+            .flat_map(|stretch| stretch.stands)
+            .collect());
+    }
+    walk(stretches, time.measure_length(), |from, length| {
+        let spelled = insert::written_rests(time, from, length)?;
+        Some(spelled.into_iter().map(Rest::new).collect())
+    })
+    .ok_or(RhythmRefusal::NoRoom)
+}
+
+/// What turns the voice holding `events` into `laid`: the removal of what is
+/// not kept, and the insertion of the new rests, each after the kept event
+/// before it.
+fn relaid(at: VoiceRef, events: &[Event], laid: Vec<Laid>) -> (Vec<Command>, Vec<Command>) {
+    let mut kept = HashSet::new();
+    let mut after = None;
+    let mut inserts = Vec::new();
+    for piece in laid {
+        match piece {
+            Laid::Kept(id) => {
+                kept.insert(id);
+                after = Some(id);
+            }
+            Laid::New(rest) => inserts.push(Command::InsertEvent {
+                voice: at,
+                after,
+                event: Event::Rest(rest),
+            }),
+        }
+    }
+    // Backwards, so that rests sharing an anchor end up in order.
+    inserts.reverse();
+    let removes = events
+        .iter()
+        .filter(|event| !kept.contains(&event.id()))
+        .map(|event| Command::RemoveEvent { id: event.id() })
+        .collect();
+    (removes, inserts)
+}
+
+/// A caret as the spot [`Session::entry_in`] takes, the onset kept exactly.
+fn spot_at(caret: Caret) -> Spot {
+    Spot {
+        part: caret.part,
+        staff: caret.staff,
+        measure: caret.measure,
+        // Entry does not read it: the event already says where its notes
+        // stand.
+        position: staffpos::MIDDLE_POSITION,
+        before: caret.onset,
+        after: caret.onset,
+        across: 0.0,
+    }
 }
 
 /// A rest refilling freed time: a spacer where every event it replaces held

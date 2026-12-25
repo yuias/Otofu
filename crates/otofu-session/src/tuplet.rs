@@ -1,15 +1,19 @@
-//! Tuplet blocks: a run of members that is one tuplet, and the rhythm inside
-//! it. A block's span never changes, so what is changed inside is accounted
-//! for in inside time, the written time of its members, which the ratio does
-//! not enter into.
+//! Tuplets: making one, taking one off, and the rhythm inside one. A block is
+//! a run of members that is one tuplet. Its span never changes, so what is
+//! changed inside it is accounted for in inside time, the written time of its
+//! members, which the ratio does not enter into.
 
-use super::insert::parts_blocks;
-use super::{Laid, RhythmRefusal, Stretch, is_tuplet_member, walk};
-use otofu_model::{
-    Beats, Command, Duration, Event, Id, NoteValue, Rest, TimeSignature, TupletRatio, TupletStyle,
-    Voice,
+use super::insert::{self, parts_blocks};
+use super::{
+    Caret, EntryMode, Laid, Mint, RhythmRefusal, Session, Stretch, bar_walk, is_spacer,
+    is_tuplet_member, mended_beams, rehomed, relaid, spot_at, walk,
 };
-use std::collections::BTreeMap;
+use otofu_engrave::place::Spot;
+use otofu_model::{
+    Beats, Command, Duration, Event, EventAt, Id, Located, NoteValue, Rest, TimeSignature,
+    TupletRatio, TupletStyle, Voice, VoiceRef,
+};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 
 /// The events of the tuplet holding the member at `index` of a voice.
@@ -138,4 +142,478 @@ pub(super) fn resized_block(
     .ok_or(RhythmRefusal::NoRoomInTuplet)?;
     let commands = reflag(members, &mut laid);
     Ok((laid, commands))
+}
+
+impl Session {
+    /// What making the chords and rests held by `ids` one tuplet of `ratio`
+    /// takes, as one batch. They keep their written value, rests of it fill
+    /// the tuplet up, and it spans `ratio.normal` of that value.
+    ///
+    /// Where one event is held and `entering` names the entry mode in force,
+    /// the room it lacks is made as if that much were entered after it.
+    /// Otherwise the room is taken from the rests after it in the bar, as for a
+    /// longer value, and what is freed joins them. A bar in free time grows or
+    /// shrinks.
+    ///
+    /// [`RhythmRefusal::NotATuplet`] unless the held events follow one another
+    /// in one voice of one bar, are of one value without dots, are in no tuplet
+    /// or two-note tremolo and are at most `ratio.actual`, and where a number of
+    /// `ratio` is outside 2 to 16. [`RhythmRefusal::NoRoom`] where the room
+    /// cannot be made. An empty batch where no chord or rest is held or the two
+    /// numbers are equal.
+    pub fn make_tuplet(
+        &self,
+        ids: &[Id],
+        ratio: TupletRatio,
+        entering: Option<EntryMode>,
+    ) -> Result<Vec<Command>, RhythmRefusal> {
+        let numbers = 2..=16;
+        if !numbers.contains(&ratio.actual) || !numbers.contains(&ratio.normal) {
+            return Err(RhythmRefusal::NotATuplet);
+        }
+        let places = self.held_places(ids);
+        let Some(&at) = places.first() else {
+            return Ok(Vec::new());
+        };
+        if ratio.actual == ratio.normal {
+            return Ok(Vec::new());
+        }
+        let measure = &self.score.parts[at.part].staves[at.staff].measures[at.measure];
+        let voice = &measure.voices[at.voice];
+        let count = places.len();
+        // The places are in score order, so a run differs in the event alone.
+        let consecutive = places
+            .iter()
+            .zip(at.event..)
+            .all(|(&place, event)| place == EventAt { event, ..at });
+        if !consecutive || count > usize::from(ratio.actual) {
+            return Err(RhythmRefusal::NotATuplet);
+        }
+        let range = at.event..at.event + count;
+        let selected = &voice.events[range.clone()];
+        let Duration::Written { value, .. } = selected[0].duration() else {
+            return Err(RhythmRefusal::NotATuplet);
+        };
+        let plain = Duration::new(value);
+        if selected
+            .iter()
+            .any(|event| event.duration() != plain || is_tuplet_member(event) || is_spacer(event))
+            || range
+                .clone()
+                .any(|index| voice.tremolo_pair_of(index).is_some())
+        {
+            return Err(RhythmRefusal::NotATuplet);
+        }
+
+        let time = self
+            .in_force(at.part, at.staff, at.measure)
+            .ok_or(RhythmRefusal::NotATuplet)?
+            .time;
+        let free = matches!(time, TimeSignature::Free);
+        let into = VoiceRef {
+            measure: measure.id,
+            number: voice.number,
+        };
+        let member = plain.with_tuplet(ratio);
+        let mut commands: Vec<Command> = selected
+            .iter()
+            .map(|event| Command::SetDuration {
+                event: event.id(),
+                duration: member,
+            })
+            .collect();
+        let mut rests: Vec<Rest> = (count..usize::from(ratio.actual))
+            .map(|_| Rest::new(member))
+            .collect();
+        commands.push(Command::SetTuplet {
+            event: selected[0].id(),
+            start: true,
+            stop: false,
+        });
+        match rests.last_mut() {
+            Some(rest) => rest.tuplet_stop = true,
+            None => commands.push(Command::SetTuplet {
+                event: selected[count - 1].id(),
+                start: false,
+                stop: true,
+            }),
+        }
+
+        if let Some(mode) = entering
+            && count == 1
+            && !free
+        {
+            let (spot, room) = self.room_by_entry(at, into, value, ratio, rests, mode)?;
+            commands.extend(room);
+            self.rebeam(&mut commands, &[(into, free)]);
+            return Ok(self.signed(spot, commands));
+        }
+
+        let had: Beats = selected.iter().map(|event| event.whole_notes(&time)).sum();
+        let span = value.whole_notes() * Beats::from_integer(ratio.normal.into());
+        let mut stands: Vec<Laid> = selected
+            .iter()
+            .map(|event| Laid::Kept(event.id()))
+            .collect();
+        stands.extend(rests.into_iter().map(Laid::New));
+
+        let none = HashSet::new();
+        let silent = self.silence(&none);
+        let stretch = |event: &Event| Stretch {
+            had: event.whole_notes(&time),
+            now: None,
+            absorbable: silent(event) && !is_tuplet_member(event),
+            stands: vec![Laid::Kept(event.id())],
+        };
+        let mut stretches: Vec<Stretch> = voice.events[..range.start].iter().map(stretch).collect();
+        stretches.push(Stretch {
+            had,
+            // Unchanged in length, it leaves the rests after it as written.
+            now: (had != span).then_some(span),
+            absorbable: false,
+            stands,
+        });
+        stretches.extend(voice.events[range.end..].iter().map(stretch));
+
+        let (removes, inserts) = relaid(into, &voice.events, bar_walk(stretches, &time)?);
+        commands.extend(inserts);
+        commands.extend(removes);
+        self.rebeam(&mut commands, &[(into, free)]);
+        Ok(self.mended(commands))
+    }
+
+    /// Makes room for a tuplet begun on the event at `at` by entering after it,
+    /// in `mode`, the length the tuplet lacks: the batch of that entry, with
+    /// the `rests` of the tuplet standing where the entered rest would.
+    fn room_by_entry(
+        &self,
+        at: EventAt,
+        into: VoiceRef,
+        value: NoteValue,
+        ratio: TupletRatio,
+        mut rests: Vec<Rest>,
+        mode: EntryMode,
+    ) -> Result<(Spot, Vec<Command>), RhythmRefusal> {
+        let start = self.onset_of(at).ok_or(RhythmRefusal::NoRoom)?;
+        let written = value.whole_notes();
+        let onset = start + written;
+        let spot = spot_at(Caret {
+            part: at.part,
+            staff: at.staff,
+            measure: at.measure,
+            onset,
+        });
+        // It has no written value, and must not reach the score.
+        let room = written * Beats::from_integer(i64::from(ratio.normal) - 1);
+        let placeholder = Event::Rest(Rest::new(Duration::Exact(room)));
+        let mut mint = Mint(self.score.unminted());
+        let mut entry = self
+            .entry_in(spot, Some(into.number), placeholder, mode, true, &mut mint)
+            .ok_or(RhythmRefusal::NoRoom)?;
+        // More than one piece means a barline cuts the room, and one inserted
+        // elsewhere, or with an appended bar, is past the barline altogether.
+        let [id] = entry.entered[..] else {
+            return Err(RhythmRefusal::NoRoom);
+        };
+        let (index, after, placeholder) = entry
+            .commands
+            .iter()
+            .enumerate()
+            .find_map(|(index, command)| match command {
+                Command::InsertEvent {
+                    voice,
+                    after,
+                    event,
+                } if voice.measure == into.measure && event.id() == id => {
+                    Some((index, *after, event.clone()))
+                }
+                _ => None,
+            })
+            .ok_or(RhythmRefusal::NoRoom)?;
+
+        // The entry may have handed the placeholder what the silence it took
+        // over had to say. Each goes to the member rest sounding at its moment.
+        let length = written * Beats::new(ratio.normal.into(), ratio.actual.into());
+        let starts: Vec<Beats> = (1..=rests.len() as i64)
+            .map(|place| start + length * Beats::from_integer(place))
+            .collect();
+        let sounding = |moment: Beats| starts.iter().rposition(|&at| at <= moment).unwrap_or(0);
+        for direction in placeholder.directions() {
+            let to = sounding(onset + direction.offset);
+            rests[to]
+                .directions
+                .extend(rehomed(vec![direction.clone()], onset, starts[to]));
+        }
+        rests[sounding(onset)].fermata = placeholder.fermata();
+        rests[sounding(onset)].clef_change = placeholder.clef_change();
+
+        // Backwards, so that they end up in order after the anchor they share.
+        let members = rests.into_iter().rev().map(|rest| {
+            let mut event = Event::Rest(rest);
+            mint.adopt(&mut event);
+            Command::InsertEvent {
+                voice: into,
+                after,
+                event,
+            }
+        });
+        entry.commands.splice(index..=index, members);
+        Ok((spot, entry.commands))
+    }
+
+    /// What taking off the tuplets that hold `ids` takes, as one batch. Every
+    /// written value is kept. The room a tuplet then lacks is given up by its
+    /// rests after its last note, and then by the rests after it in the bar; in
+    /// free time the bar grows instead.
+    ///
+    /// [`RhythmRefusal::NotATuplet`] where a held chord or rest is in no
+    /// tuplet, [`RhythmRefusal::NoRoomInTuplet`] where a tuplet has members
+    /// without a ratio, and [`RhythmRefusal::NoRoom`] where the bar cannot take
+    /// the longer values. An empty batch where no chord or rest is held.
+    pub fn take_tuplet(&self, ids: &[Id]) -> Result<Vec<Command>, RhythmRefusal> {
+        let places = self.held_places(ids);
+        if places.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !places.iter().all(|&at| self.in_tuplet(at)) {
+            return Err(RhythmRefusal::NotATuplet);
+        }
+        // The tuplets held, under the voice of the bar and where each starts.
+        let mut by_voice: BTreeMap<_, BTreeMap<usize, Range<usize>>> = BTreeMap::new();
+        for at in places {
+            let voice =
+                &self.score.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice];
+            let range = block(voice, at.event);
+            by_voice
+                .entry((at.part, at.staff, at.measure, at.voice))
+                .or_default()
+                .insert(range.start, range);
+        }
+
+        let none = HashSet::new();
+        let silent = self.silence(&none);
+        let mut sets = Vec::new();
+        let mut inserts = Vec::new();
+        let mut removes = Vec::new();
+        let mut touched = Vec::new();
+        for ((part, staff, measure, voice), mut blocks) in by_voice {
+            let written = &self.score.parts[part].staves[staff].measures[measure];
+            let voice = &written.voices[voice];
+            let Some(force) = self.in_force(part, staff, measure) else {
+                continue;
+            };
+            let time = force.time;
+            let free = matches!(time, TimeSignature::Free);
+            let into = VoiceRef {
+                measure: written.id,
+                number: voice.number,
+            };
+            let kept_as_is = |event: &Event| Stretch {
+                had: event.whole_notes(&time),
+                now: None,
+                absorbable: silent(event) && !is_tuplet_member(event),
+                stands: vec![Laid::Kept(event.id())],
+            };
+
+            // Each member of the tuplets taken off, with its value outside one.
+            let mut members: Vec<(&Event, Duration)> = Vec::new();
+            let mut stretches = Vec::new();
+            let mut index = 0;
+            while index < voice.events.len() {
+                let Some(range) = blocks.remove(&index) else {
+                    stretches.push(kept_as_is(&voice.events[index]));
+                    index += 1;
+                    continue;
+                };
+                index = range.end;
+                let tuplet = &voice.events[range];
+                let plain = tuplet
+                    .iter()
+                    .map(|event| match event.duration() {
+                        Duration::Written {
+                            value,
+                            dots,
+                            tuplet: Some(_),
+                        } => Some(Duration::dotted(value, dots)),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or(RhythmRefusal::NoRoomInTuplet)?;
+                // The rests after the last note are only silence. A tuplet of
+                // rests alone keeps its first as a note would be kept.
+                let notes = tuplet
+                    .iter()
+                    .rposition(|event| matches!(event, Event::Chord(_)))
+                    .map_or(1, |last| last + 1);
+                let mut taken = vec![Stretch {
+                    had: tuplet[..notes]
+                        .iter()
+                        .map(|event| event.whole_notes(&time))
+                        .sum(),
+                    now: Some(
+                        plain[..notes]
+                            .iter()
+                            .map(|duration| duration.whole_notes(&time))
+                            .sum(),
+                    ),
+                    absorbable: false,
+                    stands: tuplet[..notes]
+                        .iter()
+                        .map(|event| Laid::Kept(event.id()))
+                        .collect(),
+                }];
+                taken.extend(
+                    tuplet[notes..]
+                        .iter()
+                        .zip(&plain[notes..])
+                        .map(|(rest, plain)| {
+                            let absorbable = silent(rest);
+                            Stretch {
+                                had: rest.whole_notes(&time),
+                                now: (!absorbable).then(|| plain.whole_notes(&time)),
+                                absorbable,
+                                stands: vec![Laid::Kept(rest.id())],
+                            }
+                        }),
+                );
+                members.extend(tuplet.iter().zip(plain));
+                if !free {
+                    stretches.extend(taken);
+                    continue;
+                }
+                // The bar may grow, so only what the notes leave of the old
+                // span is filled: a walk of the tuplet alone, with a limit
+                // they cannot pass.
+                let span: Beats = taken.iter().map(|stretch| stretch.had).sum();
+                let limit = span
+                    + taken
+                        .iter()
+                        .filter_map(|stretch| stretch.now)
+                        .sum::<Beats>();
+                let stands = walk(taken, limit, |from, length| {
+                    // A whole-bar rest would not read as part of a free bar.
+                    let spelled = insert::written_rests(&time, from, length)?;
+                    Some(
+                        spelled
+                            .into_iter()
+                            .map(|duration| match duration {
+                                Duration::Measure => Rest::new(Duration::new(NoteValue::Whole)),
+                                other => Rest::new(other),
+                            })
+                            .collect(),
+                    )
+                })
+                .ok_or(RhythmRefusal::NoRoom)?;
+                stretches.push(Stretch {
+                    had: span,
+                    now: None,
+                    absorbable: false,
+                    stands,
+                });
+            }
+
+            let laid = bar_walk(stretches, &time)?;
+            let stays: HashSet<Id> = laid
+                .iter()
+                .filter_map(|piece| match piece {
+                    Laid::Kept(id) => Some(*id),
+                    Laid::New(_) => None,
+                })
+                .collect();
+            for (event, duration) in members {
+                if !stays.contains(&event.id()) {
+                    continue;
+                }
+                sets.push(Command::SetDuration {
+                    event: event.id(),
+                    duration,
+                });
+                let (start, stop, _) = flags(event);
+                if start || stop {
+                    sets.push(Command::SetTuplet {
+                        event: event.id(),
+                        start: false,
+                        stop: false,
+                    });
+                }
+            }
+            let (removed, inserted) = relaid(into, &voice.events, laid);
+            inserts.extend(inserted);
+            removes.extend(removed);
+            touched.push((into, free));
+        }
+
+        // The new rests go in first: a voice whose last event is removed goes.
+        let mut commands = sets;
+        commands.extend(inserts);
+        commands.extend(removes);
+        self.rebeam(&mut commands, &touched);
+        Ok(self.mended(commands))
+    }
+
+    /// Where the chords and rests held by `ids` stand, in score order.
+    pub(super) fn held_places(&self, ids: &[Id]) -> BTreeSet<EventAt> {
+        let held = self.held(ids);
+        held.chords
+            .iter()
+            .chain(&held.rests)
+            .filter_map(|&id| match self.score.locate(id)? {
+                Located::Chord(at) | Located::Rest(at) => Some(at),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the event at `at` is in a tuplet, which a two-note tremolo is
+    /// not.
+    pub(super) fn in_tuplet(&self, at: EventAt) -> bool {
+        let voice =
+            &self.score.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice];
+        is_tuplet_member(&voice.events[at.event]) && voice.tremolo_pair_of(at.event).is_none()
+    }
+
+    /// Adds to `commands` what the written beams of `voices`, each with whether
+    /// its bar is in free time, need once the commands have run: a metred bar
+    /// loses them, as where insert moves its music, and a free one has them
+    /// mended.
+    fn rebeam(&self, commands: &mut Vec<Command>, voices: &[(VoiceRef, bool)]) {
+        let mut after = self.score.clone();
+        // A batch the score refuses goes on as it is, for `apply` to report.
+        if after.apply_all(commands.clone()).is_err() {
+            return;
+        }
+        for &(at, free) in voices {
+            let Some(Located::Measure {
+                part,
+                staff,
+                measure,
+            }) = after.locate(at.measure)
+            else {
+                continue;
+            };
+            let events: Vec<&Event> = after.parts[part].staves[staff].measures[measure]
+                .voices
+                .iter()
+                .filter(|voice| voice.number == at.number)
+                .flat_map(|voice| &voice.events)
+                .collect();
+            let beams = if free {
+                mended_beams(&events)
+            } else {
+                events
+                    .iter()
+                    .map(|event| {
+                        matches!(event, Event::Chord(chord) if !chord.beams.is_empty())
+                            .then(Vec::new)
+                    })
+                    .collect()
+            };
+            commands.extend(events.iter().zip(beams).filter_map(|(event, beams)| {
+                Some(Command::SetBeams {
+                    chord: event.id(),
+                    beams: beams?,
+                })
+            }));
+        }
+    }
 }
