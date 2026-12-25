@@ -464,6 +464,8 @@ fn a_bar_change_crosses() {
         ),
         (BarChange::Repeat, r#""Repeat""#),
         (BarChange::Times(3), r#"{"Times":3}"#),
+        (BarChange::FirstEnding, r#""FirstEnding""#),
+        (BarChange::SecondEnding, r#""SecondEnding""#),
     ] {
         assert_eq!(serde_json::to_string(&change).expect("writable"), written);
         assert_eq!(
@@ -478,10 +480,18 @@ fn bar_marks_cross() {
     let marks = BarMarks {
         barline: Barline::RepeatEnd,
         repeat: true,
+        first_ending: true,
+        second_ending: false,
         times: Some(3),
     };
     let json = serde_json::to_string(&marks).expect("writable");
-    assert_eq!(json, r#"{"barline":"RepeatEnd","repeat":true,"times":3}"#);
+    assert_eq!(
+        json,
+        concat!(
+            r#"{"barline":"RepeatEnd","repeat":true,"#,
+            r#""first_ending":true,"second_ending":false,"times":3}"#
+        )
+    );
     assert_eq!(
         serde_json::from_str::<BarMarks>(&json).expect("readable"),
         marks
@@ -489,11 +499,16 @@ fn bar_marks_cross() {
     let plain = BarMarks {
         barline: Barline::Regular,
         repeat: false,
+        first_ending: false,
+        second_ending: false,
         times: None,
     };
     assert_eq!(
         serde_json::to_string(&plain).expect("writable"),
-        r#"{"barline":"Regular","repeat":false,"times":null}"#
+        concat!(
+            r#"{"barline":"Regular","repeat":false,"#,
+            r#""first_ending":false,"second_ending":false,"times":null}"#
+        )
     );
 }
 
