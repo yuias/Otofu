@@ -1009,7 +1009,10 @@ fn field_look(ui: &mut Ui) {
         widget.corner_radius = CornerRadius::same(RADIUS_LG);
     }
     style.visuals.extreme_bg_color = p.field;
+    // egui frames a focused field and colours its selected text with one
+    // stroke, so the fill has to be another colour for the text to be seen.
     style.visuals.selection.stroke = Stroke::new(1.0, p.accent);
+    style.visuals.selection.bg_fill = p.accent_soft;
 }
 
 /// A single-line text field, `name` being its accessible name.
