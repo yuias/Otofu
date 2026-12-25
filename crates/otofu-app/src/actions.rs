@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, sync::LazyLock};
 
 use eframe::egui;
 use otofu_model::{Articulation, NoteValue, NoteheadShape};
-use otofu_session::View;
+use otofu_session::{BarChange, View};
 use serde::Deserialize;
 
 use crate::{editor::Fit, prefs::Paper};
@@ -78,6 +78,9 @@ pub enum Action {
     // Only menus and buttons reach these.
     /// Insert Measures Before, which has no key.
     InsertBarsBefore,
+    /// A choice from the page menu for the selected bars' barlines, repeats
+    /// and endings.
+    Bars(BarChange),
     ImportMusicXml,
     ImportMidi,
     ExportPdf,

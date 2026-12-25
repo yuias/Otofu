@@ -13,8 +13,8 @@ use otofu_model::{
 };
 use otofu_playback::Moment;
 use otofu_session::{
-    Bar, BarAt, BarEdit, BarRange, BarRefusal, CaretLine, Changed, EntryMode, HeldBars, KeyEntry,
-    KeyEvent, Marked, Pressed, Reading, Toward, With,
+    Bar, BarAt, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, EntryMode, HeldBars,
+    KeyEntry, KeyEvent, Marked, Pressed, Reading, Toward, With,
 };
 
 use crate::{
@@ -1265,6 +1265,11 @@ impl Editor {
         self.doc.session().marked(&self.ids())
     }
 
+    /// What the page menu ticks for the held bars.
+    pub fn bar_marks(&self) -> Option<BarMarks> {
+        self.doc.session().bar_marks(&self.bars()?.range)
+    }
+
     /// Moves the selection to the entry next to its last pick, showing the
     /// page it is on. Nothing changes where there is nowhere to go. While
     /// entering, the caret moves too, and with nothing picked the move starts
@@ -1362,7 +1367,9 @@ impl Editor {
     fn apply_bars(&mut self, edit: Result<BarEdit, BarRefusal>) -> Option<Changed> {
         match edit {
             Ok(edit) => {
-                let changed = self.carry_out(Some(edit.commands));
+                // An empty batch would still be a step to undo.
+                let commands = (!edit.commands.is_empty()).then_some(edit.commands);
+                let changed = self.carry_out(commands);
                 if changed.is_some() {
                     // Before `settle`, which would otherwise read the old
                     // range and select bars that slid into its place.
@@ -1593,6 +1600,11 @@ impl Editor {
                     Action::RemoveBars => session.remove_bars(&range),
                     _ => session.insert_bars(&range, action == Action::InsertBarsAfter),
                 };
+                self.apply_bars(edit)
+            }
+            Action::Bars(change) if self.bars().is_some() => {
+                let range = self.bars().expect("guarded").range;
+                let edit = self.doc.session().change_bars(&range, change);
                 self.apply_bars(edit)
             }
             Action::Delete => {

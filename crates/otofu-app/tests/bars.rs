@@ -22,8 +22,8 @@ use otofu_app::{
 };
 use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
-use otofu_model::{Command, Event as Music, Id, Instrument, NoteValue};
-use otofu_session::{EntryMode, NewDocument, Reading};
+use otofu_model::{Barline, Command, Event as Music, Id, Instrument, Measure, NoteValue};
+use otofu_session::{BarChange, EntryMode, NewDocument, Reading};
 
 const WINDOW: egui::Vec2 = vec2(1280.0, 800.0);
 
@@ -791,4 +791,190 @@ fn the_menu_pastes_what_the_window_returns() {
     harness.state_mut().perform(&ctx, Action::Paste);
     send(&mut harness, [Event::Paste(text)]);
     assert_eq!(chords(&harness), 2, "the answer to the menu is taken");
+}
+
+/// Right-clicks a bar, opens `submenu` of the page menu and chooses `item`.
+fn choose_within(harness: &mut Harness<'_, App>, measure: usize, submenu: Msg, item: Msg) {
+    open_menu(harness, 0, measure);
+    harness
+        .get_by_role_and_label(Role::MenuItem, tr(submenu))
+        .hover();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::MenuItem, tr(item))
+        .click();
+    harness.run();
+}
+
+/// Whether the page menu ticks `change`, or `None` where it does not offer it.
+fn tick(harness: &Harness<'_, App>, change: BarChange) -> Option<bool> {
+    fn find(entries: &[Entry], action: Action) -> Option<bool> {
+        entries.iter().find_map(|entry| match entry {
+            Entry::Item(item) if item.action == action => item.checked,
+            Entry::Submenu(menu) => find(&menu.entries, action),
+            _ => None,
+        })
+    }
+    find(&context(&harness.state().editor), Action::Bars(change))
+}
+
+/// Bar `measure` of every staff.
+fn across<'a>(harness: &'a Harness<'_, App>, measure: usize) -> Vec<&'a Measure> {
+    let score = harness.state().editor.doc().session().score();
+    score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .map(|staff| &staff.measures[measure])
+        .collect()
+}
+
+#[test]
+fn the_menu_repeats_the_selected_bars() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    select(&mut harness, 1, 2);
+    let repeated = |harness: &Harness<'_, App>| {
+        let starts: Vec<_> = across(harness, 1)
+            .iter()
+            .map(|bar| bar.left_barline)
+            .collect();
+        let ends: Vec<_> = across(harness, 2)
+            .iter()
+            .map(|bar| bar.right_barline)
+            .collect();
+        (starts, ends)
+    };
+    let on = (
+        vec![Some(Barline::RepeatStart); 2],
+        vec![Barline::RepeatEnd; 2],
+    );
+    let off = (vec![None; 2], vec![Barline::Regular; 2]);
+
+    choose(&mut harness, 0, 1, Msg::CtxRepeat);
+    assert_eq!(repeated(&harness), on);
+    assert_eq!(picked(&harness), [(0, 1), (0, 2)], "the bars stay held");
+
+    // The ticked item takes it off again.
+    choose(&mut harness, 0, 1, Msg::CtxRepeat);
+    assert_eq!(repeated(&harness), off);
+
+    undo(&mut harness);
+    assert_eq!(repeated(&harness), on);
+    undo(&mut harness);
+    assert_eq!(repeated(&harness), off);
+    assert!(!harness.state().editor.doc().session().can_undo());
+}
+
+#[test]
+fn the_menu_ticks_what_applies() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    let barlines = [Barline::Regular, Barline::Double, Barline::Final].map(BarChange::Barline);
+    let others = [
+        BarChange::Repeat,
+        BarChange::FirstEnding,
+        BarChange::SecondEnding,
+    ];
+    let ticks = |harness: &Harness<'_, App>, changes: [BarChange; 3]| {
+        changes.map(|change| tick(harness, change))
+    };
+    let (yes, no) = (Some(true), Some(false));
+    assert_eq!(ticks(&harness, others), [None; 3], "nothing is selected");
+
+    select(&mut harness, 1, 1);
+    assert_eq!(ticks(&harness, barlines), [yes, no, no]);
+    assert_eq!(ticks(&harness, others), [no, no, no]);
+
+    choose_within(&mut harness, 1, Msg::CtxBarline, Msg::BarlineDouble);
+    assert_eq!(ticks(&harness, barlines), [no, yes, no]);
+
+    choose(&mut harness, 0, 1, Msg::CtxFirstEnding);
+    // A first ending closes a repeat, which starts with the score here, so no
+    // barline style applies and the bar alone is not what repeats.
+    assert_eq!(ticks(&harness, barlines), [no, no, no]);
+    assert_eq!(ticks(&harness, others), [no, yes, no]);
+
+    select(&mut harness, 2, 2);
+    choose(&mut harness, 0, 2, Msg::CtxSecondEnding);
+    assert_eq!(ticks(&harness, others), [no, no, yes]);
+
+    select(&mut harness, 0, 1);
+    assert_eq!(ticks(&harness, others), [yes, no, no]);
+}
+
+#[test]
+fn times_played_needs_a_repeat_end() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    let counts =
+        |harness: &Harness<'_, App>| [2, 3, 4].map(|count| tick(harness, BarChange::Times(count)));
+    let offered = |harness: &mut Harness<'_, App>| {
+        open_menu(harness, 0, 1);
+        let shown = harness
+            .query_by_role_and_label(Role::MenuItem, tr(Msg::CtxTimes))
+            .is_some();
+        harness.key_press(Key::Escape);
+        harness.run();
+        shown
+    };
+
+    select(&mut harness, 1, 2);
+    assert!(!offered(&mut harness));
+    assert_eq!(counts(&harness), [None; 3]);
+
+    choose(&mut harness, 0, 1, Msg::CtxRepeat);
+    assert!(offered(&mut harness));
+    assert_eq!(counts(&harness), [Some(true), Some(false), Some(false)]);
+
+    choose_within(&mut harness, 1, Msg::CtxTimes, Msg::Times3);
+    assert_eq!(counts(&harness), [Some(false), Some(true), Some(false)]);
+    assert!(
+        across(&harness, 2)
+            .iter()
+            .all(|bar| bar.repeat_times == Some(3))
+    );
+
+    choose_within(&mut harness, 1, Msg::CtxBarline, Msg::BarlineDouble);
+    assert!(!offered(&mut harness));
+}
+
+#[test]
+fn a_second_ending_alone_says_why() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    select(&mut harness, 1, 1);
+    let was = revision(&harness);
+
+    choose(&mut harness, 0, 1, Msg::CtxSecondEnding);
+    assert_eq!(revision(&harness), was);
+    assert!(harness.state().editor.holds_bars(), "the selection stands");
+    assert_eq!(
+        harness.state().editor.status(),
+        "A second ending goes right after a first ending with a repeat"
+    );
+    Locale::Ja.set();
+    let japanese = harness.state().editor.status();
+    Locale::En.set();
+    assert_eq!(japanese, "2番括弧は、反復で終わる1番括弧の直後に付けます");
+}
+
+#[test]
+fn an_unchanged_choice_adds_no_undo() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    select(&mut harness, 1, 2);
+    let was = revision(&harness);
+
+    // The ticked style acts all the same, and finds nothing to change.
+    choose_within(&mut harness, 1, Msg::CtxBarline, Msg::BarlineSingle);
+    assert_eq!(revision(&harness), was);
+    assert!(!harness.state().editor.doc().session().can_undo());
+
+    choose(&mut harness, 0, 1, Msg::CtxRepeat);
+    let repeated = revision(&harness);
+    choose_within(&mut harness, 1, Msg::CtxTimes, Msg::Times2);
+    assert_eq!(revision(&harness), repeated);
+    undo(&mut harness);
+    assert!(!harness.state().editor.doc().session().can_undo());
 }

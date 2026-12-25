@@ -7,7 +7,8 @@
 //! is what lets the native side update items in place.
 
 use otofu_formats::Format;
-use otofu_model::{Articulation, NoteheadShape};
+use otofu_model::{Articulation, Barline, NoteheadShape};
+use otofu_session::BarChange;
 
 use crate::{
     actions::{self, Action, Binding},
@@ -271,6 +272,51 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
         measures.push(plain(Action::RemoveBars, Msg::CtxRemoveBars));
     }
 
+    let mut signs = Vec::new();
+    if let Some(marks) = editor.bar_marks() {
+        let choice = |change, text, checked| {
+            Entry::Item(Item {
+                checked: Some(checked),
+                ..item(Action::Bars(change), text)
+            })
+        };
+        let barlines = [
+            (Barline::Regular, Msg::BarlineSingle),
+            (Barline::Double, Msg::BarlineDouble),
+            (Barline::Final, Msg::BarlineFinal),
+        ];
+        signs.push(Entry::Submenu(Menu {
+            kind: Kind::Plain(Msg::CtxBarline),
+            entries: barlines
+                .into_iter()
+                .map(|(style, text)| {
+                    choice(BarChange::Barline(style), text, marks.barline == style)
+                })
+                .collect(),
+        }));
+        signs.push(choice(BarChange::Repeat, Msg::CtxRepeat, marks.repeat));
+        signs.push(choice(
+            BarChange::FirstEnding,
+            Msg::CtxFirstEnding,
+            marks.first_ending,
+        ));
+        signs.push(choice(
+            BarChange::SecondEnding,
+            Msg::CtxSecondEnding,
+            marks.second_ending,
+        ));
+        if let Some(times) = marks.times {
+            let counts = [(2, Msg::Times2), (3, Msg::Times3), (4, Msg::Times4)];
+            signs.push(Entry::Submenu(Menu {
+                kind: Kind::Plain(Msg::CtxTimes),
+                entries: counts
+                    .into_iter()
+                    .map(|(count, text)| choice(BarChange::Times(count), text, times == count))
+                    .collect(),
+            }));
+        }
+    }
+
     let mut top = Vec::new();
     if notes || chords || graces || rests || curves {
         let text = if bars {
@@ -409,7 +455,7 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
 
     let mut entries = Vec::new();
     let info = vec![plain(Action::FileInfo, Msg::MenuFileInfo)];
-    for group in [clipboard, measures, top, kinds, info] {
+    for group in [clipboard, measures, signs, top, kinds, info] {
         if group.is_empty() {
             continue;
         }
