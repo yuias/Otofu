@@ -3493,6 +3493,39 @@ fn a_toggled_rest_is_spelled_b_flat_in_f_major() {
 }
 
 #[test]
+fn toggling_both_ends_of_a_curve_removes_it_once() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+    ]]);
+    let chords: Vec<Id> = (0..3).map(|index| event_id(&score, 0, 0, index)).collect();
+    let tie = Spanner::new(
+        SpannerKind::Tie,
+        note_id_at(&score, 0, 0, 0, 0),
+        note_id_at(&score, 0, 0, 1, 0),
+    );
+    let slur = Spanner::new(SpannerKind::Slur, chords[0], chords[2]);
+    score.parts[0].spanners.extend([tie, slur]);
+    score.assign_ids();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let commands = session.rest_toggle(&chords).expect("the chords toggle");
+    session.apply(commands).expect("each curve goes once");
+    assert!(session.score().parts[0].spanners.is_empty());
+    assert!(
+        voice_events(&session, 0, 0)[..3]
+            .iter()
+            .all(|event| matches!(event, Event::Rest(_)))
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
 fn toggling_a_tied_chord_to_a_rest_takes_the_tie_with_it() {
     let font = font_or_skip!();
     let mut score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::D)]]);

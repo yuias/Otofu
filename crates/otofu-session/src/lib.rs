@@ -1935,6 +1935,8 @@ impl Session {
         }
 
         let mut spanner_removals = Vec::new();
+        // Both ends of a curve may be targets, and it can go only once.
+        let mut removed = HashSet::new();
         let mut inserts = Vec::new();
         let mut removes = Vec::new();
         let mut pair_repairs = Vec::new();
@@ -1957,7 +1959,9 @@ impl Session {
                     let ends = event.ids();
                     for part in &self.score.parts {
                         for spanner in &part.spanners {
-                            if ends.contains(&spanner.from) || ends.contains(&spanner.to) {
+                            if (ends.contains(&spanner.from) || ends.contains(&spanner.to))
+                                && removed.insert(spanner.id)
+                            {
                                 spanner_removals.push(Command::RemoveSpanner { id: spanner.id });
                             }
                         }
