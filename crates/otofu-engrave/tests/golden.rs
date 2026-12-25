@@ -4483,11 +4483,15 @@ fn a_dynamic_is_centred_on_the_note_it_marks() {
 #[test]
 fn a_reopened_ending_clears_the_clef() {
     let font = font_or_skip!();
-    // Pinned to factor 1: the fixture needs the ending to be carried onto a
-    // new system, which depends on exactly where the greedy break falls.
+    // Pinned to factor 1: where the greedy break falls decides whether an
+    // ending is carried onto a new system. This one opens on the last bar of
+    // the second and closes in the third.
     let mut opts = options();
     opts.system.least_stretch = 1.0;
-    let layout = engrave(&repeat_score(), &font, &NominalText, &opts);
+    let mut score = repeat_score();
+    let measures = &mut score.parts[0].staves[0].measures;
+    measures[16].ending_start = measures[18].ending_start.take();
+    let layout = engrave(&score, &font, &NominalText, &opts);
     // A bracket that opens on its own system hooks downwards where it starts.
     // One carried over from the system before does not, which is how the two
     // are told apart here.

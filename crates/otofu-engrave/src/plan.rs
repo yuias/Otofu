@@ -9128,13 +9128,11 @@ fn emit_endings(
 /// one mark over a run of measures, and the run's first measure is what a
 /// click on any part of it should reach.
 fn reopens_ending(score: &Score, key: StaffKey, index: usize) -> Option<Id> {
-    (0..index).rev().find_map(|earlier| {
-        let measure = measure_of(score, key, earlier)?;
-        if measure.ending_stop.is_some() {
-            return None;
-        }
-        measure.ending_start.is_some().then_some(measure.id)
-    })
+    let last = (0..index)
+        .rev()
+        .filter_map(|earlier| measure_of(score, key, earlier))
+        .find(|measure| measure.ending_start.is_some() || measure.ending_stop.is_some())?;
+    last.ending_stop.is_none().then_some(last.id)
 }
 
 fn push_ending(
@@ -21469,6 +21467,26 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn an_ending_of_several_bars_is_over_once_it_closes() {
+        let mut score = clef_bars_score(&[(Clef::TREBLE, false); 6]);
+        score.assign_ids();
+        let bars = &mut score.parts[0].staves[0].measures;
+        bars[1].ending_start = Some(vec![1]);
+        bars[2].ending_stop = Some(EndingStop::Hooked);
+        bars[4].ending_start = Some(vec![2]);
+        let opened = bars[1].id;
+        let second = bars[4].id;
+        let key = StaffKey { part: 0, staff: 0 };
+        let running: Vec<_> = (0..6)
+            .map(|index| reopens_ending(&score, key, index))
+            .collect();
+        assert_eq!(
+            running,
+            [None, None, Some(opened), None, None, Some(second)]
+        );
     }
 
     #[test]
