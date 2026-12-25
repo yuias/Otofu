@@ -737,6 +737,26 @@ impl Otofu {
             .transpose()
     }
 
+    /// What Shift-click takes while entering: the note at a point added to the
+    /// chord nearest it in `voice`, answered as `placing` answers, with the new
+    /// note alone in `entered`.
+    ///
+    /// Answers nothing over a rest or an empty bar, and where the chord already
+    /// has a note on that line or space.
+    pub fn chording(
+        &self,
+        page: usize,
+        x: f32,
+        y: f32,
+        voice: Option<u8>,
+    ) -> Result<Option<String>, JsError> {
+        self.session
+            .chording(page, Point::new(x, y), voice)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
     /// What putting a breath mark after every held chord takes, as one batch
     /// for `apply`, or taking the breath marks off where every held chord has
     /// one. A caesura is left alone.

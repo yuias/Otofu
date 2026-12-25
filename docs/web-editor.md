@@ -220,6 +220,11 @@ entering, switch between the two. Option-click (macOS) or Alt-click (Windows
 and Linux) uses the other mode for that one click. The status line names the
 mode while entering, and after each click names the mode that click used.
 
+Shift-click adds the note to the nearest chord of the voice instead, whatever the
+mode. It takes the chord's value and leaves the rhythm alone, so it is refused
+where a rest is nearest, and also on a line or space the chord already uses. It
+joins that one chord, not the ones tied to it, and is selected by itself.
+
 **Insert** puts the note in and moves the later music of the same voice on the
 same staff later by its length:
 

@@ -506,6 +506,7 @@
           keys: [ALTERNATE_KEY],
           label: entryMode === 'Insert' ? m.hint_click_overwrite() : m.hint_click_insert(),
         },
+        { keys: ['Shift'], label: m.hint_click_chord() },
       ];
     }
     const stem = { keys: keysFor('stem'), label: m.hint_stem() };
@@ -882,7 +883,8 @@
   function pickAt(x: number, y: number, additive: boolean, alternate: boolean) {
     if (!engine) return;
     if (entering) {
-      place(x, y, value, alternate);
+      if (additive) addToChord(x, y);
+      else place(x, y, value, alternate);
       return;
     }
     const answer = engine.hit(index, x, y, 3 / zoom);
@@ -1248,6 +1250,23 @@
       onset: fraction(at.onset),
       mode: modeName(used),
     });
+  }
+
+  /// Adds the note at a point to the chord nearest it.
+  function addToChord(x: number, y: number) {
+    if (!engine) return;
+    const going = engine.chording(index, x, y, voice ?? undefined);
+    if (!going) {
+      status = engine.spot(index, x, y) ? m.status_refused() : m.status_nothing();
+      return;
+    }
+    const at: Entry = JSON.parse(going);
+    if (!edit(at.commands)) return;
+    engine.keysEntered(JSON.stringify(at.entered));
+    readCaret();
+    pickNotes(at.entered);
+    // The value chosen says nothing about a note that takes the chord's.
+    describe();
   }
 
   /// Selects the notes just entered: they are what the next gesture is about,
