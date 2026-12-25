@@ -1096,6 +1096,52 @@ fn a_hairpin_closed_after_the_last_note_of_a_second_voice_keeps_its_stop() {
 }
 
 #[test]
+fn hairpins_of_two_voices_under_one_number_keep_their_own_stops() {
+    let wedge = |kind: &str| {
+        format!("<direction><direction-type><wedge type=\"{kind}\"/></direction-type></direction>")
+    };
+    let quarters = |voice: u8, count: usize| {
+        format!(
+            "<note><pitch><step>C</step><octave>4</octave></pitch>\
+            <duration>1</duration><voice>{voice}</voice><type>quarter</type></note>"
+        )
+        .repeat(count)
+    };
+    let zero = Beats::from_integer(0);
+
+    // Voice 1's hairpin is closed before voice 2 opens its own.
+    for (before, during, after) in [(0, 2, 2), (1, 1, 2)] {
+        let score = parse(&format!(
+            "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+            <attributes><divisions>1</divisions></attributes>{}{}{}\
+            <backup><duration>4</duration></backup>{}{}{}{}{}\
+            </measure></part></score-partwise>",
+            wedge("crescendo"),
+            quarters(1, 4),
+            wedge("stop"),
+            quarters(2, before),
+            wedge("diminuendo"),
+            quarters(2, during),
+            wedge("stop"),
+            quarters(2, after),
+        ));
+        let expected = [
+            (1, 0, true, zero),
+            (1, 3, false, Beats::new(1, 4)),
+            (2, before, true, zero),
+            (2, 2, false, zero),
+        ];
+        let voices = |score: &Score| score.parts[0].staves[0].measures[0].voices.clone();
+        assert_eq!(hairpin_ends(&voices(&score)), expected);
+        let again = parse(&otofu_musicxml::write_score(
+            &score,
+            &otofu_format::SourceLayout::default(),
+        ));
+        assert_eq!(hairpin_ends(&voices(&again)), expected);
+    }
+}
+
+#[test]
 fn a_relative_x_is_a_shift() {
     let score = parse(&bar(&format!(
         "<direction><direction-type><words relative-x=\"-104\">Ob. Viol.</words></direction-type></direction>\

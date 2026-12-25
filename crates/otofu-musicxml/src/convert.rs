@@ -566,9 +566,9 @@ struct PendingDirection {
     /// direction carried into the next bar keeps only this: its `default-x`
     /// named a spot in the bar it was written in.
     relative_shift: i32,
-    /// A hairpin stop read after a start of its number in the same bar, which
-    /// it must stay behind to pair with.
-    closes_here: bool,
+    /// For an end of a hairpin, the start in [`BarState::hairpins`]: itself, or
+    /// the one it closes. `None` for a stop whose start is in an earlier bar.
+    hairpin: Option<usize>,
 }
 
 /// An `<octave-shift>` start waiting for the chord it applies from.
@@ -602,6 +602,17 @@ struct Placed {
 /// in push order.
 type Starts = BTreeMap<(usize, u8), Vec<(Beats, Beats, usize)>>;
 
+/// A hairpin's start read this bar. A number can be used again in the same bar,
+/// so a stop is matched with its start as they are read.
+struct HairpinStart {
+    staff: usize,
+    number: u8,
+    /// Not stopped yet.
+    open: bool,
+    /// The voice of the event it went to, once it has one.
+    voice: Option<u8>,
+}
+
 /// State scoped to one measure, reset every bar: a chord never spans a
 /// barline, and neither does anything that decides where one lands.
 #[derive(Default)]
@@ -619,9 +630,8 @@ struct BarState {
     /// until the note that grace ornaments arrives, so it waits with it.
     grace_ends: BTreeMap<(usize, u8), Vec<SpannerEnd>>,
     placed: Option<Placed>,
-    /// The hairpins started so far this bar and not yet stopped, by staff and
-    /// number.
-    open_hairpins: BTreeSet<(usize, u8)>,
+    /// The hairpins started so far this bar, in the order they were read.
+    hairpins: Vec<HairpinStart>,
     /// One entry per event pushed this bar, by the voice it went to: a
     /// crossed head searches this to find a chord already placed at its
     /// onset, on whichever staff and voice it looks at, before falling back
@@ -680,6 +690,17 @@ struct SourceColumns {
     length: Beats,
     /// The measure's `width` in tenths, where the source gives one.
     width: Option<f64>,
+}
+
+impl BarState {
+    /// Notes the voice a hairpin's start went to.
+    fn hairpin_landed(&mut self, entry: &PendingDirection, voice: u8) {
+        if let (Some(start), DirectionKind::HairpinStart { .. }) =
+            (entry.hairpin, &entry.direction.kind)
+        {
+            self.hairpins[start].voice = Some(voice);
+        }
+    }
 }
 
 impl SourceColumns {
@@ -948,22 +969,33 @@ impl<'a> PartReader<'a> {
                             }
                         }
                         for (direction, relative_shift) in directions {
-                            let closes_here = match direction.kind {
+                            let hairpin = match direction.kind {
                                 DirectionKind::HairpinStart { number, .. } => {
-                                    bar.open_hairpins.insert((staff, number));
-                                    false
+                                    bar.hairpins.push(HairpinStart {
+                                        staff,
+                                        number,
+                                        open: true,
+                                        voice: None,
+                                    });
+                                    Some(bar.hairpins.len() - 1)
                                 }
                                 DirectionKind::HairpinStop { number } => {
-                                    bar.open_hairpins.remove(&(staff, number))
+                                    let closed = bar.hairpins.iter().rposition(|start| {
+                                        start.open && (start.staff, start.number) == (staff, number)
+                                    });
+                                    if let Some(closed) = closed {
+                                        bar.hairpins[closed].open = false;
+                                    }
+                                    closed
                                 }
-                                _ => false,
+                                _ => None,
                             };
                             self.pending.push(PendingDirection {
                                 staff,
                                 at,
                                 direction,
                                 relative_shift,
-                                closes_here,
+                                hairpin,
                             });
                         }
                     }
@@ -998,7 +1030,7 @@ impl<'a> PartReader<'a> {
                                 align: None,
                             },
                             relative_shift: 0,
-                            closes_here: false,
+                            hairpin: None,
                         });
                     }
                 }
@@ -1039,29 +1071,19 @@ impl<'a> PartReader<'a> {
                         .unwrap_or((latest_voice, latest_event));
                     // Hairpins pair in reading order, so a stop put in a voice
                     // before its start's would leave both ends alone.
-                    if let (true, DirectionKind::HairpinStop { number }, Some(measure)) = (
-                        entry.closes_here,
-                        &entry.direction.kind,
-                        measures.get(entry.staff),
-                    ) {
-                        let start = measure
-                            .voices
-                            .iter()
-                            .filter_map(|voice| {
-                                let event = voice
-                                    .events
-                                    .iter()
-                                    .rposition(|event| starts_hairpin(event, *number))?;
-                                Some((voice.number, event, voice.events.len() - 1))
-                            })
-                            .max();
-                        if let Some((voice, event, last)) = start
-                            && (voice, event) > home
-                        {
-                            home = (voice, last);
-                        }
+                    if matches!(entry.direction.kind, DirectionKind::HairpinStop { .. })
+                        && let Some(voice) =
+                            entry.hairpin.and_then(|start| bar.hairpins[start].voice)
+                        && voice > home.0
+                        && let Some(&(_, _, last)) = bar
+                            .starts
+                            .get(&(entry.staff, voice))
+                            .and_then(|starts| starts.last())
+                    {
+                        home = (voice, last);
                     }
                     let (voice, event) = home;
+                    bar.hairpin_landed(&entry, voice);
                     if let Some(events) = measures
                         .get_mut(entry.staff)
                         .and_then(|measure| {
@@ -1082,6 +1104,8 @@ impl<'a> PartReader<'a> {
                 None => {
                     entry.at = Beats::from_integer(0);
                     entry.direction.shift = entry.relative_shift;
+                    // The list it points into ends with the bar.
+                    entry.hairpin = None;
                     Some(entry)
                 }
             })
@@ -2031,7 +2055,7 @@ impl<'a> PartReader<'a> {
     fn take_pending(
         &mut self,
         measures: &mut [StaffMeasure],
-        bar: &BarState,
+        bar: &mut BarState,
         staff: usize,
         voice: u8,
         onset: Beats,
@@ -2054,11 +2078,13 @@ impl<'a> PartReader<'a> {
             };
             match earlier {
                 Some((other, event)) => {
+                    bar.hairpin_landed(&entry, other);
                     let events = &mut measures[staff].voice_mut(other).events;
                     entry.direction.offset = entry.at - model_onset(&events[..event], &time);
                     event_directions_mut(&mut events[event]).push(entry.direction);
                 }
                 None => {
+                    bar.hairpin_landed(&entry, voice);
                     land(&mut entry.direction, entry.at, onset);
                     taken.push(entry.direction);
                 }
@@ -2903,13 +2929,6 @@ fn event_starting_at(
                 .find(|&&(onset, _, _)| onset == at)
                 .map(|&(_, _, event)| (voice, event))
         })
-}
-
-/// Whether a hairpin numbered `number` starts on `event`.
-fn starts_hairpin(event: &Event, number: u8) -> bool {
-    event.directions().iter().any(|direction| {
-        matches!(direction.kind, DirectionKind::HairpinStart { number: held, .. } if held == number)
-    })
 }
 
 /// Moves every direction standing after its event onto the event it would be
