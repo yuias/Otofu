@@ -1823,3 +1823,36 @@ fn take_leaves_the_caret_where_a_rest_can_go() {
     let pressed = keys.rest(&mut session, with).expect("a good batch");
     assert!(matches!(pressed, Pressed::Entered(_)));
 }
+
+/// A pickup, or a bar a time change left short, is as long as its music: one
+/// voice of it must not grow alone.
+#[test]
+fn a_short_bar_does_not_grow() {
+    let _font = font_or_skip!();
+    use NoteValue::{Eighth, Half, Quarter};
+    for entering in MODES {
+        let session = opened(scored(vec![vec![note(Step::C, Quarter)]]));
+        let held = ids(&session, 0, &[0]);
+        let refused = Err(RhythmRefusal::NoRoom);
+        assert_eq!(session.make_tuplet(&held, TRIPLET, entering), refused);
+        assert_eq!(session.dot_toggle(&held, 1), refused);
+        assert_eq!(session.revaluing(&held, Half), refused);
+    }
+
+    // The rests in it still give room.
+    for entering in MODES {
+        let mut session = opened(scored(vec![vec![note(Step::C, Eighth), rest(Eighth)]]));
+        make(&mut session, 0, &[0], entering, beats(1, 4));
+        assert_eq!(shown(&session, 0), "[C8/3:2 r8/3:2 r8/3:2]");
+    }
+
+    // A voice that stops early in a full bar may use what it left unwritten.
+    let mut score = scored(vec![vec![note(Step::C, Half), note(Step::D, Half)]]);
+    let mut second = Voice::new(2);
+    second.events.push(note(Step::E, Quarter));
+    score.parts[0].staves[0].measures[0].voices.push(second);
+    score.assign_ids();
+    let session = opened(score);
+    let short = session.score().parts[0].staves[0].measures[0].voices[1].events[0].id();
+    assert!(session.dot_toggle(&[short], 1).is_ok());
+}

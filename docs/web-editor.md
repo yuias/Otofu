@@ -170,7 +170,9 @@ a dot off undoes putting it on. Where the rests after it and the bar's
 unwritten end are not enough, the change is refused rather than the bar
 overfilled or a note written over, and the status line says there is no room.
 It is refused the same way where no written rest could spell the silence left,
-as beside an incomplete tuplet. A bar in free time grows or shrinks instead.
+as beside an incomplete tuplet. A pickup, or another bar whose music is shorter
+than its metre, ends where its longest voice does, so it is not made longer
+either. A bar in free time grows or shrinks instead.
 
 In a tuplet a note keeps the ratio when it takes a value or a dot, as a rest
 does with a dot, and the tuplet keeps its length, in free time too: a longer

@@ -240,9 +240,13 @@ impl Session {
             }),
         }
 
+        // An entry may fill a bar shorter than its metre up; a tuplet may not
+        // make a pickup longer.
+        let end = self.bar_end(at.measure);
         if let Some(mode) = entering
             && count == 1
             && !free
+            && end >= time.measure_length()
         {
             let (spot, room) = self.room_by_entry(at, into, value, ratio, rests, mode)?;
             commands.extend(room);
@@ -276,7 +280,7 @@ impl Session {
         });
         stretches.extend(voice.events[range.end..].iter().map(stretch));
 
-        let (removes, inserts) = relaid(into, &voice.events, bar_walk(stretches, &time)?);
+        let (removes, inserts) = relaid(into, &voice.events, bar_walk(stretches, &time, end)?);
         commands.extend(inserts);
         commands.extend(removes);
         self.rebeam(&mut commands, &[(into, free)]);
@@ -513,7 +517,7 @@ impl Session {
                 });
             }
 
-            let laid = bar_walk(stretches, &time)?;
+            let laid = bar_walk(stretches, &time, self.bar_end(measure))?;
             let stays: HashSet<Id> = laid
                 .iter()
                 .filter_map(|piece| match piece {

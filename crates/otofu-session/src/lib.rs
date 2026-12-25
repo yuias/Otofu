@@ -3800,7 +3800,7 @@ impl Session {
                 });
             }
 
-            let laid = bar_walk(stretches, &time)?;
+            let laid = bar_walk(stretches, &time, self.bar_end(measure))?;
             let (removed, inserted) = relaid(at, &voice.events, laid);
             removes.extend(removed);
             inserts.extend(inserted);
@@ -5131,15 +5131,21 @@ fn walk(
 }
 
 /// The events of a bar as they will stand, from its voice's stretches. A bar
-/// in free time has no length to fill, so it just grows or shrinks.
-fn bar_walk(stretches: Vec<Stretch>, time: &TimeSignature) -> Result<Vec<Laid>, RhythmRefusal> {
+/// in free time has no length to fill, so it just grows or shrinks. `end` is
+/// where the bar's music ends on any staff: a pickup or another bar shorter
+/// than its metre must not grow in one voice alone.
+fn bar_walk(
+    stretches: Vec<Stretch>,
+    time: &TimeSignature,
+    end: Beats,
+) -> Result<Vec<Laid>, RhythmRefusal> {
     if matches!(time, TimeSignature::Free) {
         return Ok(stretches
             .into_iter()
             .flat_map(|stretch| stretch.stands)
             .collect());
     }
-    walk(stretches, time.measure_length(), |from, length| {
+    walk(stretches, time.measure_length().min(end), |from, length| {
         let spelled = insert::written_rests(time, from, length)?;
         Some(spelled.into_iter().map(Rest::new).collect())
     })

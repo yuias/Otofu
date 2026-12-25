@@ -745,7 +745,7 @@ impl Session {
 
     /// Where the music of a measure ends: its longest voice on any staff, or
     /// the metre's length where none says.
-    fn bar_end(&self, measure: usize) -> Beats {
+    pub(crate) fn bar_end(&self, measure: usize) -> Beats {
         let mut longest = Beats::default();
         let mut metre = Beats::default();
         for (part, held) in self.score.parts.iter().enumerate() {
