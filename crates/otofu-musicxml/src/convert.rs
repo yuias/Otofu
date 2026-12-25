@@ -566,6 +566,9 @@ struct PendingDirection {
     /// direction carried into the next bar keeps only this: its `default-x`
     /// named a spot in the bar it was written in.
     relative_shift: i32,
+    /// A hairpin stop read after a start of its number in the same bar, which
+    /// it must stay behind to pair with.
+    closes_here: bool,
 }
 
 /// An `<octave-shift>` start waiting for the chord it applies from.
@@ -616,6 +619,9 @@ struct BarState {
     /// until the note that grace ornaments arrives, so it waits with it.
     grace_ends: BTreeMap<(usize, u8), Vec<SpannerEnd>>,
     placed: Option<Placed>,
+    /// The hairpins started so far this bar and not yet stopped, by staff and
+    /// number.
+    open_hairpins: BTreeSet<(usize, u8)>,
     /// One entry per event pushed this bar, by the voice it went to: a
     /// crossed head searches this to find a chord already placed at its
     /// onset, on whichever staff and voice it looks at, before falling back
@@ -941,14 +947,25 @@ impl<'a> PartReader<'a> {
                                 }
                             }
                         }
-                        self.pending.extend(directions.into_iter().map(
-                            |(direction, relative_shift)| PendingDirection {
+                        for (direction, relative_shift) in directions {
+                            let closes_here = match direction.kind {
+                                DirectionKind::HairpinStart { number, .. } => {
+                                    bar.open_hairpins.insert((staff, number));
+                                    false
+                                }
+                                DirectionKind::HairpinStop { number } => {
+                                    bar.open_hairpins.remove(&(staff, number))
+                                }
+                                _ => false,
+                            };
+                            self.pending.push(PendingDirection {
                                 staff,
                                 at,
                                 direction,
                                 relative_shift,
-                            },
-                        ));
+                                closes_here,
+                            });
+                        }
                     }
                 }
                 // `<harmony>` is a measure child in its own right, not one of
@@ -981,6 +998,7 @@ impl<'a> PartReader<'a> {
                                 align: None,
                             },
                             relative_shift: 0,
+                            closes_here: false,
                         });
                     }
                 }
@@ -1017,8 +1035,33 @@ impl<'a> PartReader<'a> {
                     // moment is a better home than the latest one: a
                     // direction written after a later voice's last note
                     // stands where the cursor was, not at the staff's end.
-                    let (voice, event) = event_starting_at(&bar, entry.staff, entry.at, None)
+                    let mut home = event_starting_at(&bar, entry.staff, entry.at, None)
                         .unwrap_or((latest_voice, latest_event));
+                    // Hairpins pair in reading order, so a stop put in a voice
+                    // before its start's would leave both ends alone.
+                    if let (true, DirectionKind::HairpinStop { number }, Some(measure)) = (
+                        entry.closes_here,
+                        &entry.direction.kind,
+                        measures.get(entry.staff),
+                    ) {
+                        let start = measure
+                            .voices
+                            .iter()
+                            .filter_map(|voice| {
+                                let event = voice
+                                    .events
+                                    .iter()
+                                    .rposition(|event| starts_hairpin(event, *number))?;
+                                Some((voice.number, event, voice.events.len() - 1))
+                            })
+                            .max();
+                        if let Some((voice, event, last)) = start
+                            && (voice, event) > home
+                        {
+                            home = (voice, last);
+                        }
+                    }
+                    let (voice, event) = home;
                     if let Some(events) = measures
                         .get_mut(entry.staff)
                         .and_then(|measure| {
@@ -2862,6 +2905,13 @@ fn event_starting_at(
         })
 }
 
+/// Whether a hairpin numbered `number` starts on `event`.
+fn starts_hairpin(event: &Event, number: u8) -> bool {
+    event.directions().iter().any(|direction| {
+        matches!(direction.kind, DirectionKind::HairpinStart { number: held, .. } if held == number)
+    })
+}
+
 /// Moves every direction standing after its event onto the event it would be
 /// read back on.
 ///
@@ -2871,7 +2921,8 @@ fn event_starting_at(
 /// there: written before its event it is read onto a later one. So the
 /// direction is moved to the first later event of its voice, then of the later
 /// voices, that starts at or after the moment it falls on, or else to the
-/// staff's latest event, which a direction after the last note is read onto.
+/// staff's latest event, which a direction after the last note is read onto. A
+/// hairpin stop whose start is read after that event is read back where it is.
 /// Moved directions go ahead of the target's own, in the order they were read.
 fn reland_drifted_directions(measure: &mut StaffMeasure, time: &TimeSignature) {
     // Voices in ascending number, as the finished measure holds them and the
@@ -2893,6 +2944,22 @@ fn reland_drifted_directions(measure: &mut StaffMeasure, time: &TimeSignature) {
         return;
     };
 
+    let latest_position = slots.iter().position(|&slot| slot == latest);
+    let starts_after_latest: Vec<(usize, u8)> = slots
+        .iter()
+        .enumerate()
+        .filter(|&(position, _)| Some(position) > latest_position)
+        .flat_map(|(position, &(voice, event, _))| {
+            measure.voices[voice].events[event]
+                .directions()
+                .iter()
+                .filter_map(move |direction| match direction.kind {
+                    DirectionKind::HairpinStart { number, .. } => Some((position, number)),
+                    _ => None,
+                })
+        })
+        .collect();
+
     let mut moved: Vec<((usize, usize), Vec<Direction>)> = Vec::new();
     for (position, &(voice, event, onset)) in slots.iter().enumerate() {
         if (voice, event, onset) == latest {
@@ -2906,14 +2973,17 @@ fn reland_drifted_directions(measure: &mut StaffMeasure, time: &TimeSignature) {
             continue;
         }
         for mut direction in std::mem::take(directions) {
-            if direction.offset > Beats::from_integer(0) {
-                let at = onset + direction.offset;
-                // `slots` is in reading order, so what follows this event in
-                // it is the rest of its voice and then the later voices.
-                let target = slots[position + 1..]
-                    .iter()
-                    .find(|slot| slot.2 >= at)
-                    .unwrap_or(&latest);
+            let at = onset + direction.offset;
+            // `slots` is in reading order, so what follows this event in it is
+            // the rest of its voice and then the later voices.
+            let later = slots[position + 1..].iter().find(|slot| slot.2 >= at);
+            let stays = later.is_none()
+                && matches!(direction.kind, DirectionKind::HairpinStop { number }
+                    if starts_after_latest
+                        .iter()
+                        .any(|&(start, other)| start <= position && other == number));
+            if direction.offset > Beats::from_integer(0) && !stays {
+                let target = later.unwrap_or(&latest);
                 direction.offset = at - target.2;
                 match moved
                     .iter_mut()

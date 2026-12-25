@@ -1032,6 +1032,69 @@ fn a_voiceless_direction_after_a_voice_ends_goes_to_the_event_at_its_moment() {
     assert!(voices[0].events[3].directions().is_empty());
 }
 
+/// The ends of the hairpins of `voices`, as (voice, event,
+/// opens, offset).
+fn hairpin_ends(voices: &[otofu_model::Voice]) -> Vec<(u8, usize, bool, Beats)> {
+    let mut ends = Vec::new();
+    for voice in voices {
+        for (index, event) in voice.events.iter().enumerate() {
+            for direction in event.directions() {
+                let opens = matches!(direction.kind, DirectionKind::HairpinStart { .. });
+                ends.push((voice.number, index, opens, direction.offset));
+            }
+        }
+    }
+    ends
+}
+
+#[test]
+fn a_hairpin_closed_after_the_last_note_of_a_second_voice_keeps_its_stop() {
+    let wedge = |kind: &str| {
+        format!("<direction><direction-type><wedge type=\"{kind}\"/></direction-type></direction>")
+    };
+    let note = |ticks: u8, kind: &str| {
+        format!(
+            "<note><pitch><step>C</step><octave>4</octave></pitch>\
+            <duration>{ticks}</duration><voice>2</voice><type>{kind}</type></note>"
+        )
+    };
+    let zero = Beats::from_integer(0);
+
+    // Voice 1's last quarter starts later than the whole note, or no earlier
+    // than voice 2's last, and is read before the start.
+    let whole = after_a_backup(&format!(
+        "{}{}{}",
+        wedge("crescendo"),
+        note(4, "whole"),
+        wedge("stop")
+    ));
+    assert_eq!(
+        hairpin_ends(&whole),
+        [(2, 0, true, zero), (2, 0, false, Beats::from_integer(1))]
+    );
+    let quarters = after_a_backup(&format!(
+        "{}{}{}",
+        wedge("crescendo"),
+        note(1, "quarter").repeat(4),
+        wedge("stop")
+    ));
+    assert_eq!(
+        hairpin_ends(&quarters),
+        [(2, 0, true, zero), (2, 3, false, Beats::new(1, 4))]
+    );
+    // Voice 1 has a note where this one stops.
+    let half = after_a_backup(&format!(
+        "{}{}{}",
+        wedge("crescendo"),
+        note(2, "half"),
+        wedge("stop")
+    ));
+    assert_eq!(
+        hairpin_ends(&half),
+        [(2, 0, true, zero), (2, 0, false, Beats::new(1, 2))]
+    );
+}
+
 #[test]
 fn a_relative_x_is_a_shift() {
     let score = parse(&bar(&format!(

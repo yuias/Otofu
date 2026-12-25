@@ -14,8 +14,8 @@ use otofu_format::{
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, Clef, Direction, DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata,
-    FermataShape, Fingering, Grace, Id, Key, Lyric, LyricAlign, Measure, Note, NoteValue, Ornament,
-    OrnamentKind, Part, Pitch, Placement, Rest, Score, ScoreInfo, SourceBreak, Spanner,
+    FermataShape, Fingering, Grace, Hairpin, Id, Key, Lyric, LyricAlign, Measure, Note, NoteValue,
+    Ornament, OrnamentKind, Part, Pitch, Placement, Rest, Score, ScoreInfo, SourceBreak, Spanner,
     SpannerKind, Staff, Step, Syllabic, TimeSignature, Tremolo, Voice,
 };
 use otofu_musicxml::{parse_score, parse_score_with_layout, write_score};
@@ -1262,6 +1262,39 @@ fn direction_shift_and_negative_offsets_round_trip() {
     assert_eq!(xml.matches("relative-x=\"-8\"").count(), 1, "{xml}");
     assert!(!xml.contains("default-x"), "{xml}");
     assert_eq!(xml.matches("<offset>").count(), 2, "{xml}");
+}
+
+#[test]
+fn direction_a_hairpin_on_the_last_chord_of_a_second_voice_round_trips() {
+    let mut held = note(Step::E, 4, NoteValue::Whole);
+    held.directions = vec![
+        direction_of(
+            DirectionKind::HairpinStart {
+                number: 1,
+                shape: Hairpin::Crescendo,
+            },
+            Beats::from_integer(0),
+            0,
+        ),
+        direction_of(
+            DirectionKind::HairpinStop { number: 1 },
+            Beats::from_integer(1),
+            0,
+        ),
+    ];
+    let mut bar = measure_of(
+        1,
+        Some(Clef::TREBLE),
+        vec![Event::Chord(note(Step::C, 5, NoteValue::Quarter)); 4],
+    );
+    let mut second = Voice::new(2);
+    second.events = vec![Event::Chord(held)];
+    bar.voices.push(second);
+
+    assert_round_trips(
+        "direction_a_hairpin_on_the_last_chord_of_a_second_voice_round_trips",
+        &score_of(vec![Staff::new(vec![bar])]),
+    );
 }
 
 #[test]
