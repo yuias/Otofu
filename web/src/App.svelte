@@ -1431,6 +1431,10 @@
       edit(answer.Ok.commands, answer.Ok.select);
       return;
     }
+    if (typeof answer.Err === 'object') {
+      status = m.status_bars_crossing({ number: answer.Err.Crosses.number });
+      return;
+    }
     switch (answer.Err) {
       case 'EveryBar':
         status = m.status_every_bar();
@@ -1443,6 +1447,12 @@
         break;
       case 'Metre':
         status = m.status_bars_metre();
+        break;
+      case 'NoFirstEnding':
+        status = m.status_no_first_ending();
+        break;
+      case 'FreeTime':
+        status = m.status_free_time();
         break;
       case 'Gone':
         break;

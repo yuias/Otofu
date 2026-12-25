@@ -239,7 +239,15 @@ export type BarEdit = { commands: Command[]; select: BarRange | null };
 
 /// Why a command on bars did nothing. `Gone` is a range the pages no longer
 /// draw, which says nothing worth showing.
-export type BarRefusal = 'EveryBar' | 'Uneven' | 'NotBars' | 'Metre' | 'Gone';
+export type BarRefusal =
+  | 'EveryBar'
+  | 'Uneven'
+  | 'NotBars'
+  | 'Metre'
+  | 'Gone'
+  | 'NoFirstEnding'
+  | { Crosses: { number: number } }
+  | 'FreeTime';
 
 /// What `Otofu.insert_bars`, `Otofu.remove_bars` and `Otofu.paste_bars` answer.
 export type BarAnswer = { Ok: BarEdit } | { Err: BarRefusal };

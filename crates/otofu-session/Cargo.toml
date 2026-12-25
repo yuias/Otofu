@@ -16,3 +16,4 @@ serde_json.workspace = true
 
 [dev-dependencies]
 otofu-musicxml.workspace = true
+otofu-playback.workspace = true

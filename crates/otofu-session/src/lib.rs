@@ -44,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem::discriminant;
 
 mod bars;
+mod change;
 mod clip;
 mod curves;
 mod hairpins;
@@ -51,6 +52,7 @@ mod insert;
 mod keys;
 
 pub use bars::{BarEdit, BarRefusal};
+pub use change::{BarChange, BarMarks};
 use curves::places;
 pub use keys::{Caret, CaretLine, KeyEntry, KeyEvent, KeyedEntry, Pressed, With};
 use keys::{notes_of, sign_context, voice_of};

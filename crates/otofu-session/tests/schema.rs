@@ -10,12 +10,12 @@ use otofu_engrave::hit::Target;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Articulation, Beats, Chord, Command, Duration, Event, Id, Instrument, Measure,
-    NotePlacement, NoteValue, Part, Pitch, Score, Staff, Step, Voice,
+    Accidental, Articulation, Barline, Beats, Chord, Command, Duration, Event, Id, Instrument,
+    Measure, NotePlacement, NoteValue, Part, Pitch, Score, Staff, Step, Voice,
 };
 use otofu_session::{
-    BarAt, BarEdit, BarRange, BarRefusal, CaretLine, Changed, Entry, Held, KeyedEntry, Marked,
-    NewDocument, PartView, Pressed, Reading, Session, View,
+    BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, Entry, Held,
+    KeyedEntry, Marked, NewDocument, PartView, Pressed, Reading, Session, View,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -443,10 +443,58 @@ fn a_bar_refusal_crosses_as_err() {
         (BarRefusal::NotBars, "NotBars"),
         (BarRefusal::Metre, "Metre"),
         (BarRefusal::Gone, "Gone"),
+        (BarRefusal::NoFirstEnding, "NoFirstEnding"),
+        (BarRefusal::FreeTime, "FreeTime"),
     ] {
         let json = serde_json::to_string(&Err::<BarEdit, _>(refusal)).expect("writable");
         assert_eq!(json, format!(r#"{{"Err":"{name}"}}"#));
     }
+    // The one that names a measure is an object, which the shell tells apart.
+    let crosses = BarRefusal::Crosses { number: 12 };
+    let json = serde_json::to_string(&Err::<BarEdit, _>(crosses)).expect("writable");
+    assert_eq!(json, r#"{"Err":{"Crosses":{"number":12}}}"#);
+}
+
+#[test]
+fn a_bar_change_crosses() {
+    for (change, written) in [
+        (
+            BarChange::Barline(Barline::Double),
+            r#"{"Barline":"Double"}"#,
+        ),
+        (BarChange::Repeat, r#""Repeat""#),
+        (BarChange::Times(3), r#"{"Times":3}"#),
+    ] {
+        assert_eq!(serde_json::to_string(&change).expect("writable"), written);
+        assert_eq!(
+            serde_json::from_str::<BarChange>(written).expect("readable"),
+            change
+        );
+    }
+}
+
+#[test]
+fn bar_marks_cross() {
+    let marks = BarMarks {
+        barline: Barline::RepeatEnd,
+        repeat: true,
+        times: Some(3),
+    };
+    let json = serde_json::to_string(&marks).expect("writable");
+    assert_eq!(json, r#"{"barline":"RepeatEnd","repeat":true,"times":3}"#);
+    assert_eq!(
+        serde_json::from_str::<BarMarks>(&json).expect("readable"),
+        marks
+    );
+    let plain = BarMarks {
+        barline: Barline::Regular,
+        repeat: false,
+        times: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&plain).expect("writable"),
+        r#"{"barline":"Regular","repeat":false,"times":null}"#
+    );
 }
 
 #[test]

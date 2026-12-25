@@ -35,6 +35,12 @@ pub enum BarRefusal {
     Metre,
     /// The range is not drawn any more.
     Gone,
+    /// A second ending needs a first one that closes a repeat right before it.
+    NoFirstEnding,
+    /// Something in the bar with this number cannot be cut at a new barline.
+    Crosses { number: u32 },
+    /// The music is in free time.
+    FreeTime,
 }
 
 impl Session {
@@ -166,9 +172,10 @@ impl Session {
                 let next = held.measures.get(b);
 
                 // A repeat or ending that loses only one of its two ends is
-                // closed or opened on the bar beside the block, since the editor
-                // has no tool to write it again. A repeat closing with nothing
-                // to open it goes back to the start, so it is carried alike.
+                // closed or opened on the bar beside the block, since removing
+                // bars does not ask to take the sign off. A repeat closing with
+                // nothing to open it goes back to the start, so it is carried
+                // alike.
                 let mut repeat_signs = gone.iter().flat_map(|bar| {
                     [
                         (bar.left_barline == Some(Barline::RepeatStart)).then_some((true, bar)),

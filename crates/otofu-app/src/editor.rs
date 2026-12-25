@@ -475,15 +475,22 @@ impl Editor {
             Status::Cleared => tr(Msg::StatusCleared).to_owned(),
             Status::Retyped(text) => trf(Msg::StatusRetyped, &[("text", text)]),
             Status::Failed(message) => message.clone(),
-            Status::BarsRefused(refusal) => tr(match refusal {
-                BarRefusal::EveryBar => Msg::StatusEveryBar,
-                BarRefusal::Uneven => Msg::StatusUnevenBars,
-                BarRefusal::NotBars => Msg::StatusNotBars,
-                BarRefusal::Metre => Msg::StatusBarsMetre,
-                // `perform` never stores this one, since it says nothing.
-                BarRefusal::Gone => Msg::StatusNothing,
-            })
-            .to_owned(),
+            Status::BarsRefused(refusal) => {
+                let message = match refusal {
+                    BarRefusal::EveryBar => Msg::StatusEveryBar,
+                    BarRefusal::Uneven => Msg::StatusUnevenBars,
+                    BarRefusal::NotBars => Msg::StatusNotBars,
+                    BarRefusal::Metre => Msg::StatusBarsMetre,
+                    // `perform` never stores this one, since it says nothing.
+                    BarRefusal::Gone => Msg::StatusNothing,
+                    BarRefusal::NoFirstEnding => Msg::StatusNoFirstEnding,
+                    BarRefusal::Crosses { number } => {
+                        return trf(Msg::StatusBarsCrossing, &[("number", &number.to_string())]);
+                    }
+                    BarRefusal::FreeTime => Msg::StatusFreeTime,
+                };
+                tr(message).to_owned()
+            }
         }
     }
 
