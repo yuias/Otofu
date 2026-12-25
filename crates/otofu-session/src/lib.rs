@@ -33,10 +33,10 @@ use otofu_engrave::{EngraveOptions, Layout, PageStyle, Parts, RestStyle, engrave
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Articulation, BeamAction, Beats, Blank, BreathShape, Chord, Clef, ClefShape,
-    Command, Direction, DirectionKind, Duration, EditError, Event, EventAt, Fingering, Grace, Id,
-    Instrument, Key, Located, Lyric, Measure, MeasureAttributes, Note, NotePlacement, NoteValue,
-    NoteheadShape, Part, Pitch, Rest, Score, ScoreInfo, SpannerKind, StemDirection, Step,
-    TREMOLO_PAIR_RATIO, TimeSignature, TupletRatio, VoiceRef,
+    Command, Direction, DirectionKind, Duration, EditError, Event, EventAt, Fermata, Fingering,
+    Grace, Id, Instrument, Key, Located, Lyric, Measure, MeasureAttributes, Note, NotePlacement,
+    NoteValue, NoteheadShape, Part, Pitch, Rest, Score, ScoreInfo, SpannerKind, StemDirection,
+    Step, TREMOLO_PAIR_RATIO, TimeSignature, TupletRatio, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -358,6 +358,10 @@ pub struct Held {
 pub struct Marked {
     /// Some chord is held and every held chord has a breath mark.
     pub breath: bool,
+    /// The marks every held chord has.
+    pub articulations: Vec<Articulation>,
+    /// Some chord or rest is held and every one has a fermata.
+    pub fermata: bool,
     /// Some chord or rest is held and every one is a cue.
     pub cue: bool,
     /// The first held chord note's fingering as written ("3", "12").
@@ -3374,6 +3378,85 @@ impl Session {
         (!commands.is_empty()).then_some(commands)
     }
 
+    /// Puts `mark` on every held chord that lacks it, or takes it off where
+    /// every one has it. It takes the place of the mark it cannot stand with:
+    /// staccato and staccatissimo, accent and marcato, up-bow and down-bow.
+    ///
+    /// `None` where nothing would change.
+    pub fn articulation_toggle(&self, ids: &[Id], mark: Articulation) -> Option<Vec<Command>> {
+        use Articulation as A;
+        // Marks are stored from the note outwards.
+        let rank = |mark: Articulation| match mark {
+            A::Staccato | A::Staccatissimo => 0,
+            A::Tenuto => 1,
+            A::Accent | A::Marcato => 2,
+            A::UpBow | A::DownBow => 3,
+            A::BreathMark(_) | A::Caesura(_) => 4,
+        };
+        let other = match mark {
+            A::Staccato => Some(A::Staccatissimo),
+            A::Staccatissimo => Some(A::Staccato),
+            A::Accent => Some(A::Marcato),
+            A::Marcato => Some(A::Accent),
+            A::UpBow => Some(A::DownBow),
+            A::DownBow => Some(A::UpBow),
+            A::Tenuto | A::BreathMark(_) | A::Caesura(_) => None,
+        };
+        let chords: Vec<&Chord> = self
+            .held_events(ids)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Chord(chord) => Some(chord),
+                Event::Rest(_) => None,
+            })
+            .collect();
+        let take_off = chords
+            .iter()
+            .all(|chord| chord.articulations.contains(&mark));
+        let commands: Vec<Command> = chords
+            .into_iter()
+            .filter_map(|chord| {
+                let mut articulations = chord.articulations.clone();
+                if take_off {
+                    articulations.retain(|&held| held != mark);
+                } else if articulations.contains(&mark) {
+                    return None;
+                } else {
+                    articulations.retain(|&held| Some(held) != other);
+                    let at = articulations
+                        .iter()
+                        .position(|&held| rank(held) > rank(mark))
+                        .unwrap_or(articulations.len());
+                    articulations.insert(at, mark);
+                }
+                Some(Command::SetArticulations {
+                    chord: chord.id,
+                    articulations,
+                })
+            })
+            .collect();
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// Puts a fermata over every held chord and rest that has none, or takes
+    /// them off where every one has one. One already there keeps its shape.
+    ///
+    /// `None` where nothing would change.
+    pub fn fermata_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        let events = self.held_events(ids);
+        let take_off = events.iter().all(|event| event.fermata().is_some());
+        let fermata = (!take_off).then(Fermata::default);
+        let commands: Vec<Command> = events
+            .into_iter()
+            .filter(|event| take_off || event.fermata().is_none())
+            .map(|event| Command::SetFermata {
+                event: event.id(),
+                fermata,
+            })
+            .collect();
+        (!commands.is_empty()).then_some(commands)
+    }
+
     /// Makes every held chord and rest a cue, or makes them full size where
     /// every one already is. An event whose `cue` already equals the target is
     /// left alone, an imported sounding cue included. Anything sent says
@@ -3452,6 +3535,19 @@ impl Session {
                         .iter()
                         .any(|mark| matches!(mark, Articulation::BreathMark(_)))
                 }),
+            articulations: chords.first().map_or_else(Vec::new, |first| {
+                first
+                    .articulations
+                    .iter()
+                    .copied()
+                    .filter(|mark| {
+                        chords
+                            .iter()
+                            .all(|chord| chord.articulations.contains(mark))
+                    })
+                    .collect()
+            }),
+            fermata: !events.is_empty() && events.iter().all(|event| event.fermata().is_some()),
             cue: !events.is_empty()
                 && events.iter().all(|event| match event {
                     Event::Chord(chord) => chord.cue,

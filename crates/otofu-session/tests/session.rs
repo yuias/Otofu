@@ -10,11 +10,11 @@ use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, BreathShape,
     CaesuraShape, Chord, ChordKind, Clef, Command, Direction, DirectionKind, Duration, Event,
-    Fermata, Fingering, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Located, Lyric,
-    LyricAlign, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind,
-    Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff,
-    StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
-    VoiceRef,
+    Fermata, FermataShape, Fingering, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key,
+    Located, Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Ornament,
+    OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind,
+    Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio,
+    Voice, VoiceRef,
 };
 use otofu_session::{
     BarAt, BarRange, BarsTaken, Caret, Entry, EntryMode, Erasure, Marked, PartView, Reading,
@@ -9629,4 +9629,211 @@ fn dynamic_set_changes_the_picked_dynamics_together() {
     assert_eq!(kinds_at(&session, 2), [dynamic("pp")]);
     session.undo().expect("one step");
     assert_restored(session.score(), &before);
+}
+
+fn press_articulation(session: &mut Session, ids: &[Id], mark: Articulation) {
+    let commands = session
+        .articulation_toggle(ids, mark)
+        .expect("something changes");
+    session.apply(commands).expect("the edit applies");
+}
+
+fn press_fermata(session: &mut Session, ids: &[Id]) {
+    let commands = session.fermata_toggle(ids).expect("something changes");
+    session.apply(commands).expect("the edit applies");
+}
+
+fn articulations_at(session: &Session, index: usize) -> &[Articulation] {
+    &chord_at(session, index).articulations
+}
+
+/// A quarter carrying `marks`.
+fn articulated(step: Step, marks: &[Articulation]) -> Event {
+    let mut event = quarter_at(step);
+    let Event::Chord(chord) = &mut event else {
+        panic!("a chord")
+    };
+    chord.articulations = marks.to_vec();
+    event
+}
+
+#[test]
+fn articulation_toggle_adds_where_missing_then_takes_off_every_one() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        articulated(Step::C, &[Articulation::Tenuto]),
+        rest_of(NoteValue::Quarter),
+        quarter_at(Step::D),
+    ]]);
+    let ids = bar_ids(&score, 3);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let commands = session
+        .articulation_toggle(&ids, Articulation::Tenuto)
+        .expect("one chord lacks it");
+    assert_eq!(
+        commands,
+        [Command::SetArticulations {
+            chord: ids[2],
+            articulations: vec![Articulation::Tenuto],
+        }]
+    );
+    session.apply(commands).expect("the edit applies");
+    assert_eq!(
+        session.marked(&ids).articulations,
+        [Articulation::Tenuto],
+        "a rest has no marks to share"
+    );
+
+    press_articulation(&mut session, &ids, Articulation::Tenuto);
+    assert_eq!(articulations_at(&session, 0), []);
+    assert_eq!(articulations_at(&session, 2), []);
+    assert_eq!(session.marked(&ids).articulations, []);
+    session.undo().expect("one step");
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+
+    assert_eq!(
+        session.articulation_toggle(&ids[1..2], Articulation::Tenuto),
+        None
+    );
+    assert_eq!(session.articulation_toggle(&[], Articulation::Tenuto), None);
+    press_articulation(&mut session, &ids[2..], Articulation::Accent);
+    press_articulation(&mut session, &ids[2..], Articulation::Accent);
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn articulation_toggle_orders_marks_from_the_note_outwards() {
+    let font = font_or_skip!();
+    let breath = Articulation::BreathMark(BreathShape::Comma);
+    let score = scored(vec![vec![articulated(Step::C, &[breath])]]);
+    let ids = bar_ids(&score, 1);
+    let mut session = opened(score, font);
+
+    for mark in [
+        Articulation::UpBow,
+        Articulation::Tenuto,
+        Articulation::Accent,
+        Articulation::Staccato,
+    ] {
+        press_articulation(&mut session, &ids, mark);
+    }
+    assert_eq!(
+        articulations_at(&session, 0),
+        [
+            Articulation::Staccato,
+            Articulation::Tenuto,
+            Articulation::Accent,
+            Articulation::UpBow,
+            breath,
+        ]
+    );
+}
+
+#[test]
+fn articulation_toggle_leaves_the_order_of_marks_already_there() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![articulated(
+        Step::C,
+        &[Articulation::Accent, Articulation::Staccato],
+    )]]);
+    let ids = bar_ids(&score, 1);
+    let mut session = opened(score, font);
+
+    press_articulation(&mut session, &ids, Articulation::Tenuto);
+    assert_eq!(
+        articulations_at(&session, 0),
+        [
+            Articulation::Tenuto,
+            Articulation::Accent,
+            Articulation::Staccato,
+        ]
+    );
+}
+
+#[test]
+fn articulation_toggle_replaces_the_mark_it_cannot_stand_with() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![articulated(
+        Step::C,
+        &[
+            Articulation::Staccato,
+            Articulation::Tenuto,
+            Articulation::Accent,
+            Articulation::UpBow,
+        ],
+    )]]);
+    let ids = bar_ids(&score, 1);
+    let mut session = opened(score, font);
+
+    for (mark, expected) in [
+        (Articulation::Staccatissimo, Articulation::Staccato),
+        (Articulation::Marcato, Articulation::Accent),
+        (Articulation::DownBow, Articulation::UpBow),
+    ] {
+        press_articulation(&mut session, &ids, mark);
+        assert!(!articulations_at(&session, 0).contains(&expected));
+    }
+    assert_eq!(
+        articulations_at(&session, 0),
+        [
+            Articulation::Staccatissimo,
+            Articulation::Tenuto,
+            Articulation::Marcato,
+            Articulation::DownBow,
+        ]
+    );
+    for (mark, gone) in [
+        (Articulation::Staccato, Articulation::Staccatissimo),
+        (Articulation::Accent, Articulation::Marcato),
+        (Articulation::UpBow, Articulation::DownBow),
+    ] {
+        press_articulation(&mut session, &ids, mark);
+        assert!(!articulations_at(&session, 0).contains(&gone));
+    }
+}
+
+#[test]
+fn fermata_toggle_takes_rests_and_leaves_an_imported_shape() {
+    let font = font_or_skip!();
+    let square = Fermata {
+        shape: FermataShape::Long,
+        placement: Some(Placement::Below),
+    };
+    let mut first = quarter_at(Step::C);
+    *first.fermata_mut() = Some(square);
+    let score = scored(vec![vec![
+        first,
+        rest_of(NoteValue::Quarter),
+        quarter_at(Step::D),
+    ]]);
+    let ids = bar_ids(&score, 3);
+    let before = score.clone();
+    let mut session = opened(score, font);
+    let fermatas = |session: &Session| -> Vec<Option<Fermata>> {
+        voice_events(session, 0, 0)
+            .iter()
+            .map(Event::fermata)
+            .collect()
+    };
+
+    assert!(!session.marked(&ids).fermata);
+    press_fermata(&mut session, &ids);
+    let plain = Some(Fermata::default());
+    assert_eq!(fermatas(&session), [Some(square), plain, plain]);
+    assert!(session.marked(&ids).fermata);
+
+    press_fermata(&mut session, &ids);
+    assert_eq!(fermatas(&session), [None, None, None]);
+    session.undo().expect("one step");
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+
+    press_fermata(&mut session, &ids[1..]);
+    press_fermata(&mut session, &ids[1..]);
+    assert_restored(session.score(), &before);
+    assert_eq!(session.fermata_toggle(&[]), None);
+    assert!(!session.marked(&[]).fermata);
 }

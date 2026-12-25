@@ -800,10 +800,10 @@ impl Otofu {
             .transpose()
     }
 
-    /// What the page menu ticks for a selection: `{"breath", "cue",
-    /// "fingering", "dynamic"}`, `fingering` the first held note's finger as
-    /// written and `dynamic` the one a choice would replace, each `null` where
-    /// there is none.
+    /// What the page menu ticks for a selection: `{"breath", "articulations",
+    /// "fermata", "cue", "fingering", "dynamic"}`, `fingering` the first held
+    /// note's finger as written and `dynamic` the one a choice would replace,
+    /// each `null` where there is none.
     pub fn marked(&self, ids: &str) -> Result<String, JsError> {
         let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
         written(self.session.marked(&ids))

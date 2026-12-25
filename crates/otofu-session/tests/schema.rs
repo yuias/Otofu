@@ -10,8 +10,8 @@ use otofu_engrave::hit::Target;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Beats, Chord, Command, Duration, Event, Id, Instrument, Measure, NotePlacement,
-    NoteValue, Part, Pitch, Score, Staff, Step, Voice,
+    Accidental, Articulation, Beats, Chord, Command, Duration, Event, Id, Instrument, Measure,
+    NotePlacement, NoteValue, Part, Pitch, Score, Staff, Step, Voice,
 };
 use otofu_session::{
     BarAt, BarEdit, BarRange, BarRefusal, CaretLine, Changed, Entry, Held, KeyedEntry, Marked,
@@ -117,10 +117,16 @@ fn what_a_selection_holds_crosses_whole() {
 #[test]
 fn what_the_menu_ticks_crosses_whole() {
     let marked = Marked {
+        articulations: vec![Articulation::Staccato],
+        fermata: true,
         dynamic: Some("mf".into()),
         ..Marked::default()
     };
     let json = serde_json::to_string(&marked).expect("serialisable");
+    assert!(
+        json.contains(r#""articulations":["Staccato"],"fermata":true"#),
+        "{json}"
+    );
     assert!(json.contains(r#""dynamic":"mf""#), "{json}");
     assert_eq!(
         serde_json::from_str::<Marked>(&json).expect("and readable"),
