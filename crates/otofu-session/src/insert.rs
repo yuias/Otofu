@@ -108,6 +108,15 @@ pub(super) fn written_rests(
         .then_some(spelled)
 }
 
+/// The dotted beat of a compound metre, which is what one is read in. Six
+/// quarters are two dotted halves here, though they beam by quarters.
+pub(super) fn compound_beat(time: &TimeSignature) -> Option<Beats> {
+    (time.groups().len() == 1
+        && time.beats().is_multiple_of(3)
+        && (time.beats() > 3 || time.beat_type() >= 8))
+        .then(|| Beats::new(3, i64::from(time.beat_type().max(1))))
+}
+
 /// How a chord is written over `length` from `position` in a bar: one value
 /// where it fills the bar and has one, and otherwise the longest values that
 /// leave the beats in sight. Unlike rests they may be dotted: a compound metre
@@ -126,11 +135,7 @@ pub(super) fn chord_spelling(
         return Some(vec![value]);
     }
     let zero = Beats::default();
-    // Six quarters are two dotted halves here, though they beam by quarters.
-    let compound = time.groups().len() == 1
-        && time.beats().is_multiple_of(3)
-        && (time.beats() > 3 || time.beat_type() >= 8);
-    let beat = Beats::new(3, i64::from(time.beat_type().max(1)));
+    let compound = compound_beat(time);
     let two = Beats::from_integer(2);
     let plain = |value: NoteValue, at: Beats| (at / value.whole_notes()).is_integer();
     let dotted = |value: NoteValue, at: Beats| (at / (value.whole_notes() * two)).is_integer();
@@ -138,20 +143,20 @@ pub(super) fn chord_spelling(
     let mut spelled = Vec::new();
     let (mut at, mut left) = (position, length);
     while left > zero {
-        // How far into its beat this starts, in a compound metre.
-        let into = at - beat * (at / beat).floor();
         let fits = |value: NoteValue, dots: u8| {
             let span = Duration::dotted(value, dots).whole_notes(time);
             if span > left {
                 return false;
             }
-            if !compound {
+            let Some(beat) = compound else {
                 return if dots == 0 {
                     plain(value, at)
                 } else {
                     dotted(value, at)
                 };
-            }
+            };
+            // How far into its beat this starts.
+            let into = at - beat * (at / beat).floor();
             if span >= beat {
                 // One, two or four whole beats, and not two from the second.
                 return dots == 1 && (at / span).is_integer();

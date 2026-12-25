@@ -7,6 +7,10 @@
 //! `ReplaceMeasures` writes the lot, since a command for each bar or event
 //! would walk the score each time.
 //!
+//! Before the cut, notes tied over an old barline are joined again where one
+//! value writes them ([`join`]), so that going back to a metre does not leave
+//! its notes in the pieces the other one made.
+//!
 //! The division starts afresh with each stretch: at what has to stay on a
 //! barline, such as a repeat sign or a change of key. A pickup is left as it
 //! is. Within a stretch every moment keeps its distance from where it starts.
@@ -14,10 +18,13 @@
 //! the score, or where none of the run has a note.
 
 use super::change::{needed, range_end, resign, restate};
-use super::insert::{chord_spelling, is_absorbable, parts_blocks, pieces, written_rests};
+use super::insert::{
+    chord_spelling, compound_beat, is_absorbable, parts_blocks, pieces, written_rests,
+};
 use super::keys::notes_of;
 use super::{
-    BarEdit, BarRange, BarRefusal, InForce, Mint, Session, is_spacer, is_tuplet_member, rehomed,
+    BarEdit, BarRange, BarRefusal, InForce, Mint, Session, filled_value, is_spacer,
+    is_tuplet_member, rehomed,
 };
 use otofu_model::{
     Barline, Beats, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Measure,
@@ -162,13 +169,23 @@ struct Carried {
     directions: Vec<Direction>,
 }
 
-/// What splitting the notes of a part does to its curves.
+/// What splitting and joining the notes of a part does to its curves.
 #[derive(Default)]
 struct Splits {
+    /// The chords and notes joined into an earlier one, with what they are now.
+    joined: HashMap<Id, Id>,
     /// The last piece of each chord and note that was split.
     last: HashMap<Id, Id>,
     /// The notes the pieces are tied across.
     ties: Vec<(Id, Id)>,
+}
+
+/// The curves of a part by what they name: the kind, whether the curve starts
+/// there, and the other end.
+type Ends = HashMap<Id, Vec<(SpannerKind, bool, Id)>>;
+
+fn named(ends: &Ends, id: Id) -> &[(SpannerKind, bool, Id)] {
+    ends.get(&id).map_or(&[], Vec::as_slice)
 }
 
 /// A staff of the score, with what stands on its old bars.
@@ -548,6 +565,18 @@ impl Session {
         );
 
         let mut splits: Vec<Splits> = spanners.iter().map(|_| Splits::default()).collect();
+        let ends: Vec<Ends> = spanners
+            .iter()
+            .map(|curves| {
+                let mut ends = Ends::new();
+                for curve in curves {
+                    let (kind, from, to) = (curve.kind, curve.from, curve.to);
+                    ends.entry(from).or_default().push((kind, true, to));
+                    ends.entry(to).or_default().push((kind, false, from));
+                }
+                ends
+            })
+            .collect();
         let mut staves = Vec::with_capacity(sources.len());
         for source in sources {
             let numbers: Vec<u32> = source.old.iter().map(|bar| bar.number).collect();
@@ -568,7 +597,9 @@ impl Session {
                 .zip(&source.times)
                 .chain(quiet.iter().map(|bar| (bar, time)))
                 .collect();
-            let (lines, spare) = lay(&run, &grid);
+            let (mut lines, spare) = lay(&run, &grid);
+            let joined = &mut splits[source.part].joined;
+            join(&mut lines, source, &grid, &ends[source.part], joined);
 
             let (mut bars, carried) = cut(lines, &grid, &numbers, mint, &mut splits[source.part])?;
             let mut clefs = vec![None; grid.bars()];
@@ -612,6 +643,15 @@ impl Session {
         // each note needed printed, and after.
         let tied_before: Vec<HashSet<Id>> = spanners.iter().map(|curves| tied(curves)).collect();
         for (curves, splits) in spanners.iter_mut().zip(&splits) {
+            // A curve naming a note that was joined into an earlier one names
+            // that one, and the tie that held the two goes.
+            curves.retain_mut(|curve| {
+                let now = |id: Id| *splits.joined.get(&id).unwrap_or(&id);
+                let (from, to) = (now(curve.from), now(curve.to));
+                let held = curve.kind == SpannerKind::Tie && from == to && curve.from != curve.to;
+                (curve.from, curve.to) = (from, to);
+                !held
+            });
             let last = |id: Id| *splits.last.get(&id).unwrap_or(&id);
             for curve in curves.iter_mut() {
                 match curve.kind {
@@ -884,6 +924,226 @@ fn lay(run: &[(&Measure, &TimeSignature)], grid: &Grid) -> (Vec<Line>, u8) {
         }
     }
     (lines, spare)
+}
+
+/// Makes one note of the chords of a voice that are tied over old barlines,
+/// with the pieces such a note was written as inside a bar, where a value writes
+/// them at their new place. The first keeps its ids, and `joined` takes those
+/// of the others.
+fn join(
+    lines: &mut [Line],
+    source: &Source,
+    grid: &Grid,
+    ends: &Ends,
+    joined: &mut HashMap<Id, Id>,
+) {
+    for line in lines {
+        // The first and last item of each run to join, and what writes it.
+        let mut runs = Vec::new();
+        let items = &line.items;
+        let mut first = 0;
+        while first < items.len() {
+            let mut found = None;
+            let mut last = first;
+            while let Some(next) = items.get(last + 1)
+                && !grid.crosses(items[first].at, next.at + next.length)
+                && continues(&items[last], next, source, ends)
+                // A slur within the run would be left on one chord.
+                && !named(ends, next.event.id()).iter().any(|&(kind, _, other)| {
+                    kind == SpannerKind::Slur
+                        && items[first..=last].iter().any(|item| item.event.id() == other)
+                })
+            {
+                last += 1;
+                if let Some(value) = joined_value(items, first..last + 1, source, grid, ends) {
+                    found = Some((first, last, value));
+                }
+            }
+            first = found.map_or(first, |(_, last, _)| last) + 1;
+            runs.extend(found);
+        }
+        if runs.is_empty() {
+            continue;
+        }
+
+        let mut runs = runs.into_iter().peekable();
+        let mut kept: Vec<Item> = Vec::with_capacity(line.items.len());
+        // The notes of the last item taken into the one kept.
+        let mut before: Vec<Id> = Vec::new();
+        for (index, item) in std::mem::take(&mut line.items).into_iter().enumerate() {
+            let Some(&(_, last, value)) = runs.peek().filter(|&&(first, ..)| first < index) else {
+                if let Event::Chord(chord) = &item.event {
+                    before = chord.notes.iter().map(|note| note.id).collect();
+                }
+                kept.push(item);
+                continue;
+            };
+            let held = kept.last_mut().expect("the first of the run is kept");
+            held.length += item.length;
+            let (Event::Chord(head), Event::Chord(tail)) = (&mut held.event, item.event) else {
+                unreachable!("only chords are tied")
+            };
+            joined.insert(tail.id, head.id);
+            for note in &mut before {
+                for &(_, _, to) in named(ends, *note)
+                    .iter()
+                    .filter(|&&(kind, starts, _)| kind == SpannerKind::Tie && starts)
+                {
+                    joined.insert(to, *joined.get(note).unwrap_or(note));
+                    *note = to;
+                }
+            }
+            if index == last {
+                head.duration = value;
+                head.fermata = tail.fermata;
+                let ending = tail.articulations.into_iter();
+                head.articulations
+                    .extend(ending.filter(|mark| mark.follows_the_note()));
+                runs.next();
+            }
+        }
+        line.items = kept;
+    }
+}
+
+/// Whether `next` only holds `held` on: every note tied to its like, and
+/// nothing said where they meet that one note would lose.
+fn continues(held: &Item, next: &Item, source: &Source, ends: &Ends) -> bool {
+    let (Event::Chord(first), Event::Chord(later)) = (&held.event, &next.event) else {
+        return false;
+    };
+    if held.at + held.length != next.at
+        || is_tuplet_member(&held.event)
+        || is_tuplet_member(&next.event)
+        || first.tremolo.is_some()
+        || first.fermata.is_some()
+        || first
+            .articulations
+            .iter()
+            .any(|mark| mark.follows_the_note())
+        || first.notes.len() != later.notes.len()
+    {
+        return false;
+    }
+    // A clef stated by the bar, or changed to by any voice, at a barline
+    // between them.
+    let (bar, time) = (&source.old[next.bar], &source.times[next.bar]);
+    let clef = held.bar != next.bar
+        && (bar.attributes.clef.is_some()
+            || bar
+                .clef_changes(time)
+                .first()
+                .is_some_and(|&(at, _)| at == Beats::default()));
+    // A line over chords that stops at the first or starts at the next one.
+    let line = |id: Id, start: bool| {
+        named(ends, id).iter().any(|&(kind, starts, _)| {
+            starts == start
+                && matches!(
+                    kind,
+                    SpannerKind::OctaveLine { .. } | SpannerKind::TrillLine
+                )
+        })
+    };
+    if clef || line(first.id, false) || line(later.id, true) {
+        return false;
+    }
+
+    // The notes of `next` in the order of those tied into them.
+    let mut order = Vec::with_capacity(first.notes.len());
+    for note in &first.notes {
+        let mut out = named(ends, note.id)
+            .iter()
+            .filter(|&&(_, starts, _)| starts);
+        let (Some(&(SpannerKind::Tie, _, to)), None) = (out.next(), out.next()) else {
+            return false;
+        };
+        let Some(at) = later.notes.iter().position(|note| note.id == to) else {
+            return false;
+        };
+        let into = named(ends, to).iter().filter(|&&(_, starts, _)| !starts);
+        if into.count() != 1 || order.contains(&at) {
+            return false;
+        }
+        order.push(at);
+    }
+
+    // `next` has to be what `pieces` would have made of the first, but for
+    // what it moves to the end of a note.
+    let spelled = [first.duration, later.duration]
+        .map(|duration| (0, Beats::default(), duration))
+        .to_vec();
+    // Only compared, which ignores ids, so none are used up.
+    let mut unnamed = Mint(std::iter::repeat(Id::UNASSIGNED));
+    let split = pieces(&held.event, spelled, &mut unnamed).pop();
+    let mut own = later.clone();
+    own.notes = order.iter().map(|&at| later.notes[at].clone()).collect();
+    own.fermata = None;
+    own.articulations.retain(|mark| !mark.follows_the_note());
+    own.beams.clear();
+    matches!(split, Some((.., Event::Chord(plain))) if plain == own)
+}
+
+/// The one value that writes the tied items `run` where they now stand.
+fn joined_value(
+    items: &[Item],
+    run: Range<usize>,
+    source: &Source,
+    grid: &Grid,
+    ends: &Ends,
+) -> Option<Duration> {
+    let (head, tail) = (&items[run.start], &items[run.end - 1]);
+    // A tie inside an old bar, with no barline tie beside it, is as written.
+    if head.bar == tail.bar {
+        return None;
+    }
+    // Whether the pieces of the run in one old bar are what writing their sum
+    // there gives, as where a division cut a note and spelled its share.
+    let written = |share: &[Item]| {
+        let position = share[0].at - grid.starts[share[0].bar];
+        let length = share.iter().map(|item| item.length).sum();
+        chord_spelling(position, length, &source.times[share[0].bar]).is_some_and(|spelled| {
+            spelled
+                .into_iter()
+                .eq(share.iter().map(|item| item.event.duration()))
+        })
+    };
+    let shares = || items[run.clone()].chunk_by(|a, b| a.bar == b.bar);
+    // Other ties inside an old bar stay.
+    if !shares().all(|share| share.len() == 1 || written(share)) {
+        return None;
+    }
+    let bar = grid.bar_of(head.at);
+    let position = head.at - grid.edges[bar];
+    let length = tail.at + tail.length - head.at;
+    if let Some([value]) = chord_spelling(position, length, &grid.time).as_deref() {
+        return Some(*value);
+    }
+
+    // A note may be written off that grid, such as a dotted half from the
+    // second beat. It is put back only where the run is what cutting such a
+    // note leaves, so that other ties do not turn into unusual values.
+    let value = filled_value(length, &grid.time)?;
+    let Duration::Written {
+        value: undotted, ..
+    } = value
+    else {
+        return None;
+    };
+    let placed = match compound_beat(&grid.time) {
+        Some(beat) => (position / beat).is_integer() && (length / beat).is_integer(),
+        None => (position / (undotted.whole_notes() / Beats::from_integer(2))).is_integer(),
+    };
+    // No tie runs on to another note of the same bar.
+    let tied = |item: &Item, start: bool| {
+        matches!(&item.event, Event::Chord(chord) if chord.notes.iter().any(|note| {
+            named(ends, note.id)
+                .iter()
+                .any(|&(kind, starts, _)| kind == SpannerKind::Tie && starts == start)
+        }))
+    };
+    let more = position > Beats::default() && tied(head, false)
+        || position + length < grid.length(bar) && tied(tail, true);
+    (placed && !more && shares().all(written)).then_some(value)
 }
 
 /// The first of the old bars `run` of a staff with a tuplet or a tremolo pair

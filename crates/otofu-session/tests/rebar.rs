@@ -1446,6 +1446,353 @@ fn edge_slurred_notes_perform_equally() {
     assert_eq!(perform(session.score(), &[0, 1, 2]).notes, began);
 }
 
+/// One part under `time`, its bars holding these events, with a tie from each
+/// pair of (bar, event) to the other, note by note.
+fn tied_score(time: (u8, u8), held: Vec<Vec<Event>>, ties: &[[(usize, usize); 2]]) -> Score {
+    let mut measures: Vec<Measure> = (1..)
+        .zip(held)
+        .map(|(number, events)| bar(number, events))
+        .collect();
+    measures[0].attributes.time = Some(TimeSignature::new(time.0, time.1));
+    let mut fixture = score(vec![measures]);
+    let measures = &fixture.parts[0].staves[0].measures;
+    let spanners: Vec<Spanner> = ties
+        .iter()
+        .flat_map(|&[from, to]| {
+            let held = |(bar, event): (usize, usize)| notes(&events(&measures[bar], 1)[event]);
+            held(from)
+                .iter()
+                .zip(held(to))
+                .map(|(from, to)| Spanner::new(SpannerKind::Tie, from.id, to.id))
+        })
+        .collect();
+    fixture.parts[0].spanners = spanners;
+    fixture.assign_ids();
+    fixture
+}
+
+/// Divides the whole score into `through` and back into `time`.
+fn there_and_back(session: &mut Session, through: (u8, u8), time: (u8, u8)) {
+    let last = session.score().measure_count() - 1;
+    change(session, 0, last, metre(through.0, through.1));
+    let last = session.score().measure_count() - 1;
+    change(session, 0, last, metre(time.0, time.1));
+}
+
+#[test]
+fn join_there_and_back_restores_the_notes() {
+    if font().is_none() {
+        eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+        return;
+    }
+    let fermata = Some(Fermata {
+        shape: FermataShape::Normal,
+        placement: None,
+    });
+    let mut signed = chord(&[(Step::F, 4), (Step::A, 4)], value(HALF));
+    {
+        let held = chord_of(&mut signed);
+        held.notes[0] = Note::new(Pitch::new(Step::F, 1, 4));
+        held.notes[0].accidental = Some(Accidental::Sharp);
+        held.articulations = vec![
+            Articulation::Staccato,
+            Articulation::BreathMark(BreathShape::Comma),
+        ];
+        held.fermata = fermata;
+    }
+    let mut sung = c(value(HALF));
+    chord_of(&mut sung).lyrics = vec![Lyric {
+        number: 1,
+        text: "la".to_owned(),
+        syllabic: Syllabic::Single,
+        extend: false,
+        align: LyricAlign::Center,
+    }];
+    let mut fixture = score(vec![
+        vec![
+            bar(1, vec![c(value(HALF)), signed]),
+            bar(2, vec![c(value(QUARTER)), sung, c(value(QUARTER))]),
+            bar(3, vec![c(value(WHOLE))]),
+        ],
+        // Through 3/4 the second of these is cut into two quarters tied inside
+        // a bar and a half tied over the barline.
+        wholes(3),
+    ]);
+    let measures = &fixture.parts[0].staves[0].measures;
+    let held = |bar: usize, event: usize| &events(&measures[bar], 1)[event];
+    let note = |bar, event| notes(held(bar, event))[0].id;
+    // Curves on notes that are split, which the pieces pass on and hand back.
+    fixture.parts[0].spanners = vec![
+        Spanner::new(SpannerKind::TrillLine, held(0, 1).id(), held(0, 1).id()),
+        Spanner::new(
+            SpannerKind::OctaveLine { octaves: 1 },
+            held(1, 0).id(),
+            held(1, 1).id(),
+        ),
+        Spanner::new(SpannerKind::Slur, held(1, 1).id(), held(2, 0).id()),
+        Spanner::new(
+            SpannerKind::Glissando {
+                line: otofu_model::GlissandoLine::Straight,
+            },
+            note(1, 1),
+            note(1, 2),
+        ),
+    ];
+    fixture.assign_ids();
+
+    // The quarters of 1/4 make chains over several barlines. The half from the
+    // second beat stands off the grid that values are chosen on.
+    for through in [(3, 4), (2, 4), (1, 4), (6, 8), (3, 8)] {
+        let mut session = open(fixture.clone(), font().expect("just found"));
+        let began = json(&session);
+        there_and_back(&mut session, through, (4, 4));
+        assert_eq!(json(&session), began, "through {through:?}");
+    }
+}
+
+#[test]
+fn join_restores_a_note_written_off_the_grid() {
+    if font().is_none() {
+        eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+        return;
+    }
+    let restores = |fixture: Score, through: (u8, u8), time: (u8, u8)| {
+        let mut session = open(fixture, font().expect("just found"));
+        let began = (values(&session), json(&session));
+        there_and_back(&mut session, through, time);
+        assert_eq!(values(&session), began.0, "through {through:?}");
+        assert_eq!(json(&session), began.1, "through {through:?}");
+    };
+    // A dotted half from the second beat, and in the last bar one that is
+    // tied on over the next barline.
+    let late = || vec![c(value(QUARTER)), c(dotted(HALF))];
+    let fixture = tied_score(
+        (4, 4),
+        vec![late(), late(), late(), vec![c(value(WHOLE))]],
+        &[[(2, 1), (3, 0)]],
+    );
+    for through in [(2, 4), (1, 4)] {
+        restores(fixture.clone(), through, (4, 4));
+    }
+    let fixture = tied_score((4, 4), vec![late(), late(), late()], &[]);
+    restores(fixture, (3, 8), (4, 4));
+    // In a compound metre a value of whole beats may start on any of them.
+    let late = || vec![c(dotted(QUARTER)), c(dotted(HALF))];
+    restores(tied_score((9, 8), vec![late()], &[]), (3, 8), (9, 8));
+}
+
+#[test]
+fn join_leaves_a_note_with_its_own_marks() {
+    let font = font_or_skip!();
+    type Mark = fn(&mut Chord, &mut Chord);
+    let pairs: [(&str, Mark); 16] = [
+        ("nothing", |_, _| {}),
+        ("articulation", |_, later| {
+            later.articulations = vec![Articulation::Accent];
+        }),
+        ("lyric", |_, later| {
+            later.lyrics = vec![Lyric {
+                number: 1,
+                text: "la".to_owned(),
+                syllabic: Syllabic::Single,
+                extend: false,
+                align: LyricAlign::Center,
+            }];
+        }),
+        ("fingering", |_, later| {
+            later.notes[0].fingering = Some(Fingering {
+                text: "2".to_owned(),
+                placement: None,
+            });
+        }),
+        ("grace", |_, later| {
+            later.graces = vec![Grace {
+                id: Id::UNASSIGNED,
+                notes: vec![Note::new(Pitch::new(Step::E, 0, 4))],
+                value: EIGHTH,
+                slash: true,
+                staff_shift: 0,
+            }];
+        }),
+        ("accidental", |_, later| {
+            later.notes[0].accidental = Some(Accidental::Natural);
+        }),
+        ("direction", |_, later| {
+            later.directions = vec![dynamic("f", Beats::default())];
+        }),
+        ("clef", |_, later| later.clef_change = Some(Clef::BASS)),
+        ("own staff", |_, later| later.staff_shift = 1),
+        ("head", |_, later| {
+            later.notes[0].head = otofu_model::NoteheadShape::Diamond;
+        }),
+        ("other pitch", |_, later| {
+            later.notes[0] = Note::new(Pitch::new(Step::D, 0, 5));
+        }),
+        ("untied note", |first, later| {
+            first.notes.push(Note::new(Pitch::new(Step::E, 0, 5)));
+            later.notes.push(Note::new(Pitch::new(Step::E, 0, 5)));
+        }),
+        // What the first says at its end would be lost.
+        ("fermata before", |first, _| {
+            first.fermata = Some(Fermata {
+                shape: FermataShape::Normal,
+                placement: None,
+            });
+        }),
+        ("breath before", |first, _| {
+            first.articulations = vec![Articulation::BreathMark(BreathShape::Comma)];
+        }),
+        // Curves, which are added below.
+        ("slurred pair", |_, _| {}),
+        ("line from the second", |_, _| {}),
+    ];
+    // Each pair is a half in one bar of 2/4 tied to a half in the next, which
+    // one bar of 4/4 holds as a whole note.
+    let held = pairs
+        .iter()
+        .flat_map(|(_, mark)| {
+            let (mut first, mut later) = (c(value(HALF)), c(value(HALF)));
+            mark(chord_of(&mut first), chord_of(&mut later));
+            [vec![first], vec![later]]
+        })
+        .collect();
+    let ties: Vec<_> = (0..pairs.len())
+        .map(|pair| [(2 * pair, 0), (2 * pair + 1, 0)])
+        .collect();
+    let mut fixture = tied_score((2, 4), held, &ties);
+    if let Some(at) = pairs.iter().position(|(name, _)| *name == "untied note") {
+        let lost = notes(&events(&fixture.parts[0].staves[0].measures[2 * at], 1)[0])[1].id;
+        fixture.parts[0].spanners.retain(|curve| curve.from != lost);
+    }
+    let measures = &fixture.parts[0].staves[0].measures;
+    let chord_at = |name: &str, later: usize| {
+        let at = pairs.iter().position(|(pair, _)| *pair == name);
+        &events(&measures[2 * at.expect("a pair") + later], 1)[0]
+    };
+    let curves_added = [
+        Spanner::new(
+            SpannerKind::Slur,
+            chord_at("slurred pair", 0).id(),
+            chord_at("slurred pair", 1).id(),
+        ),
+        Spanner::new(
+            SpannerKind::TrillLine,
+            chord_at("line from the second", 1).id(),
+            chord_at("line from the second", 1).id(),
+        ),
+    ];
+    fixture.parts[0].spanners.extend(curves_added);
+    fixture.assign_ids();
+    let mut session = open(fixture, font);
+
+    change(&mut session, 0, 2 * pairs.len() - 1, metre(4, 4));
+
+    for ((name, _), bar) in pairs.iter().zip(values(&session)) {
+        let wanted = if *name == "nothing" {
+            vec![value(WHOLE)]
+        } else {
+            vec![value(HALF), value(HALF)]
+        };
+        assert_eq!(bar, wanted, "{name}");
+    }
+}
+
+#[test]
+fn join_moves_the_curves_of_the_note_it_takes_in() {
+    let font = font_or_skip!();
+    let mut fixture = tied_score(
+        (2, 4),
+        vec![
+            vec![c(value(HALF))],
+            vec![c(value(HALF))],
+            vec![c(value(HALF))],
+            vec![c(value(HALF))],
+        ],
+        &[[(1, 0), (2, 0)], [(2, 0), (3, 0)]],
+    );
+    let measures = &fixture.parts[0].staves[0].measures;
+    let held = |bar: usize| &events(&measures[bar], 1)[0];
+    let ids: Vec<Id> = (0..4).map(|bar| held(bar).id()).collect();
+    let pitched: Vec<Id> = (0..4).map(|bar| notes(held(bar))[0].id).collect();
+    let line = SpannerKind::OctaveLine { octaves: 1 };
+    // Both end on the second of the halves that become one whole note, which is
+    // also tied into from the bar before.
+    fixture.parts[0].spanners.extend([
+        Spanner::new(SpannerKind::Slur, ids[0], ids[3]),
+        Spanner::new(line, ids[0], ids[3]),
+    ]);
+    fixture.assign_ids();
+    let mut session = open(fixture, font);
+
+    change(&mut session, 0, 3, metre(4, 4));
+
+    assert_eq!(values(&session), [vec![value(HALF); 2], vec![value(WHOLE)]]);
+    assert_eq!(
+        curves(&session),
+        vec![
+            (SpannerKind::Tie, pitched[1], pitched[2]),
+            (SpannerKind::Slur, ids[0], ids[2]),
+            (line, ids[0], ids[2]),
+        ]
+    );
+}
+
+#[test]
+fn join_leaves_lengths_no_note_has() {
+    if font().is_none() {
+        eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+        return;
+    }
+    let into_common_time = |fixture: Score| {
+        let mut session = open(fixture, font().expect("just found"));
+        let last = session.score().measure_count() - 1;
+        change(&mut session, 0, last, metre(4, 4));
+        values(&session)
+    };
+    let (half, quarter, eighth) = (value(HALF), value(QUARTER), value(EIGHTH));
+    let long = dotted(QUARTER);
+
+    // Five eighths are no value.
+    let fixture = tied_score(
+        (2, 4),
+        vec![vec![c(half)], vec![c(eighth), c(long)]],
+        &[[(0, 0), (1, 0)]],
+    );
+    assert_eq!(into_common_time(fixture), [[half, eighth, long]]);
+    // A half from the second eighth would hide the third beat.
+    let fixture = tied_score(
+        (2, 4),
+        vec![vec![c(eighth), c(long)], vec![c(eighth), c(long)]],
+        &[[(0, 1), (1, 0)]],
+    );
+    assert_eq!(into_common_time(fixture), [[eighth, long, eighth, long]]);
+    // A tie that stood inside a bar is not one a barline made.
+    let fixture = tied_score(
+        (2, 4),
+        vec![vec![c(quarter), c(quarter)], vec![c(half)]],
+        &[[(0, 0), (0, 1)]],
+    );
+    assert_eq!(into_common_time(fixture), [[quarter, quarter, half]]);
+
+    // Two quarters tied inside a bar are not how a half is written there, so
+    // they are not part of one note with what follows over the barline.
+    let fixture = tied_score(
+        (2, 4),
+        vec![vec![c(quarter), c(quarter)], vec![c(half)]],
+        &[[(0, 0), (0, 1)], [(0, 1), (1, 0)]],
+    );
+    assert_eq!(into_common_time(fixture), [[quarter, quarter, half]]);
+    // These are how a half from the second beat of 3/4 is written, but no tie
+    // of theirs stood over a barline.
+    let fixture = tied_score(
+        (3, 4),
+        vec![vec![c(quarter), c(quarter), c(quarter)]],
+        &[[(0, 1), (0, 2)]],
+    );
+    // The last is the rest that fills the bar.
+    assert_eq!(into_common_time(fixture), [[quarter; 4]]);
+}
+
 /// The metres each fixture is divided into.
 const METRES: [(u8, u8); 4] = [(3, 4), (2, 4), (6, 8), (5, 8)];
 
