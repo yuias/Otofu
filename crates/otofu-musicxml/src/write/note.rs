@@ -309,7 +309,8 @@ pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord, tremolo_stop: Optio
         cue_sounds,
     } = chord;
     // The shift moves where the heads are drawn, and the reader recovers it
-    // from the `<staff>` of the heads of a beam group.
+    // from the `<staff>` of the heads where a beam group or the voice numbered
+    // alike on that staff shows that the voice belongs elsewhere.
     let staff = shifted(at.staff, *staff_shift);
     graces(xml, at, staff, chord_graces);
     let written = written(duration);

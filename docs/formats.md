@@ -257,8 +257,9 @@ back as, where there is one:
   bracket or pedal with a height or alignment; a shift or height above 1000
   tenths.** These are not read, so they read back as zero or absent.
 - **A words size outside 1-100 pt.** It is not read, so it reads back absent.
-- **A chord shifted to the other staff outside a beam that crosses the staves.**
-  It reads back on its home staff.
+- **A chord shifted to another staff with no beam crossing the staves, where no
+  voice numbered alike is in its way there.** It keeps its moment and reads back
+  in a voice of the staff it is drawn on, with no shift.
 - **A tuplet style without a tuplet start; tuplet marks on a chord of a
   tremolo pair; a tremolo on both chords of a pair.** The reader drops them.
 - **A fermata with no placement.** It reads back upright.

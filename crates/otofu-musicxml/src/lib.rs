@@ -68,6 +68,12 @@
 //!   inside such a group stays on its own written staff unless it carries a
 //!   `<beam>` itself; then it is read into the group's voice and drawn on
 //!   that voice's staff, since a rest is never shifted.
+//! * Where, in a bar, notes would land late behind another voice of the same
+//!   number on their staff, the notes of that number between two `<backup>`s
+//!   are one voice, and the voices take staves from the top down in the order
+//!   written; a note on another staff than its voice's is marked to be drawn
+//!   there. This is how a crossing with no beam written over it is read. With
+//!   no such collision every note stays on the staff it names.
 //!
 //! Anything else the reader does not understand is skipped rather than
 //! rejected, so unknown or future elements do not fail an import. Malformed XML

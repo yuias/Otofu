@@ -615,6 +615,68 @@ fn rhythm_grace_staff_shift_round_trips() {
 }
 
 #[test]
+fn rhythm_unbeamed_cross_staff_notes_round_trip() {
+    let shifted = |mut chord: Chord, shift: i8| {
+        chord.staff_shift = shift;
+        Event::Chord(chord)
+    };
+    let own = |step, octave, value| shifted(note(step, octave, value), 0);
+    let down = |step, octave, value| shifted(note(step, octave, value), 1);
+    let up = |step, octave, value| shifted(note(step, octave, value), -1);
+    let quarter = NoteValue::Quarter;
+    let eighth = NoteValue::Eighth;
+
+    let mut head_and_grace = note(Step::E, 3, quarter);
+    head_and_grace
+        .notes
+        .push(Note::new(Pitch::new(Step::G, 0, 3)));
+    head_and_grace
+        .graces
+        .push(Grace::single(Pitch::new(Step::D, 0, 3), eighth));
+    let mut opening = note(Step::C, 3, eighth);
+    opening.beams = vec![BeamAction::Begin];
+    let mut closing = note(Step::C, 5, eighth);
+    closing.beams = vec![BeamAction::End];
+
+    // Crossing quarters, a crossing chord and a single eighth, the first of
+    // them opening the bar; a whole voice drawn on the other staff, downwards
+    // and then upwards; and a beam that starts on the other staff.
+    let upper = [
+        vec![
+            down(Step::C, 3, quarter),
+            own(Step::D, 5, quarter),
+            shifted(head_and_grace, 1),
+            down(Step::F, 3, eighth),
+            own(Step::F, 5, eighth),
+        ],
+        vec![down(Step::G, 3, NoteValue::Half); 2],
+        vec![own(Step::C, 5, NoteValue::Whole)],
+        vec![
+            shifted(opening, 1),
+            Event::Chord(closing),
+            own(Step::D, 5, quarter),
+            own(Step::E, 5, NoteValue::Half),
+        ],
+    ];
+    let lower = [
+        vec![own(Step::C, 2, NoteValue::Half); 2],
+        vec![own(Step::D, 2, quarter); 4],
+        vec![up(Step::A, 4, NoteValue::Half); 2],
+        vec![own(Step::E, 2, NoteValue::Whole)],
+    ];
+    let staff = |clef: Clef, bars: [Vec<Event>; 4]| {
+        Staff::new(
+            bars.into_iter()
+                .enumerate()
+                .map(|(at, events)| measure_of(at as u32 + 1, (at == 0).then_some(clef), events))
+                .collect(),
+        )
+    };
+    let score = score_of(vec![staff(Clef::TREBLE, upper), staff(Clef::BASS, lower)]);
+    assert_round_trips("rhythm_unbeamed_cross_staff_notes_round_trip", &score);
+}
+
+#[test]
 fn rhythm_cue_notes_write_cue_or_size() {
     let mut silent = note(Step::C, 5, NoteValue::Quarter);
     silent.cue = true;

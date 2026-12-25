@@ -707,7 +707,9 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
 
         // The cursor is where the reader's own stands: every note moves it, so
         // each voice and each staff after the first begins by backing up to the
-        // start of the bar.
+        // start of the bar. Where voices numbered alike cross staves, the
+        // reader tells them apart by these backups and takes their staves in
+        // the order written here.
         let mut cursor = 0;
         for bar in &bars {
             // A direction the reader finds after a staff's last note lands on

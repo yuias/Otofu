@@ -1,5 +1,6 @@
 //! Interpretation of a MusicXML element tree as a score.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
@@ -654,9 +655,10 @@ struct BarState {
     /// after it, behind where it actually sounds, since events are only ever
     /// appended.
     consumed: BTreeMap<(usize, u8), usize>,
-    /// Notes a written beam carries onto another staff this bar, from
-    /// `crossed_notes` run once at the top of `read_measure`, keyed by the
-    /// `<note>` ordinal `note_ordinal` counts. See `staff_of`.
+    /// Notes of this bar whose voice is on another staff than they are
+    /// written on, from `crossed_notes` and then `rehome_runs`, run once at
+    /// the top of `read_measure`, keyed by the `<note>` ordinal `note_ordinal`
+    /// counts. See `staff_of`.
     crossed: BTreeMap<usize, (usize, i8)>,
     /// Where each grace waits this bar, from `grace_places` run once at the
     /// top of `read_measure`, keyed by the same `<note>` ordinal.
@@ -911,7 +913,8 @@ impl<'a> PartReader<'a> {
             measures[staff].attributes.clef = Some(clef);
         }
 
-        let crossed = crossed_notes(element);
+        let mut crossed = crossed_notes(element);
+        self.rehome_runs(element, &mut crossed);
         let mut bar = BarState {
             own: self.own_spans(element, &crossed),
             grace_places: grace_places(element, &crossed),
@@ -1363,6 +1366,123 @@ impl<'a> PartReader<'a> {
         spans
     }
 
+    /// Finds a home staff for the voices that cross staves where no written
+    /// beam says so, or says it wrongly.
+    ///
+    /// Voices on different staves can share a number, and a note names only the
+    /// staff it is drawn on. So a voice number needs this where `crossed` as it
+    /// stands would start a note before the end of an earlier one on the same
+    /// staff and number: events are only appended, and it would land late. Its
+    /// runs, the notes between two `<backup>`s, are then each a voice of its
+    /// own staff. They take staves from the top down in the order written, as
+    /// `write_score` writes them; where staves are left over, each run takes
+    /// the one most of its notes name, the upper on a tie. A voice with more
+    /// runs than the part has staves is left as it is.
+    fn rehome_runs(&self, element: &Element, crossed: &mut BTreeMap<usize, (usize, i8)>) {
+        let mut at = Beats::from_integer(0);
+        let mut divisions = self.divisions;
+        let mut staves = self.staff_count;
+        let mut ordinal = 0usize;
+        let mut backups = 0usize;
+        // Each voice number's runs, by the `<backup>`s before them, as
+        // (ordinal, written staff).
+        let mut runs: BTreeMap<u8, BTreeMap<usize, Vec<(usize, usize)>>> = BTreeMap::new();
+        // Each `<chord/>` head's ordinal and its base's.
+        let mut heads: Vec<(usize, usize)> = Vec::new();
+        let mut last_base: BTreeMap<u8, usize> = BTreeMap::new();
+        let mut ends: BTreeMap<(usize, u8), Beats> = BTreeMap::new();
+        let mut late: BTreeSet<u8> = BTreeSet::new();
+        for child in &element.children {
+            match child.name.as_str() {
+                "attributes" => {
+                    if let Some(read) = child
+                        .child_text("divisions")
+                        .and_then(parse_decimal)
+                        .filter(|&value| value > Beats::from_integer(0))
+                    {
+                        divisions = Some(read);
+                    }
+                    if let Some(count) = child.child_text("staves").and_then(|t| t.parse().ok()) {
+                        staves = staves.max(count);
+                    }
+                }
+                "backup" | "forward" => {
+                    let ticks = duration_in_whole_notes(child, divisions);
+                    if child.name == "backup" {
+                        backups += 1;
+                        at = (at - ticks).max(Beats::from_integer(0));
+                    } else {
+                        at += ticks;
+                    }
+                }
+                "note" => {
+                    let this_ordinal = ordinal;
+                    ordinal += 1;
+                    if child.child("grace").is_some() {
+                        continue;
+                    }
+                    let voice = voice_number(child.child_text("voice"));
+                    if child.child("chord").is_some() {
+                        if let Some(&base) = last_base.get(&voice) {
+                            heads.push((this_ordinal, base));
+                        }
+                        continue;
+                    }
+                    last_base.insert(voice, this_ordinal);
+                    let written = staff_index(child.child_text("staff"));
+                    staves = staves.max(written + 1);
+                    runs.entry(voice)
+                        .or_default()
+                        .entry(backups)
+                        .or_default()
+                        .push((this_ordinal, written));
+                    let (staff, _) = staff_of(crossed, this_ordinal, child);
+                    let end = ends.entry((staff, voice)).or_default();
+                    if at < *end {
+                        late.insert(voice);
+                    }
+                    at += duration_in_whole_notes(child, divisions);
+                    *end = at;
+                }
+                _ => {}
+            }
+        }
+        for voice in late {
+            let runs = &runs[&voice];
+            if runs.len() > staves {
+                continue;
+            }
+            let mut from = 0;
+            for (index, notes) in runs.values().enumerate() {
+                // The runs after this one need a staff each below it.
+                let last = staves - (runs.len() - index);
+                let home = (from..=last)
+                    .max_by_key(|&staff| {
+                        let named = notes.iter().filter(|(_, written)| *written == staff);
+                        (named.count(), Reverse(staff))
+                    })
+                    .unwrap_or(from);
+                from = home + 1;
+                for &(ordinal, written) in notes {
+                    if written == home {
+                        crossed.remove(&ordinal);
+                    } else {
+                        crossed.insert(ordinal, (home, written as i8 - home as i8));
+                    }
+                }
+                // A head follows a base that crosses, as under a beam.
+                for &(head, base) in &heads {
+                    if notes.iter().any(|&(ordinal, _)| ordinal == base) {
+                        match crossed.get(&base).copied() {
+                            Some(mapped) => crossed.insert(head, mapped),
+                            None => crossed.remove(&head),
+                        };
+                    }
+                }
+            }
+        }
+    }
+
     /// Where this part's notes stand across the bar in the source: the same
     /// walk as `own_spans`, so that a note's onset here is the one the main
     /// pass gives it.
@@ -1454,7 +1574,7 @@ impl<'a> PartReader<'a> {
         let ordinal = bar.note_ordinal;
         bar.note_ordinal += 1;
         // `staff` is the staff whose voice this note is read into — its home
-        // staff if a written beam carries it onto another one, its own
+        // staff if its voice crosses onto another one, its own
         // otherwise — which is also the staff a pending clef or direction on
         // it is taken from: the clef stands in front of the event in that
         // staff's voice, even though the notehead itself is drawn on the
@@ -4350,7 +4470,7 @@ fn crossed_notes(element: &Element) -> BTreeMap<usize, (usize, i8)> {
 /// into, and how many staves below the staff that principal is drawn on the
 /// grace is written. The principal is the next non-grace note of the grace's
 /// voice, on any staff, with no `<backup>` between them; the staff it is read
-/// into is `staff_of` that note (its home staff if a beam carried it across),
+/// into is `staff_of` that note (its home staff if its voice crosses),
 /// and the shift is the grace's `<staff>` minus the principal's `<staff>`. A
 /// grace with no such principal is absent and waits on its own staff.
 ///
@@ -4394,9 +4514,9 @@ fn grace_places(
 }
 
 /// The staff `read_note`, `own_spans` and the `consumed` count key the note
-/// at `ordinal` on, and the shift it is drawn with: the group's home staff
-/// from `crossed_notes` if a written beam carried it there, else the note's
-/// own `<staff>` with no shift.
+/// at `ordinal` on, and the shift it is drawn with: its voice's home staff
+/// where `crossed` has one for it, else the note's own `<staff>` with no
+/// shift.
 ///
 /// A pending clef or direction on a crossed note is taken from this staff,
 /// not the one it is drawn on: it stands in front of the event in this

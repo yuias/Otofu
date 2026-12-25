@@ -2070,3 +2070,44 @@ fn every_fixture_keeps_its_starts() {
         );
     }
 }
+
+#[test]
+fn divide_keeps_cross_staff_voices_through_musicxml() {
+    let font = font_or_skip!();
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../otofu-musicxml/tests/fixtures/cross_staff_beam.musicxml"
+    );
+    let fixture = otofu_musicxml::read_file(Path::new(file)).expect("the fixture reads");
+    let mut session = open(fixture, font);
+    change(&mut session, 0, 0, metre(3, 4));
+
+    // The new metre takes the written beams off, which used to be all that told
+    // the reader which staff a voice crossing to the other one belongs to.
+    let xml = otofu_musicxml::write_score(session.score(), &Default::default());
+    assert!(!xml.contains("<beam"));
+    let back = otofu_musicxml::parse_score(&xml).expect("what was written reads");
+    let voices = |score: &Score| -> Vec<(u8, Beats, i8)> {
+        let staves = score.parts.iter().flat_map(|part| &part.staves);
+        staves
+            .flat_map(|staff| &staff.measures)
+            .flat_map(|bar| &bar.voices)
+            .flat_map(|voice| {
+                let time = TimeSignature::new(3, 4);
+                voice.events.iter().map(move |event| {
+                    let shift = match event {
+                        Event::Chord(chord) => chord.staff_shift,
+                        Event::Rest(_) => 0,
+                    };
+                    (voice.number, event.whole_notes(&time), shift)
+                })
+            })
+            .collect()
+    };
+    assert!(
+        voices(session.score())
+            .iter()
+            .any(|&(.., shift)| shift != 0)
+    );
+    assert_eq!(voices(&back), voices(session.score()));
+}

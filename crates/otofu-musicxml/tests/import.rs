@@ -3716,6 +3716,64 @@ fn every_head_of_the_chord_closing_a_crossed_group_follows_its_base() {
 }
 
 #[test]
+fn a_voice_moving_between_staves_without_a_collision_keeps_the_staff_each_note_names() {
+    // No beam says where the voice belongs. The lower staff's note of the
+    // same number sounds after the one that moved down, so nothing is in its
+    // way and each note is read on the staff it names.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        <note><pitch><step>D</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <backup><duration>3</duration></backup>\
+        <forward><duration>3</duration></forward>\
+        <note><pitch><step>G</step><octave>2</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let upper = &part.staves[0].measures[0].voices[0];
+    assert_eq!(upper.events.len(), 3);
+    assert_eq!(chord(&upper.events[0]).staff_shift, 0);
+    assert!(!rest(&upper.events[1]).visible);
+    assert_eq!(chord(&upper.events[2]).staff_shift, 0);
+
+    let lower = &part.staves[1].measures[0].voices[0];
+    assert_eq!(lower.events.len(), 4);
+    assert!(!rest(&lower.events[0]).visible);
+    assert!(!rest(&lower.events[2]).visible);
+    for (at, step) in [(1, Step::C), (3, Step::G)] {
+        let chord = chord(&lower.events[at]);
+        assert_eq!(chord.staff_shift, 0);
+        assert_eq!(pitched(&chord.notes[0]).step, step);
+    }
+}
+
+#[test]
+fn colliding_voices_with_a_staff_to_spare_take_the_staves_their_notes_name() {
+    // Two voices numbered 1 on three staves. The first crosses down to the
+    // third, where the second already sounds; they belong to the first and
+    // third staves, which most of their notes name.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>3</staves></attributes>\
+        <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>3</staff></note>\
+        <backup><duration>2</duration></backup>\
+        <note><pitch><step>C</step><octave>2</octave></pitch><duration>2</duration><voice>1</voice><type>half</type><staff>3</staff></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let top = &part.staves[0].measures[0].voices[0];
+    assert_eq!(top.events.len(), 2);
+    assert_eq!(chord(&top.events[1]).staff_shift, 2);
+    assert!(part.staves[1].measures[0].voices.is_empty());
+    let bottom = &part.staves[2].measures[0].voices[0];
+    assert_eq!(bottom.events.len(), 1);
+    assert_eq!(chord(&bottom.events[0]).staff_shift, 0);
+}
+
+#[test]
 fn a_grace_before_a_crossed_note_waits_under_the_homes_staff() {
     // The grace is written on the staff its note is drawn on (staff 1), but
     // the beamed group that note belongs to is homed on staff 2; the grace
