@@ -87,6 +87,15 @@ fn places(score: &Score) -> HashMap<Id, EventAt> {
 }
 
 impl Session {
+    /// The ties and slurs of the score.
+    pub(super) fn curves(&self) -> impl Iterator<Item = &Spanner> {
+        self.score
+            .parts
+            .iter()
+            .flat_map(|part| &part.spanners)
+            .filter(|spanner| matches!(spanner.kind, SpannerKind::Tie | SpannerKind::Slur))
+    }
+
     /// The held chords of each voice of each staff, in score order. Grace
     /// notes and rests are left out: no curve is made to them here.
     fn held_voices(&self, ids: &[Id]) -> Vec<Vec<HeldChord<'_>>> {

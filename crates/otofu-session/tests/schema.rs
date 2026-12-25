@@ -101,9 +101,13 @@ fn what_a_selection_holds_crosses_whole() {
         chords: vec![Id::UNASSIGNED],
         graces: Vec::new(),
         rests: Vec::new(),
+        curves: vec![Id::UNASSIGNED],
     };
     let json = serde_json::to_string(&held).expect("a selection is writable");
-    assert_eq!(json, r#"{"notes":[0],"chords":[0],"graces":[],"rests":[]}"#);
+    assert_eq!(
+        json,
+        r#"{"notes":[0],"chords":[0],"graces":[],"rests":[],"curves":[0]}"#
+    );
     assert_eq!(
         serde_json::from_str::<Held>(&json).expect("and readable"),
         held

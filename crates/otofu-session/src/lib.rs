@@ -347,6 +347,8 @@ pub struct Held {
     /// The rests held. A rest has no reading of its own, so these are found in
     /// the score rather than from what a click named it.
     pub rests: Vec<Id>,
+    /// The ties and slurs held.
+    pub curves: Vec<Id>,
 }
 
 /// What the page menu ticks for a selection.
@@ -1710,13 +1712,16 @@ impl Session {
     /// `None` where any pick names the thing itself — a notehead, a rest, an
     /// accidental, a dot, a stem, a flag, a beam or a ledger line — and the
     /// caller runs [`Session::deletion`] instead. Anything else is a mark: a
-    /// pick of one this cannot take off (a hairpin, a slur, a lyric) answers
+    /// pick of one this cannot take off (a hairpin, an octave line, a lyric) answers
     /// `Some` with no commands, so that pressing Delete over it does not
     /// delete the note it hangs on.
     ///
     /// Every mark of one owner and one list goes in a single `Set…` command:
     /// a second would name indices the first one moved. One batch, so one undo
     /// restores everything.
+    ///
+    /// A tie or a slur has no owner to select next: it hangs on two, and
+    /// neither is the obvious one.
     pub fn erasure(&self, picks: &[(Source, MarkRole)]) -> Option<Erasure> {
         #[derive(Default)]
         struct Taken {
@@ -1744,6 +1749,14 @@ impl Session {
         }) {
             return None;
         }
+
+        // A curve that goes on over a system break is picked once per system.
+        let picked: HashSet<Id> = picks.iter().map(|(source, _)| source.id).collect();
+        let mut commands: Vec<Command> = self
+            .curves()
+            .filter(|curve| picked.contains(&curve.id))
+            .map(|curve| Command::RemoveSpanner { id: curve.id })
+            .collect();
 
         // A vector rather than a map, so that owners come out in the order the
         // picks first named them.
@@ -1776,7 +1789,6 @@ impl Session {
             }
         }
 
-        let mut commands = Vec::new();
         let mut owners: Vec<Id> = Vec::new();
         for (id, wanted) in &taken {
             let before = commands.len();
@@ -2716,6 +2728,7 @@ impl Session {
             Chord,
             Grace,
             Rest,
+            Curve,
         }
 
         // Looked up in one pass over the score: front ends ask on every frame,
@@ -2753,6 +2766,9 @@ impl Session {
                 Event::Rest(rest) => found(rest.id, Kind::Rest),
             }
         }
+        for curve in self.curves().filter(|_| !wanted.is_empty()) {
+            found(curve.id, Kind::Curve);
+        }
 
         let mut held = Held::default();
         let mut seen = HashSet::new();
@@ -2774,6 +2790,7 @@ impl Session {
                 Some(Kind::Chord) => once(&mut held.chords, id),
                 Some(Kind::Grace) => once(&mut held.graces, id),
                 Some(Kind::Rest) => once(&mut held.rests, id),
+                Some(Kind::Curve) => once(&mut held.curves, id),
                 None => {}
             }
         }

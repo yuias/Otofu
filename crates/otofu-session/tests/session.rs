@@ -6293,6 +6293,56 @@ fn erasure_leaves_a_pick_of_the_note_itself_to_deletion() {
 }
 
 #[test]
+fn erasure_takes_off_ties_and_slurs() {
+    let font = font_or_skip!();
+    let (mut score, _, second) = tied_over_the_barline();
+    let tie = score.parts[0].spanners[0].id;
+    let chords = [0, 1].map(|index| chord_ids(&score, 0, index).0);
+    let kinds = [SpannerKind::Slur, SpannerKind::OctaveLine { octaves: 1 }];
+    for kind in kinds {
+        score.parts[0]
+            .spanners
+            .push(Spanner::new(kind, chords[0], chords[1]));
+    }
+    score.assign_ids();
+    let [slur, octave] = [1, 2].map(|index| score.parts[0].spanners[index].id);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let held = session.held(&[tie, slur, slur, octave]);
+    assert_eq!(held.curves, [tie, slur]);
+    assert!(held.notes.is_empty() && held.chords.is_empty());
+
+    // Drawn on two systems, the slur is picked twice.
+    let pick = |id: Id, role: MarkRole| (Source::new(id), role);
+    let picked = pick(slur, MarkRole::Slur);
+    assert_eq!(
+        session.erasure(&[picked, picked]),
+        Some(Erasure {
+            commands: vec![Command::RemoveSpanner { id: slur }],
+            owners: Vec::new(),
+        })
+    );
+    assert_eq!(
+        session.erasure(&[pick(octave, MarkRole::Slur)]),
+        Some(Erasure {
+            commands: Vec::new(),
+            owners: Vec::new(),
+        })
+    );
+
+    let erasure = session
+        .erasure(&[pick(tie, MarkRole::Tie)])
+        .expect("a tie is a mark");
+    assert!(erasure.owners.is_empty());
+    session.apply(erasure.commands).expect("the edit applies");
+    assert!(curve_ends(&session, SpannerKind::Tie).is_empty());
+    assert_eq!(spelling(&session, second), (1, Some(Accidental::Sharp)));
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
 fn erasure_has_nothing_to_do_for_pairs_and_lyrics() {
     let font = font_or_skip!();
     let mut first = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
