@@ -7,7 +7,7 @@
 //! is what lets the native side update items in place.
 
 use otofu_formats::Format;
-use otofu_model::NoteheadShape;
+use otofu_model::{Articulation, NoteheadShape};
 
 use crate::{
     actions::{self, Action, Binding},
@@ -336,13 +336,38 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
             kinds.push(plain(Action::Diminuendo, Msg::CtxDiminuendo));
         }
         if chords {
+            let articulations = [
+                (Articulation::Staccato, Msg::ArticulationStaccato),
+                (Articulation::Staccatissimo, Msg::ArticulationStaccatissimo),
+                (Articulation::Tenuto, Msg::ArticulationTenuto),
+                (Articulation::Accent, Msg::ArticulationAccent),
+                (Articulation::Marcato, Msg::ArticulationMarcato),
+                (Articulation::UpBow, Msg::ArticulationUpBow),
+                (Articulation::DownBow, Msg::ArticulationDownBow),
+            ];
+            kinds.push(Entry::Submenu(Menu {
+                kind: Kind::Plain(Msg::CtxArticulation),
+                entries: articulations
+                    .into_iter()
+                    .map(|(mark, text)| {
+                        Entry::Item(Item {
+                            checked: Some(marked.articulations.contains(&mark)),
+                            ..item(Action::Articulation(mark), text)
+                        })
+                    })
+                    .collect(),
+            }));
             kinds.push(Entry::Item(Item {
                 checked: Some(marked.breath),
                 ..item(Action::Breath, Msg::CtxBreath)
             }));
         }
-        // A rest can be a cue too.
+        // A rest can be a cue too, and hold a fermata.
         if chords || rests {
+            kinds.push(Entry::Item(Item {
+                checked: Some(marked.fermata),
+                ..item(Action::Fermata, Msg::CtxFermata)
+            }));
             kinds.push(Entry::Item(Item {
                 checked: Some(marked.cue),
                 ..item(Action::Cue, Msg::CtxCue)

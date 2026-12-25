@@ -9,8 +9,8 @@ use otofu_engrave::{
 };
 use otofu_font::TextMetrics;
 use otofu_model::{
-    Accidental, Command, Direction, Event, Hairpin, Id, Located, NoteValue, NoteheadShape,
-    ScoreInfo,
+    Accidental, Articulation, Command, Direction, Event, Fermata, Hairpin, Id, Located, NoteValue,
+    NoteheadShape, ScoreInfo,
 };
 use otofu_playback::Moment;
 use otofu_session::{
@@ -758,19 +758,22 @@ impl Editor {
         }
     }
 
+    /// The note, chord or rest event that `id` names.
+    fn event_of(&self, id: Id) -> Option<&Event> {
+        let score = self.doc.session().score();
+        match score.locate(id)? {
+            Located::Chord(at) | Located::Rest(at) => score.event(at),
+            _ => None,
+        }
+    }
+
     /// The directions of the event whose direction `source` names, and which
     /// of them it is.
     fn direction_at(&self, source: Source) -> Option<(&[Direction], usize)> {
         let (Attached::Direction, at) = source.attachment()? else {
             return None;
         };
-        let score = self.doc.session().score();
-        match score.locate(source.id)? {
-            Located::Chord(event) | Located::Rest(event) => {
-                Some((score.event(event)?.directions(), at))
-            }
-            _ => None,
-        }
+        Some((self.event_of(source.id)?.directions(), at))
     }
 
     /// Carries out an edit of directions. A pick names one by its place in the
@@ -793,6 +796,39 @@ impl Editor {
                         && discriminant(&has[at].kind) == discriminant(&had[at].kind)
             });
             if !stays {
+                self.picks.retain(|pick| pick.source != source);
+            }
+        }
+        Some(changed)
+    }
+
+    /// What stands where `source` names an articulation or a fermata: the
+    /// articulations up to it, or the fermata.
+    fn mark_at(&self, source: Source) -> Option<(&[Articulation], Option<Fermata>)> {
+        let (kind, at) = source.attachment()?;
+        match (kind, self.event_of(source.id)?) {
+            (Attached::Articulation, Event::Chord(chord)) => {
+                Some((chord.articulations.get(..=at)?, None))
+            }
+            (Attached::Fermata, event) => Some((&[], Some(event.fermata()?))),
+            _ => None,
+        }
+    }
+
+    /// Carries out a toggle of articulations or fermatas, letting go of a
+    /// selected one that it took off or moved.
+    fn remark(&mut self, commands: Option<Vec<Command>>) -> Option<Changed> {
+        let had: Vec<(Source, Vec<Articulation>, Option<Fermata>)> = self
+            .picks
+            .iter()
+            .filter_map(|pick| {
+                let (marks, fermata) = self.mark_at(pick.source)?;
+                Some((pick.source, marks.to_vec(), fermata))
+            })
+            .collect();
+        let changed = self.carry_out(commands)?;
+        for (source, marks, fermata) in had {
+            if self.mark_at(source) != Some((&marks[..], fermata)) {
                 self.picks.retain(|pick| pick.source != source);
             }
         }
@@ -1537,6 +1573,14 @@ impl Editor {
             Action::Dynamic(text) => {
                 let commands = self.doc.session().dynamic_set(&self.sources(), text);
                 self.redirect(commands)
+            }
+            Action::Articulation(mark) => {
+                let commands = self.doc.session().articulation_toggle(&self.ids(), mark);
+                self.remark(commands)
+            }
+            Action::Fermata => {
+                let commands = self.doc.session().fermata_toggle(&self.ids());
+                self.remark(commands)
             }
             Action::Dot => {
                 let commands = self.doc.session().dot_toggle(&self.ids());

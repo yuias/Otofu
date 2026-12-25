@@ -16,8 +16,8 @@ use otofu_engrave::{
     layout::{Attached, MarkRole, Source},
 };
 use otofu_model::{
-    Accidental, Command, DirectionKind, Duration, Event as Sounding, Fingering, Hairpin, Id,
-    NotePlacement, NoteValue, SpannerKind, StemDirection,
+    Accidental, Articulation, Command, DirectionKind, Duration, Event as Sounding, Fingering,
+    Hairpin, Id, NotePlacement, NoteValue, SpannerKind, StemDirection,
 };
 use otofu_session::{EntryMode, NewDocument, Reading};
 
@@ -914,4 +914,58 @@ fn a_hairpin_taken_off_leaves_no_mark_selected_that_it_moved() {
     select(&mut editor, second, true);
     editor.perform(Action::Diminuendo);
     assert_eq!(editor.picks().len(), 2, "got {:?}", editor.picks());
+}
+
+#[test]
+fn a_mark_the_menu_takes_off_does_not_stay_selected() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    let note = notes[0];
+    select(&mut editor, note, false);
+    let chord = chord_of(&editor, note);
+    let staccato = Action::Articulation(Articulation::Staccato);
+    let accent = Action::Articulation(Articulation::Accent);
+
+    for (mark, attached) in [
+        (staccato, Attached::Articulation),
+        (Action::Fermata, Attached::Fermata),
+    ] {
+        select(&mut editor, note, false);
+        let bare = editor.doc().session().score().clone();
+        assert_eq!(editor.perform(mark), Effect::Redraw);
+        let page = editor.page().unwrap();
+        let whole = Rect::new(
+            0.0,
+            0.0,
+            page.size.width_mm / page.staff_space_mm,
+            page.size.height_mm / page.staff_space_mm,
+        );
+        let drawn = editor
+            .doc()
+            .session()
+            .within(0, whole)
+            .into_iter()
+            .find(|target| {
+                target.source.id == chord && target.source.attachment() == Some((attached, 0))
+            })
+            .expect("the mark is drawn");
+        // A box round the mark alone: a click on a dot so near its note can
+        // land on the head.
+        editor.sweep(drawn.rect, false);
+        let [pick] = editor.picks() else {
+            panic!("the mark alone, got {:?}", editor.picks());
+        };
+        assert_eq!(pick.source, drawn.source);
+
+        // A mark that goes further out leaves this one where it was.
+        if attached == Attached::Articulation {
+            editor.perform(accent);
+            assert_eq!(editor.picks()[0].source, drawn.source);
+            editor.perform(accent);
+        }
+        assert_eq!(editor.perform(mark), Effect::Redraw);
+        assert_eq!(editor.doc().session().score(), &bare);
+        assert!(editor.picks().is_empty(), "got {:?}", editor.picks());
+    }
 }

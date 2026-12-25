@@ -7,7 +7,7 @@
 use std::{collections::BTreeMap, sync::LazyLock};
 
 use eframe::egui;
-use otofu_model::{NoteValue, NoteheadShape};
+use otofu_model::{Articulation, NoteValue, NoteheadShape};
 use otofu_session::View;
 use serde::Deserialize;
 
@@ -96,6 +96,10 @@ pub enum Action {
     Fingering(Option<u8>),
     /// A choice from the page menu's Dynamic submenu, or `None` for none.
     Dynamic(Option<&'static str>),
+    /// A choice from the page menu's Articulation submenu, a toggle.
+    Articulation(Articulation),
+    /// The page menu's Fermata, a toggle.
+    Fermata,
     /// A choice from the bar's view menu: the full score or one part.
     ShowView(View),
     /// A choice from the bar's speed menu: a percentage of the written tempo.

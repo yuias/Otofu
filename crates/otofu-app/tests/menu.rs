@@ -13,7 +13,7 @@ use otofu_app::{
 use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_formats::{Format, FormatError, Imported};
-use otofu_model::{Command, DirectionKind, NoteValue};
+use otofu_model::{Articulation, Command, DirectionKind, NoteValue};
 use otofu_session::{EntryMode, NewDocument, Reading};
 
 fn editor() -> Option<Editor> {
@@ -437,6 +437,33 @@ fn the_page_menu_offers_marks_for_what_is_held() {
         )
     };
 
+    // The articulations ticked, where the submenu is offered.
+    let articulations = |editor: &Editor| {
+        let entries = context(editor);
+        let menu = entries.iter().find_map(|entry| match entry {
+            Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxArticulation)) => {
+                Some(menu)
+            }
+            _ => None,
+        })?;
+        assert_eq!(menu.entries.len(), 7);
+        Some(
+            menu.entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    Entry::Item(item) if item.checked == Some(true) => Some(item.action),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let fermata = |editor: &Editor| {
+        context(editor).into_iter().find_map(|entry| match entry {
+            Entry::Item(item) if item.action == Action::Fermata => item.checked,
+            _ => None,
+        })
+    };
+
     // A note: both toggles, unticked, and the fingering group with None ticked.
     assert_eq!(
         toggles(&editor),
@@ -471,6 +498,22 @@ fn the_page_menu_offers_marks_for_what_is_held() {
     assert_eq!(dynamics(&editor), Some(Vec::new()));
     editor.perform(Action::Dynamic(None));
 
+    assert_eq!(articulations(&editor), Some(Vec::new()));
+    assert_eq!(fermata(&editor), Some(false));
+    let staccato = Action::Articulation(Articulation::Staccato);
+    let tenuto = Action::Articulation(Articulation::Tenuto);
+    editor.perform(tenuto);
+    editor.perform(staccato);
+    editor.perform(Action::Fermata);
+    assert_eq!(articulations(&editor), Some(vec![staccato, tenuto]));
+    assert_eq!(fermata(&editor), Some(true));
+    editor.perform(staccato);
+    editor.perform(Action::Fermata);
+    assert_eq!(articulations(&editor), Some(vec![tenuto]));
+    assert_eq!(fermata(&editor), Some(false));
+    editor.perform(tenuto);
+    assert_eq!(articulations(&editor), Some(Vec::new()));
+
     // The ticks follow what is marked.
     editor.perform(Action::Breath);
     editor.perform(Action::Cue);
@@ -496,6 +539,10 @@ fn the_page_menu_offers_marks_for_what_is_held() {
         "a rest takes neither"
     );
     assert_eq!(dynamics(&editor), Some(vec![Action::Dynamic(None)]));
+    assert_eq!(articulations(&editor), None);
+    assert_eq!(fermata(&editor), Some(false));
+    editor.perform(Action::Fermata);
+    assert_eq!(fermata(&editor), Some(true));
     editor.perform(Action::Cue);
     assert_eq!(toggles(&editor), [(Action::Cue, Some(true))]);
 }
