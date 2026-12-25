@@ -37,6 +37,7 @@ export type Action =
   | 'stemAuto'
   | 'dot'
   | 'enterRest'
+  | 'tuplet'
   | 'tie'
   | 'slur'
   | 'crescendo'

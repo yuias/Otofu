@@ -61,6 +61,8 @@ pub enum Action {
     Dot,
     /// Enters a rest at the caret; only while entering.
     EnterRest,
+    /// Makes a triplet of what is selected, or takes its tuplet off.
+    Tuplet,
     Select,
     Enter,
     /// Switches between inserting and overwriting while entering.
@@ -166,6 +168,7 @@ impl Action {
             "stemAuto" => Action::StemAuto,
             "dot" => Action::Dot,
             "enterRest" => Action::EnterRest,
+            "tuplet" => Action::Tuplet,
             "select" => Action::Select,
             "enter" => Action::Enter,
             "entryMode" => Action::EntryMode,
@@ -298,7 +301,8 @@ pub fn table() -> impl Iterator<Item = (Action, &'static [Binding])> {
 ///
 /// Holding Space sends repeats, which would toggle playback every few
 /// milliseconds, so a repeated key gives neither play action. Nor does it give
-/// a rest, which a key held a moment too long would enter several of.
+/// a rest, which a key held a moment too long would enter several of, or a
+/// tuplet, which it would make and take off in turn.
 ///
 /// egui-winit turns primary+X, C and V into `Event::Cut`, `Event::Copy` and
 /// `Event::Paste` and sends no key, so the events are what arrives. A key for
@@ -357,7 +361,7 @@ pub fn pressed(events: &[egui::Event], mac: bool, native_menu: bool) -> Vec<Acti
             && !(*repeat
                 && matches!(
                     action,
-                    Action::Play | Action::PlayFromStart | Action::EnterRest
+                    Action::Play | Action::PlayFromStart | Action::EnterRest | Action::Tuplet
                 ))
         {
             actions.push(action);

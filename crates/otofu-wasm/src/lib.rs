@@ -35,7 +35,9 @@ use otofu_drawlist::{Point, Rect};
 use otofu_engrave::EngraveOptions;
 use otofu_engrave::layout::{MarkRole, Source};
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
-use otofu_model::{Accidental, Articulation, Clef, Command, Hairpin, Id, NoteValue, NoteheadShape};
+use otofu_model::{
+    Accidental, Articulation, Clef, Command, Hairpin, Id, NoteValue, NoteheadShape, TupletRatio,
+};
 use otofu_session::{
     BarChange, BarRange, EntryMode, KeyEntry, KeyEvent, NewDocument, Pressed, Session, View, With,
 };
@@ -717,6 +719,35 @@ impl Otofu {
     pub fn dot_toggle(&self, ids: &str, dots: u8) -> Result<String, JsError> {
         let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
         written(self.session.dot_toggle(&ids, dots))
+    }
+
+    /// What making one tuplet of a selection takes, `actual` notes in the
+    /// space of `normal`, as one batch for `apply`. `entering` is the entry
+    /// mode (`"Insert"` or `"Overwrite"`) while entering, which says how room
+    /// is made, and nothing otherwise. Answers as [`Otofu::dot_toggle`] does,
+    /// with `{"Err": "NotATuplet"}` where the selection cannot be one.
+    #[wasm_bindgen(js_name = makeTuplet)]
+    pub fn make_tuplet(
+        &self,
+        ids: &str,
+        actual: u16,
+        normal: u16,
+        entering: Option<String>,
+    ) -> Result<String, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        let entering: Option<EntryMode> = entering.as_deref().map(read_name).transpose()?;
+        written(
+            self.session
+                .make_tuplet(&ids, TupletRatio::new(actual, normal), entering),
+        )
+    }
+
+    /// What taking off the tuplets that hold a selection takes, as one batch
+    /// for `apply`. Answers as [`Otofu::dot_toggle`] does.
+    #[wasm_bindgen(js_name = takeTuplet)]
+    pub fn take_tuplet(&self, ids: &str) -> Result<String, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        written(self.session.take_tuplet(&ids))
     }
 
     /// What flipping a selection's stems takes, as one batch for `apply`:

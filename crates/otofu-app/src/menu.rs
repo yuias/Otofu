@@ -379,6 +379,14 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
             checked: Some(marked.double_dot),
             ..item(Action::DoubleDot, Msg::CtxDoubleDot)
         }));
+        if !bars {
+            let text = if marked.tuplet {
+                Msg::CtxTupletOff
+            } else {
+                Msg::CtxTriplet
+            };
+            kinds.push(plain(Action::Tuplet, text));
+        }
     }
     if chords {
         kinds.push(plain(Action::Stem, Msg::CtxStemFlip));

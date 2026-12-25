@@ -1,6 +1,6 @@
 //! Entry from a keyboard, which has no point on the page to aim with.
 
-use crate::{BarRange, Changed, EntryMode, Mint, Session, Toward, is_tuplet_member};
+use crate::{BarRange, Changed, EntryMode, Mint, Session, Toward, insert, is_tuplet_member};
 use otofu_engrave::staffpos;
 use otofu_model::{
     Beats, Chord, ClefShape, Command, Duration, EditError, Event, EventAt, Id, Key, Located,
@@ -288,14 +288,18 @@ impl KeyEntry {
                 .time;
         }
 
-        // A note or a tuplet's rest cannot be entered into the middle of.
+        // A note or a tuplet's rest cannot be entered into the middle of, nor a
+        // rest at a moment no written rest leads up to, which is where a place
+        // in a tuplet since taken off falls.
         let mut start = Beats::default();
         for event in voice_of(&measures[caret.measure].voices, voice).map_or(&[][..], |v| &v.events)
         {
             let end = start + event.whole_notes(&time);
             if start < caret.onset
                 && caret.onset < end
-                && (matches!(event, Event::Chord(_)) || is_tuplet_member(event))
+                && (matches!(event, Event::Chord(_))
+                    || is_tuplet_member(event)
+                    || insert::written_rests(&time, start, caret.onset - start).is_none())
             {
                 caret.onset = start;
                 break;

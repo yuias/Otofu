@@ -358,6 +358,26 @@ fn a_held_zero_enters_one_rest() {
 }
 
 #[test]
+fn a_held_nine_makes_one_tuplet() {
+    let nine = |repeat| Event::Key {
+        key: Key::Num9,
+        physical_key: Some(Key::Num9),
+        pressed: true,
+        repeat,
+        modifiers: Modifiers::NONE,
+    };
+    for native_menu in [false, true] {
+        assert_eq!(
+            pressed(&[nine(false), nine(true), nine(true)], true, native_menu),
+            [Action::Tuplet]
+        );
+        assert!(pressed(&[nine(true)], true, native_menu).is_empty());
+    }
+    assert_eq!(Action::from_name("tuplet"), Some(Action::Tuplet));
+    assert_eq!(Action::Tuplet.keys(false), ["9"]);
+}
+
+#[test]
 fn clipboard_events_and_play_arrive_together() {
     let space = press(Key::Space, Some(Key::Space), Modifiers::NONE);
     assert_eq!(

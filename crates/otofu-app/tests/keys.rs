@@ -283,6 +283,141 @@ fn zero_does_nothing_outside_entry() {
 }
 
 #[test]
+fn nine_after_a_note_then_two_more() {
+    let Some(mut editor) = blank(2) else { return };
+    editor.choose_value(NoteValue::Eighth);
+    editor.perform(Action::Enter);
+    strike(&mut editor, 60);
+    let first = editor.picks()[0].source.id;
+    let entered = serde_json::to_string(editor.doc().session().score()).unwrap();
+
+    assert_eq!(editor.perform(Action::Tuplet), Effect::Redraw);
+    let picks: Vec<_> = editor.picks().iter().map(|pick| pick.source.id).collect();
+    assert_eq!(picks, [first], "the note stays selected");
+    let third = Beats::new(1, 12);
+    assert_eq!(
+        bar(&editor, 0)[..3],
+        [
+            (vec![(Step::C, 4)], third),
+            (vec![], third),
+            (vec![], third)
+        ]
+    );
+    let made = serde_json::to_string(editor.doc().session().score()).unwrap();
+
+    for key in [62, 64, 65] {
+        strike(&mut editor, key);
+    }
+    assert_eq!(
+        bar(&editor, 0)[..4],
+        [
+            (vec![(Step::C, 4)], third),
+            (vec![(Step::D, 4)], third),
+            (vec![(Step::E, 4)], third),
+            (vec![(Step::F, 4)], Beats::new(1, 8))
+        ]
+    );
+
+    for _ in 0..3 {
+        editor.perform(Action::Undo);
+    }
+    let now = serde_json::to_string(editor.doc().session().score()).unwrap();
+    assert_eq!(now, made);
+    editor.perform(Action::Undo);
+    let now = serde_json::to_string(editor.doc().session().score()).unwrap();
+    assert_eq!(now, entered);
+}
+
+#[test]
+fn nine_with_a_key_still_held_starts_no_chord() {
+    let Some(mut editor) = blank(2) else { return };
+    editor.choose_value(NoteValue::Eighth);
+    editor.perform(Action::Enter);
+    editor.key(KeyEvent::Down(60), true);
+    editor.perform(Action::Tuplet);
+    editor.key(KeyEvent::Down(64), true);
+    assert_eq!(
+        pitches(&editor, 0)[..3],
+        [vec![(Step::C, 4)], vec![(Step::E, 4)], vec![]]
+    );
+}
+
+#[test]
+fn nine_twice_keeps_the_caret_after_the_note() {
+    let Some(mut editor) = blank(2) else { return };
+    editor.choose_value(NoteValue::Eighth);
+    editor.perform(Action::Enter);
+    strike(&mut editor, 60);
+    editor.perform(Action::Tuplet);
+    // The rest at the end of the tuplet is taken off again and with it goes
+    // its pick.
+    editor.perform(Action::Tuplet);
+    let eighth = Beats::new(1, 8);
+    assert_eq!(bar(&editor, 0)[0], (vec![(Step::C, 4)], eighth));
+    strike(&mut editor, 62);
+    assert_eq!(bar(&editor, 0)[1], (vec![(Step::D, 4)], eighth));
+}
+
+/// The rest selected last goes with its tuplet, so the caret falls back to
+/// what was entered before it.
+#[test]
+fn nine_after_two_rests_takes_the_tuplet_off() {
+    for overwrite in [false, true] {
+        let Some(mut editor) = blank(2) else { return };
+        editor.choose_value(NoteValue::Eighth);
+        editor.perform(Action::Enter);
+        if overwrite {
+            editor.perform(Action::EntryMode);
+        }
+        strike(&mut editor, 60);
+        for action in [
+            Action::Tuplet,
+            Action::EnterRest,
+            Action::EnterRest,
+            Action::Tuplet,
+        ] {
+            assert_eq!(editor.perform(action), Effect::Redraw);
+        }
+        assert!(editor.picks().is_empty());
+        assert_eq!(editor.perform(Action::EnterRest), Effect::Redraw);
+        let eighth = Beats::new(1, 8);
+        assert_eq!(
+            bar(&editor, 0)[..2],
+            [(vec![(Step::C, 4)], eighth), (vec![], eighth)]
+        );
+        assert_eq!(editor.status(), {
+            let mode = if overwrite { "Overwrite" } else { "Insert" };
+            format!("Eighth rest at 1/8 · {mode}")
+        });
+    }
+}
+
+#[test]
+fn nine_follows_the_caret_to_the_next_page() {
+    let Some(mut editor) = blank(300) else { return };
+    let point = {
+        let systems = &editor.doc().session().layout().pages[0].systems;
+        let staff = &systems.last().expect("a page has systems").staves[0];
+        let measure = staff.measures.last().expect("a system has bars");
+        Point::new(measure.left + 1.5, staff.top + 2.0)
+    };
+    editor.choose_value(NoteValue::Half);
+    editor.perform(Action::Enter);
+    editor.perform(Action::EntryMode);
+    editor.click(point, false, false);
+    // The triplet of halves fills the page's last bar.
+    assert_eq!(editor.perform(Action::Tuplet), Effect::Redraw);
+    strike(&mut editor, 62);
+    assert_eq!(editor.index(), 0);
+    editor.take_reveal();
+
+    // Off again, the two halves fill the bar, so the caret is past it.
+    assert_eq!(editor.perform(Action::Tuplet), Effect::Redraw);
+    assert_eq!(editor.index(), 1);
+    assert!(editor.take_reveal().is_some());
+}
+
+#[test]
 fn editor_keys_follow_a_click_a_rest_and_the_arrows() {
     let Some(mut editor) = blank(4) else { return };
     let point = {

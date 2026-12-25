@@ -10,7 +10,7 @@ use otofu_engrave::{
 use otofu_font::TextMetrics;
 use otofu_model::{
     Accidental, Clef, Command, EditError, Event, Hairpin, Id, Located, NoteValue, NoteheadShape,
-    ScoreInfo,
+    ScoreInfo, TupletRatio,
 };
 use otofu_playback::Moment;
 use otofu_session::{
@@ -801,18 +801,24 @@ impl Editor {
             onset: entry.onset,
             mode: self.mode,
         };
-        // The page follows the caret, which may have left the note's page. A
-        // caret on a staff that is not drawn leaves the note to be shown.
+        if let Some(&first) = entry.entered.first() {
+            self.follow_caret(first);
+        }
+        redraw
+    }
+
+    /// Turns to the caret, which may have left the page of what it follows,
+    /// and has it scrolled into view. A caret on a staff that is not drawn
+    /// leaves `note` to be shown.
+    fn follow_caret(&mut self, note: Id) {
         let caret = self.caret_line().map(|line| {
             let rect = Rect::new(line.x, line.top, line.x, line.bottom);
             (line.page, rect)
         });
-        let shown = caret.or_else(|| self.doc.session().drawn_at(*entry.entered.first()?));
-        if let Some((page, rect)) = shown {
+        if let Some((page, rect)) = caret.or_else(|| self.doc.session().drawn_at(note)) {
             self.show(page);
             self.reveal = Some(rect);
         }
-        redraw
     }
 
     /// Where a keyboard's next note goes, as drawn: none outside entry mode,
@@ -1713,6 +1719,37 @@ impl Editor {
                 } else {
                     Effect::None
                 };
+            }
+            // With bars held there is no one run of notes to make a tuplet of.
+            Action::Tuplet if self.bars().is_none() => {
+                let (session, ids) = (self.doc.session(), self.ids());
+                let edit = if session.marked(&ids).tuplet {
+                    session.take_tuplet(&ids)
+                } else {
+                    let entering = self.entering.then_some(self.mode);
+                    session.make_tuplet(&ids, TupletRatio::new(3, 2), entering)
+                };
+                let Some(changed) = self.apply_rhythm(edit) else {
+                    return Effect::None;
+                };
+                // Taking a tuplet off can take away rests that were held.
+                let score = self.doc.session().score();
+                self.picks
+                    .retain(|pick| score.locate(pick.source.id).is_some());
+                let ids = self.ids();
+                // The next note goes to the tuplet's next place, and a MIDI
+                // key still held starts no chord there.
+                if self.entering {
+                    self.keys.entered(self.doc.session(), &ids);
+                }
+                let redraw = self.settle(&changed);
+                if self.entering {
+                    self.announce();
+                    if let Some(&first) = ids.first() {
+                        self.follow_caret(first);
+                    }
+                }
+                return if redraw { Effect::Redraw } else { Effect::None };
             }
             // The bars stay selected, as places rather than what filled them.
             Action::Delete | Action::Rest if self.bars().is_some() => {

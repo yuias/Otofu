@@ -18,6 +18,9 @@ however long the key is held, and there is no metronome.
   after the last bar the next key adds one, in overwrite too.
 - `0`, on the computer keyboard, enters a rest of the chosen value at the caret
   and moves the caret past it, with or without a keyboard connected.
+- `9` makes the note just entered the first of a
+  [triplet](web-editor.md#editing-the-selection), and the next keys fill it. A
+  key still down when `9` is pressed starts no chord with the one after it.
 - A note or rest that cannot go there, such as one across a barline in
   overwrite, is refused in the status line and the caret stays.
 - A key pressed while a key of the last chord is still down joins that chord.

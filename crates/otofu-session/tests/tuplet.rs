@@ -1791,3 +1791,35 @@ fn inside_delete_keeps_a_hidden_number_hidden() {
         assert_eq!(style(&events(&session, 0)[0]), hidden(), "{delete}");
     }
 }
+
+#[test]
+fn take_leaves_the_caret_where_a_rest_can_go() {
+    let _font = font_or_skip!();
+    use NoteValue::{Eighth, Half, Quarter};
+    let mut session = opened(scored(vec![vec![
+        note(Step::C, Eighth),
+        rest(Eighth),
+        rest(Quarter),
+        rest(Half),
+    ]]));
+    make(&mut session, 0, &[0], None, beats(1, 4));
+    let mut keys = KeyEntry::default();
+    let last = ids(&session, 0, &[2]);
+    keys.start(&session, &last, None, 0);
+    let caret = keys.caret(&session, None).expect("entry has started");
+    assert_eq!(caret.onset, beats(1, 6), "premise: at the third place");
+
+    let change = session.take_tuplet(&last);
+    kept(&mut session, BTreeMap::new(), change);
+
+    // The place is gone with the tuplet, and no written rest ends there.
+    let caret = keys.caret(&session, None).expect("still entering");
+    assert_eq!(caret.onset, beats(1, 8));
+    let with = With {
+        value: Eighth,
+        voice: None,
+        mode: EntryMode::Insert,
+    };
+    let pressed = keys.rest(&mut session, with).expect("a good batch");
+    assert!(matches!(pressed, Pressed::Entered(_)));
+}

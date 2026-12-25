@@ -179,6 +179,22 @@ later members earlier and leaves rests at the end. What does not fit is
 refused, and the status line says there is no room in the tuplet. A two-note
 tremolo takes no new value or dot.
 
+`9`, also on the numpad, or the context menu's Triplet makes a triplet of what
+is selected: one note or rest, or two or three that follow one another in a
+measure, all of one value without dots. They keep their written value and rests
+fill the places left, so an eighth starts a triplet of eighths over a quarter.
+The room that takes comes from the rests after it in the measure, and a bar in
+free time grows or shrinks instead. While entering, one note or rest makes room
+differently: as if the missing length were entered after it, so insert pushes
+the later music on and overwrite replaces it. A tuplet never crosses a barline.
+
+`9` on a tuplet, or Remove Tuplet, takes off every tuplet the selection is in.
+Each note keeps its written value, the rests after the last note of the tuplet
+and then those after it in the measure give up the room the longer values need,
+and a change without room is refused. Neither command works on selected bars.
+The written beams of the measure are cleared, so the time signature beams it
+again, except in free time, where they are kept.
+
 Delete takes the selected notes and rests out of the bar; what follows them in
 the bar moves earlier and rests fill the bar up again at its end. A rest
 already at the end of a bar is that fill, so deleting it changes nothing. In a
@@ -278,6 +294,10 @@ a Japanese input method on (which reports every letter as `Process`).
 The palette's **enter** tool, or `e`, switches to note entry; Escape switches
 back. A digit picks the value of the next note, and `0` enters a rest of that
 value.
+
+`9` after a note starts a triplet on it: the caret moves to the triplet's next
+place, so two more notes complete it. After `9` takes a tuplet off, the caret
+stands after the selected note. A key held down acts once.
 
 While entering, a **caret**, a line one staff high in the selection colour, is
 shown. A click goes where it is made and moves the caret after the note;

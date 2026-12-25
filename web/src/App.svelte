@@ -349,16 +349,22 @@
       onset: fraction(onset),
       mode: modeName(entryMode),
     });
-    // The page follows the caret, which may have left the note's page. A caret
-    // on a staff that is not drawn leaves the note to be shown.
-    const drawn = engine.drawnAt(entered[0]);
+    followCaret(entered[0]);
+  }
+
+  /// Turns to the caret, which may have left the page of what it follows, and
+  /// scrolls it into view. A caret on a staff that is not drawn leaves `note`
+  /// to be shown.
+  function followCaret(note: number) {
+    if (!engine) return;
+    const drawn = engine.drawnAt(note);
     const shown: { page: number } | null = caret ?? (drawn ? JSON.parse(drawn) : null);
     if (!shown) return;
     if (shown.page !== index) show(shown.page);
     tick().then(() => {
       const target =
         document.querySelector('svg .caret') ??
-        document.querySelector(`[data-source="${entered[0]}.0"]`);
+        document.querySelector(`[data-source="${note}.0"]`);
       target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
   }
@@ -1980,6 +1986,13 @@
       if (!event.repeat) enterRest();
       return;
     }
+    if (action === 'tuplet') {
+      if (heldBars || ids.length === 0) return;
+      event.preventDefault();
+      // A held key would make the tuplet and take it off in turn.
+      if (!event.repeat) tuplet();
+      return;
+    }
     const toward = TOWARD[action];
     if (toward) {
       event.preventDefault();
@@ -2101,6 +2114,30 @@
     rhythmDone(engine?.dotToggle(pickedIds, 2));
   }
 
+  /// Makes a triplet of what is selected, or takes its tuplet off.
+  function tuplet() {
+    if (!engine) return;
+    const answer = marked.tuplet
+      ? engine.takeTuplet(pickedIds)
+      : engine.makeTuplet(pickedIds, 3, 2, entering ? entryMode : undefined);
+    const applied = rhythmDone(answer);
+    if (!applied) return;
+    // Taking a tuplet off can take away rests that were held.
+    const gone = new Set(applied.flatMap((c) => ('RemoveEvent' in c ? [c.RemoveEvent.id] : [])));
+    picks = picks.filter((pick) => !gone.has(pick.id));
+    if (!entering) {
+      describe();
+      return;
+    }
+    const left = picks.map((pick) => pick.id);
+    // The next note goes to the tuplet's next place, and a MIDI key still held
+    // starts no chord there.
+    engine.keysEntered(JSON.stringify(left));
+    readCaret();
+    announce();
+    if (left.length > 0) followCaret(left[0]);
+  }
+
   /// Flips every selected chord's stem to the direction opposite the first of
   /// them, all to the one that first leaves. Flipping each from its own would
   /// scatter a selection rather than settle it.
@@ -2184,12 +2221,14 @@
     NotATuplet: m.status_not_a_tuplet,
   };
 
-  /// Applies a change of rhythm, or says why there is none.
-  function rhythmDone(answer: string | undefined) {
-    if (!answer) return;
+  /// Applies a change of rhythm and answers what was sent, or says why there
+  /// is none.
+  function rhythmDone(answer: string | undefined): Command[] | null {
+    if (!answer) return null;
     const done: RhythmAnswer = JSON.parse(answer);
-    if ('Ok' in done) edit(done.Ok);
-    else status = RHYTHM_REFUSALS[done.Err]();
+    if ('Ok' in done) return edit(done.Ok) ? done.Ok : null;
+    status = RHYTHM_REFUSALS[done.Err]();
+    return null;
   }
 
   /// Sends what a gesture method of the engine answered, as one batch. It
@@ -2429,6 +2468,9 @@
                   {#if canDot}
                     {@render menuItem(m.ctx_dot(), dot, keysFor('dot'))}
                     {@render menuToggle(m.ctx_double_dot(), doubleDot, marked.double_dot)}
+                    {#if !heldBars}
+                      {@render menuItem(marked.tuplet ? m.ctx_tuplet_off() : m.ctx_triplet(), tuplet, keysFor('tuplet'))}
+                    {/if}
                   {/if}
                   {#if chords.length > 0}
                     {@render menuItem(m.ctx_stem_flip(), turn, keysFor('stem'))}

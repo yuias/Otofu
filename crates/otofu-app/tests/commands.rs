@@ -1123,3 +1123,200 @@ fn a_mark_the_menu_takes_off_does_not_stay_selected() {
         assert!(editor.picks().is_empty(), "got {:?}", editor.picks());
     }
 }
+
+/// The written length of each event of the first bar, and whether it is a note.
+fn first_bar(editor: &Editor) -> Vec<(bool, Beats)> {
+    let time = TimeSignature::new(4, 4);
+    editor.doc().session().score().parts[0].staves[0].measures[0].voices[0]
+        .events
+        .iter()
+        .map(|event| {
+            (
+                matches!(event, Sounding::Chord(_)),
+                event.whole_notes(&time),
+            )
+        })
+        .collect()
+}
+
+/// The actions the page menu offers, with what each is named.
+fn offered_items(editor: &Editor) -> Vec<(Action, Msg)> {
+    context(editor)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Item(item) => Some((item.action, item.text)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn tuplet_item(editor: &Editor) -> Option<Msg> {
+    offered_items(editor)
+        .into_iter()
+        .find_map(|(action, text)| (action == Action::Tuplet).then_some(text))
+}
+
+/// Three eighths at the start of the first bar, selected, entry mode left.
+fn three_eighths() -> Option<(Editor, Vec<Id>)> {
+    let Setup { mut editor, .. } = setup(&[])?;
+    editor.choose_value(NoteValue::Eighth);
+    editor.perform(Action::Enter);
+    let notes: Vec<Id> = [60, 62, 64]
+        .into_iter()
+        .map(|key| {
+            editor.key(KeyEvent::Down(key), true);
+            editor.key(KeyEvent::Up(key), true);
+            editor.picks()[0].source.id
+        })
+        .collect();
+    editor.perform(Action::Select);
+    for (index, &note) in notes.iter().enumerate() {
+        select(&mut editor, note, index > 0);
+    }
+    Some((editor, notes))
+}
+
+#[test]
+fn triplet_from_three_selected_notes() {
+    let Some((mut editor, _)) = three_eighths() else {
+        return;
+    };
+    let before = serde_json::to_string(editor.doc().session().score()).unwrap();
+    let held: Vec<Source> = editor.picks().iter().map(|pick| pick.source).collect();
+    assert_eq!(tuplet_item(&editor), Some(Msg::CtxTriplet));
+
+    assert_eq!(editor.perform(Action::Tuplet), Effect::Redraw);
+    let third = Beats::new(1, 12);
+    assert_eq!(
+        first_bar(&editor)[..3],
+        [(true, third), (true, third), (true, third)]
+    );
+    let now: Vec<Source> = editor.picks().iter().map(|pick| pick.source).collect();
+    assert_eq!(now, held, "the selection stays");
+
+    editor.perform(Action::Undo);
+    let undone = serde_json::to_string(editor.doc().session().score()).unwrap();
+    assert_eq!(undone, before);
+}
+
+#[test]
+fn triplet_taken_off_from_the_menu() {
+    let Some((mut editor, _)) = three_eighths() else {
+        return;
+    };
+    editor.perform(Action::Tuplet);
+    let made = serde_json::to_string(editor.doc().session().score()).unwrap();
+    assert_eq!(tuplet_item(&editor), Some(Msg::CtxTupletOff));
+
+    assert_eq!(editor.perform(Action::Tuplet), Effect::Redraw);
+    let eighth = Beats::new(1, 8);
+    assert_eq!(
+        first_bar(&editor)[..3],
+        [(true, eighth), (true, eighth), (true, eighth)]
+    );
+    assert_eq!(tuplet_item(&editor), Some(Msg::CtxTriplet));
+
+    editor.perform(Action::Undo);
+    let undone = serde_json::to_string(editor.doc().session().score()).unwrap();
+    assert_eq!(undone, made);
+}
+
+/// A rest that goes with its tuplet leaves no pick behind.
+#[test]
+fn triplet_taken_off_lets_go_of_the_rests_it_removes() {
+    let Some((mut editor, notes)) = three_eighths() else {
+        return;
+    };
+    select(&mut editor, notes[0], false);
+    editor.perform(Action::Rest);
+    let rest = editor.picks()[0].source.id;
+    select(&mut editor, notes[1], false);
+    editor.perform(Action::Delete);
+    // A lone eighth made a triplet ends in a rest of its own.
+    select(&mut editor, notes[2], false);
+    assert_eq!(editor.perform(Action::Tuplet), Effect::Redraw);
+    let last = {
+        let score = editor.doc().session().score();
+        let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+        let at = events
+            .iter()
+            .position(|event| event.id() == chord_of(&editor, notes[2]))
+            .expect("the note is in the bar");
+        events[at + 2].id()
+    };
+    let target = {
+        let page = editor.page().unwrap();
+        let whole = Rect::new(
+            0.0,
+            0.0,
+            page.size.width_mm / page.staff_space_mm,
+            page.size.height_mm / page.staff_space_mm,
+        );
+        editor
+            .doc()
+            .session()
+            .within(0, whole)
+            .into_iter()
+            .find(|target| target.source.id == last && target.role == MarkRole::Rest)
+            .expect("the rest is drawn")
+    };
+    editor.click(centre(target.rect), false, false);
+    assert_eq!(editor.picks().len(), 1);
+    assert_ne!(editor.picks()[0].source.id, rest);
+
+    assert_eq!(editor.perform(Action::Tuplet), Effect::Redraw);
+    assert!(editor.doc().session().score().locate(last).is_none());
+    assert!(editor.picks().is_empty());
+}
+
+#[test]
+fn triplet_refusal_says_why() {
+    let Some((mut editor, notes)) = three_eighths() else {
+        return;
+    };
+    select(&mut editor, notes[2], false);
+    editor.perform(Action::Dot);
+    let dotted = serde_json::to_string(editor.doc().session().score()).unwrap();
+    // Also while entering, where the line otherwise says what a click does.
+    for entering in [false, true] {
+        if entering {
+            editor.perform(Action::Enter);
+            strike_dotted(&mut editor);
+        }
+        let before = serde_json::to_string(editor.doc().session().score()).unwrap();
+        assert_eq!(editor.perform(Action::Tuplet), Effect::None);
+        assert_eq!(editor.status(), tr(Msg::StatusNotATuplet));
+        let now = serde_json::to_string(editor.doc().session().score()).unwrap();
+        assert_eq!(now, before);
+    }
+    editor.perform(Action::Select);
+    editor.perform(Action::Undo);
+    editor.perform(Action::Undo);
+    let undone = serde_json::to_string(editor.doc().session().score()).unwrap();
+    assert_eq!(undone, dotted);
+}
+
+/// Enters a note and dots it, which no tuplet is made from.
+fn strike_dotted(editor: &mut Editor) {
+    editor.key(KeyEvent::Down(65), true);
+    editor.key(KeyEvent::Up(65), true);
+    editor.perform(Action::Dot);
+}
+
+#[test]
+fn triplet_is_not_offered_for_bars() {
+    let Some((mut editor, _)) = three_eighths() else {
+        return;
+    };
+    editor.perform(Action::Tuplet);
+    let staff = &editor.doc().session().layout().pages[0].systems[0].staves[0];
+    // The fourth line near the bar's end, clear of what it holds.
+    let point = Point::new(staff.measures[0].right - 1.0, staff.top + 3.0);
+    editor.click(point, false, false);
+    assert!(editor.holds_bars());
+    assert_eq!(tuplet_item(&editor), None);
+    let before = serde_json::to_string(editor.doc().session().score()).unwrap();
+    assert_eq!(editor.perform(Action::Tuplet), Effect::None);
+    let now = serde_json::to_string(editor.doc().session().score()).unwrap();
+    assert_eq!(now, before);
+}
