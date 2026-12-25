@@ -4,7 +4,7 @@ use crate::{BarRange, Changed, EntryMode, Mint, Session, Toward, is_tuplet_membe
 use otofu_engrave::staffpos;
 use otofu_model::{
     Beats, Chord, ClefShape, Command, Duration, EditError, Event, EventAt, Id, Key, Located,
-    Measure, Note, NotePlacement, NoteValue, Part, Pitch, Spanner, SpannerKind, Step,
+    Measure, Note, NotePlacement, NoteValue, Part, Pitch, Score, Spanner, SpannerKind, Step,
     TimeSignature, Voice,
     percussion::{DRUM_KEYS, drum},
 };
@@ -531,8 +531,41 @@ fn keyed_drum(part: &Part, key: u8) -> Option<Note> {
     Some(note)
 }
 
+/// What the signs of a staff are written from: the notes of its part that a
+/// tie leads to, and each measure with the key and metre in force in it.
+pub(crate) fn sign_context(
+    score: &Score,
+    part: usize,
+    staff: usize,
+) -> (
+    HashSet<Id>,
+    impl Iterator<Item = (&Measure, Key, TimeSignature)>,
+) {
+    let tied = score.parts[part]
+        .spanners
+        .iter()
+        .filter(|spanner| spanner.kind == SpannerKind::Tie)
+        .map(|spanner| spanner.to)
+        .collect();
+    let mut key = Key::default();
+    let mut time = TimeSignature::new(4, 4);
+    let measures = score.parts[part].staves[staff]
+        .measures
+        .iter()
+        .map(move |measure| {
+            if let Some(stated) = &measure.attributes.key {
+                key = stated.clone();
+            }
+            if let Some(stated) = &measure.attributes.time {
+                time = stated.clone();
+            }
+            (measure, key.clone(), time.clone())
+        });
+    (tied, measures)
+}
+
 /// Every note of a measure, graces included.
-fn notes_of(measure: &Measure) -> impl Iterator<Item = &Note> {
+pub(crate) fn notes_of(measure: &Measure) -> impl Iterator<Item = &Note> {
     measure
         .voices
         .iter()
@@ -580,24 +613,11 @@ impl Session {
         let mut after = self.score.clone();
         after.apply_all(commands.to_vec())?;
         // Read after the batch, which may tie the pieces of what it enters.
-        let tied: HashSet<Id> = after.parts[part]
-            .spanners
-            .iter()
-            .filter(|spanner| spanner.kind == SpannerKind::Tie)
-            .map(|spanner| spanner.to)
-            .collect();
+        let (tied, measures) = sign_context(&after, part, staff);
         let present = &self.score.parts[part].staves[staff].measures;
 
-        let mut key = Key::default();
-        let mut time = TimeSignature::new(4, 4);
         let mut signs = Vec::new();
-        for (index, measure) in after.parts[part].staves[staff].measures.iter().enumerate() {
-            if let Some(stated) = &measure.attributes.key {
-                key = stated.clone();
-            }
-            if let Some(stated) = &measure.attributes.time {
-                time = stated.clone();
-            }
+        for (index, (measure, key, time)) in measures.enumerate() {
             // Equality leaves ids out, but a note put where a tied one stood
             // has lost the tie that let it go without a sign.
             let untouched = present.get(index).is_some_and(|held| {

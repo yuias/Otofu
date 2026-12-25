@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::duration::Beats;
 use crate::pitch::{Accidental, Step};
-use crate::score::{Event, Id, Key, Measure, Staff, TimeSignature};
+use crate::score::{Event, Id, Key, Measure, Note, Staff, TimeSignature};
 
 impl Staff {
     /// Sets every note's printed accidental, walking the staff's measures in
@@ -52,6 +52,34 @@ impl Measure {
         time: &TimeSignature,
         tied_continuations: &HashSet<Id>,
     ) {
+        self.read_through(key, time, |note, in_force| {
+            let Some(pitch) = note.pitch() else {
+                return;
+            };
+            note.accidental =
+                if pitch.alter_quarters == in_force || tied_continuations.contains(&note.id) {
+                    None
+                } else if pitch.alter_quarters % 2 == 0 {
+                    Accidental::from_alter(pitch.alter_quarters / 2)
+                } else {
+                    // A microtonal alteration has no accidental glyph to
+                    // draw, the same way `Pitch::midi_number` rounds one
+                    // toward its natural.
+                    None
+                };
+        });
+    }
+
+    /// Calls `visit` on every pitched note in the order signs are read, with
+    /// the alteration in quarter tones then in force on its step and octave:
+    /// that of the last note there in this measure, else the key's. The pitch
+    /// a note has when `visit` returns is what holds from there on.
+    pub fn read_through(
+        &mut self,
+        key: &Key,
+        time: &TimeSignature,
+        mut visit: impl FnMut(&mut Note, i8),
+    ) {
         // Onset order across voices, computed rather than stored: the
         // model keeps events in performance order per voice, not their
         // absolute position.
@@ -85,22 +113,10 @@ impl Measure {
                     .get(&position)
                     .copied()
                     .unwrap_or_else(|| key.alteration(pitch.step) * 2);
-                if pitch.alter_quarters == in_force {
-                    note.accidental = None;
-                    continue;
+                visit(note, in_force);
+                if let Some(pitch) = note.pitch() {
+                    forced.insert(position, pitch.alter_quarters);
                 }
-                forced.insert(position, pitch.alter_quarters);
-                let is_tied_continuation = tied_continuations.contains(&note.id);
-                note.accidental = if is_tied_continuation {
-                    None
-                } else if pitch.alter_quarters % 2 == 0 {
-                    Accidental::from_alter(pitch.alter_quarters / 2)
-                } else {
-                    // A microtonal alteration has no accidental glyph to
-                    // draw, the same way `Pitch::midi_number` rounds one
-                    // toward its natural.
-                    None
-                };
             }
         }
     }

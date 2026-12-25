@@ -646,9 +646,10 @@ impl Otofu {
 
     /// What setting `accidental` — `"Sharp"`, `"Flat"`, `"Natural"` and so on,
     /// as a bare name — on a selection takes, as one batch for `apply`. It
-    /// comes off where every held note already carries it.
+    /// changes the pitch as well as the sign, and comes off where every held
+    /// note already prints it.
     ///
-    /// Answers nothing where no note is held.
+    /// Answers nothing where nothing would change.
     #[wasm_bindgen(js_name = accidentalToggle)]
     pub fn accidental_toggle(
         &self,

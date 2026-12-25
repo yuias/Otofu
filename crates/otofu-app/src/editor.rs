@@ -551,8 +551,9 @@ impl Editor {
 
     /// The notes to sound for what the gestures since the last call did: the
     /// note entered, or the chord it joined; a notehead or stem clicked; the
-    /// notes moved; and each note a keyboard's key added. Selecting more than
-    /// one thing, bars, rests and marks, undo, redo and paste sound nothing.
+    /// notes moved or given an accidental; and each note a keyboard's key
+    /// added. Selecting more than one thing, bars, rests and marks, undo, redo
+    /// and paste sound nothing.
     pub fn take_heard(&mut self) -> Vec<Id> {
         std::mem::take(&mut self.heard)
     }
@@ -1407,11 +1408,14 @@ impl Editor {
                     Action::Flat => Accidental::Flat,
                     _ => Accidental::Natural,
                 };
-                let commands = self
-                    .doc
-                    .session()
-                    .accidental_toggle(&self.ids(), accidental);
-                self.carry_out(commands)
+                let session = self.doc.session();
+                let notes = session.held(&self.ids()).notes;
+                let commands = session.accidental_toggle(&self.ids(), accidental);
+                let changed = self.carry_out(commands);
+                if changed.is_some() && self.bars().is_none() {
+                    self.hear(notes);
+                }
+                changed
             }
             Action::Dot => {
                 let commands = self.doc.session().dot_toggle(&self.ids());

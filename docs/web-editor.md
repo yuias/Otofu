@@ -118,6 +118,14 @@ A digit sets a duration by what it divides a whole note into (`1`, `2`, `4`,
 `8`, then `6` for a sixteenth and `3` for a thirty-second); the numpad follows
 Finale's layout.
 
+The sharp, flat and natural keys change the pitch as well as the sign: each held
+note takes that alteration on its own line or space and prints the sign. Where
+every held note already prints it, the key takes it off and the note reads again
+as an earlier sign in the bar or else the key signature says. Tied notes change
+as one, and only the first prints a sign. Other notes keep their pitch, and gain
+or lose a sign where that changes whether one is needed. An unpitched note takes
+the sign alone.
+
 A grace note selects its whole grace group; a digit sets the group's value, and
 grace notes take no dot.
 

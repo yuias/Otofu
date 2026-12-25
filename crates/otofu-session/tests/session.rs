@@ -4924,20 +4924,41 @@ fn an_accidental_every_note_carries_comes_off() {
     let mut session = opened(score, font);
 
     let set = |note, accidental| Command::SetAccidental { note, accidental };
+    let spell = |note, step, alter| Command::SetPlacement {
+        note,
+        placement: NotePlacement::Pitched(Pitch::new(step, alter, 4)),
+    };
     let sharp = Some(Accidental::Sharp);
 
     // Nothing carries it, so every note takes it.
     let commands = session
         .accidental_toggle(&both, Accidental::Sharp)
         .expect("a sharp goes on");
-    assert_eq!(commands, vec![set(both[0], sharp), set(both[1], sharp)]);
+    assert_eq!(
+        commands,
+        vec![
+            spell(both[0], Step::C, 1),
+            set(both[0], sharp),
+            spell(both[1], Step::D, 1),
+            set(both[1], sharp),
+        ]
+    );
     session.apply(commands).expect("the edit applies");
 
     // Every note carries it, so it comes off every one.
     let commands = session
         .accidental_toggle(&both, Accidental::Sharp)
         .expect("a sharp comes off");
-    assert_eq!(commands, vec![set(both[0], None), set(both[1], None)]);
+    assert_eq!(
+        commands,
+        vec![
+            spell(both[0], Step::C, 0),
+            set(both[0], None),
+            spell(both[1], Step::D, 0),
+            set(both[1], None),
+        ]
+    );
+    session.apply(commands).expect("the edit applies");
 
     // One of them carries something else, so the toggle is still a set.
     session
@@ -4945,11 +4966,310 @@ fn an_accidental_every_note_carries_comes_off() {
         .expect("the edit applies");
     assert_eq!(
         session.accidental_toggle(&both, Accidental::Sharp),
-        Some(vec![set(both[1], sharp)])
+        Some(vec![
+            spell(both[0], Step::C, 1),
+            set(both[0], sharp),
+            spell(both[1], Step::D, 1),
+            set(both[1], sharp),
+        ])
     );
 
     // Nothing held that carries one answers nothing.
     assert_eq!(session.accidental_toggle(&[], Accidental::Sharp), None);
+}
+
+/// A quarter at `alter` semitones from `step`, printing `sign`.
+fn signed_at(step: Step, alter: i8, sign: Option<Accidental>) -> Event {
+    let mut chord = Chord::single(
+        Pitch::new(step, alter, 4),
+        Duration::new(NoteValue::Quarter),
+    );
+    chord.notes[0].accidental = sign;
+    Event::Chord(chord)
+}
+
+/// What a note sounds, in semitones from its step, and the sign it prints.
+fn spelling(session: &Session, note: Id) -> (i8, Option<Accidental>) {
+    let note = session.score().note(note).expect("the note is there");
+    let pitch = note.pitch().expect("the note has a pitch");
+    (pitch.alter_quarters / 2, note.accidental)
+}
+
+fn press(session: &mut Session, ids: &[Id], accidental: Accidental) {
+    let commands = session
+        .accidental_toggle(ids, accidental)
+        .expect("something changes");
+    session.apply(commands).expect("the edit applies");
+}
+
+#[test]
+fn accidental_toggle_changes_the_pitch_and_the_sign() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![quarter_at(Step::F)]]);
+    let note = chord_ids(&score, 0, 0).1[0];
+    let mut session = opened(score, font);
+
+    press(&mut session, &[note], Accidental::Sharp);
+    assert_eq!(spelling(&session, note), (1, Some(Accidental::Sharp)));
+    press(&mut session, &[note], Accidental::Flat);
+    assert_eq!(spelling(&session, note), (-1, Some(Accidental::Flat)));
+}
+
+#[test]
+fn accidental_toggle_gives_a_later_note_the_natural_it_now_needs() {
+    let font = font_or_skip!();
+    let score = scored(vec![
+        vec![quarter_at(Step::C), quarter_at(Step::C)],
+        vec![quarter_at(Step::C)],
+    ]);
+    let first = chord_ids(&score, 0, 0).1[0];
+    let later = chord_ids(&score, 0, 1).1[0];
+    let next_bar = chord_ids(&score, 1, 0).1[0];
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press(&mut session, &[first], Accidental::Sharp);
+    assert_eq!(spelling(&session, later), (0, Some(Accidental::Natural)));
+    assert_eq!(spelling(&session, next_bar), (0, None));
+
+    press(&mut session, &[first], Accidental::Sharp);
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn accidental_toggle_twice_brings_back_a_sign_it_made_redundant() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        quarter_at(Step::F),
+        signed_at(Step::F, 1, Some(Accidental::Sharp)),
+    ]]);
+    let first = chord_ids(&score, 0, 0).1[0];
+    let later = chord_ids(&score, 0, 1).1[0];
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press(&mut session, &[first], Accidental::Sharp);
+    assert_eq!(spelling(&session, later), (1, None));
+
+    press(&mut session, &[first], Accidental::Sharp);
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn accidental_toggle_twice_restores_two_held_notes_of_one_line() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![quarter_at(Step::F), quarter_at(Step::F)]]);
+    let both = [chord_ids(&score, 0, 0).1[0], chord_ids(&score, 0, 1).1[0]];
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press(&mut session, &both, Accidental::Sharp);
+    for note in both {
+        assert_eq!(spelling(&session, note), (1, Some(Accidental::Sharp)));
+    }
+    // The second must not read the sharp that the first is losing.
+    press(&mut session, &both, Accidental::Sharp);
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn accidental_toggle_leaves_a_courtesy_sign() {
+    let font = font_or_skip!();
+    let natural = Some(Accidental::Natural);
+    let score = scored(vec![vec![
+        signed_at(Step::F, 0, natural),
+        quarter_at(Step::F),
+        signed_at(Step::G, 0, natural),
+    ]]);
+    let earlier = chord_ids(&score, 0, 0).1[0];
+    let held = chord_ids(&score, 0, 1).1[0];
+    let other = chord_ids(&score, 0, 2).1[0];
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press(&mut session, &[held], Accidental::Sharp);
+    assert_eq!(spelling(&session, earlier), (0, natural));
+    assert_eq!(spelling(&session, other), (0, natural));
+
+    press(&mut session, &[held], Accidental::Sharp);
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn accidental_toggle_off_reads_an_earlier_sign_in_the_bar() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        signed_at(Step::F, 1, Some(Accidental::Sharp)),
+        signed_at(Step::F, 0, Some(Accidental::Natural)),
+    ]]);
+    let held = chord_ids(&score, 0, 1).1[0];
+    let mut session = opened(score, font);
+
+    press(&mut session, &[held], Accidental::Natural);
+    assert_eq!(spelling(&session, held), (1, None));
+}
+
+#[test]
+fn accidental_toggle_off_reads_the_key_signature() {
+    let font = font_or_skip!();
+    let score = scored_full(
+        vec![Clef::TREBLE],
+        Key::Fifths(1),
+        TimeSignature::new(4, 4),
+        vec![
+            vec![quarter_at(Step::C)],
+            vec![signed_at(Step::F, 0, Some(Accidental::Natural))],
+        ],
+    );
+    let held = chord_ids(&score, 1, 0).1[0];
+    let mut session = opened(score, font);
+
+    press(&mut session, &[held], Accidental::Natural);
+    assert_eq!(spelling(&session, held), (1, None));
+}
+
+#[test]
+fn accidental_toggle_changes_a_tied_chain_as_one() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![
+        vec![quarter_at(Step::F)],
+        vec![quarter_at(Step::F), quarter_at(Step::F)],
+    ]);
+    let first = chord_ids(&score, 0, 0).1[0];
+    let second = chord_ids(&score, 1, 0).1[0];
+    let after = chord_ids(&score, 1, 1).1[0];
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, first, second));
+    score.assign_ids();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    for held in [vec![first], vec![second], vec![second, first]] {
+        press(&mut session, &held, Accidental::Sharp);
+        assert_eq!(spelling(&session, first), (1, Some(Accidental::Sharp)));
+        assert_eq!(spelling(&session, second), (1, None));
+        assert_eq!(spelling(&session, after), (0, Some(Accidental::Natural)));
+        assert_eq!(session.score().parts[0].spanners.len(), 1);
+
+        press(&mut session, &held, Accidental::Sharp);
+        assert_eq!(session.score(), &before);
+    }
+}
+
+#[test]
+fn accidental_toggle_off_reads_a_chain_where_it_begins_on_a_lower_staff() {
+    let font = font_or_skip!();
+    let mut score = scored_full(
+        vec![Clef::TREBLE, Clef::TREBLE],
+        Key::default(),
+        TimeSignature::new(4, 4),
+        vec![vec![rest_of(NoteValue::Whole)], vec![quarter_at(Step::F)]],
+    );
+    score.parts[0].staves[1].measures[0].voices[0].events = vec![
+        signed_at(Step::F, 1, Some(Accidental::Sharp)),
+        signed_at(Step::F, 0, Some(Accidental::Natural)),
+    ];
+    score.assign_ids();
+    let Event::Chord(chord) = &score.parts[0].staves[1].measures[0].voices[0].events[1] else {
+        panic!("a chord was written");
+    };
+    let first = chord.notes[0].id;
+    let second = chord_ids(&score, 1, 0).1[0];
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, first, second));
+    score.assign_ids();
+    let mut session = opened(score, font);
+
+    press(&mut session, &[first], Accidental::Natural);
+    assert_eq!(spelling(&session, first), (1, None));
+    assert_eq!(spelling(&session, second), (1, None));
+}
+
+#[test]
+fn accidental_toggle_gives_a_note_of_another_voice_its_natural() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![quarter_at(Step::F)]]);
+    let other = Voice {
+        number: 2,
+        events: vec![rest_of(NoteValue::Quarter), quarter_at(Step::F)],
+    };
+    score.parts[0].staves[0].measures[0].voices.push(other);
+    score.assign_ids();
+    let held = chord_ids(&score, 0, 0).1[0];
+    let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[1].events[1] else {
+        panic!("a chord was written");
+    };
+    let later = chord.notes[0].id;
+    let mut session = opened(score, font);
+
+    press(&mut session, &[held], Accidental::Sharp);
+    assert_eq!(spelling(&session, later), (0, Some(Accidental::Natural)));
+}
+
+#[test]
+fn accidental_toggle_acts_on_a_grace_note() {
+    let font = font_or_skip!();
+    let mut host = Chord::single(Pitch::new(Step::F, 0, 4), Duration::new(NoteValue::Quarter));
+    host.graces
+        .push(Grace::single(Pitch::new(Step::F, 0, 4), NoteValue::Eighth));
+    let score = scored(vec![vec![Event::Chord(host)]]);
+    let (grace, main) = match &score.parts[0].staves[0].measures[0].voices[0].events[0] {
+        Event::Chord(chord) => (chord.graces[0].notes[0].id, chord.notes[0].id),
+        Event::Rest(_) => panic!("a chord was written"),
+    };
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press(&mut session, &[grace], Accidental::Sharp);
+    assert_eq!(spelling(&session, grace), (1, Some(Accidental::Sharp)));
+    assert_eq!(spelling(&session, main), (0, Some(Accidental::Natural)));
+
+    press(&mut session, &[grace], Accidental::Sharp);
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn accidental_toggle_gives_an_unpitched_note_the_sign_alone() {
+    let font = font_or_skip!();
+    let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+    chord.notes = vec![Note::placed(NotePlacement::Unpitched {
+        display: None,
+        sound: None,
+    })];
+    let score = scored(vec![vec![Event::Chord(chord)]]);
+    let note = chord_ids(&score, 0, 0).1[0];
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let commands = session
+        .accidental_toggle(&[note], Accidental::Sharp)
+        .expect("a sharp goes on");
+    assert_eq!(
+        commands,
+        vec![Command::SetAccidental {
+            note,
+            accidental: Some(Accidental::Sharp),
+        }]
+    );
+    session.apply(commands).expect("the edit applies");
+    press(&mut session, &[note], Accidental::Sharp);
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn accidental_toggle_is_one_undo_step() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![quarter_at(Step::F), quarter_at(Step::F)]]);
+    let note = chord_ids(&score, 0, 0).1[0];
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press(&mut session, &[note], Accidental::Sharp);
+    session.undo().expect("there is something to undo");
+    assert_eq!(session.score(), &before);
+    assert!(!session.can_undo());
 }
 
 /// The first bar's first voice as (is a rest, duration), which is what a

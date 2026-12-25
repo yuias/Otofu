@@ -49,6 +49,7 @@ mod keys;
 
 pub use bars::{BarEdit, BarRefusal};
 pub use keys::{Caret, CaretLine, KeyEntry, KeyEvent, KeyedEntry, Pressed, With};
+use keys::{notes_of, sign_context};
 
 /// A drawn bar of a [`BarRange`], and the score's measures it stands for:
 /// several for a gathered rest.
@@ -2770,31 +2771,157 @@ impl Session {
 
     /// What setting an accidental on a selection takes, as one batch.
     ///
-    /// Every held note gets `accidental`, or has it taken off where every one
-    /// of them already carries it: Finale's own toggle, so a misplaced sharp
-    /// comes off with the key that put it there rather than a separate one.
+    /// Every held note is given the sign's alteration on its own step and
+    /// octave and prints the sign. Where every one of them already prints it,
+    /// it comes off and the note is altered as it then reads: Finale's own
+    /// toggle, so a misplaced sharp comes off with the key that put it there
+    /// rather than a separate one. Notes tied together sound as one, so a held
+    /// note stands for its whole chain, of which only the first prints a sign.
+    /// An unpitched note takes the sign alone.
     ///
-    /// `None` where no note is held.
+    /// Other notes keep their pitch: their signs are added or removed where
+    /// this changes whether one is needed.
+    ///
+    /// `None` where nothing would change.
     pub fn accidental_toggle(&self, ids: &[Id], accidental: Accidental) -> Option<Vec<Command>> {
-        let notes = self.held(ids).notes;
-        let carried: Vec<Option<Accidental>> = notes
-            .iter()
-            .map(|&note| self.score.note(note).and_then(|note| note.accidental))
-            .collect();
-        let wanted = if !notes.is_empty() && carried.iter().all(|had| *had == Some(accidental)) {
-            None
-        } else {
-            Some(accidental)
-        };
-        let commands: Vec<Command> = notes
-            .into_iter()
-            .zip(carried)
-            .filter(|&(_, had)| had != wanted)
-            .map(|(note, _)| Command::SetAccidental {
-                note,
-                accidental: wanted,
-            })
-            .collect();
+        let mut tied_from: HashMap<Id, Id> = HashMap::new();
+        let mut tied_to: HashMap<Id, Id> = HashMap::new();
+        for spanner in self.score.parts.iter().flat_map(|part| &part.spanners) {
+            if spanner.kind == SpannerKind::Tie {
+                tied_from.insert(spanner.to, spanner.from);
+                tied_to.insert(spanner.from, spanner.to);
+            }
+        }
+        // Looked up in one pass: a block of bars holds too many notes to
+        // search for one at a time.
+        let mut written: HashMap<Id, (usize, usize, &Note)> = HashMap::new();
+        for (part, held) in self.score.parts.iter().enumerate() {
+            for (staff, held) in held.staves.iter().enumerate() {
+                for note in held.measures.iter().flat_map(notes_of) {
+                    written.insert(note.id, (part, staff, note));
+                }
+            }
+        }
+
+        // Every note to alter, under the first of its chain of ties.
+        let mut chains: HashMap<Id, Id> = HashMap::new();
+        let mut staves = BTreeSet::new();
+        let mut printed = true;
+        for held in self.held(ids).notes {
+            let pitched = written
+                .get(&held)
+                .is_some_and(|(_, _, note)| note.pitch().is_some());
+            let mut first = held;
+            if pitched {
+                // Guards against a file whose ties run in a circle.
+                let mut seen = HashSet::from([first]);
+                while let Some(&from) = tied_from.get(&first)
+                    && seen.insert(from)
+                {
+                    first = from;
+                }
+            }
+            printed &= written
+                .get(&first)
+                .is_some_and(|(_, _, note)| note.accidental == Some(accidental));
+            let mut next = Some(first);
+            while let Some(id) = next
+                && let Some(&(part, staff, _)) = written.get(&id)
+                && chains.insert(id, first).is_none()
+            {
+                staves.insert((part, staff));
+                next = tied_to.get(&id).copied().filter(|_| pitched);
+            }
+        }
+        let wanted = (!printed).then_some(accidental);
+
+        // Signs hold to the barline, so no other measure can change.
+        let mut bars = Vec::new();
+        let mut tied = HashSet::new();
+        for (part, staff) in staves {
+            let (arrived, measures) = sign_context(&self.score, part, staff);
+            tied.extend(arrived);
+            bars.extend(
+                measures
+                    .enumerate()
+                    .filter(|(_, (measure, _, _))| {
+                        notes_of(measure).any(|note| chains.contains_key(&note.id))
+                    })
+                    .map(|(index, bar)| ((part, index, staff), bar)),
+            );
+        }
+        // A tie may lead to a staff above, so a chain begins in the earliest
+        // measure rather than on the first staff.
+        bars.sort_by_key(|&(place, _)| place);
+
+        // What each chain reads as with no sign, taken where it begins.
+        let mut read: HashMap<Id, i8> = HashMap::new();
+        if wanted.is_none() {
+            for (_, (measure, key, time)) in &bars {
+                (*measure)
+                    .clone()
+                    .read_through(key, time, |note, in_force| {
+                        if let Some(first) = chains.get(&note.id)
+                            && let NotePlacement::Pitched(pitch) = &mut note.placement
+                        {
+                            if *first == note.id {
+                                read.insert(note.id, in_force);
+                            }
+                            if let Some(&alter) = read.get(first) {
+                                pitch.alter_quarters = alter;
+                            }
+                        }
+                    });
+            }
+        }
+
+        let mut commands = Vec::new();
+        for (_, (measure, key, time)) in bars {
+            let mut after = measure.clone();
+            after.read_through(&key, &time, |note, _| {
+                if let Some(first) = chains.get(&note.id)
+                    && let NotePlacement::Pitched(pitch) = &mut note.placement
+                {
+                    let alter = match wanted {
+                        Some(sign) => Some(sign.alter() * 2),
+                        None => read.get(first).copied(),
+                    };
+                    pitch.alter_quarters = alter.unwrap_or(pitch.alter_quarters);
+                }
+            });
+            let mut needed_before = measure.clone();
+            needed_before.write_accidentals(&key, &time, &tied);
+            let mut needed_after = after.clone();
+            needed_after.write_accidentals(&key, &time, &tied);
+
+            for (((note, altered), before), now) in notes_of(measure)
+                .zip(notes_of(&after))
+                .zip(notes_of(&needed_before))
+                .zip(notes_of(&needed_after))
+            {
+                let sign = match chains.get(&note.id) {
+                    Some(&first) => wanted.filter(|_| first == note.id),
+                    None => match (before.accidental, now.accidental) {
+                        (None, Some(needed)) => note.accidental.or(Some(needed)),
+                        (Some(_), None) => None,
+                        // Courtesy signs stay.
+                        _ => note.accidental,
+                    },
+                };
+                if altered.placement != note.placement {
+                    commands.push(Command::SetPlacement {
+                        note: note.id,
+                        placement: altered.placement,
+                    });
+                }
+                if sign != note.accidental {
+                    commands.push(Command::SetAccidental {
+                        note: note.id,
+                        accidental: sign,
+                    });
+                }
+            }
+        }
         (!commands.is_empty()).then_some(commands)
     }
 
