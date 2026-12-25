@@ -2871,7 +2871,7 @@ impl Session {
             for (_, (measure, key, time)) in &bars {
                 (*measure)
                     .clone()
-                    .read_through(key, time, |note, in_force| {
+                    .read_through(key, time, &tied, |note, in_force| {
                         if let Some(first) = chains.get(&note.id)
                             && let NotePlacement::Pitched(pitch) = &mut note.placement
                         {
@@ -2889,7 +2889,7 @@ impl Session {
         let mut commands = Vec::new();
         for (_, (measure, key, time)) in bars {
             let mut after = measure.clone();
-            after.read_through(&key, &time, |note, _| {
+            after.read_through(&key, &time, &tied, |note, _| {
                 if let Some(first) = chains.get(&note.id)
                     && let NotePlacement::Pitched(pitch) = &mut note.placement
                 {

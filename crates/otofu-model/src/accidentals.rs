@@ -17,8 +17,10 @@ impl Staff {
     /// until the barline. `tied_continuations` names notes that continue a
     /// tie from the note before them: such a note never prints an accidental
     /// of its own — even where the key signature would otherwise call for one
-    /// at the start of its measure — though it still sets the alteration in
-    /// force for the rest of that measure. All voices on the staff share one
+    /// at the start of its measure. Where it sounds other than its own measure
+    /// says, the sign it continues covers that note alone, and the next note
+    /// struck on that step and octave prints its own. All voices on the staff
+    /// share one
     /// state per measure, visited in onset order, the lower voice number first
     /// where two voices share an onset. A chord's graces are sounded before
     /// it, so each is visited first, in order, under the same in-force state —
@@ -52,32 +54,44 @@ impl Measure {
         time: &TimeSignature,
         tied_continuations: &HashSet<Id>,
     ) {
-        self.read_through(key, time, |note, in_force| {
+        // The lines where a tied note sounds other than the bar says. Its sign
+        // was printed before the barline and covers that note alone, so the
+        // next note struck there says what it is, a natural included.
+        let mut unsaid: HashSet<(Step, i8)> = HashSet::new();
+        self.read_through(key, time, tied_continuations, |note, in_force| {
             let Some(pitch) = note.pitch() else {
                 return;
             };
-            note.accidental =
-                if pitch.alter_quarters == in_force || tied_continuations.contains(&note.id) {
-                    None
-                } else if pitch.alter_quarters % 2 == 0 {
-                    Accidental::from_alter(pitch.alter_quarters / 2)
-                } else {
-                    // A microtonal alteration has no accidental glyph to
-                    // draw, the same way `Pitch::midi_number` rounds one
-                    // toward its natural.
-                    None
-                };
+            let position = (pitch.step, pitch.octave);
+            let as_the_bar_says = pitch.alter_quarters == in_force;
+            note.accidental = if tied_continuations.contains(&note.id) {
+                if !as_the_bar_says {
+                    unsaid.insert(position);
+                }
+                None
+            } else if !unsaid.remove(&position) && as_the_bar_says {
+                None
+            } else if pitch.alter_quarters % 2 == 0 {
+                Accidental::from_alter(pitch.alter_quarters / 2)
+            } else {
+                // A microtonal alteration has no accidental glyph to
+                // draw, the same way `Pitch::midi_number` rounds one
+                // toward its natural.
+                None
+            };
         });
     }
 
     /// Calls `visit` on every pitched note in the order signs are read, with
     /// the alteration in quarter tones then in force on its step and octave:
-    /// that of the last note there in this measure, else the key's. The pitch
-    /// a note has when `visit` returns is what holds from there on.
+    /// that of the last note struck there in this measure, else the key's. The
+    /// pitch a note has when `visit` returns is what holds from there on; a
+    /// note a tie leads to prints no sign, so nothing holds from it.
     pub fn read_through(
         &mut self,
         key: &Key,
         time: &TimeSignature,
+        tied_continuations: &HashSet<Id>,
         mut visit: impl FnMut(&mut Note, i8),
     ) {
         // Onset order across voices, computed rather than stored: the
@@ -114,7 +128,9 @@ impl Measure {
                     .copied()
                     .unwrap_or_else(|| key.alteration(pitch.step) * 2);
                 visit(note, in_force);
-                if let Some(pitch) = note.pitch() {
+                if let Some(pitch) = note.pitch()
+                    && !tied_continuations.contains(&note.id)
+                {
                     forced.insert(position, pitch.alter_quarters);
                 }
             }
@@ -261,15 +277,36 @@ mod tests {
     }
 
     #[test]
-    fn a_tie_across_the_barline_does_not_reprint_but_still_forces() {
+    fn a_sign_carried_by_a_tie_covers_the_tied_notes_alone() {
+        let f_sharp = Pitch::new(Step::F, 1, 4);
+        let signs_of = |key: Key, tied: usize| {
+            let mut score = Score::new();
+            score.parts.push(crate::score::Part {
+                source_id: "P1".into(),
+                staves: vec![Staff::new(vec![measure_of(1, Some(key), &[f_sharp; 4])])],
+                ..Default::default()
+            });
+            score.assign_ids();
+            let staff = &mut score.parts[0].staves[0];
+            let continued = (0..tied).map(|index| note_id(staff, 0, index)).collect();
+            staff.write_accidentals(&continued);
+            [0, 1, 2, 3].map(|index| accidental_of(staff, 0, index))
+        };
+        let sharp = Some(Accidental::Sharp);
+        assert_eq!(signs_of(Key::C_MAJOR, 1), [None, sharp, None, None]);
+        assert_eq!(signs_of(Key::C_MAJOR, 2), [None, None, sharp, None]);
+        assert_eq!(signs_of(Key::Fifths(1), 1), [None; 4]);
+    }
+
+    #[test]
+    fn a_natural_after_a_note_tied_over_the_barline_is_printed() {
         let c_major = Key::C_MAJOR;
         let g_sharp = Pitch::new(Step::G, 1, 4);
         let g_natural = Pitch::new(Step::G, 0, 4);
         let measures = vec![
             measure_of(1, Some(c_major.clone()), &[g_sharp]),
-            // The tied G# is followed by a plain G in the same bar: even
-            // though the tied note itself prints nothing, its alteration
-            // still holds, so the plain G needs a natural.
+            // The tied G# prints nothing, and the plain G after it would be
+            // read as sharp too without its natural.
             measure_of(2, None, &[g_sharp, g_natural]),
         ];
         let mut score = Score::new();

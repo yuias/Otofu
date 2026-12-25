@@ -8218,6 +8218,66 @@ fn tie_toggle_leaves_no_second_tie_beside_one_across_staves() {
 }
 
 #[test]
+fn tie_toggle_over_a_barline_signs_the_next_note_struck() {
+    let sharp = Some(Accidental::Sharp);
+    let natural = Some(Accidental::Natural);
+    // The note after the tied one, as written before and after the tie.
+    for (after, before, now) in [(1, None, sharp), (0, natural, natural)] {
+        let font = font_or_skip!();
+        let score = scored(vec![
+            vec![signed_at(Step::F, 1, sharp)],
+            vec![
+                signed_at(Step::F, 1, sharp),
+                signed_at(Step::F, after, before),
+                signed_at(Step::F, after, None),
+            ],
+        ]);
+        let first = head_of(&score, 0, 0);
+        let [tied, next, last] = [0, 1, 2].map(|index| head_of(&score, 1, index));
+        let original = score.clone();
+        let mut session = opened(score, font);
+
+        press_tie(&mut session, &[first]);
+        assert_eq!(spelling(&session, tied), (1, None));
+        assert_eq!(spelling(&session, next), (after, now));
+        assert_eq!(spelling(&session, last), (after, None));
+
+        press_tie(&mut session, &[first]);
+        assert_eq!(session.score(), &original);
+    }
+}
+
+#[test]
+fn accidental_toggle_signs_the_next_note_after_a_tie_over_a_barline() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![
+        vec![quarter_at(Step::F)],
+        vec![
+            quarter_at(Step::F),
+            signed_at(Step::F, 1, Some(Accidental::Sharp)),
+        ],
+    ]);
+    let first = head_of(&score, 0, 0);
+    let [tied, next] = [0, 1].map(|index| head_of(&score, 1, index));
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, first, tied));
+    score.assign_ids();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let sharp = Some(Accidental::Sharp);
+    press(&mut session, &[first], Accidental::Sharp);
+    assert_eq!(spelling(&session, next), (1, sharp));
+    press(&mut session, &[first], Accidental::Sharp);
+    assert_eq!(session.score(), &before);
+    // With the tied sharp covering its own note alone, the key says the rest.
+    press(&mut session, &[first], Accidental::Sharp);
+    press(&mut session, &[next], Accidental::Sharp);
+    assert_eq!(spelling(&session, next), (0, None));
+}
+
+#[test]
 fn tie_toggle_gives_a_note_one_tie_at_each_end() {
     // Two unisons and one note, whichever side the two are on.
     for doubled in [0, 1] {

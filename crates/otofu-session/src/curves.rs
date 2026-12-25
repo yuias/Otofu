@@ -284,8 +284,8 @@ impl Session {
     }
 
     /// `commands`, and what the ties they leave behind need: a tie they pull
-    /// apart from the note it led to comes off, and a note no tie leads to any
-    /// more prints the sign its pitch needs.
+    /// apart from the note it led to comes off, and the notes of a bar whose
+    /// ties changed gain or lose the signs that the change makes needed or not.
     ///
     /// A batch the score refuses comes back as it is, for
     /// [`Session::apply`] to report.
@@ -298,7 +298,10 @@ impl Session {
             .filter(|spanner| spanner.kind == SpannerKind::Tie)
             .collect();
         // Spares the copy of the score where there is nothing to repair.
-        if ties.is_empty() || commands.is_empty() {
+        let adds = commands
+            .iter()
+            .any(|command| matches!(command, Command::AddSpanner { .. }));
+        if commands.is_empty() || ties.is_empty() && !adds {
             return commands;
         }
         let mut after = self.score.clone();
@@ -341,36 +344,44 @@ impl Session {
             .filter(|spanner| spanner.kind == SpannerKind::Tie)
             .map(|spanner| spanner.to)
             .collect();
-        let freed: HashSet<Id> = ties
-            .iter()
-            .map(|tie| tie.to)
-            .filter(|to| !tied.contains(to))
-            .collect();
-        let staves: BTreeSet<(usize, usize)> = freed
+        let was_tied: HashSet<Id> = ties.iter().map(|tie| tie.to).collect();
+        let changed: HashSet<Id> = tied.symmetric_difference(&was_tied).copied().collect();
+        let staves: BTreeSet<(usize, usize)> = changed
             .iter()
             .filter_map(|id| now.get(id))
             .map(|at| (at.part, at.staff))
             .collect();
         for (part, staff) in staves {
-            let (arrived, measures) = sign_context(&after, part, staff);
+            let (_, measures) = sign_context(&after, part, staff);
             for (measure, key, time) in measures {
-                if !notes_of(measure).any(|note| freed.contains(&note.id)) {
+                if !notes_of(measure).any(|note| changed.contains(&note.id)) {
                     continue;
                 }
-                let mut signed = measure.clone();
-                signed.write_accidentals(&key, &time, &arrived);
-                // Only the freed notes: what else is unsigned was so before.
-                commands.extend(notes_of(measure).zip(notes_of(&signed)).filter_map(
-                    |(note, wanted)| {
-                        (freed.contains(&note.id)
-                            && note.accidental.is_none()
-                            && wanted.accidental.is_some())
-                        .then_some(Command::SetAccidental {
-                            note: note.id,
-                            accidental: wanted.accidental,
-                        })
-                    },
-                ));
+                // The same bar with the ties of before and of now, so that only
+                // what the ties change is touched: what else is unsigned was so
+                // before, and a courtesy sign stays.
+                let signed = |ties: &HashSet<Id>| {
+                    let mut signed = measure.clone();
+                    signed.write_accidentals(&key, &time, ties);
+                    signed
+                };
+                let (needed_before, needed_now) = (signed(&was_tied), signed(&tied));
+                commands.extend(
+                    notes_of(measure)
+                        .zip(notes_of(&needed_before))
+                        .zip(notes_of(&needed_now))
+                        .filter_map(|((note, before), now)| {
+                            let sign = match (before.accidental, now.accidental) {
+                                (None, Some(needed)) => note.accidental.or(Some(needed)),
+                                (Some(_), None) => None,
+                                _ => note.accidental,
+                            };
+                            (sign != note.accidental).then_some(Command::SetAccidental {
+                                note: note.id,
+                                accidental: sign,
+                            })
+                        }),
+                );
             }
         }
         commands
