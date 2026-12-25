@@ -5,7 +5,7 @@
 //! but most files say nothing, so the grouping is reconstructed from the metre
 //! instead.
 
-use crate::plan::drawn_value;
+use crate::{plan::drawn_value, tuplet};
 use otofu_model::{BeamAction, Beats, Event, TimeSignature, Voice};
 
 /// A run of consecutive events in one voice that share at least one beam.
@@ -92,9 +92,12 @@ fn written_groups(voice: &Voice) -> Vec<Group> {
 }
 
 /// Groups notes by the beat, which is what a reader expects when the source
-/// expressed no preference.
+/// expressed no preference. A tuplet over several beats is one group all the
+/// same: none of its notes need fall on a beat for a break to show.
 fn metrical_groups(voice: &Voice, time: &TimeSignature) -> Vec<Group> {
     let beats = beat_starts(time);
+    let tuplets = tuplet::groups(voice);
+    let mut beat = 0;
     let mut groups = Vec::new();
     let mut current: Vec<usize> = Vec::new();
     let mut current_beat: Option<i64> = None;
@@ -102,6 +105,10 @@ fn metrical_groups(voice: &Voice, time: &TimeSignature) -> Vec<Group> {
 
     for (index, event) in voice.events.iter().enumerate() {
         let length = event.whole_notes(time);
+        let tuplet = tuplets.iter().find(|tuplet| tuplet.events.contains(&index));
+        if tuplet.is_none_or(|tuplet| tuplet.events[0] == index) {
+            beat = beat_index(&beats, onset);
+        }
         // A rest, or anything long enough to stand on its own, breaks the
         // run; a hidden chord does too, since it is drawn with no stem.
         if levels(event) == 0 || is_hidden_chord(event) {
@@ -111,10 +118,9 @@ fn metrical_groups(voice: &Voice, time: &TimeSignature) -> Vec<Group> {
             continue;
         }
 
-        let bucket = beat_index(&beats, onset);
-        if current_beat != Some(bucket) {
+        if current_beat != Some(beat) {
             finish(&mut groups, &mut current);
-            current_beat = Some(bucket);
+            current_beat = Some(beat);
         }
         current.push(index);
         onset += length;
@@ -534,7 +540,7 @@ mod tests {
             vec![2, 2, 2]
         );
     }
-    use otofu_model::{Chord, Duration, NoteValue, Pitch, Rest, Step};
+    use otofu_model::{Chord, Duration, NoteValue, Pitch, Rest, Step, TupletRatio};
 
     fn chord(value: NoteValue) -> Event {
         Event::Chord(Chord::single(
@@ -638,6 +644,23 @@ mod tests {
         let groups = groups(&voice, &TimeSignature::new(4, 4));
         assert_eq!(groups.len(), 4);
         assert!(groups.iter().all(|group| group.events.len() == 2));
+    }
+
+    #[test]
+    fn a_tuplet_over_two_beats_is_one_group() {
+        let mut events = vec![chord(NoteValue::Eighth); 5];
+        for (index, event) in events.iter_mut().enumerate() {
+            let Event::Chord(chord) = event else {
+                unreachable!()
+            };
+            chord.duration = chord.duration.with_tuplet(TupletRatio::new(5, 4));
+            chord.tuplet_start = index == 0;
+            chord.tuplet_stop = index == 4;
+        }
+        events.extend(vec![chord(NoteValue::Eighth); 4]);
+        let groups = groups(&voice(events), &TimeSignature::new(4, 4));
+        let shapes: Vec<_> = groups.into_iter().map(|group| group.events).collect();
+        assert_eq!(shapes, [vec![0, 1, 2, 3, 4], vec![5, 6], vec![7, 8]]);
     }
 
     #[test]
