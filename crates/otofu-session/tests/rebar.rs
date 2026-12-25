@@ -1047,8 +1047,17 @@ fn divide_writes_dotted_values_where_the_metre_reads_them() {
     let (quarter, eighth) = (value(QUARTER), value(EIGHTH));
     let (long, beat) = (dotted(HALF), dotted(QUARTER));
 
-    // Two whole notes: bars of six eighths, then what is left of the second.
+    // Two beats of three are one value from the second as from the first.
     let whole = || bar(1, vec![c(value(WHOLE))]);
+    let mut session = open(score(vec![vec![whole(), whole()]]), font);
+    change(&mut session, 0, 0, metre(3, 4));
+    assert_eq!(
+        values(&session)[..2],
+        [vec![long], vec![quarter, value(HALF)]]
+    );
+
+    let font = font_or_skip!();
+    // Two whole notes: bars of six eighths, then what is left of the second.
     let mut session = open(score(vec![vec![whole(), whole()]]), font);
     change(&mut session, 0, 0, metre(6, 8));
     assert_eq!(
@@ -1286,8 +1295,7 @@ fn edge_key_change_stays_on_a_barline() {
         .flat_map(|bar| events(bar, 1))
         .map(|event| notes(event)[0].accidental)
         .collect();
-    // The second new bar writes it as two quarters.
-    assert_eq!(signs, vec![None, Some(Accidental::Sharp), None, None, None]);
+    assert_eq!(signs, vec![None, Some(Accidental::Sharp), None, None]);
 }
 
 #[test]

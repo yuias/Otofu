@@ -137,6 +137,10 @@ pub(super) fn chord_spelling(
     let zero = Beats::default();
     let compound = compound_beat(time);
     let two = Beats::from_integer(2);
+    // A bar of three beats has no middle to show, so two of them are one value
+    // from the second beat too.
+    let unit = Beats::new(1, i64::from(time.beat_type().max(1)));
+    let three = time.groups() == [3];
     let plain = |value: NoteValue, at: Beats| (at / value.whole_notes()).is_integer();
     let dotted = |value: NoteValue, at: Beats| (at / (value.whole_notes() * two)).is_integer();
 
@@ -150,7 +154,7 @@ pub(super) fn chord_spelling(
             }
             let Some(beat) = compound else {
                 return if dots == 0 {
-                    plain(value, at)
+                    plain(value, at) || three && span == unit * two && (at / unit).is_integer()
                 } else {
                     dotted(value, at)
                 };
