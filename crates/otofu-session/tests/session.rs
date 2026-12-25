@@ -6343,39 +6343,29 @@ fn erasure_takes_off_ties_and_slurs() {
 }
 
 #[test]
-fn erasure_has_nothing_to_do_for_pairs_and_lyrics() {
+fn erasure_has_nothing_to_do_for_lyrics() {
     let font = font_or_skip!();
-    let mut first = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
-    first.directions = vec![direction(DirectionKind::HairpinStart {
-        number: 1,
-        shape: Hairpin::Crescendo,
-    })];
-    first.lyrics = vec![Lyric {
+    let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+    chord.lyrics = vec![Lyric {
         number: 1,
         text: "sing".into(),
         syllabic: Syllabic::Single,
         extend: false,
         align: LyricAlign::Center,
     }];
-    let mut second = Chord::single(Pitch::new(Step::D, 0, 4), Duration::new(NoteValue::Quarter));
-    second.directions = vec![direction(DirectionKind::HairpinStop { number: 1 })];
-    let score = scored(vec![vec![Event::Chord(first), Event::Chord(second)]]);
-    let first = event_id(&score, 0, 0, 0);
+    let score = scored(vec![vec![Event::Chord(chord)]]);
+    let chord = event_id(&score, 0, 0, 0);
     let session = opened(score, font);
 
-    let hairpin = picks_with(&session, first, MarkRole::Hairpin);
-    assert!(!hairpin.is_empty(), "the hairpin is drawn");
-    let lyric = picks_with(&session, first, MarkRole::Lyric);
+    let lyric = picks_with(&session, chord, MarkRole::Lyric);
     assert!(!lyric.is_empty(), "the lyric is drawn");
-
-    let nothing = Some(Erasure {
-        commands: Vec::new(),
-        owners: Vec::new(),
-    });
-    assert_eq!(session.erasure(&hairpin), nothing);
-    assert_eq!(session.erasure(&lyric), nothing);
-    let both: Vec<_> = hairpin.into_iter().chain(lyric).collect();
-    assert_eq!(session.erasure(&both), nothing);
+    assert_eq!(
+        session.erasure(&lyric),
+        Some(Erasure {
+            commands: Vec::new(),
+            owners: Vec::new(),
+        })
+    );
 }
 
 fn chord_at(session: &Session, index: usize) -> &Chord {
@@ -8798,4 +8788,515 @@ fn chording_adds_an_unpitched_note_on_a_percussion_staff() {
             sound: None
         }
     );
+}
+
+/// A hairpin end as it sits in the score: staff, bar, voice and event, then
+/// what it says and its offset.
+type HairpinEnd = ((usize, usize, usize, usize), DirectionKind, Beats);
+
+fn hairpin_ends(session: &Session) -> Vec<HairpinEnd> {
+    let mut ends = Vec::new();
+    for (staff, held) in session.score().parts[0].staves.iter().enumerate() {
+        for (measure, held) in held.measures.iter().enumerate() {
+            for (voice, held) in held.voices.iter().enumerate() {
+                for (event, held) in held.events.iter().enumerate() {
+                    ends.extend(
+                        held.directions()
+                            .iter()
+                            .filter(|direction| {
+                                matches!(
+                                    direction.kind,
+                                    DirectionKind::HairpinStart { .. }
+                                        | DirectionKind::HairpinStop { .. }
+                                )
+                            })
+                            .map(|direction| {
+                                (
+                                    (staff, measure, voice, event),
+                                    direction.kind.clone(),
+                                    direction.offset,
+                                )
+                            }),
+                    );
+                }
+            }
+        }
+    }
+    ends
+}
+
+fn opens(number: u8, shape: Hairpin) -> DirectionKind {
+    DirectionKind::HairpinStart { number, shape }
+}
+
+fn closes(number: u8) -> DirectionKind {
+    DirectionKind::HairpinStop { number }
+}
+
+/// Applies the commands, which must rewrite each event at most once.
+fn apply_once_each(session: &mut Session, commands: Vec<Command>) {
+    let events: Vec<Id> = commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::SetDirections { event, .. } => Some(*event),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        events.len(),
+        events.iter().collect::<BTreeSet<_>>().len(),
+        "one SetDirections per event: {commands:?}"
+    );
+    session.apply(commands).expect("the edit applies");
+}
+
+fn press_hairpin(session: &mut Session, ids: &[Id], shape: Hairpin) {
+    let sources: Vec<Source> = ids.iter().copied().map(Source::new).collect();
+    let commands = session
+        .hairpin_toggle(&sources, shape)
+        .expect("something changes");
+    apply_once_each(session, commands);
+}
+
+fn two_bars_of_quarters() -> Score {
+    let bar = || {
+        [Step::C, Step::D, Step::E, Step::F]
+            .map(quarter_at)
+            .to_vec()
+    };
+    scored(vec![bar(), bar()])
+}
+
+#[test]
+fn hairpin_runs_from_the_first_held_note_to_the_start_of_the_last() {
+    let font = font_or_skip!();
+    let score = two_bars_of_quarters();
+    let held: Vec<Id> = [(0, 1), (0, 2), (0, 3), (1, 0), (1, 1)]
+        .map(|(measure, index)| note_id_at(&score, measure, 0, index, 0))
+        .to_vec();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press_hairpin(&mut session, &held, Hairpin::Crescendo);
+    let zero = Beats::from_integer(0);
+    assert_eq!(
+        hairpin_ends(&session),
+        [
+            ((0, 0, 0, 1), opens(1, Hairpin::Crescendo), zero),
+            ((0, 1, 0, 1), closes(1), zero),
+        ]
+    );
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+
+    press_hairpin(&mut session, &held, Hairpin::Crescendo);
+    press_hairpin(&mut session, &held, Hairpin::Crescendo);
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn hairpin_over_one_chord_lasts_its_length() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        directed(
+            chord_of_steps(&[Step::C, Step::E], Duration::new(NoteValue::Half)),
+            "p",
+        ),
+        rest_of(NoteValue::Half),
+    ]]);
+    let (chord, notes) = chord_ids(&score, 0, 0);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press_hairpin(&mut session, &notes, Hairpin::Diminuendo);
+    assert_eq!(
+        hairpin_ends(&session),
+        [
+            (
+                (0, 0, 0, 0),
+                opens(1, Hairpin::Diminuendo),
+                Beats::from_integer(0)
+            ),
+            ((0, 0, 0, 0), closes(1), beats(1, 2)),
+        ]
+    );
+    assert!(
+        !picks_with(&session, chord, MarkRole::Hairpin).is_empty(),
+        "the wedge is drawn"
+    );
+
+    press_hairpin(&mut session, &notes, Hairpin::Diminuendo);
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn hairpin_over_a_piano_goes_once_on_the_upper_staff() {
+    let font = font_or_skip!();
+    let mut score = scored_full(
+        vec![Clef::TREBLE, Clef::BASS],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![vec![quarter_at(Step::C), quarter_at(Step::D)]],
+    );
+    score.parts[0].staves[1].measures[0].voices[0].events =
+        vec![quarter_at(Step::E), quarter_at(Step::F)];
+    score.assign_ids();
+    let held: Vec<Id> = score.parts[0]
+        .staves
+        .iter()
+        .flat_map(|staff| &staff.measures[0].voices[0].events)
+        .map(Event::id)
+        .collect();
+    let mut session = opened(score, font);
+
+    press_hairpin(&mut session, &held, Hairpin::Crescendo);
+    let zero = Beats::from_integer(0);
+    assert_eq!(
+        hairpin_ends(&session),
+        [
+            ((0, 0, 0, 0), opens(1, Hairpin::Crescendo), zero),
+            ((0, 0, 0, 1), closes(1), zero),
+        ]
+    );
+}
+
+#[test]
+fn hairpin_goes_from_the_first_chord_of_the_lowest_voice_past_rests() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![
+        rest_of(NoteValue::Quarter),
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        rest_of(NoteValue::Quarter),
+    ]]);
+    let mut second = Voice::new(2);
+    second.events = vec![quarter_at(Step::A), quarter_at(Step::B)];
+    score.parts[0].staves[0].measures[0].voices.push(second);
+    score.assign_ids();
+    let held: Vec<Id> = score.parts[0].staves[0].measures[0]
+        .voices
+        .iter()
+        .flat_map(|voice| &voice.events)
+        .map(Event::id)
+        .collect();
+    let rests = [held[0], held[3]];
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let zero = Beats::from_integer(0);
+    press_hairpin(&mut session, &held, Hairpin::Crescendo);
+    assert_eq!(
+        hairpin_ends(&session),
+        [
+            ((0, 0, 0, 1), opens(1, Hairpin::Crescendo), zero),
+            ((0, 0, 0, 2), closes(1), zero),
+        ]
+    );
+    session.undo().expect("one step");
+
+    press_hairpin(&mut session, &rests, Hairpin::Crescendo);
+    assert_eq!(
+        hairpin_ends(&session),
+        [
+            ((0, 0, 0, 0), opens(1, Hairpin::Crescendo), zero),
+            ((0, 0, 0, 3), closes(1), zero),
+        ]
+    );
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn hairpin_other_key_turns_it_round() {
+    let font = font_or_skip!();
+    let score = two_bars_of_quarters();
+    let held = bar_ids(&score, 3);
+    let mut session = opened(score, font);
+
+    press_hairpin(&mut session, &held, Hairpin::Crescendo);
+    press_hairpin(&mut session, &held, Hairpin::Diminuendo);
+    let zero = Beats::from_integer(0);
+    assert_eq!(
+        hairpin_ends(&session),
+        [
+            ((0, 0, 0, 0), opens(1, Hairpin::Diminuendo), zero),
+            ((0, 0, 0, 2), closes(1), zero),
+        ]
+    );
+}
+
+#[test]
+fn hairpin_replaces_an_overlapping_one_and_keeps_an_adjoining_one() {
+    let font = font_or_skip!();
+    let score = two_bars_of_quarters();
+    let held = bar_ids(&score, 4);
+    let mut session = opened(score, font);
+    let zero = Beats::from_integer(0);
+
+    press_hairpin(&mut session, &held[0..3], Hairpin::Crescendo);
+    press_hairpin(&mut session, &held[1..3], Hairpin::Diminuendo);
+    let replaced = [
+        ((0, 0, 0, 1), opens(1, Hairpin::Diminuendo), zero),
+        ((0, 0, 0, 2), closes(1), zero),
+    ];
+    assert_eq!(hairpin_ends(&session), replaced);
+
+    press_hairpin(&mut session, &held[2..4], Hairpin::Crescendo);
+    assert_eq!(
+        hairpin_ends(&session),
+        [
+            replaced[0].clone(),
+            replaced[1].clone(),
+            ((0, 0, 0, 2), opens(2, Hairpin::Crescendo), zero),
+            ((0, 0, 0, 3), closes(2), zero),
+        ]
+    );
+}
+
+#[test]
+fn hairpin_takes_a_number_of_its_own_over_its_bars() {
+    let font = font_or_skip!();
+    let mut score = two_bars_of_quarters();
+    let mut second = Voice::new(2);
+    second.events = vec![quarter_at(Step::A), quarter_at(Step::B)];
+    score.parts[0].staves[0].measures[0].voices.push(second);
+    score.assign_ids();
+    let upper = bar_ids(&score, 4);
+    let lower: Vec<Id> = score.parts[0].staves[0].measures[0].voices[1]
+        .events
+        .iter()
+        .map(Event::id)
+        .collect();
+    let later: Vec<Id> = (0..3).map(|index| event_id(&score, 1, 0, index)).collect();
+    let third_to_fifth = [upper[2], upper[3], later[0]];
+    let mut session = opened(score, font);
+    let zero = Beats::from_integer(0);
+
+    press_hairpin(&mut session, &third_to_fifth, Hairpin::Diminuendo);
+    // Adjoins the first: its start would follow that stop on the third note.
+    press_hairpin(&mut session, &upper[0..3], Hairpin::Crescendo);
+    press_hairpin(&mut session, &lower, Hairpin::Crescendo);
+    press_hairpin(&mut session, &later[1..3], Hairpin::Crescendo);
+    assert_eq!(
+        hairpin_ends(&session),
+        [
+            ((0, 0, 0, 0), opens(2, Hairpin::Crescendo), zero),
+            ((0, 0, 0, 2), opens(1, Hairpin::Diminuendo), zero),
+            ((0, 0, 0, 2), closes(2), zero),
+            ((0, 0, 1, 0), opens(3, Hairpin::Crescendo), zero),
+            ((0, 0, 1, 1), closes(3), zero),
+            ((0, 1, 0, 0), closes(1), zero),
+            ((0, 1, 0, 1), opens(2, Hairpin::Crescendo), zero),
+            ((0, 1, 0, 2), closes(2), zero),
+        ]
+    );
+}
+
+#[test]
+fn hairpin_number_skips_a_stop_left_alone_in_its_bars() {
+    let font = font_or_skip!();
+    let mut stray = quarter_at(Step::E);
+    stray.directions_mut().push(direction(closes(1)));
+    let score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::D), stray]]);
+    let held = bar_ids(&score, 2);
+    let mut session = opened(score, font);
+    let zero = Beats::from_integer(0);
+
+    press_hairpin(&mut session, &held, Hairpin::Crescendo);
+    assert_eq!(
+        hairpin_ends(&session),
+        [
+            ((0, 0, 0, 0), opens(2, Hairpin::Crescendo), zero),
+            ((0, 0, 0, 1), closes(2), zero),
+            ((0, 0, 0, 2), closes(1), zero),
+        ]
+    );
+}
+
+fn words(text: &str) -> DirectionKind {
+    DirectionKind::Words {
+        text: text.to_owned(),
+        italic: true,
+        bold: false,
+        size: None,
+    }
+}
+
+/// A crescendo over three quarters, with a dynamic before its start and words
+/// after it.
+fn marked_hairpin() -> Score {
+    let mut first = quarter_at(Step::C);
+    first.directions_mut().extend([
+        direction(DirectionKind::Dynamic("p".into())),
+        direction(opens(1, Hairpin::Crescendo)),
+        direction(words("dolce")),
+    ]);
+    let mut last = quarter_at(Step::E);
+    last.directions_mut().push(direction(closes(1)));
+    scored(vec![vec![first, quarter_at(Step::D), last]])
+}
+
+fn kinds_at(session: &Session, index: usize) -> Vec<DirectionKind> {
+    voice_events(session, 0, 0)[index]
+        .directions()
+        .iter()
+        .map(|direction| direction.kind.clone())
+        .collect()
+}
+
+#[test]
+fn hairpin_picked_is_turned_round_or_taken_off_in_place() {
+    let font = font_or_skip!();
+    let score = marked_hairpin();
+    let first = event_id(&score, 0, 0, 0);
+    let before = score.clone();
+    let mut session = opened(score, font);
+    let press = |session: &mut Session, shape: Hairpin| {
+        let sources: Vec<Source> = picks_with(session, first, MarkRole::Hairpin)
+            .into_iter()
+            .map(|(source, _)| source)
+            .collect();
+        assert!(!sources.is_empty(), "the hairpin is drawn");
+        let commands = session
+            .hairpin_toggle(&sources, shape)
+            .expect("something changes");
+        apply_once_each(session, commands);
+    };
+    let dynamic = DirectionKind::Dynamic("p".into());
+
+    press(&mut session, Hairpin::Diminuendo);
+    assert_eq!(
+        kinds_at(&session, 0),
+        [
+            dynamic.clone(),
+            opens(1, Hairpin::Diminuendo),
+            words("dolce")
+        ]
+    );
+    assert_eq!(kinds_at(&session, 2), [closes(1)]);
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+
+    press(&mut session, Hairpin::Crescendo);
+    assert_eq!(kinds_at(&session, 0), [dynamic, words("dolce")]);
+    assert_eq!(kinds_at(&session, 2), []);
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn hairpin_stop_left_alone_has_no_shape_to_change() {
+    let font = font_or_skip!();
+    let mut stray = quarter_at(Step::C);
+    stray.directions_mut().push(direction(closes(1)));
+    let score = scored(vec![vec![stray, quarter_at(Step::D)]]);
+    let stray = event_id(&score, 0, 0, 0);
+    let session = opened(score, font);
+
+    let source = Source::attached(stray, Attached::Direction, 0);
+    assert_eq!(session.hairpin_toggle(&[source], Hairpin::Crescendo), None);
+    let erasure = session
+        .erasure(&[(source, MarkRole::Hairpin)])
+        .expect("a hairpin end is a mark");
+    assert_eq!(
+        erasure.commands,
+        [Command::SetDirections {
+            event: stray,
+            directions: Vec::new(),
+        }]
+    );
+    assert!(erasure.owners.is_empty());
+}
+
+#[test]
+fn hairpin_delete_takes_both_ends_by_either_one() {
+    let font = font_or_skip!();
+    let score = marked_hairpin();
+    let first = event_id(&score, 0, 0, 0);
+    let last = event_id(&score, 0, 0, 2);
+    let notes = chord_ids(&score, 0, 0).1;
+    let before = score.clone();
+    let mut session = opened(score, font);
+    let dynamic = DirectionKind::Dynamic("p".into());
+
+    let start = (
+        Source::attached(first, Attached::Direction, 1),
+        MarkRole::Hairpin,
+    );
+    let stop = (
+        Source::attached(last, Attached::Direction, 0),
+        MarkRole::Hairpin,
+    );
+    assert!(picks_with(&session, first, MarkRole::Hairpin).contains(&start));
+    for picks in [vec![start, start], vec![stop], vec![start, stop]] {
+        let erasure = session.erasure(&picks).expect("a hairpin is a mark");
+        assert_eq!(erasure.commands.len(), 2);
+        assert!(erasure.owners.is_empty());
+        apply_once_each(&mut session, erasure.commands);
+        assert_eq!(kinds_at(&session, 0), [dynamic.clone(), words("dolce")]);
+        assert_eq!(kinds_at(&session, 2), []);
+        session.undo().expect("one step");
+        assert_restored(session.score(), &before);
+    }
+
+    // With the dynamic too, the two share a command, and the note it was on
+    // is selected for it.
+    let mark = (
+        Source::attached(first, Attached::Direction, 0),
+        MarkRole::Direction,
+    );
+    let erasure = session.erasure(&[mark, stop]).expect("both are marks");
+    assert_eq!(erasure.commands.len(), 2);
+    assert_eq!(erasure.owners, notes);
+    apply_once_each(&mut session, erasure.commands);
+    assert_eq!(kinds_at(&session, 0), [words("dolce")]);
+    assert_eq!(kinds_at(&session, 2), []);
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn hairpin_runs_between_two_picked_dynamics() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        directed(quarter_at(Step::C), "p"),
+        quarter_at(Step::D),
+        directed(quarter_at(Step::E), "f"),
+    ]]);
+    let held =
+        [0, 2].map(|index| Source::attached(event_id(&score, 0, 0, index), Attached::Direction, 0));
+    let mut session = opened(score, font);
+
+    let commands = session
+        .hairpin_toggle(&held, Hairpin::Crescendo)
+        .expect("a hairpin to draw");
+    apply_once_each(&mut session, commands);
+    let zero = Beats::from_integer(0);
+    assert_eq!(
+        hairpin_ends(&session),
+        [
+            ((0, 0, 0, 0), opens(1, Hairpin::Crescendo), zero),
+            ((0, 0, 0, 2), closes(1), zero),
+        ]
+    );
+}
+
+#[test]
+fn hairpin_keys_leave_the_other_directions_of_an_event_as_they_are() {
+    let font = font_or_skip!();
+    let score = marked_hairpin();
+    let held = bar_ids(&score, 3);
+    let mut session = opened(score, font);
+    let dynamic = DirectionKind::Dynamic("p".into());
+
+    press_hairpin(&mut session, &held, Hairpin::Crescendo);
+    assert_eq!(kinds_at(&session, 0), [dynamic.clone(), words("dolce")]);
+    assert_eq!(kinds_at(&session, 2), []);
+
+    press_hairpin(&mut session, &held, Hairpin::Diminuendo);
+    assert_eq!(
+        kinds_at(&session, 0),
+        [dynamic, words("dolce"), opens(1, Hairpin::Diminuendo)]
+    );
+    assert_eq!(kinds_at(&session, 2), [closes(1)]);
 }

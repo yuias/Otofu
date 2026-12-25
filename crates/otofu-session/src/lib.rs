@@ -45,6 +45,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod bars;
 mod clip;
 mod curves;
+mod hairpins;
 mod insert;
 mod keys;
 
@@ -1712,7 +1713,7 @@ impl Session {
     /// `None` where any pick names the thing itself — a notehead, a rest, an
     /// accidental, a dot, a stem, a flag, a beam or a ledger line — and the
     /// caller runs [`Session::deletion`] instead. Anything else is a mark: a
-    /// pick of one this cannot take off (a hairpin, an octave line, a lyric) answers
+    /// pick of one this cannot take off (an octave line, a lyric) answers
     /// `Some` with no commands, so that pressing Delete over it does not
     /// delete the note it hangs on.
     ///
@@ -1720,8 +1721,8 @@ impl Session {
     /// a second would name indices the first one moved. One batch, so one undo
     /// restores everything.
     ///
-    /// A tie or a slur has no owner to select next: it hangs on two, and
-    /// neither is the obvious one.
+    /// A tie, a slur or a hairpin has no owner to select next: it hangs on
+    /// two, and neither is the obvious one.
     pub fn erasure(&self, picks: &[(Source, MarkRole)]) -> Option<Erasure> {
         #[derive(Default)]
         struct Taken {
@@ -1750,6 +1751,17 @@ impl Session {
             return None;
         }
 
+        fn wanted_of(taken: &mut Vec<(Id, Taken)>, id: Id) -> &mut Taken {
+            let at = match taken.iter().position(|(held, _)| *held == id) {
+                Some(at) => at,
+                None => {
+                    taken.push((id, Taken::default()));
+                    taken.len() - 1
+                }
+            };
+            &mut taken[at].1
+        }
+
         // A curve that goes on over a system break is picked once per system.
         let picked: HashSet<Id> = picks.iter().map(|(source, _)| source.id).collect();
         let mut commands: Vec<Command> = self
@@ -1765,14 +1777,7 @@ impl Session {
             let Some((kind, index)) = source.attachment() else {
                 continue;
             };
-            let at = match taken.iter().position(|(id, _)| *id == source.id) {
-                Some(at) => at,
-                None => {
-                    taken.push((source.id, Taken::default()));
-                    taken.len() - 1
-                }
-            };
-            let wanted = &mut taken[at].1;
+            let wanted = wanted_of(&mut taken, source.id);
             match kind {
                 Attached::Articulation => {
                     wanted.articulations.insert(index);
@@ -1789,9 +1794,19 @@ impl Session {
             }
         }
 
+        // A hairpin goes whole, whichever of its ends the ink names.
+        let hairpins = self.picked_hairpins(picks.iter().map(|&(source, _)| source));
+        for end in hairpins.iter().flat_map(hairpins::Wedge::ends) {
+            wanted_of(&mut taken, end.event)
+                .directions
+                .insert(end.index);
+        }
+
         let mut owners: Vec<Id> = Vec::new();
         for (id, wanted) in &taken {
             let before = commands.len();
+            // A `SetDirections` that takes hairpin ends alone selects nothing.
+            let mut unowned = 0;
             let mut owner_ids = vec![*id];
             if wanted.fingering {
                 if self
@@ -1813,12 +1828,23 @@ impl Session {
                         !(wanted.directions.contains(index)
                             && matches!(
                                 direction.kind,
-                                DirectionKind::Dynamic(_) | DirectionKind::Words { .. }
+                                DirectionKind::Dynamic(_)
+                                    | DirectionKind::Words { .. }
+                                    | DirectionKind::HairpinStart { .. }
+                                    | DirectionKind::HairpinStop { .. }
                             ))
                     })
                     .map(|(_, direction)| direction.clone())
                     .collect();
                 if directions.len() != event.directions().len() {
+                    let written = event.directions().iter().enumerate().any(|(index, held)| {
+                        wanted.directions.contains(&index)
+                            && matches!(
+                                held.kind,
+                                DirectionKind::Dynamic(_) | DirectionKind::Words { .. }
+                            )
+                    });
+                    unowned = usize::from(!written);
                     commands.push(Command::SetDirections {
                         event: *id,
                         directions,
@@ -1896,7 +1922,7 @@ impl Session {
                     }
                 }
             }
-            if commands.len() != before {
+            if commands.len() - before > unowned {
                 for owner in owner_ids {
                     if !owners.contains(&owner) {
                         owners.push(owner);

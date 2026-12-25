@@ -543,6 +543,26 @@ impl Separated {
     }
 }
 
+/// Pairs the ends of one kind of line on a staff, given in order as their
+/// number and whether they open: each start takes the first unused stop of its
+/// number after it. Answers every start by its position, with its stop's.
+pub(super) fn paired(ends: &[(u8, bool)]) -> Vec<(usize, Option<usize>)> {
+    let mut used = vec![false; ends.len()];
+    let mut pairs = Vec::new();
+    for (start, &(number, opens)) in ends.iter().enumerate() {
+        if !opens {
+            continue;
+        }
+        let stop =
+            (start + 1..ends.len()).find(|&other| !used[other] && ends[other] == (number, false));
+        if let Some(stop) = stop {
+            used[stop] = true;
+        }
+        pairs.push((start, stop));
+    }
+    pairs
+}
+
 /// Cuts what crosses an edge between the bars `kept` (given part, staff and
 /// measure) names and the rest.
 ///
@@ -647,18 +667,15 @@ pub(super) fn separate(score: &Score, kept: impl Fn(usize, usize, usize) -> bool
                 if family != 0 {
                     ends.sort_by_key(|&(at, ..)| (marks[at].measure, marks[at].moment));
                 }
-                let mut used = vec![false; ends.len()];
-                for (at, &(start, number, opens)) in ends.iter().enumerate() {
-                    if !opens {
-                        continue;
-                    }
-                    let Some(stop) = (at + 1..ends.len())
-                        .find(|&other| !used[other] && ends[other].1 == number && !ends[other].2)
-                    else {
+                let lines: Vec<(u8, bool)> = ends
+                    .iter()
+                    .map(|&(_, number, opens)| (number, opens))
+                    .collect();
+                for (start, stop) in paired(&lines) {
+                    let Some(stop) = stop else {
                         continue;
                     };
-                    used[stop] = true;
-                    let stop = ends[stop].0;
+                    let (start, stop) = (ends[start].0, ends[stop].0);
                     if marks[start].kept != marks[stop].kept {
                         taken_off.push(if marks[start].kept { start } else { stop });
                     }

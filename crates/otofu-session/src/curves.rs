@@ -63,7 +63,7 @@ struct HeldChord<'a> {
 }
 
 /// Where everything a chord or rest answers to sits, graces included.
-fn places(score: &Score) -> HashMap<Id, EventAt> {
+pub(super) fn places(score: &Score) -> HashMap<Id, EventAt> {
     let mut places = HashMap::new();
     for (part, held) in score.parts.iter().enumerate() {
         for (staff, held) in held.staves.iter().enumerate() {
