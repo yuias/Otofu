@@ -41,6 +41,7 @@ use otofu_model::{
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::mem::discriminant;
 
 mod bars;
 mod clip;
@@ -3459,6 +3460,51 @@ impl Session {
             })
             .collect();
         (!commands.is_empty()).then_some(commands)
+    }
+
+    /// Those of `picks` that name the same thing once `commands` are applied.
+    /// A pick names a mark by its place in a list of its chord or rest, which
+    /// taking off or adding another can give to a different mark. A direction
+    /// turned or reworded in its place is still the one picked.
+    pub fn still_picked(&self, picks: &[Source], commands: &[Command]) -> Vec<Source> {
+        let same_mark = |source: Source| {
+            let Some((kind, at)) = source.attachment() else {
+                return true;
+            };
+            let Some(event) = self.event_of(source.id) else {
+                return true;
+            };
+            commands.iter().all(|command| match command {
+                Command::SetDirections { event, directions }
+                    if kind == Attached::Direction && *event == source.id =>
+                {
+                    let had = self.event_of(*event).map_or(&[][..], Event::directions);
+                    directions.get(..=at) == had.get(..=at)
+                        || directions.len() == had.len()
+                            && discriminant(&directions[at].kind) == discriminant(&had[at].kind)
+                }
+                Command::SetArticulations {
+                    chord,
+                    articulations,
+                } if kind == Attached::Articulation && *chord == source.id => {
+                    let Event::Chord(had) = event else {
+                        return true;
+                    };
+                    articulations.get(..=at) == had.articulations.get(..=at)
+                }
+                Command::SetFermata { event, fermata }
+                    if kind == Attached::Fermata && *event == source.id =>
+                {
+                    fermata.is_some()
+                }
+                _ => true,
+            })
+        };
+        picks
+            .iter()
+            .copied()
+            .filter(|&source| same_mark(source))
+            .collect()
     }
 
     /// Makes every held chord and rest a cue, or makes them full size where

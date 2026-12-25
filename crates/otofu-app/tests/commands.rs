@@ -929,6 +929,7 @@ fn a_mark_the_menu_takes_off_does_not_stay_selected() {
 
     for (mark, attached) in [
         (staccato, Attached::Articulation),
+        (Action::Breath, Attached::Articulation),
         (Action::Fermata, Attached::Fermata),
     ] {
         select(&mut editor, note, false);
@@ -959,7 +960,7 @@ fn a_mark_the_menu_takes_off_does_not_stay_selected() {
         assert_eq!(pick.source, drawn.source);
 
         // A mark that goes further out leaves this one where it was.
-        if attached == Attached::Articulation {
+        if mark == staccato {
             editor.perform(accent);
             assert_eq!(editor.picks()[0].source, drawn.source);
             editor.perform(accent);

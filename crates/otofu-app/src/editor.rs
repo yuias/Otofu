@@ -1,16 +1,15 @@
 //! What a window shows of its document: which page, and at what zoom.
 
-use std::{collections::HashSet, mem::discriminant};
+use std::collections::HashSet;
 
 use otofu_drawlist::{DrawItem, FontSpec, Page, Point, Rect, Text, TextAlign};
 use otofu_engrave::{
     EngraveOptions, Target,
-    layout::{Attached, MarkRole, Source},
+    layout::{MarkRole, Source},
 };
 use otofu_font::TextMetrics;
 use otofu_model::{
-    Accidental, Articulation, Command, Direction, Event, Fermata, Hairpin, Id, Located, NoteValue,
-    NoteheadShape, ScoreInfo,
+    Accidental, Command, Event, Hairpin, Id, Located, NoteValue, NoteheadShape, ScoreInfo,
 };
 use otofu_playback::Moment;
 use otofu_session::{
@@ -758,80 +757,14 @@ impl Editor {
         }
     }
 
-    /// The note, chord or rest event that `id` names.
-    fn event_of(&self, id: Id) -> Option<&Event> {
-        let score = self.doc.session().score();
-        match score.locate(id)? {
-            Located::Chord(at) | Located::Rest(at) => score.event(at),
-            _ => None,
-        }
-    }
-
-    /// The directions of the event whose direction `source` names, and which
-    /// of them it is.
-    fn direction_at(&self, source: Source) -> Option<(&[Direction], usize)> {
-        let (Attached::Direction, at) = source.attachment()? else {
-            return None;
-        };
-        Some((self.event_of(source.id)?.directions(), at))
-    }
-
-    /// Carries out an edit of directions. A pick names one by its place in the
-    /// list, so it is let go where that place may hold another: unless nothing
-    /// up to it changed, or it was only turned or reworded where it was.
-    fn redirect(&mut self, commands: Option<Vec<Command>>) -> Option<Changed> {
-        let had: Vec<(Source, Vec<Direction>, usize)> = self
-            .picks
-            .iter()
-            .filter_map(|pick| {
-                let (all, at) = self.direction_at(pick.source)?;
-                Some((pick.source, all.to_vec(), at))
-            })
-            .collect();
-        let changed = self.carry_out(commands)?;
-        for (source, had, at) in had {
-            let stays = self.direction_at(source).is_some_and(|(has, _)| {
-                has.get(..=at) == had.get(..=at)
-                    || has.len() == had.len()
-                        && discriminant(&has[at].kind) == discriminant(&had[at].kind)
-            });
-            if !stays {
-                self.picks.retain(|pick| pick.source != source);
-            }
-        }
-        Some(changed)
-    }
-
-    /// What stands where `source` names an articulation or a fermata: the
-    /// articulations up to it, or the fermata.
-    fn mark_at(&self, source: Source) -> Option<(&[Articulation], Option<Fermata>)> {
-        let (kind, at) = source.attachment()?;
-        match (kind, self.event_of(source.id)?) {
-            (Attached::Articulation, Event::Chord(chord)) => {
-                Some((chord.articulations.get(..=at)?, None))
-            }
-            (Attached::Fermata, event) => Some((&[], Some(event.fermata()?))),
-            _ => None,
-        }
-    }
-
-    /// Carries out a toggle of articulations or fermatas, letting go of a
-    /// selected one that it took off or moved.
+    /// Carries out an edit of marks, letting go of a selected mark that it took
+    /// off or moved.
     fn remark(&mut self, commands: Option<Vec<Command>>) -> Option<Changed> {
-        let had: Vec<(Source, Vec<Articulation>, Option<Fermata>)> = self
-            .picks
-            .iter()
-            .filter_map(|pick| {
-                let (marks, fermata) = self.mark_at(pick.source)?;
-                Some((pick.source, marks.to_vec(), fermata))
-            })
-            .collect();
-        let changed = self.carry_out(commands)?;
-        for (source, marks, fermata) in had {
-            if self.mark_at(source) != Some((&marks[..], fermata)) {
-                self.picks.retain(|pick| pick.source != source);
-            }
-        }
+        let commands = commands?;
+        let held: Vec<Source> = self.picks.iter().map(|pick| pick.source).collect();
+        let kept = self.doc.session().still_picked(&held, &commands);
+        let changed = self.carry_out(Some(commands))?;
+        self.picks.retain(|pick| kept.contains(&pick.source));
         Some(changed)
     }
 
@@ -1568,11 +1501,11 @@ impl Editor {
                     _ => Hairpin::Diminuendo,
                 };
                 let commands = self.doc.session().hairpin_toggle(&self.sources(), shape);
-                self.redirect(commands)
+                self.remark(commands)
             }
             Action::Dynamic(text) => {
                 let commands = self.doc.session().dynamic_set(&self.sources(), text);
-                self.redirect(commands)
+                self.remark(commands)
             }
             Action::Articulation(mark) => {
                 let commands = self.doc.session().articulation_toggle(&self.ids(), mark);
@@ -1615,7 +1548,7 @@ impl Editor {
             }
             Action::Breath => {
                 let commands = self.doc.session().breath_toggle(&self.ids());
-                self.carry_out(commands)
+                self.remark(commands)
             }
             Action::Cue => {
                 let commands = self.doc.session().cue_toggle(&self.ids());
