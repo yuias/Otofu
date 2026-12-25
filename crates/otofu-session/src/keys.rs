@@ -172,14 +172,36 @@ impl KeyEntry {
     }
 
     /// Something else entered these notes or rests: a click, a rest toggle.
+    ///
+    /// Chords tied on from them count as entered too: a note added to the first
+    /// of several tied pieces must not put the next key between them.
     pub fn entered(&mut self, session: &Session, ids: &[Id]) {
         self.held.clear();
         // Ordered by position, which is score order for tied pieces.
-        let places: BTreeSet<EventAt> = ids
+        let mut places: BTreeSet<EventAt> = BTreeSet::new();
+        let mut reached: Vec<EventAt> = ids
             .iter()
             .filter_map(|&id| session.entry_position(id))
             .map(|(at, _)| at)
             .collect();
+        while let Some(at) = reached.pop() {
+            if !places.insert(at) {
+                continue;
+            }
+            let Some(Event::Chord(chord)) = session.score.event(at) else {
+                continue;
+            };
+            for tie in &session.score.parts[at.part].spanners {
+                if tie.kind == SpannerKind::Tie
+                    && chord.notes.iter().any(|note| note.id == tie.from)
+                    && let Some((onto, _)) = session.entry_position(tie.to)
+                    // The caret stays on the staff of the entry.
+                    && onto.staff == at.staff
+                {
+                    reached.push(onto);
+                }
+            }
+        }
         let events: Vec<Id> = places
             .into_iter()
             .filter_map(|at| session.score.event(at))

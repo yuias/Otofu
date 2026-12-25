@@ -1,6 +1,7 @@
 //! Entry from a keyboard: what its messages say, and where the next key goes.
 
 use otofu_document::Document;
+use otofu_drawlist::Point;
 use otofu_engrave::EngraveOptions;
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
@@ -387,6 +388,54 @@ fn the_caret_follows_a_click_entry_undo_and_redo() {
         keys.refresh(&session, 0);
         assert_eq!(caret(&keys, &session), expected);
     }
+}
+
+#[test]
+fn the_caret_stays_past_the_tied_pieces_of_a_chord_a_click_adds_to() {
+    let mut score = treble(2);
+    for bar in 0..2 {
+        write(
+            &mut score,
+            0,
+            bar,
+            vec![note(Step::C, NoteValue::Quarter); 4],
+        );
+    }
+    score.assign_ids();
+    let mut session = opened(score, font_or_skip!());
+    let mut keys = started(&session);
+    keys.start(&session, &[picked(&session, 0, 0, 3)], None, 0);
+    // A half on the last beat is split over the barline.
+    let pieces = enter(
+        &mut session,
+        &mut keys,
+        NoteValue::Half,
+        None,
+        EntryMode::Insert,
+    );
+    assert_eq!(pieces.len(), 2);
+    let after = at(1, beats(1, 4));
+    assert_eq!(keys.caret(&session, None), after);
+
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[0];
+    let point = Point::new(
+        bar.columns[3].x,
+        staff.top + otofu_engrave::staffpos::offset(5),
+    );
+    let added = session.chording(0, point, None).expect("a free space");
+    session.apply(added.commands).expect("the note is added");
+    keys.entered(&session, &added.entered);
+    assert_eq!(keys.caret(&session, None), after);
+
+    let ties = session.score().parts[0].spanners.clone();
+    tap(
+        &mut session,
+        &mut keys,
+        72,
+        with(NoteValue::Quarter, EntryMode::Overwrite),
+    );
+    assert_eq!(session.score().parts[0].spanners, ties, "nothing is cut");
 }
 
 #[test]
