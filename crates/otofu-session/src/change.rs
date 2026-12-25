@@ -50,7 +50,7 @@ pub struct BarMarks {
     pub repeat: bool,
     pub first_ending: bool,
     pub second_ending: bool,
-    /// `None` where the last bar closes no repeat.
+    /// `None` where the last bar closes no repeat, or closes it in an ending.
     pub times: Option<u8>,
     /// At the first bar; `None` where the selected staves differ.
     pub clef: Option<Clef>,
@@ -216,6 +216,12 @@ impl Session {
                             let closing = first && at + 1 == b;
                             if closing && bar.right_barline != Barline::RepeatEnd {
                                 set_right(&mut commands, bar, Barline::RepeatEnd);
+                            } else if closing && bar.repeat_times.is_some() {
+                                // The endings say how often from here on.
+                                commands.push(Command::SetRepeatTimes {
+                                    measure: bar.id,
+                                    times: None,
+                                });
                             } else if !closing && bar.right_barline == Barline::RepeatEnd {
                                 set_right(&mut commands, bar, plain(at));
                             }
@@ -320,6 +326,12 @@ impl Session {
         let measures = &self.score.parts[part].staves[staff].measures;
         let (first, last) = (&measures[span.start], &measures[span.end - 1]);
         let closes = last.right_barline == Barline::RepeatEnd;
+        // The numbers of the endings say how often a repeat with them plays.
+        let in_ending = closes
+            && self
+                .endings(measures.len())
+                .iter()
+                .any(|ending| (ending.start..=ending.end).contains(&(span.end - 1)));
         // A sign inside means another section repeats, not these bars as one.
         let split = measures[span.clone()].windows(2).any(|pair| {
             pair[0].right_barline == Barline::RepeatEnd
@@ -342,7 +354,7 @@ impl Session {
             first_ending: bracket.is_some_and(|numbers| numbers.contains(&1)),
             second_ending: bracket
                 .is_some_and(|numbers| !numbers.is_empty() && !numbers.contains(&1)),
-            times: closes.then(|| last.repeat_times.unwrap_or(2)),
+            times: (closes && !in_ending).then(|| last.repeat_times.unwrap_or(2)),
             clef: self.shared_clef(range, span.start),
             takes_clef: !self.clef_rows(range, span.start).is_empty(),
             key: self

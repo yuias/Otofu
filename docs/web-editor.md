@@ -238,7 +238,8 @@ bars, on every staff but for the clef:
   the last of them. 2nd Ending does it for the bars right after a first ending,
   and is refused with a message anywhere else, since those bars would never be
   played. Choosing either again takes the bracket off.
-- Times Played shows only where the last bar closes a repeat.
+- Times Played shows only where the last bar closes a repeat without an ending
+  over it.
 
 What applies is ticked, and the bars stay selected. After a change of metre the
 selection is the bars the selected music now fills, or the first of them where

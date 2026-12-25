@@ -279,6 +279,26 @@ fn repeat_is_played_as_often_as_asked() {
 }
 
 #[test]
+fn ending_takes_the_place_of_a_count() {
+    let mut session = opened([numbered(6), numbered(6)], font_or_skip!());
+    change(&mut session, 0, 3, BarChange::Repeat);
+    change(&mut session, 0, 3, BarChange::Times(3));
+
+    change(&mut session, 2, 3, BarChange::FirstEnding);
+    for part in 0..2 {
+        assert_eq!(signs(&session, part), (vec![], vec![3], vec![]));
+    }
+    assert_eq!(session.bar_marks(&range(2, 3)).expect("drawn").times, None);
+    let edit = change(&mut session, 2, 3, BarChange::Times(3));
+    assert_eq!(edit.commands, []);
+
+    // A repeat after the endings takes a count again.
+    change(&mut session, 4, 5, BarChange::Repeat);
+    let marks = session.bar_marks(&range(4, 5)).expect("drawn");
+    assert_eq!(marks.times, Some(2));
+}
+
+#[test]
 fn barline_replaces_a_repeat_end() {
     let mut session = opened([numbered(4), numbered(4)], font_or_skip!());
     change(&mut session, 1, 2, BarChange::Repeat);
