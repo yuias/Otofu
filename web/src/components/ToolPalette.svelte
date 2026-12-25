@@ -12,12 +12,14 @@
     value,
     voice,
     entryMode,
+    rests,
     canAccidental,
     canDot,
     onmode,
     onvalue,
     onvoice,
     onentrymode,
+    onrests,
     onaccidental,
     ondot,
   }: {
@@ -27,6 +29,8 @@
     voice: number | null;
     /// What a click does to the music it lands on.
     entryMode: EntryMode;
+    /// Whether a click enters a rest.
+    rests: boolean;
     /// Whether a note is selected to take an accidental.
     canAccidental: boolean;
     /// Whether a chord is selected to take a dot.
@@ -35,6 +39,7 @@
     onvalue: (value: Enterable) => void;
     onvoice: (voice: number | null) => void;
     onentrymode: (mode: EntryMode) => void;
+    onrests: (rests: boolean) => void;
     onaccidental: (accidental: Accidental) => void;
     ondot: () => void;
   } = $props();
@@ -283,6 +288,27 @@
       {/each}
     </Toolbar.Group>
 
+    <!-- A switch beside the values rather than one of them: a rest has the
+         chosen value too. Folded, it shows only while on, so that what a click
+         enters is not hidden. Its key is named because nothing else on screen
+         says there is one. -->
+    {#if !placement.collapsed || rests}
+      <Tip label={m.tool_rest()} keys={entering ? keysFor('enterRest') : []} side="right">
+        {#snippet trigger(props)}
+          <Toolbar.Button
+            {...props}
+            class="rest"
+            aria-label={m.tool_rest()}
+            aria-pressed={rests}
+            disabled={!entering}
+            onclick={() => onrests(!rests)}
+          >
+            <Icon name="rest" size={20} />
+          </Toolbar.Button>
+        {/snippet}
+      </Tip>
+    {/if}
+
     {#if !placement.collapsed}
       <div class="separator"></div>
       <!-- Actions on what is selected, as their keys are, rather than a state
@@ -414,7 +440,7 @@
     gap: 1px;
   }
 
-  .palette :global(:is(.tool, .value, .voice)) {
+  .palette :global(:is(.tool, .value, .rest, .voice)) {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -427,7 +453,7 @@
     transition: background-color var(--motion-fast) var(--easing);
   }
 
-  .palette :global(:is(.tool, .value, .voice):hover:enabled) {
+  .palette :global(:is(.tool, .value, .rest, .voice):hover:enabled) {
     background: var(--item-hover);
   }
 
@@ -440,11 +466,11 @@
     color: var(--on-accent);
   }
 
-  .palette :global(.value) {
-    height: 36px;
+  .palette :global(:is(.value, .rest)) {
+    height: 31px;
   }
 
-  .palette :global(.value[data-state='on']) {
+  .palette :global(:is(.value[data-state='on'], .rest[aria-pressed='true'])) {
     background: var(--accent-soft);
     color: var(--accent-strong);
     box-shadow: inset 0 0 0 1.5px var(--accent);
@@ -463,7 +489,7 @@
     font-weight: 500;
   }
 
-  .palette :global(:is(.voice, .sign, .entry-mode):disabled) {
+  .palette :global(:is(.rest, .voice, .sign, .entry-mode):disabled) {
     opacity: 0.45;
     cursor: default;
   }

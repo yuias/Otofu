@@ -83,6 +83,7 @@
   "tool_flat": "Flat",
   "tool_natural": "Natural",
   "tool_dot": "Dot",
+  "tool_rest": "Enter rests",
   "voice": "Voice",
   "voice_auto": "Auto",
   "voice_auto_hint": "The bar’s own voice",

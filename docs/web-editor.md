@@ -33,8 +33,9 @@ white. It changes the screen only; a PDF is always written on paper white. The
 browser remembers the choice.
 
 The palette sets what a click on the page does (select or enter, insert or
-overwrite, the value, the voice). It can be dragged by its dots and folded to show only the current tool
-and value; the browser remembers both. Its controls do not take focus on a
+overwrite, the value, note or rest, the voice). It can be dragged by its dots
+and folded to show only the current tool and value, and the rest button while it
+is on; the browser remembers both. Its controls do not take focus on a
 pointer press, so letter keys still reach the score; Tab reaches them from the
 keyboard.
 
@@ -283,6 +284,11 @@ in **insert**. The palette's insert and overwrite buttons, or `i` while
 entering, switch between the two. Option-click (macOS) or Alt-click (Windows
 and Linux) uses the other mode for that one click. The status line names the
 mode while entering, and after each click names the mode that click used.
+
+The palette's **rest** button, under the values, makes a click enter a rest of
+the chosen value instead of a note, in the same place and mode. It stays on until
+pressed again or until entry ends. Only clicks change with it: keys, `0` among
+them, and Shift-click do what they do without it.
 
 Shift-click adds the note to the nearest chord of the voice instead, whatever the
 mode. It takes the chord's value and leaves the rhythm alone, so it is refused

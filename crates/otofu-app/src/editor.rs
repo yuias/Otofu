@@ -297,6 +297,8 @@ pub struct Editor {
     value: NoteValue,
     /// The voice a new note joins, or the bar's own.
     voice: Option<u8>,
+    /// Whether a click enters a rest; off outside entry. Keys are not affected.
+    rests: bool,
     /// Where a keyboard's next note goes, and which of its keys are held.
     keys: KeyEntry,
     /// Set when a click edited the page shown, for the window to draw it again.
@@ -341,6 +343,7 @@ impl Editor {
             mode: EntryMode::Insert,
             value: NoteValue::Quarter,
             voice: None,
+            rests: false,
             keys: KeyEntry::default(),
             redraw: false,
             heard: Vec::new(),
@@ -491,7 +494,14 @@ impl Editor {
                 trf(
                     Msg::StatusEntering,
                     &[
-                        ("value", &status::value_name(self.value)),
+                        (
+                            "value",
+                            &if self.rests {
+                                status::rest_name(self.value)
+                            } else {
+                                status::value_name(self.value)
+                            },
+                        ),
                         ("voice", &voice),
                         ("mode", entry_mode_name(self.mode)),
                     ],
@@ -571,6 +581,10 @@ impl Editor {
         self.mode
     }
 
+    pub fn rests(&self) -> bool {
+        self.rests
+    }
+
     /// Switches between entering and selecting. Entering starts with nothing
     /// held, since a click is about to mean something else.
     fn set_mode(&mut self, entering: bool) {
@@ -588,6 +602,7 @@ impl Editor {
             self.announce();
         } else {
             self.keys.release_all();
+            self.rests = false;
             self.describe();
         }
         self.entering = entering;
@@ -605,6 +620,15 @@ impl Editor {
     pub fn choose_voice(&mut self, voice: Option<u8>) {
         self.voice = voice;
         if self.entering {
+            self.announce();
+        }
+    }
+
+    /// Makes clicks enter rests or notes; nothing outside entry, where there
+    /// is no click to enter with.
+    pub fn choose_rests(&mut self, rests: bool) {
+        if self.entering {
+            self.rests = rests;
             self.announce();
         }
     }
@@ -649,14 +673,14 @@ impl Editor {
         }
     }
 
-    /// Puts a note where a click fell, at `point` on the page shown. Nothing is
-    /// hit-tested: in this mode the click is about where the point is rather
-    /// than about what is drawn there.
+    /// Puts a note or rest where a click fell, at `point` on the page shown.
+    /// Nothing is hit-tested: in this mode the click is about where the point
+    /// is rather than about what is drawn there.
     fn place(&mut self, point: Point, mode: EntryMode) {
         let entry = self
             .doc
             .session()
-            .placing(self.index, point, self.value, self.voice, mode, false);
+            .placing(self.index, point, self.value, self.voice, mode, self.rests);
         let Some(entry) = entry else {
             let on_staff = self.doc.session().spot(self.index, point).is_some();
             self.status = if on_staff {
@@ -671,14 +695,13 @@ impl Editor {
         };
         self.keys.entered(self.doc.session(), &entry.entered);
         self.redraw |= self.settle(&changed);
-        // The note that went in is what the next gesture is about, so a run of
-        // notes can be respelled or stepped without clicking each one again.
-        let entered: Vec<Pick> = entry
+        // What went in is what the next gesture is about, so a run of notes
+        // can be respelled or stepped without clicking each one again.
+        self.picks = entry
             .entered
             .iter()
-            .map(|&id| self.pick(Source::new(id), MarkRole::Notehead))
+            .filter_map(|&id| self.owner_pick(id))
             .collect();
-        self.picks = entered;
         // An entry of one note, or of its tied pieces, is the one note; the
         // chord is for where an entry joins a chord.
         if let Some(&first) = entry.entered.first() {
@@ -687,7 +710,7 @@ impl Editor {
         }
         self.status = Status::Entered {
             value: self.value,
-            rest: false,
+            rest: self.rests,
             onset: entry.onset,
             mode,
         };

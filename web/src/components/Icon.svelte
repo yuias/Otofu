@@ -24,7 +24,8 @@
     | 'Quarter'
     | 'Eighth'
     | 'Sixteenth'
-    | 'ThirtySecond';
+    | 'ThirtySecond'
+    | 'rest';
 </script>
 
 <script lang="ts">
@@ -90,6 +91,10 @@
     <path d="M7 8.5l6-1.8M7 13.3l6-1.8" stroke-width="2.1" />
   {:else if name === 'dot'}
     <circle cx="10" cy="10" r="2.3" fill="currentColor" stroke="none" />
+  {:else if name === 'rest'}
+    <!-- An eighth rest. -->
+    <circle cx="7.2" cy="6.6" r="1.9" fill="currentColor" stroke="none" />
+    <path d="M7.2 8.3c1.9.8 4.1.3 6.1-2.3L9.2 17" />
   {:else if name === 'Whole'}
     <ellipse cx="10" cy="10" rx="4.6" ry="3.1" transform="rotate(-20 10 10)" stroke-width="1.7" />
   {:else}

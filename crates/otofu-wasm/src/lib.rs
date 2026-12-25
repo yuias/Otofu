@@ -961,11 +961,12 @@ impl Otofu {
 
     /// What a click in entry mode takes: a one-note chord of `value`, as a
     /// bare name, entered where the point falls in `mode` (`"Insert"` or
-    /// `"Overwrite"`). The answer is the same `{"onset", "commands",
-    /// "entered"}` as [`Otofu::entry`]'s.
+    /// `"Overwrite"`), or with `rest` a rest of that value. The answer is the
+    /// same `{"onset", "commands", "entered"}` as [`Otofu::entry`]'s.
     ///
     /// Answers nothing where the point is off every staff or `entry` would
     /// answer nothing there.
+    #[allow(clippy::too_many_arguments)]
     pub fn placing(
         &self,
         page: usize,
@@ -974,11 +975,12 @@ impl Otofu {
         value: &str,
         voice: Option<u8>,
         mode: &str,
+        rest: bool,
     ) -> Result<Option<String>, JsError> {
         let value: NoteValue = read_name(value)?;
         let mode: EntryMode = read_name(mode)?;
         self.session
-            .placing(page, Point::new(x, y), value, voice, mode, false)
+            .placing(page, Point::new(x, y), value, voice, mode, rest)
             .as_ref()
             .map(written)
             .transpose()

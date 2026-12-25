@@ -1,6 +1,6 @@
-//! The tool palette: the mode, how a click enters, the note value, the signs
-//! and the voice, in a small panel that floats over the workspace and can be
-//! held against a side.
+//! The tool palette: the mode, how a click enters, the note value, whether a
+//! click enters rests, the signs and the voice, in a small panel that floats
+//! over the workspace and can be held against a side.
 //!
 //! Every control is non-focusable, so that a press on one leaves the keyboard
 //! with the score, as in the web editor.
@@ -88,7 +88,7 @@ impl ToolPalette {
     /// Draws the palette over `workspace`. The modes and the signs are returned
     /// as actions, so that they take the keys' path; the value and the voice
     /// are set on `editor` directly, since the keys that name them mean
-    /// something else.
+    /// something else, and so is the rest button, which has no key.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -307,6 +307,42 @@ impl ToolPalette {
             on_hover_tip(response.clone(), &name, &keys);
             if response.clicked() {
                 editor.choose_value(value);
+            }
+        }
+
+        // Folded, it shows only while on, so that what a click enters is not
+        // hidden.
+        if !placement.collapsed || editor.rests() {
+            let on = editor.rests();
+            let name = tr(Msg::ToolRest);
+            let (rect, response) = ui.allocate_exact_size(vec2(INNER, VALUE_HEIGHT), Sense::CLICK);
+            response.widget_info(|| WidgetInfo::selected(Role::Button, entering, on, name));
+            let painter = opaque(ui);
+            let mut ink = p.text;
+            if on {
+                painter.rect(
+                    rect,
+                    RADIUS_LG,
+                    p.accent_soft,
+                    Stroke::new(1.5, p.accent),
+                    StrokeKind::Inside,
+                );
+                ink = p.accent_strong;
+            } else if !entering {
+                ink = ink.gamma_multiply(DIM);
+            } else if response.hovered() {
+                painter.rect_filled(rect, RADIUS_LG, p.item_hover);
+            }
+            icons::paint(ui, Icon::Rest, rect.center(), 20.0, ink);
+            if entering {
+                // The key enters a rest without the button; nothing else on
+                // screen says so.
+                let keys = keys(Action::EnterRest);
+                let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+                on_hover_tip(response.clone(), name, &keys);
+                if response.clicked() {
+                    editor.choose_rests(!on);
+                }
             }
         }
 

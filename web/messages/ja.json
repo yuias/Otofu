@@ -83,6 +83,7 @@
   "tool_flat": "フラット",
   "tool_natural": "ナチュラル",
   "tool_dot": "付点",
+  "tool_rest": "休符を入力",
   "voice": "声部",
   "voice_auto": "自動",
   "voice_auto_hint": "小節の声部に従う",

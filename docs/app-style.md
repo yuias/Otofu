@@ -29,7 +29,7 @@ paper colours (`#f3f3f1`, `#f7f4ec`, `#ffffff`) are the same in both themes.
 | Mono | egui's bundled monospace, 11 px | `Monospace`. Shortcut labels and keycaps. |
 | Text sizes | xs 10, sm 12, md 13, lg 15, xl 19, menu heading 11 | `Small` 10, `Body` and `Button` 13, `Heading` 19 in weight 600, `Monospace` 11, and the named styles `sm`, `lg` and `menu-heading`. |
 | Spacing scale | 2, 4, 6, 8, 12, 16, 22 | `item_spacing` (8, 6). Dialog sections are 16 apart and a heading's gap is 6; the dialog's own widgets set these. |
-| Controls | height 30; tool 38; value 36; sign 18 x 28; voice 26; fold 16; field 32 | `interact_size.y` 30, `button_padding` (10, 0). The others are constants in `style.rs`, for the palette to use. |
+| Controls | height 30; tool 38; value 31; sign 18 x 28; voice 26; fold 16; field 32 | `interact_size.y` 30, `button_padding` (10, 0). The others are constants in `style.rs`, for the palette to use. |
 | Bars | top bar 46 high, status bar 32 high | `BAR_HEIGHT`, `STATUS_HEIGHT`. Fixed-height panels with a 1 px `--border` rule. |
 | Radii | sm 5, md 8, lg 10, xl 14, 2xl 20; menu item 9 | Widgets 8, menus and the palette 14, dialogs 20, fields 10, keycaps 5. |
 | Menus | width 240, padding 6, item 30 high, item padding 0 8 0 10, gap 1, heading 24 high | `menu_body`, `menu_item`, `menu_heading`, `menu_separator`. Separators are 1 px `--border`, margin 4 above and below and 6 at the sides. |

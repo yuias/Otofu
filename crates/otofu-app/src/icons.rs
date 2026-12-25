@@ -45,6 +45,7 @@ pub enum Icon {
     Eighth,
     Sixteenth,
     ThirtySecond,
+    Rest,
     Play,
     Stop,
     Sounds,
@@ -64,7 +65,7 @@ enum Part {
 use Part::{Disc, Head, Stroke as Line};
 
 impl Icon {
-    pub const ALL: [Icon; 28] = [
+    pub const ALL: [Icon; 29] = [
         Icon::Undo,
         Icon::Redo,
         Icon::Left,
@@ -90,6 +91,7 @@ impl Icon {
         Icon::Eighth,
         Icon::Sixteenth,
         Icon::ThirtySecond,
+        Icon::Rest,
         Icon::Play,
         Icon::Stop,
         Icon::Sounds,
@@ -123,6 +125,7 @@ impl Icon {
             Icon::Eighth => "Eighth",
             Icon::Sixteenth => "Sixteenth",
             Icon::ThirtySecond => "ThirtySecond",
+            Icon::Rest => "rest",
             Icon::Play => "play",
             Icon::Stop => "stop",
             Icon::Sounds => "sounds",
@@ -209,6 +212,11 @@ impl Icon {
                 Line("M10.7 2.8c.3 2.6 4.3 3.2 4 6.6", STROKE),
                 Line("M10.7 6c.3 2.6 4.3 3.2 4 6.6", STROKE),
                 Line("M10.7 9.2c.3 2.6 4.3 3.2 4 6.6", STROKE),
+            ],
+            // An eighth rest.
+            Icon::Rest => &[
+                Disc(7.2, 6.6, 1.9),
+                Line("M7.2 8.3c1.9.8 4.1.3 6.1-2.3L9.2 17", STROKE),
             ],
         }
     }

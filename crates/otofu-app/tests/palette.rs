@@ -192,6 +192,105 @@ fn a_click_in_entry_mode_enters_the_chosen_value() {
     );
 }
 
+#[test]
+fn the_rest_button_makes_clicks_enter_rests() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = four_quarters(&fonts);
+    let name = tr(Msg::ToolRest);
+    control(&harness, tr(Msg::PaletteCollapse)).click();
+    harness.run();
+    key(&mut harness, Key::E);
+    assert!(
+        harness.query_by_label(name).is_none(),
+        "folded and off, it is not shown"
+    );
+    control(&harness, tr(Msg::PaletteExpand)).click();
+    harness.run();
+    let before = serde_json::to_string(harness.state().editor.doc().session().score()).unwrap();
+
+    control(&harness, name).click();
+    harness.run();
+    assert!(harness.state().editor.rests());
+    harness.get_by_label("Entering \u{b7} Quarter rest \u{b7} voice Auto \u{b7} Insert");
+
+    let at = second_quarter(&harness);
+    click(&mut harness, at);
+    let editor = &harness.state().editor;
+    let [pick] = editor.picks() else {
+        panic!("one rest was entered and selected")
+    };
+    assert_eq!(pick.role, MarkRole::Rest);
+    let Written::Rest(rest) = &events(editor, 0)[1] else {
+        panic!("a rest went in where the second quarter was")
+    };
+    assert_eq!(rest.id, pick.source.id);
+    assert_eq!(rest.duration, Duration::new(NoteValue::Quarter));
+    assert!(editor.status().starts_with("Quarter rest at 1/4"));
+    assert!(harness.state_mut().editor.take_heard().is_empty());
+    harness.state_mut().editor.perform(Action::Undo);
+    harness.run();
+    let now = serde_json::to_string(harness.state().editor.doc().session().score()).unwrap();
+    assert_eq!(now, before);
+
+    // Shift-click still adds a note to the chord, a space above its note.
+    let at = second_quarter(&harness) - vec2(0.0, harness.state().editor.zoom() * 2.0);
+    harness.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    harness.event(Event::PointerMoved(at));
+    harness.run();
+    press_with(&harness, at, true, Modifiers::SHIFT);
+    harness.run();
+    press_with(&harness, at, false, Modifiers::SHIFT);
+    harness.event(Event::ModifiersChanged(Modifiers::NONE));
+    harness.run();
+    assert!(matches!(
+        &events(&harness.state().editor, 0)[1],
+        Written::Chord(chord) if chord.notes.len() == 2
+    ));
+
+    // Folded and on, it stays to be seen and switched off, after which a click
+    // enters a note again.
+    control(&harness, tr(Msg::PaletteCollapse)).click();
+    harness.run();
+    control(&harness, name).click();
+    harness.run();
+    assert!(!harness.state().editor.rests());
+    assert!(harness.query_by_label(name).is_none());
+    let at = screen(&harness, on_staff(&harness, 2.0));
+    click(&mut harness, at);
+    assert_eq!(harness.state().editor.picks()[0].role, MarkRole::Notehead);
+}
+
+#[test]
+fn the_rest_button_goes_off_with_entry() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = blank(Theme::Light, &fonts);
+    let name = tr(Msg::ToolRest);
+    // Selecting has no click to enter with.
+    control(&harness, name).click();
+    harness.run();
+    assert!(!harness.state().editor.rests());
+
+    for leave in [None, Some(tr(Msg::ToolSelect))] {
+        key(&mut harness, Key::E);
+        assert!(!harness.state().editor.rests());
+        control(&harness, name).click();
+        harness.run();
+        assert!(harness.state().editor.rests());
+        // Asking for the mode that is on leaves it alone.
+        key(&mut harness, Key::E);
+        assert!(harness.state().editor.rests());
+        match leave {
+            None => key(&mut harness, Key::Escape),
+            Some(tool) => {
+                control(&harness, tool).click();
+                harness.run();
+            }
+        }
+        assert!(!harness.state().editor.entering());
+        assert!(!harness.state().editor.rests());
+    }
+}
+
 /// A blank score whose first bar holds four quarter notes and whose second is
 /// a whole rest.
 fn four_quarters(fonts: &Fonts) -> Harness<'static, App> {

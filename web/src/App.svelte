@@ -197,6 +197,8 @@
   /// What a click does to the music it lands on, kept while selecting for the
   /// same reason as `value`.
   let entryMode: EntryMode = $state('Insert');
+  /// Whether a click enters a rest; off outside entry. Keys are not affected.
+  let rests = $state(false);
   // Which voice a new note joins, or nothing to let the engine take the
   // measure's own — which is what a bar whose only voice is numbered two
   // wants, and what a single-voice score wants everywhere.
@@ -810,6 +812,7 @@
   /// Makes the document the dialog describes and opens it.
   async function create(settings: NewDocument) {
     entering = false;
+    rests = false;
     try {
       await began(await blank(settings), 'untitled.otofu');
     } catch (error) {
@@ -895,6 +898,7 @@
     } else {
       engine?.keysReleased();
       entering = false;
+      rests = false;
       describe();
     }
     readCaret();
@@ -910,6 +914,11 @@
     if (entering) announce();
   }
 
+  function chooseRests(chosen: boolean) {
+    rests = chosen;
+    if (entering) announce();
+  }
+
   function chooseVoice(chosen: number | null) {
     voice = chosen;
     readCaret();
@@ -919,7 +928,7 @@
   /// What the status line says while entering.
   function announce() {
     status = m.status_entering({
-      value: valueName(value),
+      value: (rests ? restName : valueName)(value),
       voice: voice ?? m.voice_auto(),
       mode: modeName(entryMode),
     });
@@ -1314,7 +1323,7 @@
     status = m.describe_pick({ role, what });
   }
 
-  /// Puts a note where the click fell.
+  /// Puts a note or rest where the click fell.
   ///
   /// Nothing is hit-tested: in this mode the click is about where the point is
   /// rather than about what is drawn there, which is the other half of what a
@@ -1328,7 +1337,7 @@
     // which is several commands and one thing the user did.
     const other: EntryMode = entryMode === 'Insert' ? 'Overwrite' : 'Insert';
     const used = alternate ? other : entryMode;
-    const going = engine.placing(index, x, y, value, voice ?? undefined, used);
+    const going = engine.placing(index, x, y, value, voice ?? undefined, used, rests);
     if (!going) {
       status = engine.spot(index, x, y) ? m.status_refused() : m.status_nothing();
       return;
@@ -1342,7 +1351,7 @@
     // entry's own list is used.
     pickNotes(at.entered);
     status = m.status_entered({
-      value: valueName(value),
+      value: (rests ? restName : valueName)(value),
       onset: fraction(at.onset),
       mode: modeName(used),
     });
@@ -2534,12 +2543,14 @@
           {value}
           {voice}
           {entryMode}
+          {rests}
           canAccidental={notes.length > 0}
           canDot={chords.length > 0}
           onmode={mode}
           onvalue={chooseValue}
           onvoice={chooseVoice}
           onentrymode={chooseEntryMode}
+          onrests={chooseRests}
           onaccidental={accidental}
           ondot={dot}
         />
