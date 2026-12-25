@@ -5,10 +5,11 @@
 //! selected.
 //!
 //! A clef, key or metre holds over several selected bars, or from a single one
-//! up to where the music next changes it.
+//! up to where the music next changes it. A clef can also be chosen at a note,
+//! and holds from there up to the next change.
 
 use super::keys::{notes_of, sign_context};
-use super::{BarEdit, BarRange, BarRefusal, InForce, Session};
+use super::{BarEdit, BarRange, BarRefusal, EventAt, InForce, Located, Session};
 use otofu_model::{
     Accidental, Barline, Beats, Clef, ClefShape, Command, EndingStop, Event, Id, Key, Measure,
     MeasureAttributes, TimeSignature,
@@ -468,56 +469,132 @@ impl Session {
                 end_clef(&mut bars[over..], after, onset, clef);
             }
 
-            let (mut old_clef, mut new_clef) = (before.clef, before.clef);
-            let mut time = before.time;
-            for (at, (old, new)) in (a..).zip(held.iter().zip(&bars)) {
-                if let Some(stated) = &old.attributes.time {
-                    time = stated.clone();
-                }
-                if old.attributes != new.attributes {
-                    commands.push(Command::SetAttributes {
-                        measure: old.id,
-                        attributes: new.attributes.clone(),
-                    });
-                    if new.attributes.clef.is_some() && new.attributes.clef != old.attributes.clef {
-                        written.insert(at);
-                    }
-                }
-                let old_start = old.attributes.clef.unwrap_or(old_clef);
-                let new_start = new.attributes.clef.unwrap_or(new_clef);
-                let (old_changes, new_changes) = (old.clef_changes(&time), new.clef_changes(&time));
-                for (old_voice, new_voice) in old.voices.iter().zip(&new.voices) {
-                    let mut onset = Beats::default();
-                    for (was, is) in old_voice.events.iter().zip(&new_voice.events) {
-                        if was.clef_change() != is.clef_change() {
-                            commands.push(Command::SetClefChange {
-                                event: was.id(),
-                                clef: is.clef_change(),
-                            });
-                            if is.clef_change().is_some() {
-                                written.insert(at);
-                            }
-                        }
-                        // The source gave the height as a pitch, which another
-                        // clef would put somewhere else on the staff.
-                        if let Event::Rest(rest) = was
-                            && rest.position.is_some()
-                            && clef_from(old_start, &old_changes, onset)
-                                != clef_from(new_start, &new_changes, onset)
-                        {
-                            commands.push(Command::SetRestPosition {
-                                rest: rest.id,
-                                position: None,
-                            });
-                        }
-                        onset += was.whole_notes(&time);
-                    }
-                }
-                old_clef = old_changes.last().map_or(old_start, |&(_, clef)| clef);
-                new_clef = new_changes.last().map_or(new_start, |&(_, clef)| clef);
-            }
+            clef_commands(held, &bars, a, before, commands, &mut written);
         }
         cuts.extend(written);
+    }
+
+    /// The clef in force where a note, chord, grace or rest stands, for a menu
+    /// to tick, or `None` where [`Session::change_clef_at`] offers none there.
+    pub fn clef_there(&self, id: Id) -> Option<Clef> {
+        self.clef_spot(id).map(|(.., clef)| clef)
+    }
+
+    /// Writes what makes `clef` hold from a note, chord, grace or rest up to
+    /// the next clef change of its staff, inside a bar or at a barline. The
+    /// clef in force just before it takes off the change there. `None` where
+    /// [`Session::clef_there`] is `clef` already or answers nothing.
+    pub fn change_clef_at(&self, id: Id, clef: Clef) -> Option<Vec<Command>> {
+        let (at, onset, was) = self.clef_spot(id)?;
+        if clef.shape == ClefShape::Percussion || clef == was {
+            return None;
+        }
+        let measures = &self.score.parts[at.part].staves[at.staff].measures;
+        let entering = self.entering(at.part, at.staff, at.measure)?;
+        let zero = Beats::default();
+        let mut time = entering.time.clone();
+        // The bars from the note's up to the one where the next change stands,
+        // as they will be.
+        let mut bars = Vec::new();
+        for (index, held) in measures.iter().enumerate().skip(at.measure) {
+            if let Some(stated) = &held.attributes.time {
+                time = stated.clone();
+            }
+            let mut statements = held.clef_changes(&time);
+            let mut bar = held.clone();
+            if index == at.measure {
+                // At the barline the bar's own clef is the note's, not one
+                // before it.
+                let start = held
+                    .attributes
+                    .clef
+                    .filter(|_| onset > zero)
+                    .unwrap_or(entering.clef);
+                let before = statements
+                    .iter()
+                    .rev()
+                    .find(|&&(here, _)| here < onset)
+                    .map_or(start, |&(_, clef)| clef);
+                let stated = (clef != before).then_some(clef);
+                clear_clef_changes(&mut bar, &time, onset);
+                if onset == zero {
+                    // The first bar of the score states its own.
+                    bar.attributes.clef = if index == 0 { Some(clef) } else { stated };
+                } else {
+                    *bar.voices[at.voice].events[at.event].clef_change_mut() = stated;
+                }
+                statements.retain(|&(here, _)| here > onset);
+            } else if let Some(own) = held.attributes.clef
+                && statements.first().is_none_or(|&(here, _)| here != zero)
+            {
+                statements.insert(0, (zero, own));
+            }
+            // A statement of the old clef would end the new one while saying
+            // nothing. The first of another ends it, and goes if the new clef
+            // says it already.
+            let mut ended = false;
+            for (here, stated) in statements {
+                ended = stated != was;
+                if !ended || stated == clef {
+                    clear_clef_changes(&mut bar, &time, here);
+                    if here == zero {
+                        bar.attributes.clef = None;
+                    }
+                }
+                if ended {
+                    break;
+                }
+            }
+            bars.push(bar);
+            if ended {
+                break;
+            }
+        }
+        let mut commands = Vec::new();
+        let mut written = BTreeSet::new();
+        clef_commands(
+            &measures[at.measure..at.measure + bars.len()],
+            &bars,
+            at.measure,
+            entering,
+            &mut commands,
+            &mut written,
+        );
+        commands.extend(self.split_rests(&written.into_iter().collect::<Vec<_>>()));
+        Some(commands)
+    }
+
+    /// The event a clef chosen at `id` is written on, how far into its measure
+    /// that starts, and the clef in force there. A grace stands at its chord,
+    /// whose clef change is drawn in front of it. `None` on a percussion staff
+    /// and for what is drawn on another staff than its voice's: it reads that
+    /// staff's clef, while a change written on it is its own staff's.
+    fn clef_spot(&self, id: Id) -> Option<(EventAt, Beats, Clef)> {
+        let (at, grace) = match self.score.locate(id)? {
+            Located::Chord(at) | Located::Rest(at) | Located::Note { event: at, .. } => (at, None),
+            Located::Grace { event, grace } | Located::GraceNote { event, grace, .. } => {
+                (event, Some(grace))
+            }
+            _ => return None,
+        };
+        if let Event::Chord(chord) = self.score.event(at)? {
+            let staves = self.score.parts[at.part].staves.len();
+            // A shift that leaves the part is drawn as none.
+            let moves = |shift: i8| {
+                shift != 0
+                    && at
+                        .staff
+                        .checked_add_signed(shift.into())
+                        .is_some_and(|to| to < staves)
+            };
+            let own = grace.and_then(|grace| chord.graces.get(grace));
+            if moves(chord.staff_shift) || own.is_some_and(|grace| moves(grace.staff_shift)) {
+                return None;
+            }
+        }
+        let onset = self.onset_of(at)?;
+        let clef = self.clef_at(at.part, at.staff, at.measure, onset)?;
+        (clef.shape != ClefShape::Percussion).then_some((at, onset, clef))
     }
 
     /// Writes what makes the key of `fifths`, as the staff it is chosen for
@@ -744,6 +821,68 @@ impl Session {
             }
         }
         commands
+    }
+}
+
+/// Writes the commands that make one staff's bars `held`, the first of them the
+/// measure `at` inheriting `entering`, state their clefs as `new` does. A rest
+/// loses its stated position where the clef it is read through changes.
+/// `written` takes the measures a clef is newly written in.
+fn clef_commands(
+    held: &[Measure],
+    new: &[Measure],
+    at: usize,
+    entering: InForce,
+    commands: &mut Vec<Command>,
+    written: &mut BTreeSet<usize>,
+) {
+    let (mut old_clef, mut new_clef) = (entering.clef, entering.clef);
+    let mut time = entering.time;
+    for (at, (old, new)) in (at..).zip(held.iter().zip(new)) {
+        if let Some(stated) = &old.attributes.time {
+            time = stated.clone();
+        }
+        if old.attributes != new.attributes {
+            commands.push(Command::SetAttributes {
+                measure: old.id,
+                attributes: new.attributes.clone(),
+            });
+            if new.attributes.clef.is_some() && new.attributes.clef != old.attributes.clef {
+                written.insert(at);
+            }
+        }
+        let old_start = old.attributes.clef.unwrap_or(old_clef);
+        let new_start = new.attributes.clef.unwrap_or(new_clef);
+        let (old_changes, new_changes) = (old.clef_changes(&time), new.clef_changes(&time));
+        for (old_voice, new_voice) in old.voices.iter().zip(&new.voices) {
+            let mut onset = Beats::default();
+            for (was, is) in old_voice.events.iter().zip(&new_voice.events) {
+                if was.clef_change() != is.clef_change() {
+                    commands.push(Command::SetClefChange {
+                        event: was.id(),
+                        clef: is.clef_change(),
+                    });
+                    if is.clef_change().is_some() {
+                        written.insert(at);
+                    }
+                }
+                // The source gave the height as a pitch, which another clef
+                // would put somewhere else on the staff.
+                if let Event::Rest(rest) = was
+                    && rest.position.is_some()
+                    && clef_from(old_start, &old_changes, onset)
+                        != clef_from(new_start, &new_changes, onset)
+                {
+                    commands.push(Command::SetRestPosition {
+                        rest: rest.id,
+                        position: None,
+                    });
+                }
+                onset += was.whole_notes(&time);
+            }
+        }
+        old_clef = old_changes.last().map_or(old_start, |&(_, clef)| clef);
+        new_clef = new_changes.last().map_or(new_start, |&(_, clef)| clef);
     }
 }
 

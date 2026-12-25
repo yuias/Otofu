@@ -233,6 +233,11 @@ bars, on every staff but for the clef:
 
 What applies is ticked, and the bars stay selected.
 
+With one note or rest selected instead of bars, Clef sets the clef from that
+note up to the next clef change, inside a bar or at a barline, and the clef in
+force just before the note takes the change off. It is not offered for a note
+drawn on another staff than its own.
+
 Each key press is sent as one batch over the whole selection, so one undo
 reverses it.
 

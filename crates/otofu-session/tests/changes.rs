@@ -1151,6 +1151,273 @@ fn clef_taken_off_lets_a_part_gather_its_rests() {
     undone(&mut session, 2, &before);
 }
 
+/// The id of the event at `event` of a voice of the upper part's bar `bar`.
+fn event_in(session: &Session, bar: usize, voice: usize, event: usize) -> Id {
+    bars(session, 0)[bar].voices[voice].events[event].id()
+}
+
+/// The clef at every event of the upper part, bar by bar and voice by voice.
+fn clefs_there(session: &Session) -> Vec<Option<Clef>> {
+    bars(session, 0)
+        .iter()
+        .flat_map(|bar| &bar.voices)
+        .flat_map(|voice| &voice.events)
+        .map(|event| session.clef_there(event.id()))
+        .collect()
+}
+
+fn change_at(session: &mut Session, id: Id, clef: Clef) {
+    let commands = session.change_clef_at(id, clef).expect("changes something");
+    session.apply(commands).expect("fits the score");
+}
+
+#[test]
+fn note_clef_starts_at_the_note() {
+    let written = || {
+        let mut measures = trebled(5);
+        measures[1] = halves(2, None);
+        // Says what already runs on, which would end a clef written before it.
+        measures[2].attributes.clef = Some(Clef::TREBLE);
+        measures[3] = halves(4, Some(Clef::ALTO));
+        measures
+    };
+    let resting = || {
+        let mut measures: Vec<Measure> = (1..=5).map(Measure::new).collect();
+        measures[0].multiple_rest = Some(5);
+        measures
+    };
+    let mut session = opened([written(), resting()], font_or_skip!());
+    let before = json(&session);
+    let half = Beats::new(1, 2);
+    let note = event_in(&session, 1, 0, 1);
+    let (t, b, a) = (Some(Clef::TREBLE), Some(Clef::BASS), Some(Clef::ALTO));
+    assert_eq!(clefs_there(&session), [t, t, t, t, t, a, a]);
+
+    change_at(&mut session, note, Clef::BASS);
+    assert_eq!(clefs_there(&session), [t, t, b, b, b, a, a]);
+    assert_eq!(stated(&session, 0), [(0, Clef::TREBLE)]);
+    assert_eq!(
+        inside(&session, 0),
+        [(1, half, Clef::BASS), (3, half, Clef::ALTO)]
+    );
+    // The declared rest ends where a clef is written.
+    let declared: Vec<_> = bars(&session, 1)
+        .iter()
+        .map(|bar| bar.multiple_rest)
+        .collect();
+    assert_eq!(declared, [Some(1), Some(4), None, None, None]);
+    assert_eq!(session.change_clef_at(note, Clef::BASS), None);
+    undone(&mut session, 1, &before);
+
+    // The next change says nothing once the new clef is its clef.
+    change_at(&mut session, note, Clef::ALTO);
+    assert_eq!(stated(&session, 0), [(0, Clef::TREBLE)]);
+    assert_eq!(inside(&session, 0), [(1, half, Clef::ALTO)]);
+    undone(&mut session, 1, &before);
+
+    // The run ends at a change later in the same bar, or at a barline, and
+    // rest heights are dropped only inside it.
+    let rested = |count: usize| {
+        let mut voice = Voice::new(1);
+        for _ in 0..count {
+            let mut rest = Rest::new(Duration::new(NoteValue::Quarter));
+            rest.position = Some((Step::D, 5));
+            voice.events.push(Event::Rest(rest));
+        }
+        voice
+    };
+    let written = || {
+        let mut measures = trebled(4);
+        measures[1].voices = vec![rested(4)];
+        *measures[1].voices[0].events[3].clef_change_mut() = Some(Clef::ALTO);
+        measures[3].attributes.clef = Some(Clef::TREBLE);
+        measures
+    };
+    let placed = |session: &Session| -> Vec<bool> {
+        bars(session, 0)[1].voices[0]
+            .events
+            .iter()
+            .map(|event| matches!(event, Event::Rest(rest) if rest.position.is_some()))
+            .collect()
+    };
+    let mut session = opened([written(), trebled(4)], font_or_skip!());
+    let before = json(&session);
+    let rest = event_in(&session, 1, 0, 1);
+    change_at(&mut session, rest, Clef::BASS);
+    assert_eq!(placed(&session), [true, false, false, true]);
+    assert_eq!(
+        inside(&session, 0),
+        [
+            (1, Beats::new(1, 4), Clef::BASS),
+            (1, Beats::new(3, 4), Clef::ALTO)
+        ]
+    );
+    assert_eq!(stated(&session, 0), [(0, Clef::TREBLE), (3, Clef::TREBLE)]);
+    undone(&mut session, 1, &before);
+
+    let last = event_in(&session, 1, 0, 3);
+    change_at(&mut session, last, Clef::BASS);
+    assert_eq!(stated(&session, 0), [(0, Clef::TREBLE), (3, Clef::TREBLE)]);
+    assert_eq!(inside(&session, 0), [(1, Beats::new(3, 4), Clef::BASS)]);
+    assert_eq!(placed(&session), [true, true, true, false]);
+    undone(&mut session, 1, &before);
+
+    // Another voice's change at that moment goes.
+    let written = || {
+        let mut measures = trebled(3);
+        measures[1] = halves(2, Some(Clef::ALTO));
+        measures[1].voices.push(two_halves(2, Some(TENOR)));
+        measures
+    };
+    let mut session = opened([written(), trebled(3)], font_or_skip!());
+    let before = json(&session);
+    let second = event_in(&session, 1, 1, 1);
+    assert_eq!(session.clef_there(second), a);
+    change_at(&mut session, second, Clef::BASS);
+    assert_eq!(inside(&session, 0), [(1, half, Clef::BASS)]);
+    let changed: Vec<_> = bars(&session, 0)[1]
+        .voices
+        .iter()
+        .map(|voice| voice.events[1].clef_change())
+        .collect();
+    assert_eq!(changed, [None, b]);
+    undone(&mut session, 1, &before);
+}
+
+#[test]
+fn note_clef_at_the_barline_is_the_bars_own() {
+    let written = || {
+        let mut measures = trebled(5);
+        // A source can put the bar's clef on its first notes instead.
+        measures[2] = halves(3, Some(TENOR));
+        measures[2].voices.push(two_halves(2, None));
+        for voice in &mut measures[2].voices {
+            *voice.events[0].clef_change_mut() = Some(Clef::ALTO);
+        }
+        measures[4].attributes.clef = Some(Clef::BASS);
+        measures
+    };
+    let mut session = opened([written(), trebled(5)], font_or_skip!());
+    let before = json(&session);
+    let half = Beats::new(1, 2);
+
+    // By the note rather than its chord.
+    let Event::Chord(chord) = &bars(&session, 0)[2].voices[1].events[0] else {
+        panic!("a chord")
+    };
+    let note = chord.notes[0].id;
+    assert_eq!(session.clef_there(note), Some(Clef::ALTO));
+    change_at(&mut session, note, Clef::BASS);
+    assert_eq!(
+        stated(&session, 0),
+        [(0, Clef::TREBLE), (2, Clef::BASS), (4, Clef::BASS)]
+    );
+    // It ends at the change later in the bar.
+    assert_eq!(inside(&session, 0), [(2, half, TENOR)]);
+    undone(&mut session, 1, &before);
+
+    // The first bar of the score, and a run that ends at the next barline's
+    // statement, which says nothing where the new clef does.
+    let first = event_in(&session, 0, 0, 0);
+    change_at(&mut session, first, Clef::BASS);
+    assert_eq!(stated(&session, 0), [(0, Clef::BASS), (4, Clef::BASS)]);
+    assert_eq!(
+        inside(&session, 0),
+        [(2, Beats::default(), Clef::ALTO), (2, half, TENOR)]
+    );
+    undone(&mut session, 1, &before);
+    let fourth = event_in(&session, 3, 0, 0);
+    change_at(&mut session, fourth, Clef::BASS);
+    assert_eq!(stated(&session, 0), [(0, Clef::TREBLE), (3, Clef::BASS)]);
+    undone(&mut session, 1, &before);
+    assert_eq!(stated(&session, 1), [(0, Clef::TREBLE)]);
+}
+
+#[test]
+fn note_clef_as_before_goes() {
+    let written = || {
+        let mut measures = trebled(5);
+        measures[1] = halves(2, None);
+        measures[3] = halves(4, None);
+        measures
+    };
+    let mut session = opened([written(), trebled(5)], font_or_skip!());
+    let before = json(&session);
+    let (inner, barline) = (event_in(&session, 1, 0, 1), event_in(&session, 3, 0, 0));
+
+    for note in [inner, barline] {
+        assert_eq!(session.change_clef_at(note, Clef::TREBLE), None);
+        change_at(&mut session, note, Clef::BASS);
+        change_at(&mut session, note, Clef::TREBLE);
+        assert_eq!(json(&session), before);
+    }
+    undone(&mut session, 4, &before);
+
+    // The change after then says nothing new, and goes too.
+    let written = || {
+        let mut measures = trebled(5);
+        measures[1] = halves(2, Some(Clef::BASS));
+        measures[3].attributes.clef = Some(Clef::TREBLE);
+        measures
+    };
+    let mut session = opened([written(), trebled(5)], font_or_skip!());
+    let before = json(&session);
+    let note = event_in(&session, 1, 0, 1);
+    change_at(&mut session, note, Clef::TREBLE);
+    assert_eq!(stated(&session, 0), [(0, Clef::TREBLE)]);
+    assert_eq!(inside(&session, 0), []);
+    undone(&mut session, 1, &before);
+}
+
+#[test]
+fn note_clef_needs_a_staff_of_its_own() {
+    let mut score = piece([trebled(2), numbered(2)]);
+    score.parts[1].staves[0].measures[0].attributes.clef = Some(Clef::PERCUSSION);
+    // One part of two staves, so that a chord and a grace can be drawn on the
+    // other one.
+    let lower = score.parts.pop().expect("two parts").staves;
+    score.parts[0].staves.extend(lower);
+    let held = &mut score.parts[0].staves[0].measures;
+    for bar in held.iter_mut() {
+        let Event::Chord(chord) = &mut bar.voices[0].events[0] else {
+            panic!("a chord")
+        };
+        chord
+            .graces
+            .push(Grace::single(Pitch::new(Step::D, 0, 4), NoteValue::Eighth));
+    }
+    let Event::Chord(chord) = &mut held[1].voices[0].events[0] else {
+        panic!("a chord")
+    };
+    chord.staff_shift = 1;
+    score.assign_ids();
+    let mut session = open(score, font_or_skip!());
+    let grace = |session: &Session, bar: usize| {
+        let Event::Chord(chord) = &bars(session, 0)[bar].voices[0].events[0] else {
+            panic!("a chord")
+        };
+        (chord.graces[0].id, chord.graces[0].notes[0].id)
+    };
+    let drum = session.score().parts[0].staves[1].measures[0].voices[0].events[0].id();
+    let shifted = event_in(&session, 1, 0, 0);
+    for id in [drum, shifted, grace(&session, 1).0] {
+        assert_eq!(session.clef_there(id), None);
+        assert_eq!(session.change_clef_at(id, Clef::BASS), None);
+    }
+    let first = event_in(&session, 0, 0, 0);
+    assert_eq!(session.change_clef_at(first, Clef::PERCUSSION), None);
+
+    // A grace stands where its chord does.
+    let before = json(&session);
+    let (group, note) = grace(&session, 0);
+    for id in [group, note] {
+        assert_eq!(session.clef_there(id), Some(Clef::TREBLE));
+        change_at(&mut session, id, Clef::BASS);
+        assert_eq!(session.clef_there(first), Some(Clef::BASS));
+        undone(&mut session, 1, &before);
+    }
+}
+
 const F_SHARP: (Step, i8) = (Step::F, 1);
 const F: (Step, i8) = (Step::F, 0);
 const G: (Step, i8) = (Step::G, 0);

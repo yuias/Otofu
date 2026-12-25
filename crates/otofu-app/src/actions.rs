@@ -7,7 +7,7 @@
 use std::{collections::BTreeMap, sync::LazyLock};
 
 use eframe::egui;
-use otofu_model::{Articulation, NoteValue, NoteheadShape};
+use otofu_model::{Articulation, Clef, NoteValue, NoteheadShape};
 use otofu_session::{BarChange, View};
 use serde::Deserialize;
 
@@ -81,6 +81,8 @@ pub enum Action {
     /// A choice from the page menu for the selected bars' barlines, repeats
     /// and endings.
     Bars(BarChange),
+    /// A choice from the page menu's Clef submenu for one note or rest.
+    ClefHere(Clef),
     ImportMusicXml,
     ImportMidi,
     ExportPdf,

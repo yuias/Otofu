@@ -35,7 +35,7 @@ use otofu_drawlist::{Point, Rect};
 use otofu_engrave::EngraveOptions;
 use otofu_engrave::layout::{MarkRole, Source};
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
-use otofu_model::{Accidental, Articulation, Command, Hairpin, Id, NoteValue, NoteheadShape};
+use otofu_model::{Accidental, Articulation, Clef, Command, Hairpin, Id, NoteValue, NoteheadShape};
 use otofu_session::{
     BarChange, BarRange, EntryMode, KeyEntry, KeyEvent, NewDocument, Pressed, Session, View, With,
 };
@@ -385,6 +385,27 @@ impl Otofu {
         let range: BarRange = serde_json::from_str(range).map_err(refused)?;
         self.session
             .bar_marks(&range)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// The clef in force where the note, chord, grace or rest `id` stands, for
+    /// a menu to tick. Answers nothing where none can be chosen there.
+    pub fn clef_there(&self, id: f64) -> Result<Option<String>, JsError> {
+        self.session
+            .clef_there(read_id(id)?)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What holding `clef` from `id` up to the next clef change takes, as one
+    /// batch for `apply`. Answers nothing where nothing would change.
+    pub fn change_clef_at(&self, id: f64, clef: &str) -> Result<Option<String>, JsError> {
+        let clef: Clef = serde_json::from_str(clef).map_err(refused)?;
+        self.session
+            .change_clef_at(read_id(id)?, clef)
             .as_ref()
             .map(written)
             .transpose()

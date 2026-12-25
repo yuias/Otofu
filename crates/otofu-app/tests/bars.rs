@@ -123,7 +123,12 @@ fn screen(harness: &Harness<'_, App>, at: Point) -> Pos2 {
 
 /// Right-clicks a bar, which opens the page menu.
 fn open_menu(harness: &mut Harness<'_, App>, staff: usize, measure: usize) {
-    let at = screen(harness, on_bar(harness, staff, measure));
+    open_menu_at(harness, on_bar(harness, staff, measure));
+}
+
+/// Right-clicks a point of the page, which opens the page menu.
+fn open_menu_at(harness: &mut Harness<'_, App>, at: Point) {
+    let at = screen(harness, at);
     harness.event(Event::PointerMoved(at));
     for pressed in [true, false] {
         harness.event(Event::PointerButton {
@@ -799,6 +804,11 @@ fn the_menu_pastes_what_the_window_returns() {
 /// Right-clicks a bar, opens `submenu` of the page menu and chooses `item`.
 fn choose_within(harness: &mut Harness<'_, App>, measure: usize, submenu: Msg, item: Msg) {
     open_menu(harness, 0, measure);
+    choose_in(harness, submenu, item);
+}
+
+/// Opens `submenu` of the open page menu and chooses `item`.
+fn choose_in(harness: &mut Harness<'_, App>, submenu: Msg, item: Msg) {
     harness
         .get_by_role_and_label(Role::MenuItem, tr(submenu))
         .hover();
@@ -811,6 +821,12 @@ fn choose_within(harness: &mut Harness<'_, App>, measure: usize, submenu: Msg, i
 
 /// Whether the page menu ticks `change`, or `None` where it does not offer it.
 fn tick(harness: &Harness<'_, App>, change: BarChange) -> Option<bool> {
+    ticked(harness, Action::Bars(change))
+}
+
+/// Whether the page menu ticks the item of `action`, or `None` where it does
+/// not offer it.
+fn ticked(harness: &Harness<'_, App>, action: Action) -> Option<bool> {
     fn find(entries: &[Entry], action: Action) -> Option<bool> {
         entries.iter().find_map(|entry| match entry {
             Entry::Item(item) if item.action == action => item.checked,
@@ -818,7 +834,7 @@ fn tick(harness: &Harness<'_, App>, change: BarChange) -> Option<bool> {
             _ => None,
         })
     }
-    find(&context(&harness.state().editor), Action::Bars(change))
+    find(&context(&harness.state().editor), action)
 }
 
 /// Bar `measure` of every staff.
@@ -1055,4 +1071,68 @@ fn a_percussion_staff_offers_no_clef() {
     assert_eq!(tick(&harness, BarChange::Clef(Clef::TREBLE)), None);
     // The other staff still has a key to choose.
     assert_eq!(tick(&harness, BarChange::Key(0)), Some(true));
+}
+
+#[test]
+fn the_menu_sets_a_clef_at_a_note() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    // The rest after the note, which starts in the middle of the bar.
+    let note = enter_note(&mut harness, 1);
+    click_note(&mut harness, note);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().perform(&ctx, Action::Next);
+    harness.run();
+    let rest = held_rests(&harness)[0];
+    let changes = |harness: &Harness<'_, App>| -> Vec<Option<Clef>> {
+        across(harness, 1)[0].voices[0]
+            .events
+            .iter()
+            .map(Music::clef_change)
+            .collect()
+    };
+    let unchanged = changes(&harness);
+    let treble = Action::ClefHere(Clef::TREBLE);
+    let bass = Action::ClefHere(Clef::BASS);
+    assert_eq!(ticked(&harness, treble), Some(true));
+    assert_eq!(tick(&harness, BarChange::Clef(Clef::TREBLE)), None);
+
+    let right_click = |harness: &mut Harness<'_, App>| {
+        let session = harness.state().editor.doc().session();
+        let (_, drawn) = session.drawn_at(rest).expect("the rest is drawn");
+        let at = Point::new(
+            (drawn.left + drawn.right) / 2.0,
+            (drawn.top + drawn.bottom) / 2.0,
+        );
+        open_menu_at(harness, at);
+    };
+    right_click(&mut harness);
+    choose_in(&mut harness, Msg::CtxClef, Msg::MapClefBass);
+    let at = across(&harness, 1)[0].voices[0]
+        .events
+        .iter()
+        .position(|event| event.id() == rest)
+        .expect("in the bar");
+    assert!(at > 0, "premise: in the middle of the bar");
+    let mut changed = unchanged.clone();
+    changed[at] = Some(Clef::BASS);
+    assert_eq!(changes(&harness), changed);
+    assert_eq!(across(&harness, 1)[0].attributes.clef, None);
+    assert_eq!(held_rests(&harness), [rest], "the rest stays held");
+    assert_eq!(ticked(&harness, bass), Some(true));
+
+    // The clef from before takes the change off.
+    right_click(&mut harness);
+    choose_in(&mut harness, Msg::CtxClef, Msg::MapClefTreble);
+    assert_eq!(changes(&harness), unchanged);
+    undo(&mut harness);
+    assert_eq!(changes(&harness), changed);
+    undo(&mut harness);
+    assert_eq!(changes(&harness), unchanged);
+
+    // Selected bars have their own, even where they hold one rest.
+    select(&mut harness, 2, 2);
+    assert_eq!(held_rests(&harness).len(), 1, "premise: one rest");
+    assert_eq!(ticked(&harness, treble), None);
+    assert_eq!(tick(&harness, BarChange::Clef(Clef::TREBLE)), Some(true));
 }

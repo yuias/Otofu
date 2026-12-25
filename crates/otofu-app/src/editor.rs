@@ -1299,6 +1299,21 @@ impl Editor {
         self.doc.session().bar_marks(&self.bars()?.range)
     }
 
+    /// The one note, chord, grace or rest held, with the clef in force there,
+    /// which the page menu offers to change. `None` with bars held, which have
+    /// a Clef of their own.
+    pub fn clef_here(&self) -> Option<(Id, Clef)> {
+        if self.bars().is_some() {
+            return None;
+        }
+        let held = self.held();
+        let mut events = held.chords.iter().chain(&held.graces).chain(&held.rests);
+        let (Some(&id), None) = (events.next(), events.next()) else {
+            return None;
+        };
+        Some((id, self.doc.session().clef_there(id)?))
+    }
+
     /// Moves the selection to the entry next to its last pick, showing the
     /// page it is on. Nothing changes where there is nowhere to go. While
     /// entering, the caret moves too, and with nothing picked the move starts
@@ -1635,6 +1650,12 @@ impl Editor {
                 let range = self.bars().expect("guarded").range;
                 let edit = self.doc.session().change_bars(&range, change);
                 self.apply_bars(edit)
+            }
+            Action::ClefHere(clef) => {
+                let commands = self
+                    .clef_here()
+                    .and_then(|(id, _)| self.doc.session().change_clef_at(id, clef));
+                self.carry_out(commands)
             }
             Action::Delete => {
                 let picks: Vec<_> = self.picks.iter().map(|p| (p.source, p.role)).collect();

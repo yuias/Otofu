@@ -7,7 +7,7 @@
 //! is what lets the native side update items in place.
 
 use otofu_formats::Format;
-use otofu_model::{Articulation, Barline, Key, NoteheadShape};
+use otofu_model::{Articulation, Barline, Clef, Key, NoteheadShape};
 use otofu_session::BarChange;
 
 use crate::{
@@ -249,6 +249,22 @@ fn head_name(head: NoteheadShape) -> Msg {
     }
 }
 
+/// The Clef submenu, ticking `current`, for selected bars or for one note.
+fn clefs(current: Option<Clef>, action: fn(Clef) -> Action) -> Entry {
+    Entry::Submenu(Menu {
+        kind: Kind::Plain(Msg::CtxClef),
+        entries: CLEFS
+            .into_iter()
+            .map(|(clef, text)| {
+                Entry::Item(Item {
+                    checked: Some(current == Some(clef)),
+                    ..item(action(clef), text)
+                })
+            })
+            .collect(),
+    })
+}
+
 /// What the page's context menu offers for the selection: only what applies
 /// to what is held, in groups with a rule between them, and File Info last
 /// wherever the menu is opened.
@@ -282,14 +298,8 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
             })
         };
         if marks.takes_clef {
-            signs.push(Entry::Submenu(Menu {
-                kind: Kind::Plain(Msg::CtxClef),
-                entries: CLEFS
-                    .into_iter()
-                    .map(|(clef, text)| {
-                        choice(BarChange::Clef(clef), text, marks.clef == Some(clef))
-                    })
-                    .collect(),
+            signs.push(clefs(marks.clef, |clef| {
+                Action::Bars(BarChange::Clef(clef))
             }));
         }
         if let Some(key) = marks.key {
@@ -469,6 +479,10 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                     .collect(),
             }));
         }
+    }
+
+    if let Some((_, there)) = editor.clef_here() {
+        kinds.push(clefs(Some(there), Action::ClefHere));
     }
 
     // Beside the signs, as in the web: it too edits what the click found.

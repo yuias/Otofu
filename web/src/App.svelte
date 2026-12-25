@@ -66,6 +66,7 @@
     type BarChange,
     type BarlineStyle,
     type BarMarks,
+    type Clef,
     type BarRange,
     type Changed,
     type Command,
@@ -475,6 +476,15 @@
   const notes = $derived(holding.notes);
   const chords = $derived(holding.chords);
   const graces = $derived(holding.graces);
+  /// The one note, chord, grace or rest held, with the clef in force there,
+  /// which the page menu offers to change. Null with bars held, which have a
+  /// Clef of their own.
+  const clefHere: { id: number; clef: Clef } | null = $derived.by(() => {
+    const events = [...holding.chords, ...holding.graces, ...holding.rests];
+    if (heldBars || events.length !== 1) return null;
+    const answer = engine?.clef_there(events[0]);
+    return answer ? { id: events[0], clef: JSON.parse(answer) } : null;
+  });
   /// `dragged`, as `PageView` wants it: a note's notehead and accidental are
   /// drawn under separate sources that share only the id.
   const draggedNotes = $derived(new Set(dragged));
@@ -1463,6 +1473,12 @@
     barsDone(JSON.parse(engine.change_bars(JSON.stringify(heldBars.range), JSON.stringify(change))));
   }
 
+  /// Writes `clef` from the one note or rest held up to the next clef change.
+  function changeClefHere(clef: Clef) {
+    if (!clefHere) return;
+    carryOut(engine?.change_clef_at(clefHere.id, JSON.stringify(clef)));
+  }
+
   /// Applies what a command on bars answered and selects the bars it names,
   /// or says why there was nothing to apply.
   function barsDone(answer: BarAnswer) {
@@ -2249,7 +2265,7 @@
         <div class="sheet">
           {#if page}
             {@const topGroup = canDelete || canRestToggle}
-            {@const midGroup = notes.length > 0 || chords.length > 0 || holding.rests.length > 0}
+            {@const midGroup = notes.length > 0 || chords.length > 0 || holding.rests.length > 0 || clefHere !== null}
             <ContextMenu.Root>
               <ContextMenu.Trigger>
                 <PageView
@@ -2431,6 +2447,11 @@
                         </ContextMenu.RadioGroup>
                       </ContextMenu.SubContent>
                     </ContextMenu.Sub>
+                  {/if}
+                  {#if clefHere}
+                    {@render menuChoices(m.ctx_clef(), clefChoices, clefKey(clefHere.clef), (name) =>
+                      changeClefHere(PITCHED_CLEFS[name]),
+                    )}
                   {/if}
                   {#if contextTextHit}
                     {@render menuItem(m.ctx_edit_text(), () => {
