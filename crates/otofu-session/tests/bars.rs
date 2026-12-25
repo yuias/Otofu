@@ -1,7 +1,9 @@
 //! Commands on selected bars: what they apply and what they leave selected.
 
 use otofu_document::Document;
-use otofu_engrave::EngraveOptions;
+use otofu_drawlist::Point;
+use otofu_engrave::layout::{MarkKind, MarkRole};
+use otofu_engrave::{EngraveOptions, SystemBreaks};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Barline, Chord, Clef, Duration, EndingStop, Event, Id, Key, Measure, Note,
@@ -1068,4 +1070,44 @@ fn carry_a_declared_rests_remainder() {
     let (session, before) = removed(score, 2, 5);
     assert_eq!(declared(&session), []);
     undone(session, &before);
+}
+
+/// A key announced past a line's last barline is the next bar's signature, and
+/// no part of the bar before it.
+#[test]
+fn a_signature_announced_at_the_end_of_a_line_belongs_to_the_bar_it_opens() {
+    let font = font_or_skip!();
+    let mut bars = numbered(4);
+    bars[2].attributes.key = Some(Key::Fifths(2));
+    bars[2].source_break = Some(SourceBreak::System);
+    let score = score_of(vec![bars]);
+    let announced = score.parts[0].staves[0].measures[2].id;
+    let mut options = EngraveOptions::default();
+    options.system.breaks = SystemBreaks::AsSource;
+    let session = Session::open(Document::new(score, options), font, Box::new(NominalText));
+
+    let system = &session.layout().pages[0].systems[0];
+    let staff = &system.staves[0];
+    let last = staff.measures.last().expect("a bar on the line");
+    let past = Point::new(last.right + 1.5, staff.top + 1.0);
+
+    let held = session
+        .bar_at(0, Point::new(last.right - 0.1, past.y))
+        .expect("the last bar");
+    assert_eq!((held.measure, held.right), (1, last.right));
+    assert_eq!(session.bar_at(0, past), None, "no bar under the signature");
+
+    let sharp = last
+        .marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph) if glyph.position.x > last.right => Some(glyph),
+            _ => None,
+        })
+        .expect("the new key past the barline");
+    let target = session
+        .hit(0, Point::new(sharp.position.x + 0.4, sharp.position.y), 0.0)
+        .expect("the signature is picked");
+    assert_eq!(target.role, MarkRole::KeySignature);
+    assert_eq!(target.source.id, announced);
 }

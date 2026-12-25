@@ -774,6 +774,15 @@ const REPEAT_DOTS: &str = "repeatDots";
 
 /// Space between a key change's cancelling naturals and its new signature.
 const KEY_CANCEL_GAP: f32 = 0.4;
+
+/// Staff left past a signature announced at the end of a line. The reference
+/// engraver ends the staff about half a space after its ink.
+const COURTESY_END_GAP: f32 = 0.5;
+
+/// The share of [`SystemStyle::least_stretch`] a line may go down to where only
+/// the signatures it announces keep it from fitting. Dividing a line the source
+/// fixed for the sake of that sign would leave two sparse ones.
+const COURTESY_SQUEEZE: f32 = 0.9;
 /// Smallest gap between the body of one column and the next column's symbols.
 const COLUMN_GAP: f32 = 0.4;
 /// Extra lead in front of a two-chord tremolo's second chord, fixed rather
@@ -1051,6 +1060,11 @@ struct StaffAttributes {
     /// the measure's own flag, and while the key in force is one the source
     /// hid, until a shown key change draws a key again.
     key_hidden: bool,
+    /// Whether a system ending before this measure can print its new
+    /// signatures, so that a system opening on it leaves out the naturals. Not
+    /// so after a final barline, where a new movement starts, nor for a staff
+    /// the system before does not show.
+    announceable: bool,
     /// Clef changes inside the measure, by onset, ascending; the measure's own
     /// `clef` is what stands before the first of them.
     changes: Vec<(Beats, Clef)>,
@@ -1074,6 +1088,12 @@ impl StaffAttributes {
     /// Whether the measure opens a system with the key signature drawn again.
     fn restates_key(&self, at_system_start: bool) -> bool {
         at_system_start && !self.key_hidden && !self.key.is_open()
+    }
+
+    /// Whether the measure prints naturals in front of its key: not where it
+    /// opens a system and they already stand at the end of the one before.
+    fn prints_cancellations(&self, at_system_start: bool) -> bool {
+        self.key_changed && !(at_system_start && self.announceable)
     }
 }
 
@@ -1403,6 +1423,10 @@ struct MeasurePlan {
     /// Room in front of the right barline for a clef closing the staff's last
     /// measure (see [`closing_clef`]), or zero.
     closing_clef: f32,
+    /// Room past the right barline for the signatures of the next measure,
+    /// taken only where this measure ends its system, or zero (see
+    /// [`courtesy`]). Counts every staff until [`plans_for_shown`].
+    courtesy: f32,
     /// The measure's chord names in the order they sound, which
     /// [`place_columns`] keeps apart from each other and from the barline.
     names: Vec<NameRoom>,
@@ -1881,8 +1905,48 @@ fn engrave_pass(
             index == 0,
             &places,
         );
-        let shown = Shown::build(&staves, &attributes, &octave_spans, &trill_spans, &visible);
-        let plans_here = plans_for_shown(&plans[range.clone()], &metrics, &attributes, &visible);
+        let mut shown = Shown::build(&staves, &attributes, &octave_spans, &trill_spans, &visible);
+        // Visibility of the system before matters only where this one opens on
+        // a change of key.
+        let shown_before = (index > 0
+            && attributes
+                .iter()
+                .any(|staff| missed_cancellations(staff, first, false)))
+        .then(|| {
+            let before = &breaks[index - 1];
+            let last_before = &plans[before.end - 1];
+            visible_staves(
+                score,
+                &staves,
+                plans[before.start].index..=last_before.index + last_before.span - 1,
+                opts.system.hide_empty,
+                index == 1,
+                &places,
+            )
+        });
+        let plans_here = plans_for_shown(
+            &plans[range.clone()],
+            &metrics,
+            &attributes,
+            &visible,
+            shown_before.as_deref(),
+        );
+        if let Some(before) = &shown_before {
+            let missed: Vec<bool> = attributes
+                .iter()
+                .zip(&visible)
+                .zip(before)
+                .filter(|((_, visible), _)| **visible)
+                .map(|((staff, _), before)| missed_cancellations(staff, first, *before))
+                .collect();
+            if missed.contains(&true) {
+                for (staff, missed) in shown.attributes.to_mut().iter_mut().zip(missed) {
+                    if missed {
+                        staff[first].announceable = false;
+                    }
+                }
+            }
+        }
         let (system, ink_needs, cross_staff) = emit_system(
             score,
             &shown.staves,
@@ -3550,6 +3614,13 @@ fn measure_of(score: &Score, key: StaffKey, index: usize) -> Option<&Measure> {
 /// while laying a measure out in isolation.
 fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttributes>> {
     let measure_count = score.measure_count();
+    // A movement ends for every staff, whichever of them says so.
+    let after_final = |index: usize| {
+        staves.iter().any(|key| {
+            measure_of(score, *key, index - 1)
+                .is_some_and(|measure| measure.right_barline == Barline::Final)
+        })
+    };
     staves
         .iter()
         .map(|key| {
@@ -3565,6 +3636,7 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
                 key_changed: false,
                 time_changed: true,
                 key_hidden: false,
+                announceable: false,
                 changes: Vec::new(),
             };
             (0..measure_count)
@@ -3576,6 +3648,7 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
                     next.key_changed = false;
                     next.time_changed = false;
                     next.key_hidden = false;
+                    next.announceable = index > 0 && !after_final(index);
                     next.changes = Vec::new();
                     if index == 0 {
                         next.clef_changed = true;
@@ -4204,38 +4277,149 @@ fn end_clef_room(
         .fold(0.0, f32::max)
 }
 
-/// `plans` of one system with each measure's `end_clef` counting only the
-/// staves the system shows, since a hidden staff draws no clef to keep room
-/// for. Line breaking runs before visibility is known and keeps the room of
-/// every staff, so a system may come out one reserve narrower than it could
-/// be; here the room goes back to the music.
+/// The signatures a system announces after its last barline, as offsets from
+/// that barline.
+struct Courtesy {
+    /// Where the metres stand, past the widest key of the staves.
+    time_x: f32,
+    /// How far the staff lines run on; zero where nothing is announced.
+    room: f32,
+}
+
+/// What a system ending before measure `next` announces on the staves `shown`
+/// accepts: the key and the metre each in a column of their own.
+fn courtesy(
+    metrics: &Metrics,
+    attributes: &[Vec<StaffAttributes>],
+    next: usize,
+    shown: impl Fn(usize) -> bool,
+) -> Courtesy {
+    // The widest key block as the next item follows it, the same block as the
+    // staff's end follows it, and the widest metre.
+    let (mut key, mut key_ink, mut time) = (0.0f32, 0.0f32, 0.0f32);
+    for (_, staff) in attributes.iter().enumerate().filter(|(i, _)| shown(*i)) {
+        let Some(next) = staff.get(next).filter(|next| next.announceable) else {
+            continue;
+        };
+        if next.key_changed {
+            let naturals = cancellation_width(metrics, next);
+            let signature = key_width(metrics, &next.clef, &next.key);
+            key = key.max(naturals + signature);
+            key_ink = key_ink.max(if signature > 0.0 {
+                naturals + signature
+            } else {
+                (naturals - KEY_CANCEL_GAP).max(0.0)
+            });
+        }
+        if next.time_changed && next.time.is_printed() {
+            time = time.max(time_width(metrics, &next.time));
+        }
+    }
+    let mut time_x = MEASURE_START_PADDING;
+    if key > 0.0 {
+        time_x += key + PREFIX_END_GAP;
+    }
+    let room = if time > 0.0 {
+        time_x + time + COURTESY_END_GAP
+    } else if key > 0.0 {
+        MEASURE_START_PADDING + key_ink + COURTESY_END_GAP
+    } else {
+        0.0
+    };
+    Courtesy { time_x, room }
+}
+
+/// Whether a staff's measure at `index` prints naturals only because the system
+/// before, which does not show the staff, could not.
+fn missed_cancellations(attributes: &[StaffAttributes], index: usize, shown_before: bool) -> bool {
+    !shown_before
+        && attributes.get(index).is_some_and(|attributes| {
+            attributes.announceable
+                && attributes.key_changed
+                && !key::cancellations(&attributes.clef, &attributes.previous_key, &attributes.key)
+                    .is_empty()
+        })
+}
+
+/// `plans` of one system with each measure's `end_clef` and `courtesy` counting
+/// only the staves the system shows, since a hidden staff draws nothing to keep
+/// room for. Line breaking runs before visibility is known and keeps the room
+/// of every staff, so a system may come out narrower than it could be; here the
+/// room goes back to the music.
+///
+/// `shown_before` is the visibility of the system before: a staff it left out
+/// prints its naturals at this system's start, which takes room line breaking
+/// did not count.
 fn plans_for_shown<'a>(
     plans: &'a [MeasurePlan],
     metrics: &Metrics,
     attributes: &[Vec<StaffAttributes>],
     visible: &[bool],
+    shown_before: Option<&[bool]>,
 ) -> Cow<'a, [MeasurePlan]> {
-    let rooms: Vec<f32> = plans
+    let rooms: Vec<(f32, f32)> = plans
         .iter()
-        .map(|plan| end_clef_room(metrics, attributes, plan.index + plan.span, |i| visible[i]))
+        .map(|plan| {
+            let next = plan.index + plan.span;
+            let announced = if plan.courtesy > 0.0 {
+                courtesy(metrics, attributes, next, |i| visible[i]).room
+            } else {
+                0.0
+            };
+            (
+                end_clef_room(metrics, attributes, next, |i| visible[i]),
+                announced,
+            )
+        })
         .collect();
-    if plans
-        .iter()
-        .zip(&rooms)
-        .all(|(plan, room)| plan.end_clef == *room)
+    let naturals = match (plans.first(), shown_before) {
+        (Some(first), Some(before)) => {
+            let reach = |missed: bool| {
+                attributes
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| visible[*i])
+                    .filter_map(|(i, staff)| {
+                        let mut own = staff.get(first.index)?.clone();
+                        if missed && missed_cancellations(staff, first.index, before[i]) {
+                            own.announceable = false;
+                        }
+                        Some(own_prefix_reach(metrics, &own, true))
+                    })
+                    .fold(0.0f32, f32::max)
+            };
+            let missed = attributes.iter().enumerate().any(|(i, staff)| {
+                visible[i] && missed_cancellations(staff, first.index, before[i])
+            });
+            if missed {
+                reach(true) - reach(false)
+            } else {
+                0.0
+            }
+        }
+        _ => 0.0,
+    };
+    if naturals == 0.0
+        && plans
+            .iter()
+            .zip(&rooms)
+            .all(|(plan, room)| (plan.end_clef, plan.courtesy) == *room)
     {
         return Cow::Borrowed(plans);
     }
-    Cow::Owned(
-        plans
-            .iter()
-            .zip(rooms)
-            .map(|(plan, end_clef)| MeasurePlan {
-                end_clef,
-                ..plan.clone()
-            })
-            .collect(),
-    )
+    let mut own: Vec<MeasurePlan> = plans
+        .iter()
+        .zip(rooms)
+        .map(|(plan, (end_clef, courtesy))| MeasurePlan {
+            end_clef,
+            courtesy,
+            ..plan.clone()
+        })
+        .collect();
+    if let Some(first) = own.first_mut() {
+        first.prefix_at_system_start += naturals;
+    }
+    Cow::Owned(own)
 }
 
 /// The clef a staff's measure at `index` closes with, when it differs from the
@@ -4272,16 +4456,17 @@ fn key_width(metrics: &Metrics, clef: &Clef, key: &Key) -> f32 {
 /// accidentals, or the naturals cancelling the old one when the new key is
 /// open. Either needs the gap before the music; an open key with nothing to
 /// cancel draws nothing and needs none.
-fn key_block_drawn(metrics: &Metrics, attributes: &StaffAttributes) -> bool {
+fn key_block_drawn(metrics: &Metrics, attributes: &StaffAttributes, at_system_start: bool) -> bool {
     !attributes.key.is_open()
-        || (attributes.key_changed && cancellation_width(metrics, attributes) > 0.0)
+        || (attributes.prints_cancellations(at_system_start)
+            && cancellation_width(metrics, attributes) > 0.0)
 }
 
 /// The gap after a prefix's clef: [`PREFIX_GAP`] when a key or time signature
 /// follows it, [`PREFIX_END_GAP`] when the music does.
 fn clef_gap(metrics: &Metrics, attributes: &StaffAttributes, at_system_start: bool) -> f32 {
     let key_drawn = (attributes.restates_key(at_system_start) || attributes.key_changed)
-        && key_block_drawn(metrics, attributes);
+        && key_block_drawn(metrics, attributes, at_system_start);
     let time_drawn = attributes.time_changed && attributes.time.is_printed();
     if key_drawn || time_drawn {
         PREFIX_GAP
@@ -4363,12 +4548,12 @@ fn own_prefix_reach(metrics: &Metrics, attributes: &StaffAttributes, at_system_s
         reach +=
             clef_width(metrics, &attributes.clef) + clef_gap(metrics, attributes, at_system_start);
     }
-    if attributes.key_changed {
+    if attributes.prints_cancellations(at_system_start) {
         reach += cancellation_width(metrics, attributes);
     }
     if attributes.restates_key(at_system_start) || attributes.key_changed {
         reach += key_width(metrics, &attributes.clef, &attributes.key);
-        if key_block_drawn(metrics, attributes) {
+        if key_block_drawn(metrics, attributes, at_system_start) {
             reach += PREFIX_END_GAP;
         }
     }
@@ -5310,6 +5495,7 @@ fn plan_measure(
             })
             .map(|clef| end_clef_reserve(metrics, &clef))
             .fold(0.0, f32::max),
+        courtesy: courtesy(metrics, attributes, index + span, |_| true).room,
         names: if span > 1 {
             Vec::new()
         } else {
@@ -6861,9 +7047,9 @@ pub struct MeasureReport {
     /// Room held before the first column: a clef and key at a system start,
     /// or just the padding and any opening barline inline.
     pub prefix: f32,
-    /// Room held after the last column: for a barline heavier than plain, and
-    /// for a clef change that opens the next measure when this one does not
-    /// end its system.
+    /// Room held after the last column: for a barline heavier than plain, for
+    /// a clef change that opens the next measure when this one does not end
+    /// its system, and for the signatures announced past it when it does.
     pub suffix: f32,
     /// The measure's content width: the last column's position plus its
     /// body, padded — what `prefix` and `suffix` do not already cover.
@@ -6934,6 +7120,7 @@ pub fn spacing_report(
     let total_systems: usize = layout.pages.iter().map(|page| page.systems.len()).sum();
     let mut systems = Vec::with_capacity(total_systems);
     let mut plan_index = 0;
+    let mut shown_before: Option<Vec<bool>> = None;
     for page in &layout.pages {
         // Each page's line is its own: pages can be drawn at different staff
         // sizes, which changes how many staff spaces the margins leave.
@@ -6953,8 +7140,13 @@ pub fn spacing_report(
                         .any(|shown| shown.part == key.part && shown.staff == key.staff)
                 })
                 .collect();
-            let plans_here =
-                &*plans_for_shown(&plans[range.clone()], &metrics, &attributes, &visible);
+            let plans_here = &*plans_for_shown(
+                &plans[range.clone()],
+                &metrics,
+                &attributes,
+                &visible,
+                shown_before.as_deref(),
+            );
             let indent = system.left - frame.left;
             let available = frame.width - indent;
             let stretches = system_stretches(
@@ -6977,7 +7169,14 @@ pub fn spacing_report(
                 measures_detail.push(MeasureReport {
                     number: plan.number,
                     prefix,
-                    suffix: plan.suffix + plan.closing_clef + plan.end_clef,
+                    suffix: plan.suffix
+                        + plan.closing_clef
+                        + plan.end_clef
+                        + if offset + 1 == plans_here.len() {
+                            plan.courtesy
+                        } else {
+                            0.0
+                        },
                     content,
                     steps,
                 });
@@ -6995,6 +7194,7 @@ pub fn spacing_report(
                 measures_detail,
             });
             plan_index = range.end;
+            shown_before = Some(visible);
         }
     }
     SpacingReport { systems }
@@ -7221,22 +7421,25 @@ fn greedy_fill(
 ) -> Vec<std::ops::Range<usize>> {
     let mut systems = Vec::new();
     let mut line_start = start;
-    let mut used = 0.0f32;
 
-    for (index, plan) in plans.iter().enumerate().take(end).skip(start) {
-        let at_system_start = index == line_start;
-        let width_here = measure_width(plan, spacing, least, at_system_start);
+    while line_start < end {
+        let available = width - indents.of(base_system + systems.len());
+        let mut used = 0.0f32;
         // A system always takes at least one measure, however wide it is.
-        if !at_system_start && used + width_here > width - indents.of(base_system + systems.len()) {
-            systems.push(line_start..index);
-            line_start = index;
-            used = measure_width(plan, spacing, least, true);
-        } else {
-            used += width_here;
+        let mut line_end = line_start + 1;
+        for (index, plan) in plans.iter().enumerate().take(end).skip(line_start) {
+            used += measure_width(plan, spacing, least, index == line_start);
+            if index > line_start && used > available {
+                break;
+            }
+            // A line ends where it has room for what its last measure
+            // announces; one more measure can fit where this one does not.
+            if used + plan.courtesy <= available {
+                line_end = index + 1;
+            }
         }
-    }
-    if line_start < end {
-        systems.push(line_start..end);
+        systems.push(line_start..line_end);
+        line_start = line_end;
     }
     systems
 }
@@ -7269,7 +7472,19 @@ fn balanced_segment(
     let least_whole: f32 = (start..end)
         .map(|index| measure_width(&plans[index], spacing, least, index == start))
         .sum();
-    if least_whole <= width - indents.of(base_system) {
+    let available = width - indents.of(base_system);
+    let room = plans[end - 1].courtesy;
+    let fits = least_whole + room <= available
+        || least_whole <= available
+            && (start..end)
+                .map(|index| {
+                    let squeezed = least * COURTESY_SQUEEZE;
+                    measure_width(&plans[index], spacing, squeezed, index == start)
+                })
+                .sum::<f32>()
+                + room
+                <= available;
+    if fits {
         systems.push(start..end);
         return;
     }
@@ -7286,6 +7501,7 @@ fn balanced_segment(
     let natural_inline: Vec<f32> = (start..end)
         .map(|index| measure_width(&plans[index], spacing, 1.0, false))
         .collect();
+    let room: Vec<f32> = plans[start..end].iter().map(|plan| plan.courtesy).collect();
 
     // The fewest lines the segment fits across at all — the same count
     // `greedy_fill` would have used, found here by ignoring the natural-width
@@ -7295,6 +7511,7 @@ fn balanced_segment(
         &least_inline,
         &natural_start,
         &natural_inline,
+        &room,
         width,
         indents,
         base_system,
@@ -7313,7 +7530,7 @@ fn balanced_segment(
     // measures split in two.
     let total_natural: f32 = natural_start[0] + natural_inline[1..].iter().sum::<f32>();
     let mut low = 0.0f32;
-    let mut high = total_natural.max(1.0);
+    let mut high = (total_natural + room.iter().copied().fold(0.0, f32::max)).max(1.0);
     for _ in 0..40 {
         let middle = 0.5 * (low + high);
         let lines = split_lines(
@@ -7321,6 +7538,7 @@ fn balanced_segment(
             &least_inline,
             &natural_start,
             &natural_inline,
+            &room,
             width,
             indents,
             base_system,
@@ -7340,6 +7558,7 @@ fn balanced_segment(
         &least_inline,
         &natural_start,
         &natural_inline,
+        &room,
         width,
         indents,
         base_system,
@@ -7355,10 +7574,11 @@ fn balanced_segment(
 /// Walks `least_start`/`least_inline` (each measure's width at
 /// [`SystemStyle::least_stretch`], as the first measure of a line or not)
 /// and `natural_start`/`natural_inline` (the same at natural width) from the
-/// first measure, breaking a line whenever the next measure would either
-/// overflow `width` at `least_stretch` or push the line's natural width past
-/// `natural_cap`, never breaking before a line's own first measure, so an
-/// oversized lone measure still stands as its own line. Returns the
+/// first measure, ending a line at the last measure that neither overflows
+/// `width` at `least_stretch` nor pushes the line's natural width past
+/// `natural_cap`, the `room` that measure takes as a line's last included. A
+/// line keeps at least one measure, so an oversized lone measure still stands
+/// as its own line. Returns the
 /// resulting line boundaries as indices into those slices, from 0 to their
 /// length inclusive.
 #[allow(clippy::too_many_arguments)]
@@ -7367,6 +7587,7 @@ fn split_lines(
     least_inline: &[f32],
     natural_start: &[f32],
     natural_inline: &[f32],
+    room: &[f32],
     width: f32,
     indents: &Indents,
     base_system: usize,
@@ -7375,35 +7596,33 @@ fn split_lines(
     let n = least_start.len();
     let mut bounds = vec![0usize];
     let mut line_start = 0usize;
-    let mut least_used = 0.0f32;
-    let mut natural_used = 0.0f32;
-    for index in 0..n {
-        let at_start = index == line_start;
-        let least_here = if at_start {
-            least_start[index]
-        } else {
-            least_inline[index]
-        };
-        let natural_here = if at_start {
-            natural_start[index]
-        } else {
-            natural_inline[index]
-        };
-        let line_number = bounds.len() - 1;
-        let available = width - indents.of(base_system + line_number);
-        if !at_start
-            && (least_used + least_here > available || natural_used + natural_here > natural_cap)
-        {
-            bounds.push(index);
-            line_start = index;
-            least_used = least_start[index];
-            natural_used = natural_start[index];
-        } else {
-            least_used += least_here;
-            natural_used += natural_here;
+    while line_start < n {
+        let available = width - indents.of(base_system + bounds.len() - 1);
+        let mut least_used = 0.0f32;
+        let mut natural_used = 0.0f32;
+        let mut line_end = line_start + 1;
+        for index in line_start..n {
+            let at_start = index == line_start;
+            least_used += if at_start {
+                least_start[index]
+            } else {
+                least_inline[index]
+            };
+            natural_used += if at_start {
+                natural_start[index]
+            } else {
+                natural_inline[index]
+            };
+            if !at_start && (least_used > available || natural_used > natural_cap) {
+                break;
+            }
+            if least_used + room[index] <= available && natural_used + room[index] <= natural_cap {
+                line_end = index + 1;
+            }
         }
+        bounds.push(line_end);
+        line_start = line_end;
     }
-    bounds.push(n);
     bounds
 }
 
@@ -7553,14 +7772,23 @@ fn system_stretches(
     is_first: bool,
     is_last: bool,
 ) -> Vec<f32> {
+    // What the last measure announces past its barline is part of the line, but
+    // no measure's to stretch.
+    let room = plans.last().map_or(0.0, |plan| plan.courtesy);
     // Every system but the last always fills the line. The last does too,
     // unless it is short enough that stretching it would read as a mistake
     // rather than as engraving: see `SystemStyle::justify_last_from`.
     let justified = !is_last
         || options.system.justify_last
         || is_first
-        || system_natural_width(plans, &options.spacing)
+        || system_natural_width(plans, &options.spacing) + room
             >= options.system.justify_last_from * width;
+    let width = width - room;
+    let mut options = Cow::Borrowed(options);
+    if room > 0.0 {
+        options.to_mut().system.least_stretch *= COURTESY_SQUEEZE;
+    }
+    let options = &*options;
     if !justified {
         vec![1.0; plans.len()]
     } else {
@@ -8125,6 +8353,15 @@ fn emit_system(
     // After the endings, since a count on a bar that also closes an ending has
     // to stand clear of the bracket that is already there.
     emit_repeat_counts(&mut system, metrics, score, staves, plans, &edges);
+    emit_courtesy(
+        &mut system,
+        metrics,
+        score,
+        staves,
+        attributes,
+        plans,
+        right,
+    );
     (system, ink_needs, cross)
 }
 
@@ -9823,39 +10060,16 @@ fn emit_measure(
         });
         x += metrics.width(glyph) + clef_gap(metrics, attributes, at_system_start);
     }
-    if attributes.key_changed {
-        // Naturals for whatever the old signature had and the new one does not,
-        // written in front of it.
-        let glyph = Accidental::Natural.glyph_name();
-        let cancelled =
-            key::cancellations(&attributes.clef, &attributes.previous_key, &attributes.key);
-        for position in &cancelled {
-            Marks::of(&mut layout.marks, furniture).push(GlyphMark {
-                role: MarkRole::KeySignature,
-                glyph,
-                position: Point::new(x, staff_top + staffpos::offset(*position)),
-                scale: 1.0,
-                rotation: 0,
-            });
-            x += metrics.width(glyph) + 0.1;
-        }
-        if !cancelled.is_empty() {
-            x += KEY_CANCEL_GAP;
-        }
-    }
     if attributes.restates_key(at_system_start) || attributes.key_changed {
-        for (position, accidental) in key::signature(&attributes.clef, &attributes.key) {
-            let glyph = accidental.glyph_name();
-            Marks::of(&mut layout.marks, furniture).push(GlyphMark {
-                role: MarkRole::KeySignature,
-                glyph,
-                position: Point::new(x, staff_top + staffpos::offset(position)),
-                scale: 1.0,
-                rotation: 0,
-            });
-            x += metrics.width(glyph) + 0.1;
-        }
-        if key_block_drawn(metrics, attributes) {
+        x = emit_key_signature(
+            &mut Marks::of(&mut layout.marks, furniture),
+            metrics,
+            attributes,
+            attributes.prints_cancellations(at_system_start),
+            x,
+            staff_top,
+        );
+        if key_block_drawn(metrics, attributes, at_system_start) {
             x += PREFIX_END_GAP;
         }
     }
@@ -10540,6 +10754,102 @@ fn emit_multi_measure_rest(
             rotation: 0,
         });
         x += metrics.width(glyph);
+    }
+}
+
+/// Draws the key signature at `x`, behind the naturals cancelling the one
+/// before it where `cancel` says so, and returns where it ends.
+fn emit_key_signature(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    attributes: &StaffAttributes,
+    cancel: bool,
+    mut x: f32,
+    staff_top: f32,
+) -> f32 {
+    let mut push = |x: &mut f32, position: i32, glyph: &'static str| {
+        marks.push(GlyphMark {
+            role: MarkRole::KeySignature,
+            glyph,
+            position: Point::new(*x, staff_top + staffpos::offset(position)),
+            scale: 1.0,
+            rotation: 0,
+        });
+        *x += metrics.width(glyph) + 0.1;
+    };
+    if cancel {
+        // Naturals for whatever the old signature had and the new one does not,
+        // written in front of it.
+        let cancelled =
+            key::cancellations(&attributes.clef, &attributes.previous_key, &attributes.key);
+        for position in &cancelled {
+            push(&mut x, *position, Accidental::Natural.glyph_name());
+        }
+        if !cancelled.is_empty() {
+            x += KEY_CANCEL_GAP;
+        }
+    }
+    for (position, accidental) in key::signature(&attributes.clef, &attributes.key) {
+        push(&mut x, position, accidental.glyph_name());
+    }
+    x
+}
+
+/// Ends a system whose next measure changes key or metre by announcing them
+/// past the last barline, `right`, with the staff lines run on under them.
+///
+/// The system's own `right` stays at the barline, where everything belonging to
+/// the music ends; so this comes after all of that is drawn.
+fn emit_courtesy(
+    system: &mut SystemLayout,
+    metrics: &Metrics,
+    score: &Score,
+    staves: &[StaffKey],
+    attributes: &[Vec<StaffAttributes>],
+    plans: &[MeasurePlan],
+    right: f32,
+) {
+    let Some(last) = plans.last().filter(|last| last.courtesy > 0.0) else {
+        return;
+    };
+    let next = last.index + last.span;
+    let Courtesy { time_x, room } = courtesy(metrics, attributes, next, |_| true);
+    for ((staff, key), attributes) in system.staves.iter_mut().zip(staves).zip(attributes) {
+        for mark in &mut staff.marks {
+            if let MarkKind::Line(line) = &mut mark.kind
+                && line.role == MarkRole::StaffLine
+            {
+                line.to.x = right + room;
+            }
+        }
+        // The signs belong to the measure they announce.
+        let (Some(attributes), Some(owner), Some(measure)) = (
+            attributes.get(next).filter(|next| next.announceable),
+            measure_of(score, *key, next),
+            staff.measures.last_mut(),
+        ) else {
+            continue;
+        };
+        let mut marks = Marks::of(&mut measure.marks, Source::new(owner.id));
+        if attributes.key_changed {
+            emit_key_signature(
+                &mut marks,
+                metrics,
+                attributes,
+                true,
+                right + MEASURE_START_PADDING,
+                staff.top,
+            );
+        }
+        if attributes.time_changed && attributes.time.is_printed() {
+            emit_time_signature(
+                &mut marks,
+                metrics,
+                &attributes.time,
+                right + time_x,
+                staff.top,
+            );
+        }
     }
 }
 
@@ -17880,8 +18190,8 @@ fn clamped_moment(layout: &ColumnLayout, target: Beats) -> Beats {
 /// the last note the space of its own duration up to the barline it prints
 /// and puts the end at the same fraction of that space, while here the
 /// barline stands [`MEASURE_END_PADDING`] past that space. Reading the source's
-/// own measure width instead would include a courtesy signature that is not
-/// drawn here.
+/// own measure width instead would include any courtesy signature, which is
+/// no part of the measure here but stands past its barline.
 fn hairpin_bar_end_x(layout: &ColumnLayout, t: Beats) -> Option<f32> {
     if layout
         .columns
@@ -20749,6 +21059,7 @@ mod tests {
             suffix: 0.0,
             end_clef: 0.0,
             closing_clef: 0.0,
+            courtesy: 0.0,
             names: Vec::new(),
         }
     }
@@ -20776,6 +21087,7 @@ mod tests {
             suffix: 0.0,
             end_clef: 0.0,
             closing_clef: 0.0,
+            courtesy: 0.0,
             names: Vec::new(),
         }
     }
@@ -21023,6 +21335,7 @@ mod tests {
             suffix: 0.0,
             end_clef: 0.0,
             closing_clef: 0.0,
+            courtesy: 0.0,
             names: Vec::new(),
         };
         let (natural, _) = column_positions(&plan, &spacing, 1.0);
@@ -21696,6 +22009,552 @@ mod tests {
         assert_eq!(drawn.len(), 1);
         assert_eq!(drawn[0].glyph, Clef::BASS.glyph_name());
         assert_eq!(drawn[0].scale, 1.0);
+    }
+
+    /// `parts` one-staff parts of four bars of whole rests in 4/4, the second
+    /// system opening on bar 3, with `edit` applied to each bar of each part.
+    fn signature_score(parts: usize, edit: impl Fn(usize, usize, &mut Measure)) -> Score {
+        score_of(
+            (0..parts)
+                .map(|part| {
+                    let measures = (0..4)
+                        .map(|index| {
+                            let mut measure = rest_measure(index as u32 + 1);
+                            if index == 0 {
+                                measure.attributes.clef = Some(Clef::TREBLE);
+                                measure.attributes.time = Some(TimeSignature::new(4, 4));
+                            }
+                            measure.source_break = (index == 2).then_some(SourceBreak::System);
+                            edit(part, index, &mut measure);
+                            measure
+                        })
+                        .collect();
+                    part_of(&format!("P{}", part + 1), vec![measures])
+                })
+                .collect(),
+        )
+    }
+
+    fn as_source() -> EngraveOptions {
+        let mut options = EngraveOptions::default();
+        options.system.breaks = SystemBreaks::AsSource;
+        options
+    }
+
+    fn engrave_signatures(score: &Score, options: &EngraveOptions) -> Option<Layout> {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return None;
+        };
+        let layout = engrave(score, &font, &otofu_font::NominalText, options);
+        let page = options.page.size.width_mm / layout.pages[0].staff_space_mm;
+        let margin = options.page.margins.right / layout.pages[0].staff_space_mm;
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        for system in &layout.pages[0].systems {
+            assert!(
+                staff_end(system) <= page - margin + 1e-3,
+                "a staff passes the right margin"
+            );
+            for mark in system.marks() {
+                assert!(
+                    matches!(
+                        mark.role(),
+                        MarkRole::StaffLine | MarkRole::KeySignature | MarkRole::TimeSignature
+                    ) || crate::hit::bounds(mark, &metrics).right <= system.right + 0.1,
+                    "{:?} stands past the last barline",
+                    mark.role()
+                );
+            }
+        }
+        Some(layout)
+    }
+
+    fn staff_end(system: &SystemLayout) -> f32 {
+        system
+            .marks()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::StaffLine => Some(line.to.x),
+                _ => None,
+            })
+            .fold(f32::MIN, f32::max)
+    }
+
+    fn signature_glyphs(measure: &MeasureLayout) -> impl Iterator<Item = &GlyphMark> {
+        measure.marks.iter().filter_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph)
+                if matches!(glyph.role, MarkRole::KeySignature | MarkRole::TimeSignature) =>
+            {
+                Some(glyph)
+            }
+            _ => None,
+        })
+    }
+
+    /// The signature glyphs the last bar of a system's staff draws past its
+    /// barline.
+    fn announced(system: &SystemLayout, staff: usize) -> Vec<&'static str> {
+        let last = system.staves[staff].measures.last().expect("a bar");
+        signature_glyphs(last)
+            .filter(|glyph| glyph.position.x > last.right)
+            .map(|glyph| glyph.glyph)
+            .collect()
+    }
+
+    fn opening(system: &SystemLayout, staff: usize) -> Vec<&'static str> {
+        signature_glyphs(&system.staves[staff].measures[0])
+            .map(|glyph| glyph.glyph)
+            .collect()
+    }
+
+    fn metre_at_bar_three(_: usize, index: usize, measure: &mut Measure) {
+        if index == 2 {
+            measure.attributes.time = Some(TimeSignature::new(3, 4));
+        }
+    }
+
+    /// The key `from` at bar 1 and `to` at bar 3.
+    fn key_change(index: usize, measure: &mut Measure, from: i8, to: i8) {
+        if index == 0 {
+            measure.attributes.key = Some(Key::Fifths(from));
+        }
+        if index == 2 {
+            measure.attributes.key = Some(Key::Fifths(to));
+        }
+    }
+
+    #[test]
+    fn a_line_ending_before_a_new_metre_announces_it() {
+        let score = signature_score(1, metre_at_bar_three);
+        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+            return;
+        };
+        let systems = &layout.pages[0].systems;
+        assert_eq!(announced(&systems[0], 0), ["timeSig3", "timeSig4"]);
+        assert_eq!(opening(&systems[1], 0), ["timeSig3", "timeSig4"]);
+        assert!(announced(&systems[1], 0).is_empty());
+
+        let last = systems[0].staves[0].measures.last().unwrap();
+        assert_eq!(last.right, systems[0].right, "the barline ends the music");
+        let digit = signature_glyphs(last)
+            .find(|glyph| glyph.position.x > last.right)
+            .unwrap();
+        // Within the offset that centres one digit over the other.
+        assert!((digit.position.x - last.right - MEASURE_START_PADDING).abs() < 0.2);
+        assert!(staff_end(&systems[0]) > systems[0].right + 1.5);
+        let page = &layout.pages[0];
+        let options = as_source();
+        let edge = (options.page.size.width_mm - options.page.margins.right) / page.staff_space_mm;
+        assert!(
+            (staff_end(&systems[0]) - edge).abs() < 1e-2,
+            "the line still fills the width"
+        );
+
+        // The marks are the announced bar's, as the signature itself is.
+        let id = score.parts[0].staves[0].measures[2].id;
+        for mark in &last.marks {
+            if matches!(&mark.kind, MarkKind::Glyph(glyph) if glyph.position.x > last.right) {
+                assert_eq!(mark.source, Some(Source::new(id)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_key_is_announced_behind_its_naturals() {
+        let score = signature_score(1, |_, index, measure| key_change(index, measure, 2, -1));
+        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+            return;
+        };
+        let systems = &layout.pages[0].systems;
+        assert_eq!(
+            announced(&systems[0], 0),
+            ["accidentalNatural", "accidentalNatural", "accidentalFlat"]
+        );
+        assert_eq!(opening(&systems[1], 0), ["accidentalFlat"]);
+    }
+
+    #[test]
+    fn naturals_cancelling_into_c_stand_only_at_the_end_of_the_line() {
+        let score = signature_score(1, |_, index, measure| key_change(index, measure, 2, 0));
+        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+            return;
+        };
+        let systems = &layout.pages[0].systems;
+        assert_eq!(
+            announced(&systems[0], 0),
+            ["accidentalNatural", "accidentalNatural"]
+        );
+        assert!(opening(&systems[1], 0).is_empty());
+    }
+
+    #[test]
+    fn a_new_key_and_metre_are_announced_in_that_order() {
+        let score = signature_score(1, |part, index, measure| {
+            key_change(index, measure, 1, -1);
+            metre_at_bar_three(part, index, measure);
+        });
+        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+            return;
+        };
+        let system = &layout.pages[0].systems[0];
+        assert_eq!(
+            announced(system, 0),
+            [
+                "accidentalNatural",
+                "accidentalFlat",
+                "timeSig3",
+                "timeSig4"
+            ]
+        );
+    }
+
+    #[test]
+    fn keys_and_metres_each_align_over_the_staves() {
+        // A transposing part two sharps further round than the other.
+        let score = signature_score(2, |part, index, measure| {
+            let shift = 2 * part as i8;
+            key_change(index, measure, shift, 1 + shift);
+            metre_at_bar_three(part, index, measure);
+        });
+        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+            return;
+        };
+        let system = &layout.pages[0].systems[0];
+        let first_x = |staff: usize, role: MarkRole| {
+            signature_glyphs(system.staves[staff].measures.last().unwrap())
+                .find(|glyph| glyph.role == role && glyph.position.x > system.right)
+                .unwrap()
+                .position
+                .x
+        };
+        assert_eq!(announced(system, 0).len(), 3);
+        assert_eq!(announced(system, 1).len(), 5);
+        for role in [MarkRole::KeySignature, MarkRole::TimeSignature] {
+            assert_eq!(first_x(0, role), first_x(1, role), "{role:?}");
+        }
+    }
+
+    #[test]
+    fn a_percussion_staff_announces_only_the_metre() {
+        let score = signature_score(2, |part, index, measure| {
+            if part == 0 {
+                key_change(index, measure, 0, 2);
+            } else if index == 0 {
+                measure.attributes.clef = Some(Clef::PERCUSSION);
+            }
+            metre_at_bar_three(part, index, measure);
+        });
+        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+            return;
+        };
+        let system = &layout.pages[0].systems[0];
+        assert_eq!(announced(system, 1), ["timeSig3", "timeSig4"]);
+    }
+
+    #[test]
+    fn hidden_signatures_and_free_time_are_not_announced() {
+        let edits: [fn(&mut Measure); 3] = [
+            |measure| {
+                measure.attributes.key = Some(Key::Fifths(2));
+                measure.attributes.key_hidden = true;
+            },
+            |measure| {
+                measure.attributes.time = Some(TimeSignature::new(3, 4));
+                measure.attributes.time_hidden = true;
+            },
+            |measure| measure.attributes.time = Some(TimeSignature::Free),
+        ];
+        for edit in edits {
+            let score = signature_score(1, |_, index, measure| {
+                if index == 2 {
+                    edit(measure);
+                }
+            });
+            let Some(layout) = engrave_signatures(&score, &as_source()) else {
+                return;
+            };
+            let system = &layout.pages[0].systems[0];
+            assert!(announced(system, 0).is_empty());
+            assert_eq!(staff_end(system), system.right);
+        }
+    }
+
+    #[test]
+    fn nothing_is_announced_after_a_final_barline() {
+        let score = signature_score(1, |part, index, measure| {
+            if index == 1 {
+                measure.right_barline = Barline::Final;
+            }
+            key_change(index, measure, 2, 0);
+            metre_at_bar_three(part, index, measure);
+        });
+        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+            return;
+        };
+        let systems = &layout.pages[0].systems;
+        assert!(announced(&systems[0], 0).is_empty());
+        assert_eq!(staff_end(&systems[0]), systems[0].right);
+        assert_eq!(
+            opening(&systems[1], 0),
+            [
+                "accidentalNatural",
+                "accidentalNatural",
+                "timeSig3",
+                "timeSig4"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_repeat_end_or_a_double_barline_does_not_stop_the_announcement() {
+        for barline in [Barline::RepeatEnd, Barline::Double] {
+            let score = signature_score(1, |part, index, measure| {
+                if index == 1 {
+                    measure.right_barline = barline;
+                }
+                metre_at_bar_three(part, index, measure);
+            });
+            let Some(layout) = engrave_signatures(&score, &as_source()) else {
+                return;
+            };
+            let system = &layout.pages[0].systems[0];
+            assert_eq!(announced(system, 0), ["timeSig3", "timeSig4"]);
+        }
+    }
+
+    #[test]
+    fn a_staff_hidden_in_the_ending_system_announces_nothing() {
+        let score = signature_score(2, |part, index, measure| {
+            if part == 1 {
+                key_change(index, measure, 2, 0);
+                measure.hidden_in_source = index < 2;
+            }
+        });
+        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+            return;
+        };
+        let systems = &layout.pages[0].systems;
+        assert_eq!(systems[0].staves.len(), 1, "premise: a staff is hidden");
+        assert_eq!(staff_end(&systems[0]), systems[0].right);
+        assert!(announced(&systems[0], 0).is_empty());
+        // Its naturals stand nowhere else, so they open the line.
+        assert_eq!(
+            opening(&systems[1], 1),
+            ["accidentalNatural", "accidentalNatural"]
+        );
+        // And the music starts past them on every staff.
+        let bar = &systems[1].staves[1].measures[0];
+        let naturals = signature_glyphs(bar)
+            .map(|glyph| glyph.position.x)
+            .fold(f32::MIN, f32::max);
+        assert!(bar.columns[0].x > naturals + 0.5);
+        assert!(bar.columns[0].x < bar.right);
+    }
+
+    #[test]
+    fn a_gathered_rest_on_either_side_of_the_break_is_announced_past() {
+        let measures = (0..6)
+            .map(|index| {
+                let mut measure = rest_measure(index as u32 + 1);
+                if index == 3 {
+                    measure.attributes.time = Some(TimeSignature::new(3, 4));
+                    measure.source_break = Some(SourceBreak::System);
+                }
+                measure
+            })
+            .collect();
+        let score = score_of(vec![part_of("P1", vec![measures])]);
+        let mut options = as_source();
+        options.rests.consolidate = true;
+        let Some(layout) = engrave_signatures(&score, &options) else {
+            return;
+        };
+        let systems = &layout.pages[0].systems;
+        assert_eq!(systems[0].staves[0].measures.len(), 1, "premise: gathered");
+        assert_eq!(systems[1].staves[0].measures.len(), 1, "premise: gathered");
+        assert_eq!(announced(&systems[0], 0), ["timeSig3", "timeSig4"]);
+    }
+
+    #[test]
+    fn a_part_on_its_own_announces_its_own_key() {
+        let score = signature_score(2, |part, index, measure| {
+            let shift = 2 * part as i8;
+            key_change(index, measure, shift, 1 + shift);
+        });
+        let mut options = as_source();
+        options.parts = Parts::Only(vec![score.parts[1].id]);
+        let Some(layout) = engrave_signatures(&score, &options) else {
+            return;
+        };
+        assert_eq!(
+            announced(&layout.pages[0].systems[0], 0),
+            ["accidentalSharp", "accidentalSharp", "accidentalSharp"]
+        );
+    }
+
+    #[test]
+    fn marks_over_the_break_end_at_the_barline() {
+        let measures = (0..4)
+            .map(|index| {
+                let mut measure = quarter_bar(index + 1, Default::default());
+                let Event::Chord(chord) = &mut measure.voices[0].events[3] else {
+                    unreachable!("quarter_bar holds chords");
+                };
+                if index == 1 {
+                    chord.directions = vec![hairpin_start(1, Hairpin::Crescendo, Placement::Below)];
+                    chord.lyrics = vec![Lyric {
+                        number: 1,
+                        text: "la".into(),
+                        syllabic: Default::default(),
+                        extend: true,
+                        align: LyricAlign::default(),
+                    }];
+                    measure.ending_start = Some(vec![1]);
+                }
+                if index == 2 {
+                    chord.directions = vec![hairpin_stop(1, Placement::Below)];
+                    measure.ending_stop = Some(EndingStop::Hooked);
+                    measure.source_break = Some(SourceBreak::System);
+                    measure.attributes.time = Some(TimeSignature::new(3, 4));
+                }
+                measure
+            })
+            .collect();
+        let mut score = score_of(vec![part_of("P1", vec![measures])]);
+        let note = |score: &Score, bar: usize, event: usize| match &score.parts[0].staves[0]
+            .measures[bar]
+            .voices[0]
+            .events[event]
+        {
+            Event::Chord(chord) => chord.notes[0].id,
+            Event::Rest(_) => unreachable!("quarter_bar holds chords"),
+        };
+        let chord = |score: &Score, bar: usize, event: usize| match &score.parts[0].staves[0]
+            .measures[bar]
+            .voices[0]
+            .events[event]
+        {
+            Event::Chord(chord) => chord.id,
+            Event::Rest(_) => unreachable!("quarter_bar holds chords"),
+        };
+        let tie = Spanner::new(SpannerKind::Tie, note(&score, 1, 3), note(&score, 2, 0));
+        let slur = Spanner::new(SpannerKind::Slur, chord(&score, 1, 2), chord(&score, 2, 1));
+        score.parts[0].spanners.extend([tie, slur]);
+        score.assign_ids();
+        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+            return;
+        };
+        let system = &layout.pages[0].systems[0];
+        assert_eq!(announced(system, 0), ["timeSig3", "timeSig4"]);
+        let font = spacing_test_font().unwrap();
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        // Curves and a wedge carried over are short stubs; an extender and an
+        // ending run on to the end, which is the barline and not the staff's.
+        for role in [MarkRole::Lyric, MarkRole::Ending] {
+            let reach = system
+                .marks()
+                .filter(|mark| mark.role() == role)
+                .map(|mark| crate::hit::bounds(mark, &metrics).right)
+                .fold(f32::MIN, f32::max);
+            assert!(
+                (reach - system.right).abs() < 0.5,
+                "{role:?} reaches {reach}, the barline is at {}",
+                system.right
+            );
+        }
+        for role in [MarkRole::Tie, MarkRole::Slur, MarkRole::Hairpin] {
+            assert!(
+                system.marks().any(|mark| mark.role() == role),
+                "premise: a {role:?} crosses the break"
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_with_room_for_its_bars_but_not_the_announcement_breaks_earlier() {
+        let mut ending = fixed_width_plan(1, 40.0);
+        ending.courtesy = 5.0;
+        let plans = vec![fixed_width_plan(0, 40.0), ending, fixed_width_plan(2, 14.0)];
+        let indents = Indents {
+            first: 0.0,
+            rest: 0.0,
+        };
+        let spacing = Spacing::default();
+        let greedy = greedy_fill(&plans, &spacing, 1.0, 82.0, &indents, 0, 3, 0);
+        assert_eq!(greedy, vec![0..1, 1..3]);
+
+        let mut balanced = Vec::new();
+        balanced_segment(
+            &plans[..2],
+            &spacing,
+            1.0,
+            82.0,
+            &indents,
+            0,
+            2,
+            &mut balanced,
+        );
+        assert_eq!(balanced, vec![0..1, 1..2]);
+    }
+
+    #[test]
+    fn a_line_the_source_fixed_tightens_a_little_for_the_announcement() {
+        let options = EngraveOptions::default();
+        let least = least_stretch(&options);
+        let mut plans = vec![quarter_notes_plan(0, 4), quarter_notes_plan(1, 4)];
+        let at = |plans: &[MeasurePlan], stretch: f32| -> f32 {
+            plans
+                .iter()
+                .enumerate()
+                .map(|(index, plan)| measure_width(plan, &options.spacing, stretch, index == 0))
+                .sum()
+        };
+        // Just wide enough for the bars alone.
+        let width = at(&plans, least);
+        let indents = Indents {
+            first: 0.0,
+            rest: 0.0,
+        };
+        let broken = |plans: &[MeasurePlan]| {
+            let mut systems = Vec::new();
+            balanced_segment(
+                plans,
+                &options.spacing,
+                least,
+                width,
+                &indents,
+                0,
+                2,
+                &mut systems,
+            );
+            systems.len()
+        };
+        let slack = width - at(&plans, least * COURTESY_SQUEEZE);
+        assert!(slack > 0.0, "premise: the bars can tighten");
+
+        plans[1].courtesy = 0.9 * slack;
+        assert_eq!(broken(&plans), 1);
+        let stretch = system_stretches(&plans, &options, width, true, true)[0];
+        assert!(stretch < least);
+        assert!((at(&plans, stretch) + plans[1].courtesy - width).abs() < 1e-2);
+
+        // Not by any amount.
+        plans[1].courtesy = 1.1 * slack;
+        assert_eq!(broken(&plans), 2);
+    }
+
+    #[test]
+    fn a_bar_past_the_one_that_announces_can_still_join_its_line() {
+        // The second bar ending the line would need room for the
+        // announcement, which the third ending it does not.
+        let mut ending = fixed_width_plan(1, 40.0);
+        ending.courtesy = 5.0;
+        let plans = vec![fixed_width_plan(0, 40.0), ending, fixed_width_plan(2, 1.0)];
+        let indents = Indents {
+            first: 0.0,
+            rest: 0.0,
+        };
+        let systems = greedy_fill(&plans, &Spacing::default(), 1.0, 82.0, &indents, 0, 3, 0);
+        assert_eq!(systems, vec![0..3]);
     }
 
     /// Two parts of four whole-rest bars, the system breaking before bar 3.

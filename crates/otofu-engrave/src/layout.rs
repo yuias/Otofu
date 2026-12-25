@@ -363,6 +363,9 @@ pub struct StaffLayout {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SystemLayout {
     pub left: f32,
+    /// Where the last barline stands, and with it everything belonging to the
+    /// music ends. The staff lines run on past it where the system ends by
+    /// announcing a key or metre.
     pub right: f32,
     pub staves: Vec<StaffLayout>,
     /// Marks spanning the system as a whole, such as the brace joining staves.
