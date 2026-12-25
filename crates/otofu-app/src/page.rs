@@ -367,8 +367,22 @@ impl PageView {
                 Popup::context_menu(&response)
                     .style(style::menu_style)
                     .show(|ui| {
-                        menu_body(ui);
-                        asked = menu_rows(ui, &entries);
+                        // With bars held the menu can be taller than the
+                        // window. The margin is for the frame around the rows.
+                        let room = ui.ctx().content_rect().height() - 16.0;
+                        // The minimum too, or the popup's default height
+                        // caps the rows well short of the window.
+                        let mut rows = ScrollArea::vertical()
+                            .max_height(room)
+                            .min_scrolled_height(room);
+                        // Each opening starts at the top.
+                        if response.secondary_clicked() {
+                            rows = rows.vertical_scroll_offset(0.0);
+                        }
+                        rows.show(ui, |ui| {
+                            menu_body(ui);
+                            asked = menu_rows(ui, &entries);
+                        });
                     });
             }
 

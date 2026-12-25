@@ -520,3 +520,47 @@ fn the_context_menu() {
         results.extend(harness.take_snapshot_results());
     }
 }
+
+#[test]
+fn a_menu_taller_than_the_window_scrolls() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = piano(Theme::Light, &fonts);
+    // The bottom line of the top staff, well clear of the notes. It selects the
+    // bar, which has the longest menu there is.
+    let at = {
+        let editor = &harness.state().editor;
+        let staff = &editor.doc().session().layout().pages[0].systems[0].staves[0];
+        let bar = &staff.measures[0];
+        screen(
+            &harness,
+            bar.left + (bar.right - bar.left) * 0.75,
+            staff.top + 4.0,
+        )
+    };
+    right_click(&mut harness, at);
+    assert!(harness.state().editor.holds_bars());
+    let top = |harness: &Harness<'_, App>, msg| menu_item(harness, tr(msg)).rect().top();
+    let bottom = |harness: &Harness<'_, App>, msg| menu_item(harness, tr(msg)).rect().bottom();
+    assert!(top(&harness, Msg::CtxCut) >= 0.0);
+    assert!(bottom(&harness, Msg::MenuFileInfo) > WINDOW.y);
+
+    harness.event(Event::PointerMoved(Pos2::new(
+        menu_item(&harness, tr(Msg::CtxPaste)).rect().center().x,
+        WINDOW.y / 2.0,
+    )));
+    harness.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -WINDOW.y),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    harness.run();
+    assert!(bottom(&harness, Msg::MenuFileInfo) <= WINDOW.y);
+
+    // Closed and opened again, it starts at the top.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    right_click(&mut harness, at);
+    assert!(top(&harness, Msg::CtxCut) >= 0.0);
+}
