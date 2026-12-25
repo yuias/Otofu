@@ -2737,6 +2737,53 @@ fn tuplets_engrave_as_expected() {
     check("tuplets", &tuplet_score(), &font);
 }
 
+/// Between the lines, the bracket and number would run into the rests.
+#[test]
+fn a_tuplet_bracket_stays_off_the_staff() {
+    let font = font_or_skip!();
+    for (placement, notes) in [
+        (Placement::Above, false),
+        (Placement::Below, false),
+        (Placement::Above, true),
+    ] {
+        let mut score = tuplet_score();
+        let voice = &mut score.parts[0].staves[0].measures[0].voices[0];
+        for event in &mut voice.events {
+            let Event::Chord(chord) = event else {
+                unreachable!()
+            };
+            if chord.tuplet_start {
+                chord.tuplet_style.placement = Some(placement);
+                chord.tuplet_style.bracket = otofu_model::TupletBracket::Shown;
+            }
+            if !notes {
+                let mut rest = Rest::new(chord.duration);
+                rest.tuplet_start = chord.tuplet_start;
+                rest.tuplet_stop = chord.tuplet_stop;
+                rest.tuplet_style = chord.tuplet_style;
+                *event = Event::Rest(rest);
+            }
+        }
+        score.assign_ids();
+        let layout = engrave(&score, &font, &NominalText, &options());
+        let system = &layout.pages[0].systems[0];
+        let top = system.staves[0].top;
+        let mut lines = 0;
+        for mark in system
+            .marks()
+            .filter(|mark| mark.role() == MarkRole::Tuplet)
+        {
+            if let MarkKind::Line(line) = &mark.kind {
+                lines += 1;
+                for y in [line.from.y, line.to.y] {
+                    assert!(y < top || y > top + 4.0, "{placement:?}: {}", y - top);
+                }
+            }
+        }
+        assert_eq!(lines, 8, "two brackets of two hooks and a broken line");
+    }
+}
+
 #[test]
 fn two_voices_engrave_as_expected() {
     let font = font_or_skip!();

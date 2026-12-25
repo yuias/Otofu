@@ -19514,7 +19514,7 @@ const TUPLET_NUMBER_OVER_BEAM: f32 = 0.345;
 const TUPLET_NUMBER_UNDER_BEAM: f32 = 0.207;
 
 /// Which side of the notes a tuplet's bracket goes (`true` above), and how far
-/// out the notes already reach on that side.
+/// out the notes and the staff already reach on that side.
 fn tuplet_side(
     context: &BeamContext,
     group: &tuplet::Group,
@@ -19575,7 +19575,15 @@ fn tuplet_side(
             Some(current) => current.max(reach),
         });
     }
-    Some((above, extreme?))
+    // Finale's `avoidStaff`, on in the options of all 148 sample documents:
+    // between the lines a bracket and its number run into the rests.
+    let extreme = extreme?;
+    let extreme = if above {
+        extreme.min(context.staff_top + staffpos::offset(staffpos::TOP_POSITION))
+    } else {
+        extreme.max(context.staff_top + staffpos::offset(0))
+    };
+    Some((above, extreme))
 }
 
 /// The smallest rectangle holding both.
