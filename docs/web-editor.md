@@ -211,8 +211,15 @@ not as long as the bar it would go in (4/4 matches 2/2; free time matches only
 free time), or when the staves have different numbers of bars.
 
 A third group of the page menu, menu only, sets what stands on the selected
-bars, on every staff:
+bars, on every staff but for the clef:
 
+- Clef sets the clef of the selected staves, and Key the key signature of every
+  staff but the percussion ones. With one bar selected they hold up to the next
+  change, with several over those bars alone, and what was in force before comes
+  back. Choosing the value in force before the bars takes a change off. No pitch
+  changes: accidentals are written again for the new key. The key is the one the
+  top selected staff writes; a transposing part gets the key that sounds the
+  same.
 - Barline puts a single, double or final barline at the right of the last bar.
   In place of a repeat sign it ends that repeat, and takes the endings of that
   repeat off with it.

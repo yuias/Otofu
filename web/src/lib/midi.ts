@@ -4,6 +4,7 @@
 // dialogs remember app-wide too.
 
 import type {
+  Clef,
   ClefChoice,
   KeyChoice,
   MidiImportChoice,
@@ -128,15 +129,28 @@ export const TRANSPOSITIONS: Record<string, Transpose | null> = {
   octave_down: { chromatic: 0, diatonic: 0, octave_change: -1 },
 };
 
+/// The clefs a staff of pitched notes can be given, by name.
+export const PITCHED_CLEFS = {
+  treble: { shape: 'G', line: 2, octave_change: 0 },
+  bass: { shape: 'F', line: 4, octave_change: 0 },
+  alto: { shape: 'C', line: 3, octave_change: 0 },
+  tenor: { shape: 'C', line: 4, octave_change: 0 },
+  treble_8vb: { shape: 'G', line: 2, octave_change: -1 },
+  bass_8vb: { shape: 'F', line: 4, octave_change: -1 },
+} satisfies Record<string, Clef>;
+
+/// The name of one of [`PITCHED_CLEFS`], or null for any other clef.
+export function clefKey(clef: Clef | null): keyof typeof PITCHED_CLEFS | null {
+  const same = (each: Clef) =>
+    each.shape === clef?.shape && each.line === clef.line && each.octave_change === clef.octave_change;
+  const names = Object.keys(PITCHED_CLEFS) as (keyof typeof PITCHED_CLEFS)[];
+  return names.find((name) => same(PITCHED_CLEFS[name])) ?? null;
+}
+
 /// The clef presets the Track/Channel Mapping dialog offers, by name.
 export const CLEFS: Record<string, ClefChoice> = {
   auto: 'ByRegister',
-  treble: { Clef: { shape: 'G', line: 2, octave_change: 0 } },
-  bass: { Clef: { shape: 'F', line: 4, octave_change: 0 } },
-  alto: { Clef: { shape: 'C', line: 3, octave_change: 0 } },
-  tenor: { Clef: { shape: 'C', line: 4, octave_change: 0 } },
-  treble_8vb: { Clef: { shape: 'G', line: 2, octave_change: -1 } },
-  bass_8vb: { Clef: { shape: 'F', line: 4, octave_change: -1 } },
+  ...Object.fromEntries(Object.entries(PITCHED_CLEFS).map(([name, clef]) => [name, { Clef: clef }])),
   percussion: { Clef: { shape: 'Percussion', line: 3, octave_change: 0 } },
 };
 

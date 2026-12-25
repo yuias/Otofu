@@ -37,6 +37,8 @@
   import {
     defaultMapping,
     keepQuantisation,
+    clefKey,
+    PITCHED_CLEFS,
     recallMidiImport,
     recallQuantisation,
     toChoice,
@@ -50,6 +52,7 @@
     type Action,
     type Enterable,
   } from './lib/shortcuts';
+  import { KEYS } from './lib/keys';
   import { key, type FontSpec, type Hit, type Page, type Source } from './lib/drawlist';
   import {
     after,
@@ -506,6 +509,17 @@
     ['sf', m.dynamic_sf()],
     ['sfz', m.dynamic_sfz()],
   ]);
+  const clefChoices: [keyof typeof PITCHED_CLEFS, string][] = $derived([
+    ['treble', m.map_clef_treble()],
+    ['bass', m.map_clef_bass()],
+    ['alto', m.map_clef_alto()],
+    ['tenor', m.map_clef_tenor()],
+    ['treble_8vb', m.map_clef_treble_8vb()],
+    ['bass_8vb', m.map_clef_bass_8vb()],
+  ]);
+  const keyChoices: [number, string][] = $derived(KEYS.map(([fifths, name]) => [fifths, name()]));
+  /// The key the page menu ticks: nothing for one with accidentals of its own.
+  const currentKey = $derived(barMarks?.key && 'Fifths' in barMarks.key ? barMarks.key.Fifths : null);
   const barlineChoices: [BarlineStyle, string][] = $derived([
     ['Regular', m.barline_single()],
     ['Double', m.barline_double()],
@@ -2275,6 +2289,16 @@
                     {@render menuItem(m.ctx_remove_bars(), () => editBars('remove'), keysFor('removeBars'))}
                     <ContextMenu.Separator class="menu-separator" />
                     {#if barMarks}
+                      {#if barMarks.takes_clef}
+                        {@render menuChoices(m.ctx_clef(), clefChoices, clefKey(barMarks.clef), (name) =>
+                          changeBars({ Clef: PITCHED_CLEFS[name] }),
+                        )}
+                      {/if}
+                      {#if barMarks.key}
+                        {@render menuChoices(m.ctx_key(), keyChoices, currentKey, (fifths) =>
+                          changeBars({ Key: fifths }),
+                        )}
+                      {/if}
                       {@render menuChoices(m.ctx_barline(), barlineChoices, barMarks.barline, (style) =>
                         changeBars({ Barline: style }),
                       )}

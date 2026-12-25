@@ -241,17 +241,25 @@ export type BarChange =
   | 'Repeat'
   | { Times: number }
   | 'FirstEnding'
-  | 'SecondEnding';
+  | 'SecondEnding'
+  | { Clef: Clef }
+  /// By how many sharps, flats counting negative, as the top held staff
+  /// writes it.
+  | { Key: number };
 
 /// What the page menu ticks for the held bars, as `Otofu.bar_marks` answers.
 /// `barline` can also be one the menu does not offer, and `times` is null
-/// where the last bar closes no repeat.
+/// where the last bar closes no repeat. `clef` is null where the held staves
+/// differ, and `key` where every staff is percussion.
 export type BarMarks = {
   barline: string;
   repeat: boolean;
   first_ending: boolean;
   second_ending: boolean;
   times: number | null;
+  clef: Clef | null;
+  takes_clef: boolean;
+  key: { Fifths: number } | { Custom: unknown } | null;
 };
 
 /// What a command on bars sends, and the range to select once it is applied:
