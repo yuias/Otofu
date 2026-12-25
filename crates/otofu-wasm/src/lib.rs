@@ -707,6 +707,36 @@ impl Otofu {
             .transpose()
     }
 
+    /// What tying the held notes takes, as one batch for `apply`, or taking the
+    /// ties off where every one is there. A note held alone is tied to the next
+    /// event, or else to the one before.
+    ///
+    /// Answers nothing where no held note has a tie or can take one.
+    #[wasm_bindgen(js_name = tieToggle)]
+    pub fn tie_toggle(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .tie_toggle(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What slurring the held chords of each voice from first to last takes, as
+    /// one batch for `apply`, or taking those slurs off where every one is
+    /// there. A chord held alone reaches as a tie does.
+    ///
+    /// Answers nothing where there are no two chords to slur.
+    #[wasm_bindgen(js_name = slurToggle)]
+    pub fn slur_toggle(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .slur_toggle(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
     /// What putting a breath mark after every held chord takes, as one batch
     /// for `apply`, or taking the breath marks off where every held chord has
     /// one. A caesura is left alone.

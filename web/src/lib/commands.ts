@@ -196,9 +196,15 @@ export type Command =
   | { SetInfo: { info: ScoreInfo } };
 
 /// What a selection resolves to, as `Otofu.held` answers: the ids of its notes,
-/// of the chords and grace groups those belong to, and of its rests, each id
-/// once.
-export type Held = { notes: number[]; chords: number[]; graces: number[]; rests: number[] };
+/// of the chords and grace groups those belong to, of its rests, and of its ties
+/// and slurs, each id once.
+export type Held = {
+  notes: number[];
+  chords: number[];
+  graces: number[];
+  rests: number[];
+  curves: number[];
+};
 
 /// What the page menu ticks for a selection, as `Otofu.marked` answers:
 /// whether every held chord has a breath mark, whether every held chord and

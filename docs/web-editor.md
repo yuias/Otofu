@@ -126,6 +126,17 @@ as one, and only the first prints a sign. Other notes keep their pitch, and gain
 or lose a sign where that changes whether one is needed. An unpitched note takes
 the sign alone.
 
+`t` ties the selected notes and `s` slurs them; the same key again takes the
+curve off, and where only some are there it adds the rest. With two or more
+chords of a voice selected, each selected note is tied to the same note in the
+next chord where that is selected too, and one slur runs from the first chord to
+the last. A note selected alone is tied or slurred to the next one, over a
+barline too, or to the one before where nothing after it can take the curve, so
+`t` while entering ties the note just entered back. Each voice of each staff is
+handled by itself, and rests and grace notes take no curve. A tied note prints no
+sign; after a tie over a barline, the next note struck on that line or space
+prints its own. Delete takes off a selected tie or slur.
+
 A grace note selects its whole grace group; a digit sets the group's value, and
 grace notes take no dot.
 

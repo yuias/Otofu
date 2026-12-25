@@ -36,6 +36,8 @@ export type Action =
   | 'stem'
   | 'stemAuto'
   | 'dot'
+  | 'tie'
+  | 'slur'
   | 'select'
   | 'enter'
   | 'entryMode'

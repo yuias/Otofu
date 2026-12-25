@@ -445,7 +445,7 @@
   // ask the engine again. `settle` assigns `picks` after every edit.
   const holding: Held = $derived.by(() => {
     const answer = engine?.held(JSON.stringify(ids));
-    return answer ? JSON.parse(answer) : { notes: [], chords: [], graces: [], rests: [] };
+    return answer ? JSON.parse(answer) : { notes: [], chords: [], graces: [], rests: [], curves: [] };
   });
   // Read like `holding`, for the same reason.
   const marked: Marked = $derived.by(() => {
@@ -462,7 +462,7 @@
   // the same kinds `hints` offers the keys for. A grace takes no rest, so it
   // is left out of the second.
   const canDelete = $derived(
-    notes.length > 0 || chords.length > 0 || graces.length > 0 || holding.rests.length > 0,
+    [notes, chords, graces, holding.rests, holding.curves].some((each) => each.length > 0),
   );
   const canRestToggle = $derived(
     notes.length > 0 || chords.length > 0 || holding.rests.length > 0,
@@ -532,10 +532,11 @@
     if (graces.length > 0) return [values, { keys: [], label: m.hint_grace() }, del];
     // A rest carries no reading of its own, so it falls through every check
     // above; everything else that falls through the same way — a barline, a
-    // staff line, a slur — is not a selection a deletion or a toggle touches,
-    // so the keys are offered only where a rest is actually among what is
-    // held.
+    // staff line — is not a selection a deletion or a toggle touches, so the
+    // keys are offered only where a rest is actually among what is held. A tie
+    // or a slur can only be deleted.
     if (holding.rests.length > 0) return [nav, del, rest];
+    if (holding.curves.length > 0) return [del];
     return [];
   });
 
@@ -1087,7 +1088,9 @@
     }
     return (
       !engine?.attached(hit.source.nth) &&
-      [notes, chords, graces, holding.rests].some((each) => each.includes(found.id))
+      [notes, chords, graces, holding.rests, holding.curves].some((each) =>
+        each.includes(found.id),
+      )
     );
   }
 
@@ -1320,7 +1323,8 @@
   ///
   /// A selection of marks alone takes them off and selects what they were
   /// written on, so that a second Delete removes that; one the engine cannot
-  /// take off (a hairpin, a lyric) does nothing and stays selected.
+  /// take off (a hairpin, a lyric) does nothing and stays selected. A tie or a
+  /// slur leaves nothing selected.
   ///
   /// Otherwise the selection is cleared afterwards rather than moved onto
   /// whatever the batch put back in its place. `settle`, called through `edit`, does get
@@ -1834,6 +1838,13 @@
       return;
     }
 
+    if (chords.length > 0 && (action === 'tie' || action === 'slur')) {
+      event.preventDefault();
+      if (action === 'tie') tie();
+      else slur();
+      return;
+    }
+
     if (notes.length === 0) return;
     if (action === 'up' || action === 'down') {
       event.preventDefault();
@@ -1911,6 +1922,16 @@
   /// whatever `turn()` would cycle to next.
   function autoStem() {
     carryOut(engine?.stemAuto(pickedIds));
+  }
+
+  /// Ties the selected notes, or takes the ties off where all are there.
+  function tie() {
+    carryOut(engine?.tieToggle(pickedIds));
+  }
+
+  /// Slurs the selected notes, or takes the slur off where it is there.
+  function slur() {
+    carryOut(engine?.slurToggle(pickedIds));
   }
 
   /// The same, for the notehead every selected note takes.
@@ -2112,6 +2133,8 @@
                     {@render menuItem(m.ctx_dot(), dot, keysFor('dot'))}
                     {@render menuItem(m.ctx_stem_flip(), turn, keysFor('stem'))}
                     {@render menuItem(m.ctx_stem_auto(), autoStem, keysFor('stemAuto'))}
+                    {@render menuItem(m.ctx_tie(), tie, keysFor('tie'))}
+                    {@render menuItem(m.ctx_slur(), slur, keysFor('slur'))}
                   {/if}
                   {#if notes.length > 0}
                     <ContextMenu.Sub>
