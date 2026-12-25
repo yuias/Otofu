@@ -5,11 +5,13 @@ use otofu_document::Document;
 use otofu_engrave::EngraveOptions;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Barline, Beats, Chord, Clef, ClefShape, Duration, EndingStop, Event, Measure, NoteValue, Part,
-    Pitch, Rest, Score, Staff, Step, TimeSignature, Voice,
+    Accidental, Barline, Beats, Chord, Clef, ClefShape, Duration, EndingStop, Event, Grace, Id,
+    Key, Measure, Note, NotePlacement, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind,
+    Staff, Step, TimeSignature, Transpose, Voice,
 };
 use otofu_playback::{perform, played_order};
 use otofu_session::{BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, Session, View};
+use std::collections::HashSet;
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -47,6 +49,11 @@ fn numbered(count: u32) -> Vec<Measure> {
 /// Two parts of one staff each, so that a change that reaches one staff only
 /// shows.
 fn opened(staves: [Vec<Measure>; 2], font: SmuflFont) -> Session {
+    open(piece(staves), font)
+}
+
+/// The score of [`opened`], for a fixture that has more to write on it.
+fn piece(staves: [Vec<Measure>; 2]) -> Score {
     let mut score = Score {
         parts: staves
             .into_iter()
@@ -60,6 +67,10 @@ fn opened(staves: [Vec<Measure>; 2], font: SmuflFont) -> Session {
         ..Score::default()
     };
     score.assign_ids();
+    score
+}
+
+fn open(score: Score, font: SmuflFont) -> Session {
     Session::open(
         Document::new(score, EngraveOptions::default()),
         font,
@@ -140,6 +151,7 @@ fn repeat_marks_every_staff_and_undoes() {
         times: None,
         clef: Some(Clef::TREBLE),
         takes_clef: true,
+        key: Some(Key::C_MAJOR),
     };
     assert_eq!(session.bar_marks(&range(1, 2)), Some(off));
 
@@ -156,6 +168,7 @@ fn repeat_marks_every_staff_and_undoes() {
         times: Some(2),
         clef: Some(Clef::TREBLE),
         takes_clef: true,
+        key: Some(Key::C_MAJOR),
     };
     assert_eq!(session.bar_marks(&range(1, 2)), Some(on));
 
@@ -1136,4 +1149,584 @@ fn clef_taken_off_lets_a_part_gather_its_rests() {
     assert_eq!(drawn(&session, 0), (1, 5));
     assert_eq!(stated(&session, 1), []);
     undone(&mut session, 2, &before);
+}
+
+const F_SHARP: (Step, i8) = (Step::F, 1);
+const F: (Step, i8) = (Step::F, 0);
+const G: (Step, i8) = (Step::G, 0);
+const C: (Step, i8) = (Step::C, 0);
+
+const SHARP: Option<Accidental> = Some(Accidental::Sharp);
+const NATURAL: Option<Accidental> = Some(Accidental::Natural);
+
+/// As a B flat clarinet transposes.
+const B_FLAT: Transpose = Transpose {
+    chromatic: -2,
+    diatonic: -1,
+    octave_change: 0,
+};
+
+fn pitch((step, alter): (Step, i8)) -> Pitch {
+    Pitch::new(step, alter, 4)
+}
+
+/// A bar of quarter notes, one for each step and alteration.
+fn quarters(number: u32, pitches: &[(Step, i8)]) -> Measure {
+    let mut measure = Measure::new(number);
+    let mut voice = Voice::new(1);
+    voice.events.extend(pitches.iter().map(|&note| {
+        Event::Chord(Chord::single(
+            pitch(note),
+            Duration::new(NoteValue::Quarter),
+        ))
+    }));
+    measure.voices.push(voice);
+    measure
+}
+
+/// The chord at `event` of the first voice of a bar.
+fn chord_at(measure: &mut Measure, event: usize) -> &mut Chord {
+    match &mut measure.voices[0].events[event] {
+        Event::Chord(chord) => chord,
+        Event::Rest(_) => panic!("expected a chord"),
+    }
+}
+
+/// Ties the last note of the bar at `from` in the top part to the first of the
+/// next.
+fn tie(score: &mut Score, from: usize) {
+    let measures = &score.parts[0].staves[0].measures;
+    let note = |at: usize, last: bool| {
+        let events = &measures[at].voices[0].events;
+        let event = if last { events.last() } else { events.first() };
+        match event {
+            Some(Event::Chord(chord)) => chord.notes[0].id,
+            _ => panic!("expected a chord"),
+        }
+    };
+    let curve = Spanner::new(SpannerKind::Tie, note(from, true), note(from + 1, false));
+    score.parts[0].spanners.push(curve);
+    score.assign_ids();
+}
+
+/// Prints the signs that the keys, notes and ties of `score` call for, and no
+/// others.
+fn write_signs(score: &mut Score) {
+    for part in &mut score.parts {
+        let tied: HashSet<Id> = part
+            .spanners
+            .iter()
+            .filter(|spanner| spanner.kind == SpannerKind::Tie)
+            .map(|spanner| spanner.to)
+            .collect();
+        for staff in &mut part.staves {
+            staff.write_accidentals(&tied);
+        }
+    }
+}
+
+/// Every note of the bars of `part`, graces first, voice by voice.
+fn notes(session: &Session, part: usize) -> Vec<Vec<&Note>> {
+    bars(session, part)
+        .iter()
+        .map(|bar| {
+            bar.voices
+                .iter()
+                .flat_map(|voice| &voice.events)
+                .filter_map(|event| match event {
+                    Event::Chord(chord) => Some(chord),
+                    Event::Rest(_) => None,
+                })
+                .flat_map(|chord| {
+                    let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+                    graces.chain(&chord.notes)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The sign printed on each note of each bar of `part`.
+fn printed(session: &Session, part: usize) -> Vec<Vec<Option<Accidental>>> {
+    notes(session, part)
+        .iter()
+        .map(|bar| bar.iter().map(|note| note.accidental).collect())
+        .collect()
+}
+
+/// The bars of `part` that state a key.
+fn keys(session: &Session, part: usize) -> Vec<(usize, Key)> {
+    bars(session, part)
+        .iter()
+        .enumerate()
+        .filter_map(|(at, bar)| Some((at, bar.attributes.key.clone()?)))
+        .collect()
+}
+
+/// The keys `stated` as fifths, by bar.
+fn fifths(stated: &[(usize, i8)]) -> Vec<(usize, Key)> {
+    stated
+        .iter()
+        .map(|&(at, fifths)| (at, Key::Fifths(fifths)))
+        .collect()
+}
+
+/// Whether every printed sign is one the notes call for, with none missing.
+fn signs_are_as_needed(session: &Session) -> bool {
+    let mut written = session.score().clone();
+    write_signs(&mut written);
+    written == *session.score()
+}
+
+/// A flute and a B flat clarinet line with two voices, a grace, a tie over a
+/// barline and notes spelled far from the key.
+fn chromatic() -> Score {
+    let mut top = vec![
+        quarters(1, &[F_SHARP, F, (Step::B, -1), (Step::B, 0)]),
+        quarters(2, &[C, F_SHARP, (Step::E, 0), F_SHARP]),
+        quarters(3, &[G, F, G, F_SHARP]),
+        quarters(4, &[F_SHARP, F_SHARP, F, (Step::G, 1)]),
+        quarters(
+            5,
+            &[(Step::F, 2), (Step::D, -1), (Step::B, 1), (Step::C, -1)],
+        ),
+    ];
+    let mut second = two_halves(2, None);
+    for (event, note) in second.events.iter_mut().zip([(Step::E, -1), F_SHARP]) {
+        if let Event::Chord(chord) = event {
+            chord.notes[0].placement = NotePlacement::Pitched(pitch(note));
+        }
+    }
+    top[1].voices.push(second);
+    let grace = Grace::single(pitch((Step::C, 1)), NoteValue::Eighth);
+    chord_at(&mut top[1], 0).graces.push(grace);
+
+    let mut below = vec![
+        quarters(1, &[(Step::C, 1), C, F_SHARP, F]),
+        quarters(2, &[G, (Step::G, 1), (Step::B, -1), C]),
+        quarters(3, &[(Step::C, 1), (Step::C, 1), F_SHARP, F]),
+        quarters(4, &[C, F, (Step::E, -1), (Step::E, 0)]),
+        quarters(5, &[(Step::C, 1), F_SHARP, G, C]),
+    ];
+    below[0].attributes.key = Some(Key::Fifths(2));
+
+    let mut score = piece([top, below]);
+    score.parts[1].transpose = Some(B_FLAT);
+    tie(&mut score, 2);
+    write_signs(&mut score);
+    score
+}
+
+#[test]
+fn key_keeps_the_sound() {
+    let mut session = open(chromatic(), font_or_skip!());
+    let before = json(&session);
+    let heard = |session: &Session| perform(session.score(), &played_order(session.score()));
+    let pitches = |session: &Session| -> Vec<Option<Pitch>> {
+        (0..2)
+            .flat_map(|part| notes(session, part))
+            .flatten()
+            .map(Note::pitch)
+            .collect()
+    };
+    let (sound, spelled) = (heard(&session), pitches(&session));
+
+    for key in -7..=7 {
+        for (first, last) in [(0, 0), (1, 1), (2, 2), (1, 2), (3, 4)] {
+            let case = format!("{key} over {first}..={last}");
+            let edit = change(&mut session, first, last, BarChange::Key(key));
+            let marks = session.bar_marks(&range(first, last)).expect("drawn");
+            assert_eq!(marks.key, Some(Key::Fifths(key)), "{case}");
+            assert_eq!(heard(&session), sound, "{case}");
+            assert_eq!(pitches(&session), spelled, "{case}");
+            assert!(signs_are_as_needed(&session), "{case}");
+            if !edit.commands.is_empty() {
+                assert_eq!(edit.commands.len(), 1, "{case}");
+                undone(&mut session, 1, &before);
+            }
+        }
+    }
+}
+
+#[test]
+fn key_rewrites_signs_and_keeps_courtesy_ones() {
+    let mut top = vec![
+        quarters(1, &[F_SHARP, F, G, C]),
+        quarters(2, &[F, G, G, G]),
+        quarters(3, &[F_SHARP, F_SHARP, C, C]),
+    ];
+    top[0].attributes.key = Some(Key::C_MAJOR);
+    let mut score = piece([top, numbered(3)]);
+    write_signs(&mut score);
+    // Reminders: on a note no key here alters, and on two that one does.
+    let measures = &mut score.parts[0].staves[0].measures;
+    for (bar, event, parentheses) in [(0, 2, false), (0, 3, true), (1, 0, true)] {
+        let note = &mut chord_at(&mut measures[bar], event).notes[0];
+        note.accidental = NATURAL;
+        note.accidental_parentheses = parentheses;
+    }
+    let mut session = open(score, font_or_skip!());
+    let before = json(&session);
+    let bracketed = |session: &Session| -> Vec<(usize, usize)> {
+        notes(session, 0)
+            .iter()
+            .enumerate()
+            .flat_map(|(bar, held)| {
+                held.iter()
+                    .enumerate()
+                    .filter(|(_, note)| note.accidental_parentheses)
+                    .map(move |(at, _)| (bar, at))
+            })
+            .collect()
+    };
+
+    change(&mut session, 0, 0, BarChange::Key(1));
+    assert_eq!(
+        printed(&session, 0),
+        [
+            [None, NATURAL, NATURAL, NATURAL],
+            [NATURAL, None, None, None],
+            [None, None, None, None],
+        ]
+    );
+    // A sign that is needed now is no reminder any more.
+    assert_eq!(bracketed(&session), [(0, 3)]);
+    undone(&mut session, 1, &before);
+
+    // C is sharp in D major, so its natural has to be there.
+    change(&mut session, 0, 0, BarChange::Key(2));
+    assert_eq!(
+        printed(&session, 0),
+        [
+            [None, NATURAL, NATURAL, NATURAL],
+            [NATURAL, None, None, None],
+            [None, None, NATURAL, None],
+        ]
+    );
+    assert_eq!(bracketed(&session), []);
+    undone(&mut session, 1, &before);
+
+    // A note tied over a barline prints nothing, and what is struck after it
+    // says what it is where the bar does not.
+    let tied = || {
+        let top = (1..=4)
+            .map(|number| quarters(number, &[F_SHARP, F_SHARP, G, F_SHARP]))
+            .collect();
+        let mut score = piece([top, numbered(4)]);
+        tie(&mut score, 0);
+        tie(&mut score, 2);
+        write_signs(&mut score);
+        score
+    };
+    let mut session = open(tied(), font_or_skip!());
+    let before = json(&session);
+    let was = printed(&session, 0);
+    assert_eq!(was[1], [None, SHARP, None, None]);
+    assert_eq!(was[3], [None, SHARP, None, None]);
+    change(&mut session, 1, 2, BarChange::Key(1));
+    let now = printed(&session, 0);
+    assert_eq!(now[1], [None; 4]);
+    assert_eq!(now[2], [None; 4]);
+    // The bars outside the range keep theirs, tied into or not.
+    assert_eq!([&now[0], &now[3]], [&was[0], &was[3]]);
+    assert!(signs_are_as_needed(&session));
+    undone(&mut session, 1, &before);
+}
+
+#[test]
+fn key_of_a_clarinet_sounds_the_same() {
+    let scored = || {
+        let mut flute = vec![quarters(1, &[F_SHARP, F, G, C])];
+        flute.push(quarters(2, &[C, G, F, F_SHARP]));
+        flute[0].attributes.key = Some(Key::C_MAJOR);
+        let mut clarinet = flute.clone();
+        clarinet[0].attributes.key = Some(Key::Fifths(2));
+        let mut score = piece([flute, clarinet]);
+        // A tenor saxophone written a ninth above where it sounds moves a key
+        // as the clarinet does.
+        let mut saxophone = score.parts[1].clone();
+        saxophone.transpose = Some(Transpose {
+            chromatic: -14,
+            diatonic: -8,
+            octave_change: 0,
+        });
+        saxophone.id = Id::UNASSIGNED;
+        saxophone.staves[0].id = Id::UNASSIGNED;
+        for measure in &mut saxophone.staves[0].measures {
+            measure.id = Id::UNASSIGNED;
+            for event in measure
+                .voices
+                .iter_mut()
+                .flat_map(|voice| &mut voice.events)
+            {
+                if let Event::Chord(chord) = event {
+                    chord.id = Id::UNASSIGNED;
+                    chord.notes[0].id = Id::UNASSIGNED;
+                }
+            }
+        }
+        score.parts.push(saxophone);
+        score.parts[1].transpose = Some(B_FLAT);
+        score.assign_ids();
+        write_signs(&mut score);
+        score
+    };
+    let mut session = open(scored(), font_or_skip!());
+    let before = json(&session);
+    let heard = |session: &Session| perform(session.score(), &played_order(session.score()));
+    let sound = heard(&session);
+    let stated = |session: &Session| [0, 1, 2].map(|part| keys(session, part));
+    let marked = |session: &Session, range| session.bar_marks(&range).expect("drawn").key;
+    assert_eq!(marked(&session, range(0, 0)), Some(Key::C_MAJOR));
+    assert_eq!(marked(&session, lower(0, 0)), Some(Key::Fifths(2)));
+
+    // Chosen on the flute, then on the clarinet: each as that staff writes it.
+    for (chosen_on, key, written) in [
+        (range(0, 0), 1, [1, 3, 3]),
+        (lower(0, 0), 3, [1, 3, 3]),
+        // Seven flats stay seven flats on the parts that transpose alike.
+        (lower(0, 0), -7, [3, -7, -7]),
+    ] {
+        change_on(&mut session, &chosen_on, BarChange::Key(key));
+        assert_eq!(
+            stated(&session),
+            written.map(|key| fifths(&[(0, key)])),
+            "{key}"
+        );
+        assert_eq!(marked(&session, chosen_on), Some(Key::Fifths(key)));
+        assert_eq!(heard(&session), sound, "{key}");
+        assert!(signs_are_as_needed(&session), "{key}");
+        undone(&mut session, 1, &before);
+    }
+}
+
+#[test]
+fn key_skips_percussion() {
+    let drums = || {
+        let mut measures = numbered(3);
+        measures[0].attributes.clef = Some(Clef::PERCUSSION);
+        for measure in &mut measures {
+            chord_at(measure, 0).notes[0].placement = NotePlacement::Unpitched {
+                display: Some((Step::C, 5)),
+                sound: Some(38),
+            };
+        }
+        measures
+    };
+    let mut session = opened([drums(), trebled(3)], font_or_skip!());
+    let before = json(&session);
+    let top =
+        |session: &Session| serde_json::to_string(&session.score().parts[0]).expect("writable");
+    let untouched = top(&session);
+    let marked = |session: &Session, range| session.bar_marks(&range).expect("drawn").key;
+    // The drums alone selected, the key is read from the first staff that has
+    // one.
+    assert_eq!(marked(&session, range(1, 1)), Some(Key::C_MAJOR));
+
+    for chosen_on in [range(1, 1), both(1, 1), lower(1, 1)] {
+        change_on(&mut session, &chosen_on, BarChange::Key(-3));
+        assert_eq!(keys(&session, 1), fifths(&[(1, -3)]));
+        assert_eq!(top(&session), untouched);
+        assert_eq!(marked(&session, range(1, 1)), Some(Key::Fifths(-3)));
+        undone(&mut session, 1, &before);
+    }
+
+    let mut session = opened([drums(), drums()], font_or_skip!());
+    assert_eq!(marked(&session, both(0, 2)), None);
+    let edit = change_on(&mut session, &both(0, 2), BarChange::Key(2));
+    assert_eq!(edit.commands, []);
+}
+
+#[test]
+fn key_over_two_bars_comes_back_after() {
+    let sharps = || {
+        (1..=5)
+            .map(|number| quarters(number, &[F_SHARP, C, G, G]))
+            .collect::<Vec<_>>()
+    };
+    let mut resting: Vec<Measure> = (1..=5).map(Measure::new).collect();
+    resting[0].multiple_rest = Some(5);
+    let mut score = piece([sharps(), resting]);
+    write_signs(&mut score);
+    let mut session = open(score, font_or_skip!());
+    let before = json(&session);
+
+    let edit = change(&mut session, 1, 2, BarChange::Key(2));
+    assert_eq!(edit.select, Some(range(1, 2)));
+    for part in 0..2 {
+        assert_eq!(keys(&session, part), fifths(&[(1, 2), (3, 0)]));
+    }
+    assert_eq!(
+        printed(&session, 0),
+        [
+            [SHARP, None, None, None],
+            [None, NATURAL, None, None],
+            [None, NATURAL, None, None],
+            [SHARP, None, None, None],
+            [SHARP, None, None, None],
+        ]
+    );
+    // The declared rest ends where a key is written.
+    let declared: Vec<_> = bars(&session, 1)
+        .iter()
+        .map(|bar| bar.multiple_rest)
+        .collect();
+    assert_eq!(declared, [Some(1), Some(2), None, Some(2), None]);
+    undone(&mut session, 1, &before);
+
+    // A signature of its own accidentals before the range comes back after
+    // it, and one stated after it stays. What is written or cleared is shown.
+    let own = Key::Custom(vec![(Step::F, Accidental::Sharp)]);
+    let other = Key::Custom(vec![(Step::C, Accidental::Sharp)]);
+    let custom = |inside: Option<Key>, after: Option<Key>| {
+        let mut measures = sharps();
+        measures[0].attributes.key = Some(own.clone());
+        measures[2].attributes.key = inside;
+        measures[2].attributes.key_hidden = true;
+        measures[3].attributes.key = after;
+        measures[3].attributes.key_hidden = true;
+        measures
+    };
+    let flat = Some(Key::Fifths(-1));
+    for (inside, after, restated) in [
+        (flat.clone(), None, Key::Fifths(-1)),
+        (flat, Some(other.clone()), other.clone()),
+        (None, None, own.clone()),
+    ] {
+        let written = || custom(inside.clone(), after.clone());
+        let mut score = piece([written(), written()]);
+        write_signs(&mut score);
+        let mut session = open(score, font_or_skip!());
+        let before = json(&session);
+        change(&mut session, 1, 2, BarChange::Key(2));
+        assert_eq!(
+            keys(&session, 0),
+            [(0, own.clone()), (1, Key::Fifths(2)), (3, restated)]
+        );
+        // The bar after keeps a key it stated as it was, hidden or not.
+        let hidden: Vec<_> = bars(&session, 0)
+            .iter()
+            .map(|bar| bar.attributes.key_hidden)
+            .collect();
+        let kept = inside.is_none();
+        assert_eq!(hidden, [false, false, kept, after.is_some(), false]);
+        assert!(signs_are_as_needed(&session));
+        undone(&mut session, 1, &before);
+    }
+}
+
+#[test]
+fn key_as_before_takes_the_change_off() {
+    let written = || {
+        let mut measures: Vec<Measure> = (1..=6)
+            .map(|number| quarters(number, &[F_SHARP, C, F, G]))
+            .collect();
+        measures[0].attributes.key = Some(Key::C_MAJOR);
+        measures
+    };
+    let mut score = piece([written(), written()]);
+    write_signs(&mut score);
+    let mut session = open(score, font_or_skip!());
+    let before = json(&session);
+    let nothing = |session: &mut Session, first, last, key| {
+        let edit = change(session, first, last, BarChange::Key(key));
+        assert_eq!(edit.commands, [], "{key}");
+        assert_eq!(edit.select, Some(range(first, last)));
+    };
+    nothing(&mut session, 2, 2, 0);
+    nothing(&mut session, 1, 3, 0);
+    // No key signature has that many.
+    nothing(&mut session, 2, 2, 8);
+    nothing(&mut session, 2, 2, -8);
+
+    change(&mut session, 2, 2, BarChange::Key(2));
+    nothing(&mut session, 2, 2, 2);
+    change(&mut session, 2, 2, BarChange::Key(0));
+    assert_eq!(json(&session), before);
+    change(&mut session, 1, 2, BarChange::Key(-4));
+    change(&mut session, 1, 2, BarChange::Key(0));
+    assert_eq!(json(&session), before);
+    undone(&mut session, 4, &before);
+
+    // A key stated again is no change; the run goes on to the next other key,
+    // on whichever staff that is.
+    let restated = || {
+        let mut measures = written();
+        measures[2].attributes.key = Some(Key::C_MAJOR);
+        measures
+    };
+    let changing = || {
+        let mut measures = written();
+        measures[4].attributes.key = Some(Key::Fifths(-1));
+        measures
+    };
+    let mut score = piece([restated(), changing()]);
+    write_signs(&mut score);
+    let mut session = open(score, font_or_skip!());
+    let before = json(&session);
+    change(&mut session, 1, 1, BarChange::Key(2));
+    assert_eq!(keys(&session, 0), fifths(&[(0, 0), (1, 2), (4, 0)]));
+    assert_eq!(keys(&session, 1), fifths(&[(0, 0), (1, 2), (4, -1)]));
+    assert!(signs_are_as_needed(&session));
+    undone(&mut session, 1, &before);
+
+    // The key of the next change joins up with it.
+    change(&mut session, 3, 3, BarChange::Key(-1));
+    assert_eq!(keys(&session, 1), fifths(&[(0, 0), (3, -1)]));
+    undone(&mut session, 1, &before);
+
+    // A signature of its own accidentals stated again is no change either.
+    let own = Key::Custom(vec![(Step::F, Accidental::Sharp)]);
+    let other = Key::Custom(vec![(Step::C, Accidental::Sharp)]);
+    let custom = || {
+        let mut measures = written();
+        measures[0].attributes.key = Some(own.clone());
+        measures[2].attributes.key = Some(own.clone());
+        measures[4].attributes.key = Some(other.clone());
+        measures
+    };
+    let mut score = piece([custom(), custom()]);
+    write_signs(&mut score);
+    let mut session = open(score, font_or_skip!());
+    let before = json(&session);
+    change(&mut session, 1, 1, BarChange::Key(2));
+    assert_eq!(
+        keys(&session, 0),
+        [(0, own.clone()), (1, Key::Fifths(2)), (4, other)]
+    );
+    assert!(signs_are_as_needed(&session));
+    undone(&mut session, 1, &before);
+
+    // The first bar of the score states its key even where it is the usual
+    // one.
+    let mut session = opened([numbered(3), numbered(3)], font_or_skip!());
+    let before = json(&session);
+    change(&mut session, 0, 0, BarChange::Key(0));
+    assert_eq!(keys(&session, 0), fifths(&[(0, 0)]));
+    undone(&mut session, 1, &before);
+}
+
+#[test]
+fn key_undoes_exactly() {
+    let mut score = chromatic();
+    let measures = &mut score.parts[0].staves[0].measures;
+    measures[0].attributes.key_hidden = true;
+    measures[2].attributes.key = Some(Key::Custom(vec![(Step::F, Accidental::Sharp)]));
+    let note = &mut chord_at(&mut measures[4], 0).notes[0];
+    note.accidental_parentheses = true;
+    let mut session = open(score, font_or_skip!());
+    let mut steps = vec![json(&session)];
+
+    for (first, last, key) in [(0, 0, 3), (1, 3, -2), (4, 4, 6), (0, 4, 1)] {
+        change(&mut session, first, last, BarChange::Key(key));
+        steps.push(json(&session));
+    }
+    for expected in steps.iter().rev().skip(1) {
+        session.undo().expect("there is a step to undo");
+        assert_eq!(&json(&session), expected);
+    }
+    for expected in &steps[1..] {
+        session.redo().expect("there is a step to redo");
+        assert_eq!(&json(&session), expected);
+    }
 }

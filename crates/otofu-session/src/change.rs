@@ -1,18 +1,20 @@
 //! Changes of what stands on the bars a [`BarRange`] chooses: barlines,
-//! repeat signs, endings and clefs. Barlines, repeats and endings reach every
-//! staff of the score, as the other commands on bars do; a clef reaches the
-//! selected staves alone. The range stays selected.
+//! repeat signs, endings, clefs and keys. Barlines, repeats and endings reach
+//! every staff of the score, as the other commands on bars do; a key every staff
+//! but a percussion one; a clef the selected staves alone. The range stays
+//! selected.
 //!
 //! A clef, key or metre holds over several selected bars, or from a single one
 //! up to where the music next changes it.
 
+use super::keys::{notes_of, sign_context};
 use super::{BarEdit, BarRange, BarRefusal, InForce, Session};
 use otofu_model::{
-    Barline, Beats, Clef, ClefShape, Command, EndingStop, Event, Measure, MeasureAttributes,
-    TimeSignature,
+    Accidental, Barline, Beats, Clef, ClefShape, Command, EndingStop, Event, Id, Key, Measure,
+    MeasureAttributes, TimeSignature,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 /// A change of what stands on the selected bars.
@@ -32,6 +34,9 @@ pub enum BarChange {
     SecondEnding,
     /// The clef from the first selected bar, on the selected staves.
     Clef(Clef),
+    /// The key from the first selected bar, as fifths written on the top
+    /// selected staff.
+    Key(i8),
 }
 
 /// What the page menu ticks for selected bars.
@@ -47,6 +52,9 @@ pub struct BarMarks {
     pub clef: Option<Clef>,
     /// Whether a selected staff takes a clef: not a percussion staff.
     pub takes_clef: bool,
+    /// At the first bar, of the staff a key is chosen for; `None` where every
+    /// staff is percussion.
+    pub key: Option<Key>,
 }
 
 /// One ending of the score as playback reads it, any staff counting.
@@ -62,9 +70,10 @@ struct Ending<'a> {
 
 impl Session {
     /// Makes `change` to the bars `range` covers: on every staff of the score,
-    /// but for a clef, which goes on the selected staves. No commands where the
-    /// bars already are that way or cannot take it. A second ending with no
-    /// first one before it is refused.
+    /// but for a clef, which goes on the selected staves, and a key, which
+    /// percussion staves do not take. No commands where the bars already are
+    /// that way or cannot take it. A second ending with no first one before it
+    /// is refused.
     pub fn change_bars(&self, range: &BarRange, change: BarChange) -> Result<BarEdit, BarRefusal> {
         let span = self.span(range).ok_or(BarRefusal::Gone)?;
         let len = self.even_len().ok_or(BarRefusal::Uneven)?;
@@ -233,6 +242,10 @@ impl Session {
             // A percussion staff's notes sound as drums, so its clef is not one
             // to choose.
             BarChange::Clef(_) => {}
+            BarChange::Key(fifths @ -7..=7) => {
+                self.write_key(range, &span, len, fifths, &mut commands, &mut cuts);
+            }
+            BarChange::Key(_) => {}
         }
         // An ending left following one that goes would never be played.
         for next in 1..endings.len() {
@@ -285,8 +298,8 @@ impl Session {
     }
 
     /// Barlines, repeats and endings are read from the top staff shown, as the
-    /// engraver reads endings and repeat counts; the clef from the selected
-    /// staves. `range` must be drawn and `span` within every staff.
+    /// engraver reads endings and repeat counts; the clef and key from the
+    /// selected staves. `range` must be drawn and `span` within every staff.
     fn marks_of(&self, range: &BarRange, span: &Range<usize>) -> BarMarks {
         let (part, staff) = self.rows(&BarRange {
             stack: true,
@@ -320,7 +333,33 @@ impl Session {
             times: closes.then(|| last.repeat_times.unwrap_or(2)),
             clef: self.shared_clef(range, span.start),
             takes_clef: !self.clef_rows(range, span.start).is_empty(),
+            key: self
+                .key_staff(range, span.start)
+                .and_then(|(part, staff)| Some(self.in_force(part, staff, span.start)?.key)),
         }
+    }
+
+    /// The staff a key is chosen for: the first selected one that takes a key,
+    /// or else the first of the score. A percussion staff takes none.
+    fn key_staff(&self, range: &BarRange, at: usize) -> Option<(usize, usize)> {
+        // Staves take a key where they take a clef.
+        let selected = self.clef_rows(range, at).first().map(|&(row, _)| row);
+        selected.or_else(|| self.key_rows(at).first().copied())
+    }
+
+    /// Every staff of the score that takes a key at the measure `at`, shown or
+    /// not.
+    fn key_rows(&self, at: usize) -> Vec<(usize, usize)> {
+        self.score
+            .parts
+            .iter()
+            .enumerate()
+            .flat_map(|(part, held)| (0..held.staves.len()).map(move |staff| (part, staff)))
+            .filter(|&(part, staff)| {
+                self.clef_at(part, staff, at, Beats::default())
+                    .is_some_and(|clef| clef.shape != ClefShape::Percussion)
+            })
+            .collect()
     }
 
     /// The selected staves that take a clef, each with the one it has at the
@@ -481,6 +520,126 @@ impl Session {
         cuts.extend(written);
     }
 
+    /// Writes what makes the key of `fifths`, as the staff it is chosen for
+    /// writes it, hold over the bars of `span`, or from its one bar up to the
+    /// next key change. Every pitch stays, so the signs are written again.
+    /// `cuts` takes the measures a key is newly written in.
+    fn write_key(
+        &self,
+        range: &BarRange,
+        span: &Range<usize>,
+        len: usize,
+        fifths: i8,
+        commands: &mut Vec<Command>,
+        cuts: &mut Vec<usize>,
+    ) {
+        let a = span.start;
+        let Some((reference, _)) = self.key_staff(range, a) else {
+            return;
+        };
+        let rows = self.key_rows(a);
+        let transpose = |part: usize| self.score.parts[part].transpose.unwrap_or_default();
+        // Only the distance within the octave moves a key.
+        let class = |part| transpose(part).chromatic.rem_euclid(12);
+        let chosen = Key::Fifths(fifths);
+        let concert = transpose(reference).concert_key(&chosen);
+        // As for a clef: what each staff has in force after the first bar.
+        let running: Vec<_> = rows
+            .iter()
+            .filter_map(|&(part, staff)| Some(self.entering(part, staff, a + 1)?.key))
+            .collect();
+        let (end, _) = range_end(span, len, |at| {
+            rows.iter()
+                .zip(&running)
+                .any(|(&(part, staff), force)| {
+                    let bar = &self.score.parts[part].staves[staff].measures[at];
+                    bar.attributes
+                        .key
+                        .as_ref()
+                        .is_some_and(|stated| stated != force)
+                })
+                .then_some(Beats::default())
+        });
+
+        // The bars the change can reach, on every staff, as they will stand.
+        let mut bars: Vec<Vec<Vec<Measure>>> = self
+            .score
+            .parts
+            .iter()
+            .map(|part| {
+                part.staves
+                    .iter()
+                    .map(|staff| staff.measures[a..len.min(end + 1)].to_vec())
+                    .collect()
+            })
+            .collect();
+        let mut changed = BTreeSet::new();
+        let mut written = BTreeSet::new();
+        for &(part, staff) in &rows {
+            let (Some(before), Some(after)) = (
+                self.entering(part, staff, a),
+                self.entering(part, staff, end),
+            ) else {
+                continue;
+            };
+            // Parts that transpose alike get the chosen key itself, which going
+            // through the concert key could turn into its enharmonic twin.
+            let value = if class(part) == class(reference) {
+                chosen.clone()
+            } else {
+                transpose(part).written_key(&concert)
+            };
+            let new = &mut bars[part][staff];
+            let field: fn(&mut MeasureAttributes) -> &mut Option<Key> =
+                |attributes| &mut attributes.key;
+            let opening = (a > 0).then_some(&before.key);
+            restate(new, end - a, &value, opening, Some(&after.key), field);
+
+            let (tied, measures) = sign_context(&self.score, part, staff);
+            let mut new_key = before.key;
+            for (at, ((old, old_key, time), new)) in (a..).zip(measures.skip(a).zip(new)) {
+                if let Some(stated) = &new.attributes.key {
+                    new_key = stated.clone();
+                }
+                if new.attributes.key != old.attributes.key {
+                    new.attributes.key_hidden = false;
+                    if new.attributes.key.is_some() {
+                        written.insert(at);
+                    }
+                }
+                if new_key != old_key {
+                    let before = needed(old, &old_key, &time, &tied);
+                    resign(new, &new_key, &time, &tied, &before);
+                }
+                if new != old {
+                    changed.insert(at - a);
+                }
+            }
+        }
+
+        let (Some(&first), Some(&last)) = (changed.first(), changed.last()) else {
+            return;
+        };
+        for staff in bars.iter_mut().flatten() {
+            staff.truncate(last + 1);
+            staff.drain(..first);
+        }
+        // One command for the run, since one for each bar or note would walk the
+        // score each time.
+        commands.push(Command::ReplaceMeasures {
+            at: a + first,
+            removed: last + 1 - first,
+            measures: bars,
+            spanners: self
+                .score
+                .parts
+                .iter()
+                .map(|part| part.spanners.clone())
+                .collect(),
+        });
+        cuts.extend(written);
+    }
+
     /// The endings of the score in order, `len` being its measures.
     fn endings(&self, len: usize) -> Vec<Ending<'_>> {
         let staves = || self.score.parts.iter().flat_map(|part| &part.staves);
@@ -631,6 +790,56 @@ fn restate<T: Clone + PartialEq>(
             Some(own) if own == value => *stated = None,
             Some(_) => {}
             None => *stated = after.filter(|&after| after != value).cloned(),
+        }
+    }
+}
+
+/// What each note of `measure` needs printed under `key`.
+fn needed(
+    measure: &Measure,
+    key: &Key,
+    time: &TimeSignature,
+    tied: &HashSet<Id>,
+) -> HashMap<Id, Option<Accidental>> {
+    let mut signed = measure.clone();
+    signed.write_accidentals(key, time, tied);
+    notes_of(&signed)
+        .map(|note| (note.id, note.accidental))
+        .collect()
+}
+
+/// Writes the signs of a bar whose key or barlines changed, `before` holding
+/// what each of its notes needed in the old bars. A note gets the sign it needs
+/// now. One that needs none keeps what is printed, as a courtesy, unless it
+/// needed one before.
+fn resign(
+    measure: &mut Measure,
+    key: &Key,
+    time: &TimeSignature,
+    tied: &HashSet<Id>,
+    before: &HashMap<Id, Option<Accidental>>,
+) {
+    let now = needed(measure, key, time, tied);
+    for event in measure
+        .voices
+        .iter_mut()
+        .flat_map(|voice| &mut voice.events)
+    {
+        let Event::Chord(chord) = event else {
+            continue;
+        };
+        let graces = chord.graces.iter_mut().flat_map(|grace| &mut grace.notes);
+        for note in graces.chain(&mut chord.notes) {
+            let was = before.get(&note.id).copied().flatten();
+            let is = now.get(&note.id).copied().flatten();
+            // Parentheses mark a reminder, which a sign that is now needed or
+            // gone is not.
+            if was.is_some() != is.is_some() {
+                note.accidental_parentheses = false;
+            }
+            if was.is_some() || is.is_some() {
+                note.accidental = is;
+            }
         }
     }
 }

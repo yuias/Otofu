@@ -11,7 +11,7 @@ use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Articulation, Barline, Beats, Chord, Clef, Command, Duration, Event, Id,
-    Instrument, Measure, NotePlacement, NoteValue, Part, Pitch, Score, Staff, Step, Voice,
+    Instrument, Key, Measure, NotePlacement, NoteValue, Part, Pitch, Score, Staff, Step, Voice,
 };
 use otofu_session::{
     BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, Entry, Held,
@@ -470,6 +470,7 @@ fn a_bar_change_crosses() {
             BarChange::Clef(Clef::BASS),
             r#"{"Clef":{"shape":"F","line":4,"octave_change":0}}"#,
         ),
+        (BarChange::Key(-3), r#"{"Key":-3}"#),
     ] {
         assert_eq!(serde_json::to_string(&change).expect("writable"), written);
         assert_eq!(
@@ -489,6 +490,7 @@ fn bar_marks_cross() {
         times: Some(3),
         clef: Some(Clef::TREBLE),
         takes_clef: true,
+        key: Some(Key::Fifths(-3)),
     };
     let json = serde_json::to_string(&marks).expect("writable");
     assert_eq!(
@@ -496,7 +498,8 @@ fn bar_marks_cross() {
         concat!(
             r#"{"barline":"RepeatEnd","repeat":true,"#,
             r#""first_ending":true,"second_ending":false,"times":3,"#,
-            r#""clef":{"shape":"G","line":2,"octave_change":0},"takes_clef":true}"#
+            r#""clef":{"shape":"G","line":2,"octave_change":0},"takes_clef":true,"#,
+            r#""key":{"Fifths":-3}}"#
         )
     );
     assert_eq!(
@@ -511,13 +514,14 @@ fn bar_marks_cross() {
         times: None,
         clef: None,
         takes_clef: false,
+        key: None,
     };
     assert_eq!(
         serde_json::to_string(&plain).expect("writable"),
         concat!(
             r#"{"barline":"Regular","repeat":false,"#,
             r#""first_ending":false,"second_ending":false,"times":null,"#,
-            r#""clef":null,"takes_clef":false}"#
+            r#""clef":null,"takes_clef":false,"key":null}"#
         )
     );
 }
