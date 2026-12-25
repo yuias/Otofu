@@ -63,6 +63,8 @@ pub enum Action {
     EnterRest,
     /// Makes a triplet of what is selected, or takes its tuplet off.
     Tuplet,
+    /// Asks for the ratio of a new tuplet: the page menu's Tuplet….
+    TupletOther,
     Select,
     Enter,
     /// Switches between inserting and overwriting while entering.
@@ -169,6 +171,7 @@ impl Action {
             "dot" => Action::Dot,
             "enterRest" => Action::EnterRest,
             "tuplet" => Action::Tuplet,
+            "tupletOther" => Action::TupletOther,
             "select" => Action::Select,
             "enter" => Action::Enter,
             "entryMode" => Action::EntryMode,
@@ -228,6 +231,9 @@ impl Action {
         if binding.shift {
             keys.push("Shift".to_owned());
         }
+        if binding.alt {
+            keys.push(if mac { "⌥" } else { "Alt" }.to_owned());
+        }
         keys.push(label(&binding.code));
         keys
     }
@@ -241,6 +247,8 @@ pub struct Binding {
     /// Command on a Mac, Ctrl elsewhere.
     pub primary: bool,
     pub shift: bool,
+    /// Option on a Mac, Alt elsewhere.
+    pub alt: bool,
     /// The egui key for `code`. `None` for a numpad key: egui-winit reports
     /// numpad digits as the main-row digits, so a numpad binding cannot be told
     /// from the digit's own and is dropped.
@@ -259,6 +267,8 @@ struct RawBinding {
     primary: bool,
     #[serde(default)]
     shift: bool,
+    #[serde(default)]
+    alt: bool,
 }
 
 /// The shared table, in the order of its actions' names.
@@ -282,6 +292,7 @@ static TABLE: LazyLock<Vec<(Action, Vec<Binding>)>> = LazyLock::new(|| {
                     code: raw.code,
                     primary: raw.primary,
                     shift: raw.shift,
+                    alt: raw.alt,
                 })
                 .collect();
             (action, bindings)
@@ -302,7 +313,7 @@ pub fn table() -> impl Iterator<Item = (Action, &'static [Binding])> {
 /// Holding Space sends repeats, which would toggle playback every few
 /// milliseconds, so a repeated key gives neither play action. Nor does it give
 /// a rest, which a key held a moment too long would enter several of, or a
-/// tuplet, which it would make and take off in turn.
+/// tuplet, which it would make and take off in turn, or the Tuplet dialog.
 ///
 /// egui-winit turns primary+X, C and V into `Event::Cut`, `Event::Copy` and
 /// `Event::Paste` and sends no key, so the events are what arrives. A key for
@@ -351,7 +362,7 @@ pub fn pressed(events: &[egui::Event], mac: bool, native_menu: bool) -> Vec<Acti
                 binding.key == Some(key)
                     && binding.primary == primary
                     && binding.shift == modifiers.shift
-                    && !modifiers.alt
+                    && binding.alt == modifiers.alt
             })?;
             Some((*action, at))
         });
@@ -361,7 +372,11 @@ pub fn pressed(events: &[egui::Event], mac: bool, native_menu: bool) -> Vec<Acti
             && !(*repeat
                 && matches!(
                     action,
-                    Action::Play | Action::PlayFromStart | Action::EnterRest | Action::Tuplet
+                    Action::Play
+                        | Action::PlayFromStart
+                        | Action::EnterRest
+                        | Action::Tuplet
+                        | Action::TupletOther
                 ))
         {
             actions.push(action);

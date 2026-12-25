@@ -386,6 +386,10 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                 Msg::CtxTriplet
             };
             kinds.push(plain(Action::Tuplet, text));
+            // A tuplet keeps its ratio until it is taken off.
+            if !marked.tuplet {
+                kinds.push(plain(Action::TupletOther, Msg::CtxTuplet));
+            }
         }
     }
     if chords {

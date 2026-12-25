@@ -262,6 +262,8 @@ pub enum Effect {
     Layout,
     /// Show the Time Signature dialog for the bars held.
     TimeSignature,
+    /// Show the Tuplet dialog for the notes and rests held.
+    Tuplet,
     /// Pick a file and write the PDF.
     ExportPdf,
     ExportMusicXml,
@@ -895,6 +897,48 @@ impl Editor {
                 None
             }
         }
+    }
+
+    /// Applies a tuplet made or taken off and moves entry on past it. Whether
+    /// the page shown has to be drawn again.
+    fn retupled(&mut self, edit: Result<Vec<Command>, RhythmRefusal>) -> bool {
+        let Some(changed) = self.apply_rhythm(edit) else {
+            return false;
+        };
+        // Taking a tuplet off can take away rests that were held.
+        let score = self.doc.session().score();
+        self.picks
+            .retain(|pick| score.locate(pick.source.id).is_some());
+        let ids = self.ids();
+        // The next note goes to the tuplet's next place, and a MIDI key still
+        // held starts no chord there.
+        if self.entering {
+            self.keys.entered(self.doc.session(), &ids);
+        }
+        let redraw = self.settle(&changed);
+        if self.entering {
+            self.announce();
+            if let Some(&first) = ids.first() {
+                self.follow_caret(first);
+            }
+        }
+        redraw
+    }
+
+    /// What the Tuplet dialog is to act on, the selection and the entry mode in
+    /// force; `None` where the menu does not offer it.
+    pub fn tuplet_asked(&self) -> Option<(Vec<Id>, Option<EntryMode>)> {
+        let held = self.held();
+        let offered = (!held.chords.is_empty() || !held.rests.is_empty())
+            && self.bars().is_none()
+            && !self.marked().tuplet;
+        offered.then(|| (self.ids(), self.entering.then_some(self.mode)))
+    }
+
+    /// Makes the tuplet the Tuplet dialog asks for, of what it was opened on.
+    pub fn make_tuplet(&mut self, ids: &[Id], ratio: TupletRatio, entering: Option<EntryMode>) {
+        let edit = self.doc.session().make_tuplet(ids, ratio, entering);
+        self.redraw |= self.retupled(edit);
     }
 
     /// The place navigation moved to, once: the page scrolls it into view.
@@ -1729,28 +1773,13 @@ impl Editor {
                     let entering = self.entering.then_some(self.mode);
                     session.make_tuplet(&ids, TupletRatio::new(3, 2), entering)
                 };
-                let Some(changed) = self.apply_rhythm(edit) else {
-                    return Effect::None;
+                return if self.retupled(edit) {
+                    Effect::Redraw
+                } else {
+                    Effect::None
                 };
-                // Taking a tuplet off can take away rests that were held.
-                let score = self.doc.session().score();
-                self.picks
-                    .retain(|pick| score.locate(pick.source.id).is_some());
-                let ids = self.ids();
-                // The next note goes to the tuplet's next place, and a MIDI
-                // key still held starts no chord there.
-                if self.entering {
-                    self.keys.entered(self.doc.session(), &ids);
-                }
-                let redraw = self.settle(&changed);
-                if self.entering {
-                    self.announce();
-                    if let Some(&first) = ids.first() {
-                        self.follow_caret(first);
-                    }
-                }
-                return if redraw { Effect::Redraw } else { Effect::None };
             }
+            Action::TupletOther if self.tuplet_asked().is_some() => return Effect::Tuplet,
             // The bars stay selected, as places rather than what filled them.
             Action::Delete | Action::Rest if self.bars().is_some() => {
                 let (session, ids) = (self.doc.session(), self.ids());

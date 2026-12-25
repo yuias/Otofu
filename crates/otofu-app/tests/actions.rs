@@ -103,6 +103,7 @@ fn keys_match_by_physical_key() {
             let key = Key::from_name(&binding.code).expect("the code names a key");
             let modifiers = Modifiers {
                 shift: binding.shift,
+                alt: binding.alt,
                 ..if binding.primary {
                     CTRL
                 } else {
@@ -129,8 +130,8 @@ fn keys_match_by_physical_key() {
         [Action::Value(NoteValue::Quarter)]
     );
 
-    // Shift tells Backspace's two bindings apart, and Alt turns a key into
-    // none of them.
+    // Shift tells Backspace's two bindings apart, and Alt turns a key that
+    // does not ask for it into none of them.
     assert_eq!(
         pressed(
             &[press(Key::Backspace, None, Modifiers::NONE)],
@@ -168,6 +169,53 @@ fn keys_match_by_physical_key() {
     };
     assert!(pressed(&[release], false, false).is_empty());
     assert!(pressed(&[press(Key::Q, None, Modifiers::NONE)], false, false).is_empty());
+}
+
+#[test]
+fn alt_nine_is_not_nine() {
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::NONE
+    };
+    let nine = |modifiers| [press(Key::Num9, Some(Key::Num9), modifiers)];
+    for mac in [false, true] {
+        assert_eq!(pressed(&nine(Modifiers::NONE), mac, true), [Action::Tuplet]);
+        assert_eq!(pressed(&nine(alt), mac, true), [Action::TupletOther]);
+    }
+    assert_eq!(Action::Tuplet.keys(true), ["9"]);
+    assert_eq!(Action::TupletOther.keys(true), ["⌥", "9"]);
+    assert_eq!(Action::TupletOther.keys(false), ["Alt", "9"]);
+
+    // Held, it would ask again once the dialog is answered.
+    let held = Event::Key {
+        key: Key::Num9,
+        physical_key: Some(Key::Num9),
+        pressed: true,
+        repeat: true,
+        modifiers: alt,
+    };
+    assert!(pressed(&[held], false, false).is_empty());
+
+    // Alt with any other bound key is still no action.
+    for (action, bindings) in actions::table() {
+        for binding in bindings {
+            let Some(key) = Key::from_name(&binding.code) else {
+                continue;
+            };
+            if binding.code.starts_with("Numpad") || binding.alt || key == Key::Num9 {
+                continue;
+            }
+            let modifiers = Modifiers {
+                shift: binding.shift,
+                ..if binding.primary { CTRL | alt } else { alt }
+            };
+            assert!(
+                pressed(&[press(key, Some(key), modifiers)], false, false).is_empty(),
+                "Alt with {} on {action:?}",
+                binding.code
+            );
+        }
+    }
 }
 
 #[test]

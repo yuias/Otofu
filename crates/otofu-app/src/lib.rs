@@ -17,6 +17,7 @@ pub mod dialogs {
     pub mod time_signature;
     #[cfg(feature = "midi")]
     pub mod track_mapping;
+    pub mod tuplet;
 }
 pub mod doc;
 pub mod editor;
@@ -47,7 +48,7 @@ use assets::Fonts;
 use dialogs::{
     file_info, layout, new_score,
     notice::{self, Answer, Notice},
-    pdf_export, preferences, time_signature,
+    pdf_export, preferences, time_signature, tuplet,
 };
 use doc::{Doc, Opening};
 use editor::{Editor, Effect, Leave};
@@ -96,6 +97,8 @@ enum Form {
     Layout(Box<layout::Wanted>),
     /// The page menu's Time Signature…, for the bars held.
     TimeSignature(time_signature::Wanted),
+    /// The page menu's Tuplet…, for what was selected when it opened.
+    Tuplet(tuplet::Wanted),
     Preferences(preferences::Wanted),
     /// File › Export › PDF…: the options of the job, before the save panel.
     PdfExport(pdf_export::Wanted),
@@ -709,6 +712,12 @@ impl App {
                     ctx.request_repaint();
                 }
             }
+            Effect::Tuplet => {
+                if let Some((ids, entering)) = self.editor.tuplet_asked() {
+                    self.form = Some(Form::Tuplet(tuplet::Wanted::new(ids, entering)));
+                    ctx.request_repaint();
+                }
+            }
             Effect::Leave(leave) => self.job = Some(Job::Leave(leave)),
             Effect::Unsaved(leave) => self.ask = Some(Ask::Unsaved(leave)),
             Effect::Save { as_new } => self.job = Some(Job::Save { as_new, then: None }),
@@ -980,6 +989,17 @@ impl eframe::App for App {
                 Some(time_signature::Outcome::Cancel) => true,
                 Some(time_signature::Outcome::Apply(change)) => {
                     self.perform(&ctx, Action::Bars(change));
+                    true
+                }
+            },
+            Some(Form::Tuplet(wanted)) => match tuplet::show(&ctx, wanted) {
+                None => false,
+                Some(tuplet::Outcome::Cancel) => true,
+                Some(tuplet::Outcome::Apply(ratio)) => {
+                    self.editor.make_tuplet(&wanted.ids, ratio, wanted.entering);
+                    if self.editor.take_redraw() {
+                        self.page.invalidate();
+                    }
                     true
                 }
             },

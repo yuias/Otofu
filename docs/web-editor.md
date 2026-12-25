@@ -188,6 +188,13 @@ free time grows or shrinks instead. While entering, one note or rest makes room
 differently: as if the missing length were entered after it, so insert pushes
 the later music on and overwrite replaces it. A tuplet never crosses a barline.
 
+The context menu's Tuplet…, or Alt+9 (Option+9 on macOS), makes one of another
+ratio. It asks for the number of
+notes and how many of the same value they take the space of, 3 and 2 to start
+with, each from 2 to 16: 5 in the space of 4, for instance. The rest is as for
+`9`, and two equal numbers change nothing. It is offered where Triplet is, and
+Alt with the numpad's 9 does not open it.
+
 `9` on a tuplet, or Remove Tuplet, takes off every tuplet the selection is in.
 Each note keeps its written value, the rests after the last note of the tuplet
 and then those after it in the measure give up the room the longer values need,

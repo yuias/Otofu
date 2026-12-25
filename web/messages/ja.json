@@ -150,6 +150,7 @@
   "ctx_dot": "付点",
   "ctx_double_dot": "複付点",
   "ctx_triplet": "3連符",
+  "ctx_tuplet": "連符…",
   "ctx_tuplet_off": "連符を解除",
   "ctx_stem_flip": "符幹を反転",
   "ctx_stem_auto": "符幹を自動に",
@@ -426,5 +427,8 @@
   "layout_cancel": "キャンセル",
   "time_title": "拍子",
   "time_ok": "OK",
-  "time_cancel": "キャンセル"
+  "time_cancel": "キャンセル",
+  "tuplet_title": "連符",
+  "tuplet_actual": "音符の数",
+  "tuplet_normal": "何個分の長さ"
 }

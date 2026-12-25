@@ -38,6 +38,7 @@ export type Action =
   | 'dot'
   | 'enterRest'
   | 'tuplet'
+  | 'tupletOther'
   | 'tie'
   | 'slur'
   | 'crescendo'
@@ -48,7 +49,7 @@ export type Action =
   | `value:${Enterable}`;
 
 /// One way of pressing an action. `primary` is Ctrl, or Command on a Mac.
-type Binding = { code: string; primary?: boolean; shift?: boolean };
+type Binding = { code: string; primary?: boolean; shift?: boolean; alt?: boolean };
 
 // The table is shared with the desktop app. Entries only that app can have,
 // such as New and Quit, are not actions here.
@@ -74,7 +75,7 @@ export function actionFor(event: KeyboardEvent): Action | undefined {
         binding.code === event.code &&
         !!binding.primary === primary &&
         !!binding.shift === event.shiftKey &&
-        !event.altKey
+        !!binding.alt === event.altKey
       ) {
         return action;
       }
@@ -116,6 +117,7 @@ export function keysFor(action: Action): string[] {
   const keys: string[] = [];
   if (binding.primary) keys.push(MAC ? '⌘' : 'Ctrl');
   if (binding.shift) keys.push('Shift');
+  if (binding.alt) keys.push(ALTERNATE_KEY);
   keys.push(label(binding.code));
   return keys;
 }

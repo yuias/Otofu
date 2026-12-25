@@ -1,5 +1,5 @@
-//! The New Score, File Info, Page Layout, Time Signature and Export PDF dialogs,
-//! driven through the window.
+//! The New Score, File Info, Page Layout, Time Signature, Tuplet and Export PDF
+//! dialogs, driven through the window.
 
 mod reference;
 mod ui_font;
@@ -30,10 +30,10 @@ use otofu_app::{
 };
 use otofu_drawlist::Point;
 use otofu_model::{
-    Chord, Command, Event as Music, Instrument, MeasureAttributes, NoteValue, Pitch, Step,
-    TimeSignature, TimeSymbol, TupletRatio,
+    Chord, Command, Duration, Event as Music, Instrument, MeasureAttributes, NoteValue, Pitch,
+    Step, TimeSignature, TimeSymbol, TupletRatio,
 };
-use otofu_session::NewDocument;
+use otofu_session::{KeyEvent, NewDocument};
 use reference::HarnessExt;
 
 const WINDOW: egui::Vec2 = vec2(900.0, 640.0);
@@ -801,7 +801,7 @@ fn time_signature_refusal_names_the_measure() {
     // A quarter-note triplet on the second to fourth beats of the second bar,
     // which a barline of two-four would cut.
     let quarter = |tuplet: Option<(bool, bool)>| {
-        let mut value = otofu_model::Duration::new(NoteValue::Quarter);
+        let mut value = Duration::new(NoteValue::Quarter);
         if tuplet.is_some() {
             value = value.with_tuplet(TupletRatio::new(3, 2));
         }
@@ -846,6 +846,185 @@ fn time_signature_dialog_looks_right() {
         let mut harness = harness(theme, &fonts);
         hold_bars(&mut harness, 1, 1);
         open(&mut harness, Action::TimeSignature);
+        settle(&mut harness);
+        harness.snapshot_or_create(name);
+        results.extend(harness.take_snapshot_results());
+    }
+}
+
+/// Enters an eighth at the start of the first bar with a key, which leaves it
+/// selected and the editor entering.
+fn strike_eighth(harness: &mut Harness<'_, App>) {
+    let editor = &mut harness.state_mut().editor;
+    editor.choose_value(NoteValue::Eighth);
+    editor.perform(Action::Enter);
+    editor.key(KeyEvent::Down(60), true);
+    editor.key(KeyEvent::Up(60), true);
+    harness.run();
+}
+
+/// The ratio of each event of the first bar's first voice that is in a tuplet.
+fn ratios(harness: &Harness<'_, App>) -> Vec<(u16, u16)> {
+    let score = harness.state().editor.doc().session().score();
+    score.parts[0].staves[0].measures[0].voices[0]
+        .events
+        .iter()
+        .filter_map(|event| match event.duration() {
+            Duration::Written { tuplet, .. } => tuplet,
+            _ => None,
+        })
+        .map(|ratio| (ratio.actual, ratio.normal))
+        .collect()
+}
+
+fn offers_tuplet(harness: &Harness<'_, App>) -> bool {
+    menu::context(&harness.state().editor)
+        .iter()
+        .any(|entry| matches!(entry, Entry::Item(item) if item.action == Action::TupletOther))
+}
+
+fn numbers_shown(harness: &Harness<'_, App>) -> (String, String) {
+    let shown = |name| field(harness, tr(name)).value().unwrap();
+    (shown(Msg::TupletActual), shown(Msg::TupletNormal))
+}
+
+#[test]
+fn tuplet_dialog_starts_at_three_in_two() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    // Nothing selected, then bars: there is nothing to make a tuplet of.
+    for bars in [false, true] {
+        if bars {
+            hold_bars(&mut harness, 1, 1);
+        }
+        assert!(!offers_tuplet(&harness));
+        open(&mut harness, Action::TupletOther);
+        assert!(!harness.state().dialog_open());
+    }
+
+    strike_eighth(&mut harness);
+    assert!(offers_tuplet(&harness));
+    let before = score_json(&harness);
+    for _ in 0..2 {
+        open(&mut harness, Action::TupletOther);
+        assert_eq!(numbers_shown(&harness), ("3".to_owned(), "2".to_owned()));
+        assert!(field(&harness, tr(Msg::TupletActual)).is_focused());
+        type_into(&mut harness, tr(Msg::TupletActual), "7");
+        harness.get_by_label(tr(Msg::TimeCancel)).click();
+        harness.run();
+        assert!(!harness.state().dialog_open());
+        assert_eq!(score_json(&harness), before);
+    }
+
+    // In a tuplet the ratio stands until it is taken off.
+    open(&mut harness, Action::Tuplet);
+    assert!(!offers_tuplet(&harness));
+    open(&mut harness, Action::TupletOther);
+    assert!(!harness.state().dialog_open());
+}
+
+#[test]
+fn tuplet_dialog_ok_is_one_undo() {
+    let Some(fonts) = fonts() else { return };
+    // Numbers out of range are brought into it.
+    for (entering, typed, want) in [
+        (true, ("5", "4"), (5, 4)),
+        (false, ("5", "4"), (5, 4)),
+        (false, ("1", "3"), (2, 3)),
+        (false, ("40", "8"), (16, 8)),
+    ] {
+        let mut harness = harness(Theme::Light, &fonts);
+        strike_eighth(&mut harness);
+        if !entering {
+            harness.state_mut().editor.perform(Action::Select);
+        }
+        let before = score_json(&harness);
+        let caret = harness.state().editor.caret_line();
+
+        open(&mut harness, Action::TupletOther);
+        type_into(&mut harness, tr(Msg::TupletActual), typed.0);
+        type_into(&mut harness, tr(Msg::TupletNormal), typed.1);
+        harness.key_press(Key::Enter);
+        harness.run();
+
+        assert!(!harness.state().dialog_open());
+        assert_eq!(ratios(&harness), vec![want; usize::from(want.0)]);
+        // Entry goes on at the tuplet's next place.
+        assert_eq!(entering, harness.state().editor.caret_line() != caret);
+        harness.state_mut().editor.perform(Action::Undo);
+        assert_eq!(score_json(&harness), before, "{typed:?}");
+    }
+}
+
+#[test]
+fn tuplet_dialog_takes_a_number_typed_on_opening() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    strike_eighth(&mut harness);
+    open(&mut harness, Action::TupletOther);
+    field(&harness, tr(Msg::TupletActual)).type_text("5");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(ratios(&harness), [(5, 2); 5], "not 35");
+}
+
+#[test]
+fn tuplet_dialog_equal_numbers_change_nothing() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    strike_eighth(&mut harness);
+    let before = score_json(&harness);
+    let revision = harness.state().editor.doc().session().revision();
+
+    open(&mut harness, Action::TupletOther);
+    type_into(&mut harness, tr(Msg::TupletActual), "4");
+    type_into(&mut harness, tr(Msg::TupletNormal), "4");
+    harness.get_by_label(tr(Msg::TimeOk)).click();
+    harness.run();
+
+    assert!(!harness.state().dialog_open());
+    assert_eq!(score_json(&harness), before);
+    assert_eq!(harness.state().editor.doc().session().revision(), revision);
+}
+
+#[test]
+fn tuplet_dialog_takes_no_character_from_option_nine() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    strike_eighth(&mut harness);
+    // The press that opens the dialog, then the key still held. What the key
+    // types differs by system and layout, and may be the digit itself.
+    for (repeat, typed) in [(false, "9"), (true, "ª"), (true, "9")] {
+        let key = Event::Key {
+            key: Key::Num9,
+            physical_key: Some(Key::Num9),
+            pressed: true,
+            repeat,
+            modifiers: Modifiers {
+                alt: true,
+                ..Modifiers::NONE
+            },
+        };
+        // Both in one frame, as the window delivers them; `Harness::event`
+        // would give each a frame of its own.
+        harness
+            .input_mut()
+            .events
+            .extend([key, Event::Text(typed.to_owned())]);
+        harness.run();
+        assert_eq!(numbers_shown(&harness), ("3".to_owned(), "2".to_owned()));
+    }
+}
+
+#[test]
+fn tuplet_dialog_looks_right() {
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in [(Theme::Light, "tuplet_light"), (Theme::Dark, "tuplet_dark")] {
+        let mut harness = harness(theme, &fonts);
+        strike_eighth(&mut harness);
+        open(&mut harness, Action::TupletOther);
         settle(&mut harness);
         harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());

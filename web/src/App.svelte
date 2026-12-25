@@ -14,6 +14,7 @@
   import ToolPalette from './components/ToolPalette.svelte';
   import TopBar, { type Fit } from './components/TopBar.svelte';
   import TimeSignatureDialog from './components/TimeSignatureDialog.svelte';
+  import TupletDialog from './components/TupletDialog.svelte';
   import TrackMappingDialog from './components/TrackMappingDialog.svelte';
   import VersionNoticeDialog from './components/VersionNoticeDialog.svelte';
   import Icon from './components/Icon.svelte';
@@ -436,6 +437,10 @@
   /// What `TimeSignatureDialog` was opened on: the held range, and the metre
   /// in force at its first bar.
   let timeAsked: { range: string; time: TimeSignature } | null = $state(null);
+  let tupletOpen = $state(false);
+  /// What `TupletDialog` was opened on: the selection, and the entry mode in
+  /// force, which says how room is made.
+  let tupletAsked: { ids: string; entering: EntryMode | undefined } | null = $state(null);
   let layoutOpen = $state(false);
   /// The settings `LayoutDialog` opens with, read fresh from the engine each
   /// time it is asked to open, the same as `editingInfo`.
@@ -533,6 +538,8 @@
   );
   // Dots go on rests where no chord is held.
   const canDot = $derived(chords.length > 0 || holding.rests.length > 0);
+  // A tuplet keeps its ratio until it is taken off.
+  const canTupletOther = $derived(canDot && !heldBars && !marked.tuplet);
   /// The head the context menu's Notehead submenu marks as current: the first
   /// selected note's, since `setHead` sets every selected note to the one
   /// chosen regardless of what each started as.
@@ -1883,7 +1890,7 @@
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || timeOpen || typing) return false;
+    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || timeOpen || tupletOpen || typing) return false;
     if (!engine) return false;
     // The window hears every key, including the ones meant for the controls:
     // a field and an open menu take all of them. A selection can make a text
@@ -1991,6 +1998,13 @@
       event.preventDefault();
       // A held key would make the tuplet and take it off in turn.
       if (!event.repeat) tuplet();
+      return;
+    }
+    if (action === 'tupletOther') {
+      if (!canTupletOther) return;
+      // Option+9 would type a character on a Mac.
+      event.preventDefault();
+      if (!event.repeat) openTuplet();
       return;
     }
     const toward = TOWARD[action];
@@ -2117,11 +2131,30 @@
   /// Makes a triplet of what is selected, or takes its tuplet off.
   function tuplet() {
     if (!engine) return;
-    const answer = marked.tuplet
-      ? engine.takeTuplet(pickedIds)
-      : engine.makeTuplet(pickedIds, 3, 2, entering ? entryMode : undefined);
+    retupled(
+      marked.tuplet
+        ? engine.takeTuplet(pickedIds)
+        : engine.makeTuplet(pickedIds, 3, 2, entering ? entryMode : undefined),
+    );
+  }
+
+  /// Opens the Tuplet dialog on what is selected.
+  function openTuplet() {
+    tupletAsked = { ids: pickedIds, entering: entering ? entryMode : undefined };
+    tupletOpen = true;
+  }
+
+  /// What the Tuplet dialog sends on OK.
+  function applyTuplet(actual: number, normal: number) {
+    // A file that finished loading behind the dialog holds other notes, or none.
+    if (!engine || tupletAsked?.ids !== pickedIds) return;
+    retupled(engine.makeTuplet(tupletAsked.ids, actual, normal, tupletAsked.entering));
+  }
+
+  /// Applies a tuplet made or taken off and moves entry on past it.
+  function retupled(answer: string) {
     const applied = rhythmDone(answer);
-    if (!applied) return;
+    if (!engine || !applied) return;
     // Taking a tuplet off can take away rests that were held.
     const gone = new Set(applied.flatMap((c) => ('RemoveEvent' in c ? [c.RemoveEvent.id] : [])));
     picks = picks.filter((pick) => !gone.has(pick.id));
@@ -2470,6 +2503,9 @@
                     {@render menuToggle(m.ctx_double_dot(), doubleDot, marked.double_dot)}
                     {#if !heldBars}
                       {@render menuItem(marked.tuplet ? m.ctx_tuplet_off() : m.ctx_triplet(), tuplet, keysFor('tuplet'))}
+                      {#if canTupletOther}
+                        {@render menuItem(m.ctx_tuplet(), openTuplet, keysFor('tupletOther'))}
+                      {/if}
                     {/if}
                   {/if}
                   {#if chords.length > 0}
@@ -2653,6 +2689,7 @@
   />
   <PdfExportDialog bind:open={pdfOpen} onexport={writePdf} />
   <TimeSignatureDialog bind:open={timeOpen} time={timeAsked?.time ?? null} onapply={applyTime} />
+  <TupletDialog bind:open={tupletOpen} onapply={applyTuplet} />
   {#if recovering}
     <RecoveryDialog
       bind:open={recoverOpen}

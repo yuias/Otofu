@@ -72,6 +72,10 @@
     "why": "Finale's Simple Entry key for a tuplet. It picks no value either.",
     "bindings": [{ "code": "Digit9" }, { "code": "Numpad9" }]
   },
+  "tupletOther": {
+    "why": "The triplet's key with Alt, for any other ratio. Not on the numpad, since Windows types character codes with Alt there.",
+    "bindings": [{ "code": "Digit9", "alt": true }]
+  },
   "tie": {
     "why": "The initial of the word. It is none of A to G, which stay free for entering notes by name.",
     "bindings": [{ "code": "KeyT" }]

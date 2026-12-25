@@ -150,6 +150,7 @@
   "ctx_dot": "Dot",
   "ctx_double_dot": "Double Dot",
   "ctx_triplet": "Triplet",
+  "ctx_tuplet": "Tuplet…",
   "ctx_tuplet_off": "Remove Tuplet",
   "ctx_stem_flip": "Flip Stem",
   "ctx_stem_auto": "Automatic Stem",
@@ -426,5 +427,8 @@
   "layout_cancel": "Cancel",
   "time_title": "Time Signature",
   "time_ok": "OK",
-  "time_cancel": "Cancel"
+  "time_cancel": "Cancel",
+  "tuplet_title": "Tuplet",
+  "tuplet_actual": "Number of notes",
+  "tuplet_normal": "In the space of"
 }
