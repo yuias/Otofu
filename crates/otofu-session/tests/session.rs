@@ -7914,3 +7914,525 @@ fn sounds_survive_open_and_save() {
     assert_eq!(reopened.document().sounds, vec![chosen, other]);
     assert_eq!(reopened.revision(), 0);
 }
+
+/// The ends of every curve of a kind in the first part.
+fn curve_ends(session: &Session, kind: SpannerKind) -> Vec<(Id, Id)> {
+    session.score().parts[0]
+        .spanners
+        .iter()
+        .filter(|spanner| spanner.kind == kind)
+        .map(|spanner| (spanner.from, spanner.to))
+        .collect()
+}
+
+fn press_tie(session: &mut Session, ids: &[Id]) {
+    let commands = session.tie_toggle(ids).expect("something changes");
+    session.apply(commands).expect("the edit applies");
+}
+
+fn press_slur(session: &mut Session, ids: &[Id]) {
+    let commands = session.slur_toggle(ids).expect("something changes");
+    session.apply(commands).expect("the edit applies");
+}
+
+/// The first note of the chord at `index` of the first voice of `measure`.
+fn head_of(score: &Score, measure: usize, index: usize) -> Id {
+    chord_ids(score, measure, index).1[0]
+}
+
+#[test]
+fn tie_toggle_ties_one_note_forward_and_takes_it_off() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::C),
+        quarter_at(Step::C),
+    ]]);
+    let [first, second] = [0, 1].map(|index| head_of(&score, 0, index));
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press_tie(&mut session, &[second]);
+    let third = head_of(session.score(), 0, 2);
+    assert_eq!(
+        curve_ends(&session, SpannerKind::Tie),
+        [(second, third)],
+        "the next note, though the one before is equal too"
+    );
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+
+    press_tie(&mut session, &[first]);
+    assert_eq!(curve_ends(&session, SpannerKind::Tie), [(first, second)]);
+    let tied = session.score().clone();
+    press_tie(&mut session, &[first]);
+    assert_eq!(session.score(), &before);
+    session.undo().expect("one step");
+    assert_restored(session.score(), &tied);
+}
+
+#[test]
+fn tie_toggle_reaches_over_a_barline() {
+    let font = font_or_skip!();
+    let score = scored(vec![
+        vec![
+            quarter_at(Step::D),
+            quarter_at(Step::D),
+            quarter_at(Step::D),
+            quarter_at(Step::C),
+        ],
+        vec![quarter_at(Step::C)],
+    ]);
+    let (last, next) = (head_of(&score, 0, 3), head_of(&score, 1, 0));
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press_tie(&mut session, &[last]);
+    assert_eq!(curve_ends(&session, SpannerKind::Tie), [(last, next)]);
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn tie_toggle_reaches_back_when_nothing_follows() {
+    for after in [None, Some(rest_of(NoteValue::Quarter))] {
+        let mut events = vec![quarter_at(Step::C), quarter_at(Step::C)];
+        events.extend(after);
+        let score = scored(vec![events]);
+        let [first, second] = [0, 1].map(|index| head_of(&score, 0, index));
+        let before = score.clone();
+        let mut session = opened(score, font_or_skip!());
+
+        press_tie(&mut session, &[second]);
+        assert_eq!(curve_ends(&session, SpannerKind::Tie), [(first, second)]);
+        press_tie(&mut session, &[second]);
+        assert_eq!(session.score(), &before);
+    }
+}
+
+#[test]
+fn tie_toggle_ties_only_the_held_notes_to_each_other() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::C),
+        quarter_at(Step::C),
+    ]]);
+    let [first, second, third] = [0, 1, 2].map(|index| head_of(&score, 0, index));
+    let mut session = opened(score, font);
+
+    assert_eq!(
+        session.tie_toggle(&[first, third]),
+        None,
+        "two held chords that are not neighbours reach nowhere"
+    );
+    press_tie(&mut session, &[second, first, second]);
+    assert_eq!(curve_ends(&session, SpannerKind::Tie), [(first, second)]);
+}
+
+#[test]
+fn tie_toggle_ties_the_matching_note_of_a_chord() {
+    let font = font_or_skip!();
+    let quarter = Duration::new(NoteValue::Quarter);
+    let score = scored(vec![vec![
+        chord_of_steps(&[Step::C, Step::E, Step::G], quarter),
+        chord_of_steps(&[Step::D, Step::E, Step::A], quarter),
+    ]]);
+    let (first, from) = chord_ids(&score, 0, 0);
+    let (_, to) = chord_ids(&score, 0, 1);
+    let mut session = opened(score, font);
+
+    press_tie(&mut session, &[first]);
+    assert_eq!(curve_ends(&session, SpannerKind::Tie), [(from[1], to[1])]);
+    assert_eq!(session.tie_toggle(&[from[0]]), None);
+}
+
+#[test]
+fn tie_toggle_takes_a_chord_by_its_stem() {
+    let font = font_or_skip!();
+    let quarter = Duration::new(NoteValue::Quarter);
+    let score = scored(vec![vec![
+        chord_of_steps(&[Step::C, Step::E], quarter),
+        chord_of_steps(&[Step::C, Step::E], quarter),
+    ]]);
+    let (first, from) = chord_ids(&score, 0, 0);
+    let (_, to) = chord_ids(&score, 0, 1);
+    let mut session = opened(score, font);
+
+    // One note of the chord ties that note alone, its stem all of them.
+    press_tie(&mut session, &[from[1]]);
+    assert_eq!(curve_ends(&session, SpannerKind::Tie), [(from[1], to[1])]);
+    press_tie(&mut session, &[first, from[1]]);
+    assert_eq!(
+        curve_ends(&session, SpannerKind::Tie),
+        [(from[1], to[1]), (from[0], to[0])]
+    );
+    press_tie(&mut session, &[first]);
+    assert!(curve_ends(&session, SpannerKind::Tie).is_empty());
+}
+
+#[test]
+fn tie_toggle_adds_where_missing_and_then_takes_all_off() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::C),
+        quarter_at(Step::C),
+    ]]);
+    let notes = [0, 1, 2].map(|index| head_of(&score, 0, index));
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, notes[0], notes[1]));
+    score.assign_ids();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press_tie(&mut session, &notes);
+    assert_eq!(
+        curve_ends(&session, SpannerKind::Tie),
+        [(notes[0], notes[1]), (notes[1], notes[2])],
+        "no second tie beside the one there"
+    );
+    let tied = session.score().clone();
+    press_tie(&mut session, &notes);
+    assert!(curve_ends(&session, SpannerKind::Tie).is_empty());
+    session.undo().expect("one step");
+    assert_restored(session.score(), &tied);
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn tie_toggle_keeps_to_each_voice() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![quarter_at(Step::C)], vec![quarter_at(Step::C)]]);
+    for measure in &mut score.parts[0].staves[0].measures {
+        let mut second = Voice::new(2);
+        second.events = vec![quarter_at(Step::C)];
+        measure.voices.push(second);
+    }
+    score.assign_ids();
+    let note = |measure: usize, voice: usize| match &score.parts[0].staves[0].measures[measure]
+        .voices[voice]
+        .events[0]
+    {
+        Event::Chord(chord) => chord.notes[0].id,
+        Event::Rest(_) => panic!("a chord was written"),
+    };
+    let all = [note(0, 0), note(0, 1), note(1, 0), note(1, 1)];
+    let mut session = opened(score, font);
+
+    press_tie(&mut session, &all);
+    assert_eq!(
+        curve_ends(&session, SpannerKind::Tie),
+        [(all[0], all[2]), (all[1], all[3])]
+    );
+}
+
+#[test]
+fn tie_toggle_needs_a_partner() {
+    let font = font_or_skip!();
+    let mut graced = quarter_at(Step::E);
+    let Event::Chord(chord) = &mut graced else {
+        panic!("a chord was written");
+    };
+    chord
+        .graces
+        .push(Grace::single(Pitch::new(Step::C, 0, 4), NoteValue::Eighth));
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        rest_of(NoteValue::Quarter),
+        quarter_at(Step::D),
+        signed_at(Step::D, 1, Some(Accidental::Sharp)),
+        graced,
+    ]]);
+    let before_a_rest = head_of(&score, 0, 0);
+    let before_another_pitch = head_of(&score, 0, 2);
+    let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[4] else {
+        panic!("a chord was written");
+    };
+    let grace = chord.graces[0].notes[0].id;
+    let rest = score.parts[0].staves[0].measures[0].voices[0].events[1].id();
+    let session = opened(score, font);
+
+    for held in [before_a_rest, before_another_pitch, grace, rest] {
+        assert_eq!(session.tie_toggle(&[held]), None);
+    }
+}
+
+#[test]
+fn tie_toggle_takes_the_later_sign_and_gives_it_back() {
+    let font = font_or_skip!();
+    let sharp = Some(Accidental::Sharp);
+    let score = scored(vec![
+        vec![signed_at(Step::F, 1, sharp)],
+        vec![signed_at(Step::F, 1, sharp)],
+    ]);
+    let (first, second) = (head_of(&score, 0, 0), head_of(&score, 1, 0));
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press_tie(&mut session, &[first]);
+    assert_eq!(spelling(&session, second), (1, None));
+    let tied = session.score().clone();
+    press_tie(&mut session, &[first]);
+    assert_eq!(session.score(), &before);
+    session.undo().expect("one step");
+    assert_restored(session.score(), &tied);
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn tie_toggle_leaves_no_second_tie_beside_one_across_staves() {
+    let font = font_or_skip!();
+    let mut score = scored_full(
+        vec![Clef::TREBLE, Clef::TREBLE],
+        Key::default(),
+        TimeSignature::new(4, 4),
+        vec![vec![quarter_at(Step::F), quarter_at(Step::F)]],
+    );
+    score.parts[0].staves[1].measures[0].voices[0].events =
+        vec![rest_of(NoteValue::Quarter), quarter_at(Step::F)];
+    score.assign_ids();
+    let Event::Chord(chord) = &score.parts[0].staves[1].measures[0].voices[0].events[1] else {
+        panic!("a chord was written");
+    };
+    let across = chord.notes[0].id;
+    let [first, second] = [0, 1].map(|index| head_of(&score, 0, index));
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, first, across));
+    score.assign_ids();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    assert_eq!(session.tie_toggle(&[first, second]), None);
+    // Met from both ends, the one tie comes off once.
+    for held in [vec![first], vec![across], vec![first, across]] {
+        press_tie(&mut session, &held);
+        assert!(curve_ends(&session, SpannerKind::Tie).is_empty());
+        session.undo().expect("one step");
+        assert_restored(session.score(), &before);
+    }
+}
+
+#[test]
+fn tie_toggle_gives_a_note_one_tie_at_each_end() {
+    // Two unisons and one note, whichever side the two are on.
+    for doubled in [0, 1] {
+        let mut score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::C)]]);
+        let Event::Chord(chord) =
+            &mut score.parts[0].staves[0].measures[0].voices[0].events[doubled]
+        else {
+            panic!("a chord was written");
+        };
+        chord
+            .notes
+            .push(Note::placed(NotePlacement::Pitched(Pitch::new(
+                Step::C,
+                0,
+                4,
+            ))));
+        score.assign_ids();
+        let chords = [0, 1].map(|index| chord_ids(&score, 0, index).0);
+        for held in [vec![chords[0]], chords.to_vec(), vec![chords[1]]] {
+            let mut session = opened(score.clone(), font_or_skip!());
+            press_tie(&mut session, &held);
+            assert_eq!(curve_ends(&session, SpannerKind::Tie).len(), 1);
+        }
+    }
+
+    // A note that a tie from the other staff reaches takes no second one.
+    let font = font_or_skip!();
+    let mut score = scored_full(
+        vec![Clef::TREBLE, Clef::TREBLE],
+        Key::default(),
+        TimeSignature::new(4, 4),
+        vec![vec![quarter_at(Step::F), quarter_at(Step::F)]],
+    );
+    score.parts[0].staves[1].measures[0].voices[0].events = vec![quarter_at(Step::F)];
+    score.assign_ids();
+    let Event::Chord(chord) = &score.parts[0].staves[1].measures[0].voices[0].events[0] else {
+        panic!("a chord was written");
+    };
+    let across = chord.notes[0].id;
+    let [first, second] = [0, 1].map(|index| head_of(&score, 0, index));
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, across, second));
+    score.assign_ids();
+    let session = opened(score, font);
+    assert_eq!(session.tie_toggle(&[first]), None);
+    assert_eq!(session.tie_toggle(&[first, second]), None);
+}
+
+#[test]
+fn slur_toggle_slurs_a_selected_bar_range() {
+    let font = font_or_skip!();
+    let score = scored(vec![
+        vec![quarter_at(Step::C), quarter_at(Step::D)],
+        vec![quarter_at(Step::E), rest_of(NoteValue::Quarter)],
+    ]);
+    let first = chord_ids(&score, 0, 0).0;
+    let last = chord_ids(&score, 1, 0).0;
+    let before = score.clone();
+    let mut session = opened(score, font);
+    let held = session
+        .bars_held(&BarRange {
+            from: bar_at(0, 0),
+            to: bar_at(0, 1),
+            stack: false,
+        })
+        .expect("the bars are drawn");
+
+    press_slur(&mut session, &held.ids);
+    assert_eq!(curve_ends(&session, SpannerKind::Slur), [(first, last)]);
+    let slurred = session.score().clone();
+    press_slur(&mut session, &held.ids);
+    assert_eq!(session.score(), &before);
+    session.undo().expect("one step");
+    assert_restored(session.score(), &slurred);
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn slur_toggle_takes_off_the_exact_slur_and_leaves_a_nested_one() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+        quarter_at(Step::F),
+    ]]);
+    let chords = [0, 1, 2, 3].map(|index| chord_ids(&score, 0, index).0);
+    score.parts[0].spanners.extend([
+        Spanner::new(SpannerKind::Slur, chords[0], chords[3]),
+        Spanner::new(SpannerKind::Slur, chords[1], chords[2]),
+    ]);
+    score.assign_ids();
+    let mut session = opened(score, font);
+
+    press_slur(&mut session, &chords);
+    assert_eq!(
+        curve_ends(&session, SpannerKind::Slur),
+        [(chords[1], chords[2])]
+    );
+    // Ends inside another slur are not that slur's.
+    press_slur(&mut session, &chords[..3]);
+    assert_eq!(
+        curve_ends(&session, SpannerKind::Slur),
+        [(chords[1], chords[2]), (chords[0], chords[2])]
+    );
+    // Another slur from the same chord is not this one, nor is another line
+    // over the same two.
+    press_slur(&mut session, &chords);
+    assert_eq!(
+        curve_ends(&session, SpannerKind::Slur),
+        [
+            (chords[1], chords[2]),
+            (chords[0], chords[2]),
+            (chords[0], chords[3])
+        ]
+    );
+}
+
+#[test]
+fn slur_toggle_counts_only_slurs() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::D)]]);
+    let chords = [0, 1].map(|index| chord_ids(&score, 0, index).0);
+    score.parts[0].spanners.push(Spanner::new(
+        SpannerKind::OctaveLine { octaves: 1 },
+        chords[0],
+        chords[1],
+    ));
+    score.assign_ids();
+    let mut session = opened(score, font);
+    press_slur(&mut session, &chords);
+    assert_eq!(
+        curve_ends(&session, SpannerKind::Slur),
+        [(chords[0], chords[1])]
+    );
+}
+
+#[test]
+fn slur_toggle_finds_a_voice_by_its_number() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![quarter_at(Step::C)], vec![quarter_at(Step::D)]]);
+    for (measure, place) in [(0, 1), (1, 0)] {
+        let mut other = Voice::new(2);
+        other.events = vec![quarter_at(Step::A)];
+        score.parts[0].staves[0].measures[measure]
+            .voices
+            .insert(place, other);
+    }
+    score.assign_ids();
+    let chord = |measure: usize, voice: usize| {
+        score.parts[0].staves[0].measures[measure].voices[voice].events[0].id()
+    };
+    let (upper, lower) = ((chord(0, 0), chord(1, 1)), (chord(0, 1), chord(1, 0)));
+    let mut session = opened(score, font);
+    press_slur(&mut session, &[upper.0, upper.1, lower.0, lower.1]);
+    assert_eq!(curve_ends(&session, SpannerKind::Slur), [upper, lower]);
+}
+
+#[test]
+fn slur_toggle_reaches_from_one_note() {
+    let font = font_or_skip!();
+    let score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            rest_of(NoteValue::Quarter),
+            quarter_at(Step::E),
+        ],
+        vec![rest_of(NoteValue::Quarter)],
+    ]);
+    let [first, second, alone] = [0, 1, 3].map(|index| chord_ids(&score, 0, index).0);
+    let note = head_of(&score, 0, 0);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press_slur(&mut session, &[note]);
+    assert_eq!(curve_ends(&session, SpannerKind::Slur), [(first, second)]);
+    // A rest follows the second, so it reaches back to the slur just made.
+    press_slur(&mut session, &[second]);
+    assert_eq!(session.score(), &before);
+    assert_eq!(session.slur_toggle(&[alone]), None);
+}
+
+#[test]
+fn slur_toggle_slurs_each_staff_by_itself() {
+    let font = font_or_skip!();
+    let mut score = scored_full(
+        vec![Clef::TREBLE, Clef::TREBLE],
+        Key::default(),
+        TimeSignature::new(4, 4),
+        vec![vec![quarter_at(Step::C), quarter_at(Step::D)]],
+    );
+    score.parts[0].staves[1].measures[0].voices[0].events =
+        vec![quarter_at(Step::E), quarter_at(Step::F)];
+    score.assign_ids();
+    let chords: Vec<Id> = score.parts[0]
+        .staves
+        .iter()
+        .flat_map(|staff| &staff.measures[0].voices[0].events)
+        .map(Event::id)
+        .collect();
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Slur, chords[0], chords[1]));
+    score.assign_ids();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    press_slur(&mut session, &chords);
+    assert_eq!(
+        curve_ends(&session, SpannerKind::Slur),
+        [(chords[0], chords[1]), (chords[2], chords[3])]
+    );
+    session.undo().expect("one step");
+    assert_restored(session.score(), &before);
+}

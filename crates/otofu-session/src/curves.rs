@@ -2,8 +2,8 @@
 
 use crate::Session;
 use crate::keys::{notes_of, sign_context};
-use otofu_model::{Command, EventAt, Id, Score, SpannerKind};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use otofu_model::{Chord, Command, Event, EventAt, Id, Note, Score, Spanner, SpannerKind};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The event after `at` in its voice: past the bar's last, the first event of
 /// the voice of the same number in the next bar of the staff. No other voice
@@ -29,10 +29,6 @@ fn following(score: &Score, at: EventAt) -> Option<EventAt> {
 }
 
 /// [`following`] looking back.
-#[expect(
-    dead_code,
-    reason = "nothing reaches back until ties and slurs can be toggled"
-)]
 fn preceding(score: &Score, at: EventAt) -> Option<EventAt> {
     if let Some(event) = at.event.checked_sub(1) {
         return Some(EventAt { event, ..at });
@@ -49,6 +45,21 @@ fn preceding(score: &Score, at: EventAt) -> Option<EventAt> {
         event,
         ..at
     })
+}
+
+fn chord_at(score: &Score, at: EventAt) -> Option<&Chord> {
+    match score.event(at)? {
+        Event::Chord(chord) => Some(chord),
+        Event::Rest(_) => None,
+    }
+}
+
+/// A held chord, and the notes held of it: all of them where the chord itself
+/// is held.
+struct HeldChord<'a> {
+    at: EventAt,
+    chord: &'a Chord,
+    notes: Vec<&'a Note>,
 }
 
 /// Where everything a chord or rest answers to sits, graces included.
@@ -76,6 +87,202 @@ fn places(score: &Score) -> HashMap<Id, EventAt> {
 }
 
 impl Session {
+    /// The held chords of each voice of each staff, in score order. Grace
+    /// notes and rests are left out: no curve is made to them here.
+    fn held_voices(&self, ids: &[Id]) -> Vec<Vec<HeldChord<'_>>> {
+        let held = self.held(ids);
+        let named: HashSet<Id> = ids.iter().copied().collect();
+        let picked: HashSet<Id> = held.notes.into_iter().collect();
+        let places = places(&self.score);
+        let mut voices: BTreeMap<_, BTreeMap<EventAt, HeldChord>> = BTreeMap::new();
+        for id in held.chords {
+            let Some(&at) = places.get(&id) else {
+                continue;
+            };
+            let Some(chord) = chord_at(&self.score, at) else {
+                continue;
+            };
+            let notes = chord
+                .notes
+                .iter()
+                .filter(|note| named.contains(&id) || picked.contains(&note.id))
+                .collect();
+            // By number: a voice's index may differ from bar to bar.
+            let measure = &self.score.parts[at.part].staves[at.staff].measures[at.measure];
+            let voice = (at.part, at.staff, measure.voices[at.voice].number);
+            voices
+                .entry(voice)
+                .or_default()
+                .insert(at, HeldChord { at, chord, notes });
+        }
+        voices
+            .into_values()
+            .map(|chords| chords.into_values().collect())
+            .collect()
+    }
+
+    /// Ties each held note to the equal note of the next held chord of its
+    /// voice, or takes the ties off where every one is already there. A chord
+    /// held alone in its voice reaches to the next event, or else back to the
+    /// one before.
+    ///
+    /// `None` where no held note has a tie or can take one.
+    pub fn tie_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        let score = &self.score;
+        // By the note each leaves, with where it leads, and by the note it
+        // arrives at.
+        let mut leaving: HashMap<Id, Vec<(Id, Id)>> = HashMap::new();
+        let mut arriving: HashMap<Id, Vec<Id>> = HashMap::new();
+        for spanner in score.parts.iter().flat_map(|part| &part.spanners) {
+            if spanner.kind == SpannerKind::Tie {
+                let ends = leaving.entry(spanner.from).or_default();
+                ends.push((spanner.to, spanner.id));
+                arriving.entry(spanner.to).or_default().push(spanner.id);
+            }
+        }
+
+        // A set, since a tie across staves can be met from both its ends.
+        let mut had = BTreeSet::new();
+        let mut missing: Vec<(Id, &Note)> = Vec::new();
+        // The partners given a new tie, which two unisons must not share.
+        let mut claimed = HashSet::new();
+        for chords in self.held_voices(ids) {
+            if let [only] = &chords[..] {
+                let next = following(score, only.at).and_then(|at| chord_at(score, at));
+                let mut found = false;
+                for &note in &only.notes {
+                    if let Some(ties) = leaving.get(&note.id) {
+                        had.extend(ties.iter().map(|&(_, tie)| tie));
+                        found = true;
+                    } else if let Some(to) =
+                        next.into_iter().flat_map(|chord| &chord.notes).find(|to| {
+                            to.placement == note.placement
+                                && !arriving.contains_key(&to.id)
+                                && claimed.insert(to.id)
+                        })
+                    {
+                        missing.push((note.id, to));
+                        found = true;
+                    }
+                }
+                if found {
+                    continue;
+                }
+                let previous = preceding(score, only.at).and_then(|at| chord_at(score, at));
+                for &note in &only.notes {
+                    if let Some(ties) = arriving.get(&note.id) {
+                        had.extend(ties);
+                    } else if let Some(from) = previous
+                        .into_iter()
+                        .flat_map(|chord| &chord.notes)
+                        .find(|from| {
+                            from.placement == note.placement
+                                && !leaving.contains_key(&from.id)
+                                && claimed.insert(from.id)
+                        })
+                    {
+                        missing.push((from.id, note));
+                    }
+                }
+            }
+            for pair in chords.windows(2) {
+                let (first, second) = (&pair[0], &pair[1]);
+                if following(score, first.at) != Some(second.at) {
+                    continue;
+                }
+                for &note in &first.notes {
+                    if let Some(ties) = leaving.get(&note.id) {
+                        // A tie that leads elsewhere, as to another staff, is
+                        // left as it is and gets no second one beside it.
+                        had.extend(
+                            ties.iter()
+                                .filter(|&&(to, _)| second.notes.iter().any(|held| held.id == to))
+                                .map(|&(_, tie)| tie),
+                        );
+                    } else if let Some(&to) = second.notes.iter().find(|to| {
+                        to.placement == note.placement
+                            && !arriving.contains_key(&to.id)
+                            && claimed.insert(to.id)
+                    }) {
+                        missing.push((note.id, to));
+                    }
+                }
+            }
+        }
+
+        let commands: Vec<Command> = if missing.is_empty() {
+            had.into_iter()
+                .map(|id| Command::RemoveSpanner { id })
+                .collect()
+        } else {
+            let ties = missing.iter().map(|&(from, to)| Command::AddSpanner {
+                spanner: Spanner::new(SpannerKind::Tie, from, to.id),
+            });
+            // A tied note prints no sign.
+            let signs = missing
+                .iter()
+                .filter(|(_, to)| to.accidental.is_some())
+                .map(|&(_, to)| Command::SetAccidental {
+                    note: to.id,
+                    accidental: None,
+                });
+            ties.chain(signs).collect()
+        };
+        (!commands.is_empty()).then(|| self.mended(commands))
+    }
+
+    /// Slurs the held chords of each voice from the first to the last, or takes
+    /// those slurs off where every one is already there. A chord held alone is
+    /// slurred to the next event, or from the one before where no chord comes
+    /// next.
+    ///
+    /// `None` where no voice has two chords to slur.
+    pub fn slur_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        let score = &self.score;
+        let mut had = BTreeSet::new();
+        let mut missing = Vec::new();
+        for chords in self.held_voices(ids) {
+            let ends = match &chords[..] {
+                [] => None,
+                [only] => {
+                    let chord = |at: Option<EventAt>| Some(chord_at(score, at?)?.id);
+                    chord(following(score, only.at))
+                        .map(|next| (only.chord.id, next))
+                        .or_else(|| {
+                            chord(preceding(score, only.at))
+                                .map(|previous| (previous, only.chord.id))
+                        })
+                }
+                [first, .., last] => Some((first.chord.id, last.chord.id)),
+            };
+            let Some((from, to)) = ends else {
+                continue;
+            };
+            let mut there = score
+                .parts
+                .iter()
+                .flat_map(|part| &part.spanners)
+                .filter(|slur| slur.kind == SpannerKind::Slur && slur.from == from && slur.to == to)
+                .map(|slur| slur.id)
+                .peekable();
+            if there.peek().is_none() {
+                missing.push(Command::AddSpanner {
+                    spanner: Spanner::new(SpannerKind::Slur, from, to),
+                });
+            }
+            had.extend(there);
+        }
+
+        let commands: Vec<Command> = if missing.is_empty() {
+            had.into_iter()
+                .map(|id| Command::RemoveSpanner { id })
+                .collect()
+        } else {
+            missing
+        };
+        (!commands.is_empty()).then_some(commands)
+    }
+
     /// `commands`, and what the ties they leave behind need: a tie they pull
     /// apart from the note it led to comes off, and a note no tie leads to any
     /// more prints the sign its pitch needs.
