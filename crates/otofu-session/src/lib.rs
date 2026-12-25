@@ -101,6 +101,17 @@ pub struct Bar {
     pub line: f32,
 }
 
+/// Why a change of rhythm was not made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RhythmRefusal {
+    /// The measure has no room for it.
+    NoRoom,
+    /// The tuplet has no room for it, or it is a two-note tremolo.
+    NoRoomInTuplet,
+    /// What is selected cannot be one tuplet.
+    NotATuplet,
+}
+
 /// One measure of one staff, by the score's indices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BarAt {
@@ -3000,8 +3011,9 @@ impl Session {
     /// whole-measure rest and a captured length have no value to dot, and a
     /// chord keeps its value and its tuplet.
     ///
-    /// `None` where no held chord has a written duration.
-    pub fn dot_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
+    /// An empty batch where no held chord has a written duration, and
+    /// [`RhythmRefusal::NoRoom`] where a measure cannot take the change.
+    pub fn dot_toggle(&self, ids: &[Id]) -> Result<Vec<Command>, RhythmRefusal> {
         let written: Vec<(Id, NoteValue, u8, Option<TupletRatio>)> = self
             .held(ids)
             .chords
@@ -3019,7 +3031,10 @@ impl Session {
                 _ => None,
             })
             .collect();
-        let dots = u8::from(written.first()?.2 == 0);
+        let Some(&(_, _, first, _)) = written.first() else {
+            return Ok(Vec::new());
+        };
+        let dots = u8::from(first == 0);
         let changes: Vec<(Id, Duration)> = written
             .into_iter()
             .filter(|&(_, _, had, _)| had != dots)
@@ -3635,8 +3650,9 @@ impl Session {
     /// The chords take the plain written value: any dot or tuplet they had is
     /// gone, as it is where a value is chosen from the palette.
     ///
-    /// `None` where nothing held would change.
-    pub fn revaluing(&self, ids: &[Id], value: NoteValue) -> Option<Vec<Command>> {
+    /// An empty batch where nothing held would change, and
+    /// [`RhythmRefusal::NoRoom`] where a measure cannot take the change.
+    pub fn revaluing(&self, ids: &[Id], value: NoteValue) -> Result<Vec<Command>, RhythmRefusal> {
         let held = self.held(ids);
         let duration = Duration::new(value);
         let changes: Vec<(Id, Duration)> = held
@@ -3647,11 +3663,7 @@ impl Session {
             })
             .map(|event| (event, duration))
             .collect();
-        let mut commands = if changes.is_empty() {
-            Vec::new()
-        } else {
-            self.resized(&changes)?
-        };
+        let mut commands = self.resized(&changes)?;
         commands.extend(
             held.graces
                 .into_iter()
@@ -3660,7 +3672,7 @@ impl Session {
                 })
                 .map(|grace| Command::SetGraceValue { grace, value }),
         );
-        (!commands.is_empty()).then_some(commands)
+        Ok(commands)
     }
 
     /// What giving chords new durations takes, with the rests of each bar
@@ -3677,8 +3689,10 @@ impl Session {
     /// written over. A bar in free time has no length to fill, so it just
     /// grows or shrinks.
     ///
-    /// `None` where some bar has no room, or where nothing would change.
-    fn resized(&self, changes: &[(Id, Duration)]) -> Option<Vec<Command>> {
+    /// [`RhythmRefusal::NoRoom`] where some bar has no room, which includes
+    /// silence that no written rest can spell, and an empty batch where nothing
+    /// would change.
+    fn resized(&self, changes: &[(Id, Duration)]) -> Result<Vec<Command>, RhythmRefusal> {
         // A rest that says nothing at its moment: taking it up moves nothing
         // a reader would miss. A spacer stays, since the rests that replace
         // it would show, and so does a rest a line (an octave line, say) ends
@@ -3721,7 +3735,10 @@ impl Session {
                 measure: written.id,
                 number: voice.number,
             };
-            let time = self.in_force(part, staff, measure)?.time;
+            let Some(force) = self.in_force(part, staff, measure) else {
+                continue;
+            };
+            let time = force.time;
             sets.extend(
                 changed
                     .iter()
@@ -3748,7 +3765,8 @@ impl Session {
                              dirty: &mut bool,
                              run: &mut Vec<Id>,
                              pos: &mut Beats,
-                             anchor: &mut Option<Id>| {
+                             anchor: &mut Option<Id>|
+             -> Result<(), RhythmRefusal> {
                 if !*dirty {
                     *pos += *slack;
                     *slack = Beats::default();
@@ -3756,24 +3774,30 @@ impl Session {
                         *anchor = Some(last);
                     }
                     run.clear();
-                    return;
+                    return Ok(());
                 }
                 removes.extend(run.drain(..).map(|id| Command::RemoveEvent { id }));
                 if *slack < Beats::default() {
-                    return;
+                    return Ok(());
                 }
+                let rests =
+                    insert::written_rests(&time, *pos, *slack).ok_or(RhythmRefusal::NoRoom)?;
                 // Reversed onto one anchor, each lands ahead of the one
                 // inserted before it, so they end up in order.
-                inserts.extend(time.rests(*pos, *slack).into_iter().rev().map(|duration| {
-                    Command::InsertEvent {
-                        voice: at,
-                        after: *anchor,
-                        event: Event::Rest(Rest::new(duration)),
-                    }
-                }));
+                inserts.extend(
+                    rests
+                        .into_iter()
+                        .rev()
+                        .map(|duration| Command::InsertEvent {
+                            voice: at,
+                            after: *anchor,
+                            event: Event::Rest(Rest::new(duration)),
+                        }),
+                );
                 *pos += *slack;
                 *slack = Beats::default();
                 *dirty = false;
+                Ok(())
             };
             for event in &voice.events {
                 let had = event.whole_notes(&time);
@@ -3785,7 +3809,7 @@ impl Session {
                 // Silence given up with no rest reached yet travels on, and
                 // what follows moves earlier.
                 if !(dirty && run.is_empty() && slack > Beats::default()) {
-                    flush(&mut slack, &mut dirty, &mut run, &mut pos, &mut anchor);
+                    flush(&mut slack, &mut dirty, &mut run, &mut pos, &mut anchor)?;
                 }
                 // A tuplet member's change would leave lengths no rest spells,
                 // and the block's own ratio is the question, so it is set
@@ -3811,17 +3835,21 @@ impl Session {
             // left over runs to where the voice ended, or to the barline where
             // an overfull bar ran past it.
             if pos > bar && pos > filled {
-                return None;
+                return Err(RhythmRefusal::NoRoom);
             }
             if slack > Beats::default() {
                 slack = (filled.min(bar) - pos).max(Beats::default());
             }
-            flush(&mut slack, &mut dirty, &mut run, &mut pos, &mut anchor);
+            flush(&mut slack, &mut dirty, &mut run, &mut pos, &mut anchor)?;
         }
         let mut commands = sets;
         commands.extend(removes);
         commands.extend(inserts);
-        (!commands.is_empty()).then(|| self.mended(commands))
+        Ok(if commands.is_empty() {
+            commands
+        } else {
+            self.mended(commands)
+        })
     }
 
     /// What a click in entry mode takes: where the point falls, what a note

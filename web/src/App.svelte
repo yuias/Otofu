@@ -86,6 +86,8 @@
     type PartView,
     type QuantiseSettings,
     type Reading,
+    type RhythmAnswer,
+    type RhythmRefusal,
     type ScoreInfo,
     type StaffMapping,
     type TimeSignature,
@@ -1991,7 +1993,7 @@
     }
     if (value !== undefined && (chords.length > 0 || graces.length > 0)) {
       event.preventDefault();
-      carryOut(engine?.revaluing(pickedIds, value));
+      rhythmDone(engine?.revaluing(pickedIds, value));
       return;
     }
 
@@ -2082,7 +2084,7 @@
   /// panel that will set a tuplet, and a key that cycles 0, 1, 2 makes the
   /// common case cost two presses.
   function dot() {
-    carryOut(engine?.dotToggle(pickedIds));
+    rhythmDone(engine?.dotToggle(pickedIds));
   }
 
   /// Flips every selected chord's stem to the direction opposite the first of
@@ -2160,6 +2162,20 @@
   /// menu's Fingering submenu, or takes it off for "none".
   function setFinger(chosen: string) {
     carryOut(engine?.refingering(pickedIds, chosen === 'none' ? undefined : Number(chosen)));
+  }
+
+  const RHYTHM_REFUSALS: Record<RhythmRefusal, () => string> = {
+    NoRoom: m.status_no_room,
+    NoRoomInTuplet: m.status_no_room_in_tuplet,
+    NotATuplet: m.status_not_a_tuplet,
+  };
+
+  /// Applies a change of rhythm, or says why there is none.
+  function rhythmDone(answer: string | undefined) {
+    if (!answer) return;
+    const done: RhythmAnswer = JSON.parse(answer);
+    if ('Ok' in done) edit(done.Ok);
+    else status = RHYTHM_REFUSALS[done.Err]();
   }
 
   /// Sends what a gesture method of the engine answered, as one batch. It

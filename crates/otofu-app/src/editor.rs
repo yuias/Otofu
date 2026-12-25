@@ -15,7 +15,7 @@ use otofu_model::{
 use otofu_playback::Moment;
 use otofu_session::{
     Bar, BarAt, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, EntryMode, HeldBars,
-    KeyEntry, KeyEvent, Marked, Pressed, Reading, Toward, With,
+    KeyEntry, KeyEvent, Marked, Pressed, Reading, RhythmRefusal, Toward, With,
 };
 
 use crate::{
@@ -124,6 +124,8 @@ enum Status {
     Failed(String),
     /// Why a command on the selected bars did nothing.
     BarsRefused(BarRefusal),
+    /// Why a value or a dot was not put on.
+    RhythmRefused(RhythmRefusal),
 }
 
 fn entry_mode_name(mode: EntryMode) -> &'static str {
@@ -547,6 +549,12 @@ impl Editor {
                 };
                 tr(message).to_owned()
             }
+            Status::RhythmRefused(refusal) => tr(match refusal {
+                RhythmRefusal::NoRoom => Msg::StatusNoRoom,
+                RhythmRefusal::NoRoomInTuplet => Msg::StatusNoRoomInTuplet,
+                RhythmRefusal::NotATuplet => Msg::StatusNotATuplet,
+            })
+            .to_owned(),
         }
     }
 
@@ -866,6 +874,18 @@ impl Editor {
             Ok(changed) => Some(changed),
             Err(error) => {
                 self.status = Status::Failed(error.to_string());
+                None
+            }
+        }
+    }
+
+    /// Applies a change of rhythm, or says why there is none.
+    fn apply_rhythm(&mut self, edit: Result<Vec<Command>, RhythmRefusal>) -> Option<Changed> {
+        match edit {
+            // An empty batch would still be a step to undo.
+            Ok(commands) => self.carry_out((!commands.is_empty()).then_some(commands)),
+            Err(refusal) => {
+                self.status = Status::RhythmRefused(refusal);
                 None
             }
         }
@@ -1628,8 +1648,8 @@ impl Editor {
                 self.remark(commands)
             }
             Action::Dot => {
-                let commands = self.doc.session().dot_toggle(&self.ids());
-                self.carry_out(commands)
+                let edit = self.doc.session().dot_toggle(&self.ids());
+                self.apply_rhythm(edit)
             }
             Action::Stem => {
                 let commands = self.doc.session().stem_flip(&self.ids());
@@ -1677,8 +1697,8 @@ impl Editor {
                 None
             }
             Action::Value(value) => {
-                let commands = self.doc.session().revaluing(&self.ids(), value);
-                self.carry_out(commands)
+                let edit = self.doc.session().revaluing(&self.ids(), value);
+                self.apply_rhythm(edit)
             }
             Action::EnterRest if self.entering => {
                 let with = self.with();

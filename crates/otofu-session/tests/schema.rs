@@ -16,7 +16,7 @@ use otofu_model::{
 };
 use otofu_session::{
     BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, Entry, Held,
-    KeyedEntry, Marked, NewDocument, PartView, Pressed, Reading, Session, View,
+    KeyedEntry, Marked, NewDocument, PartView, Pressed, Reading, RhythmRefusal, Session, View,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -432,6 +432,18 @@ fn a_bar_edit_crosses_as_ok() {
     };
     let json = serde_json::to_string(&Ok::<_, BarRefusal>(nothing)).expect("writable");
     assert_eq!(json, r#"{"Ok":{"commands":[],"select":null}}"#);
+}
+
+#[test]
+fn a_rhythm_refusal_crosses_as_err() {
+    for (refusal, name) in [
+        (RhythmRefusal::NoRoom, "NoRoom"),
+        (RhythmRefusal::NoRoomInTuplet, "NoRoomInTuplet"),
+        (RhythmRefusal::NotATuplet, "NotATuplet"),
+    ] {
+        let json = serde_json::to_string(&Err::<Vec<Command>, _>(refusal)).expect("writable");
+        assert_eq!(json, format!(r#"{{"Err":"{name}"}}"#));
+    }
 }
 
 #[test]

@@ -263,6 +263,31 @@ fn a_digit_sets_the_value_of_every_held_chord() {
 }
 
 #[test]
+fn no_room_for_a_dot_says_so() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    select(&mut editor, notes[0], false);
+    let before = editor.doc().session().score().clone();
+    editor.perform(Action::Value(NoteValue::Whole));
+    let full = editor.doc().session().score().clone();
+
+    for action in [Action::Dot, Action::Value(NoteValue::Breve)] {
+        assert_eq!(editor.perform(action), Effect::None);
+        assert_eq!(editor.status(), tr(Msg::StatusNoRoom));
+        assert_eq!(editor.doc().session().score(), &full);
+    }
+    // The value it already has changes nothing and is no step to undo.
+    assert_eq!(
+        editor.perform(Action::Value(NoteValue::Whole)),
+        Effect::None
+    );
+
+    editor.perform(Action::Undo);
+    assert_eq!(editor.doc().session().score(), &before);
+}
+
+#[test]
 fn delete_then_undo_restores_everything() {
     let Some(Setup { mut editor, notes }) = setup(&[2.0, 3.0]) else {
         return;

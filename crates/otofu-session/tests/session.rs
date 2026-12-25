@@ -18,7 +18,7 @@ use otofu_model::{
 };
 use otofu_session::{
     BarAt, BarRange, BarsTaken, Caret, Entry, EntryMode, Erasure, Marked, PartView, Reading,
-    Session, Toward, View,
+    RhythmRefusal, Session, Toward, View,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -3849,7 +3849,7 @@ fn a_tie_does_not_run_over_a_rest_an_edit_opens() {
         let before = score.clone();
         let mut session = opened(score, font_or_skip!());
         let commands = if shorten {
-            session.revaluing(&[first], NoteValue::Eighth)
+            session.revaluing(&[first], NoteValue::Eighth).ok()
         } else {
             session.deletion(&[earlier])
         }
@@ -5686,7 +5686,7 @@ fn a_dot_follows_the_first_chord() {
     );
 
     // A selection with no written value has nothing to dot.
-    assert_eq!(session.dot_toggle(&[whole]), None);
+    assert_eq!(session.dot_toggle(&[whole]), Ok(Vec::new()));
 }
 
 #[test]
@@ -5706,7 +5706,7 @@ fn a_tuplet_member_takes_a_dot_as_before() {
     // change inside a tuplet puts in question, not the rests.
     assert_eq!(
         session.dot_toggle(&[member]),
-        Some(vec![Command::SetDuration {
+        Ok(vec![Command::SetDuration {
             event: member,
             duration: Duration::dotted(NoteValue::Eighth, 1).with_tuplet(TupletRatio::new(3, 2)),
         }])
@@ -5727,9 +5727,10 @@ fn a_longer_value_does_not_overfill_a_bar() {
     let quarter = Duration::new(NoteValue::Quarter);
 
     // Four quarters fill 4/4: nothing after any of them can give way.
-    assert_eq!(session.dot_toggle(&ids[..1]), None);
-    assert_eq!(session.dot_toggle(&ids[3..]), None);
-    assert_eq!(session.revaluing(&ids[1..2], NoteValue::Half), None);
+    let no_room = Err(RhythmRefusal::NoRoom);
+    assert_eq!(session.dot_toggle(&ids[..1]), no_room);
+    assert_eq!(session.dot_toggle(&ids[3..]), no_room);
+    assert_eq!(session.revaluing(&ids[1..2], NoteValue::Half), no_room);
 
     // A shorter value pulls what follows earlier, as deleting does, and the
     // bar is filled up again at its end.
@@ -5782,6 +5783,25 @@ fn a_longer_value_does_not_overfill_a_bar() {
             (false, quarter)
         ]
     );
+}
+
+#[test]
+fn a_change_needing_an_unwritable_rest_is_refused() {
+    let font = font_or_skip!();
+    // A lone triplet eighth leaves what follows off the grid, where no written
+    // rest says what a change would free.
+    let member = Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2));
+    let score = scored(vec![vec![
+        Event::Chord(Chord::single(Pitch::new(Step::C, 0, 4), member)),
+        quarter_at(Step::D),
+        rest_of(NoteValue::Half),
+    ]]);
+    let note = chord_ids(&score, 0, 1).0;
+    let session = opened(score, font);
+
+    let no_room = Err(RhythmRefusal::NoRoom);
+    assert_eq!(session.dot_toggle(&[note]), no_room);
+    assert_eq!(session.revaluing(&[note], NoteValue::Eighth), no_room);
 }
 
 #[test]
@@ -5976,7 +5996,10 @@ fn a_value_sets_chords_and_grace_groups_in_one_batch() {
     );
 
     // Already there, so nothing to do.
-    assert_eq!(session.revaluing(&[group], NoteValue::Eighth), None);
+    assert_eq!(
+        session.revaluing(&[group], NoteValue::Eighth),
+        Ok(Vec::new())
+    );
 }
 
 #[test]

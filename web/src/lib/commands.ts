@@ -291,6 +291,12 @@ export type BarRefusal =
 /// `Otofu.change_bars` answer.
 export type BarAnswer = { Ok: BarEdit } | { Err: BarRefusal };
 
+/// Why a change of rhythm was not made.
+export type RhythmRefusal = 'NoRoom' | 'NoRoomInTuplet' | 'NotATuplet';
+
+/// What `Otofu.revaluing` and `Otofu.dotToggle` answer.
+export type RhythmAnswer = { Ok: Command[] } | { Err: RhythmRefusal };
+
 /// How an entered note treats what stands where it goes: Insert moves the
 /// later music of the voice on, Overwrite writes over it.
 export type EntryMode = 'Insert' | 'Overwrite';

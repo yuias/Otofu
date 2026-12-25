@@ -709,17 +709,13 @@ impl Otofu {
 
     /// What dotting a selection takes, as one batch for `apply`: one dot on
     /// every held chord with a written duration, or none where the first of
-    /// them already has one.
-    ///
-    /// Answers nothing where no held chord has a written duration.
+    /// them already has one. Answers `{"Ok": commands}`, empty where no held
+    /// chord has a written duration, or `{"Err": reason}` where a measure
+    /// cannot take the change.
     #[wasm_bindgen(js_name = dotToggle)]
-    pub fn dot_toggle(&self, ids: &str) -> Result<Option<String>, JsError> {
+    pub fn dot_toggle(&self, ids: &str) -> Result<String, JsError> {
         let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
-        self.session
-            .dot_toggle(&ids)
-            .as_ref()
-            .map(written)
-            .transpose()
+        written(self.session.dot_toggle(&ids))
     }
 
     /// What flipping a selection's stems takes, as one batch for `apply`:
@@ -946,17 +942,12 @@ impl Otofu {
 
     /// What setting a selection's value, as a bare name such as `"Eighth"`,
     /// takes, as one batch for `apply`: a duration on every held chord and a
-    /// grace value on every held group of graces.
-    ///
-    /// Answers nothing where nothing held would change.
-    pub fn revaluing(&self, ids: &str, value: &str) -> Result<Option<String>, JsError> {
+    /// grace value on every held group of graces. Answers as
+    /// [`Otofu::dot_toggle`] does; no commands where nothing held would change.
+    pub fn revaluing(&self, ids: &str, value: &str) -> Result<String, JsError> {
         let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
         let value: NoteValue = read_name(value)?;
-        self.session
-            .revaluing(&ids, value)
-            .as_ref()
-            .map(written)
-            .transpose()
+        written(self.session.revaluing(&ids, value))
     }
 
     /// What a click in entry mode takes: a one-note chord of `value`, as a

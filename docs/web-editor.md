@@ -159,9 +159,11 @@ grace notes take no dot.
 A dot or a longer value pushes what follows later, and the plain rests after the
 chord in its bar give up the room; a shorter value pulls what follows earlier, as
 Delete does, and the length joins the first rests after the chord or the end of
-the bar, so taking a dot off undoes putting it on. Where the rests after it and the bar's unwritten end are not enough, the
-change is refused rather than the bar overfilled or a note written over. A bar
-in free time grows or shrinks instead.
+the bar, so taking a dot off undoes putting it on. Where the rests after it and
+the bar's unwritten end are not enough, the change is refused rather than the bar
+overfilled or a note written over, and the status line says there is no room. It
+is refused the same way where no written rest could spell the silence left, as
+beside an incomplete tuplet. A bar in free time grows or shrinks instead.
 
 Delete takes the selected notes and rests out of the bar; what follows them in
 the bar moves earlier and rests fill the bar up again at its end. A rest
