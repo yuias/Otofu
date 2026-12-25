@@ -1,8 +1,8 @@
 //! Changes of what stands on the bars a [`BarRange`] chooses: barlines,
-//! repeat signs, endings, clefs and keys. Barlines, repeats and endings reach
-//! every staff of the score, as the other commands on bars do; a key every staff
-//! but a percussion one; a clef the selected staves alone. The range stays
-//! selected.
+//! repeat signs, endings, clefs, keys and metres. Barlines, repeats, endings and
+//! metres reach every staff of the score, as the other commands on bars do; a
+//! key every staff but a percussion one; a clef the selected staves alone. The
+//! range stays selected, but for a metre that divides the music again.
 //!
 //! A clef, key or metre holds over several selected bars, or from a single one
 //! up to where the music next changes it. A clef can also be chosen at a note,
@@ -38,6 +38,9 @@ pub enum BarChange {
     /// The key from the first selected bar, as fifths written on the top
     /// selected staff.
     Key(i8),
+    /// The metre from the first selected bar, on every staff. The music is
+    /// divided into bars of its length.
+    Time { beats: u8, unit: u8 },
 }
 
 /// What the page menu ticks for selected bars.
@@ -56,6 +59,8 @@ pub struct BarMarks {
     /// At the first bar, of the staff a key is chosen for; `None` where every
     /// staff is percussion.
     pub key: Option<Key>,
+    /// At the first bar.
+    pub time: TimeSignature,
 }
 
 /// One ending of the score as playback reads it, any staff counting.
@@ -74,7 +79,7 @@ impl Session {
     /// but for a clef, which goes on the selected staves, and a key, which
     /// percussion staves do not take. No commands where the bars already are
     /// that way or cannot take it. A second ending with no first one before it
-    /// is refused.
+    /// is refused, and so is a metre the music cannot be divided by.
     pub fn change_bars(&self, range: &BarRange, change: BarChange) -> Result<BarEdit, BarRefusal> {
         let span = self.span(range).ok_or(BarRefusal::Gone)?;
         let len = self.even_len().ok_or(BarRefusal::Uneven)?;
@@ -247,6 +252,11 @@ impl Session {
                 self.write_key(range, &span, len, fifths, &mut commands, &mut cuts);
             }
             BarChange::Key(_) => {}
+            BarChange::Time { beats, unit } if beats > 0 && unit.is_power_of_two() => {
+                let time = TimeSignature::new(beats, unit);
+                return self.change_time(range, &span, len, time);
+            }
+            BarChange::Time { .. } => {}
         }
         // An ending left following one that goes would never be played.
         for next in 1..endings.len() {
@@ -298,9 +308,10 @@ impl Session {
         Some(self.marks_of(range, &span))
     }
 
-    /// Barlines, repeats and endings are read from the top staff shown, as the
-    /// engraver reads endings and repeat counts; the clef and key from the
-    /// selected staves. `range` must be drawn and `span` within every staff.
+    /// Barlines, repeats, endings and the metre are read from the top staff
+    /// shown, as the engraver reads endings and repeat counts; the clef and key
+    /// from the selected staves. `range` must be drawn and `span` within every
+    /// staff.
     fn marks_of(&self, range: &BarRange, span: &Range<usize>) -> BarMarks {
         let (part, staff) = self.rows(&BarRange {
             stack: true,
@@ -337,6 +348,9 @@ impl Session {
             key: self
                 .key_staff(range, span.start)
                 .and_then(|(part, staff)| Some(self.in_force(part, staff, span.start)?.key)),
+            time: self
+                .in_force(part, staff, span.start)
+                .map_or_else(|| TimeSignature::new(4, 4), |force| force.time),
         }
     }
 
@@ -794,7 +808,7 @@ impl Session {
 
     /// Splits in two each declared rest that runs over one of the measure
     /// indices `at`, given in ascending order.
-    fn split_rests(&self, at: &[usize]) -> Vec<Command> {
+    pub(super) fn split_rests(&self, at: &[usize]) -> Vec<Command> {
         let mut commands = Vec::new();
         for staff in self.score.parts.iter().flat_map(|part| &part.staves) {
             for (start, bar) in staff.measures.iter().enumerate() {
@@ -893,7 +907,7 @@ type ClefField = fn(&mut MeasureAttributes) -> &mut Option<Clef>;
 /// for a single bar at the first later change on any staff concerned, or else
 /// at the end of the score. `change` answers how far into a measure that change
 /// lies, or `None` where no staff changes there.
-fn range_end(
+pub(super) fn range_end(
     span: &Range<usize>,
     len: usize,
     change: impl Fn(usize) -> Option<Beats>,
@@ -912,7 +926,7 @@ fn range_end(
 /// `bars` has one, states `after` if it states nothing of its own, and nothing
 /// that `value` already says. `before` is `None` on the first bar of the score,
 /// which states its own, and `after` where the next bar needs no statement.
-fn restate<T: Clone + PartialEq>(
+pub(super) fn restate<T: Clone + PartialEq>(
     bars: &mut [Measure],
     over: usize,
     value: &T,
@@ -934,7 +948,7 @@ fn restate<T: Clone + PartialEq>(
 }
 
 /// What each note of `measure` needs printed under `key`.
-fn needed(
+pub(super) fn needed(
     measure: &Measure,
     key: &Key,
     time: &TimeSignature,
@@ -951,7 +965,7 @@ fn needed(
 /// what each of its notes needed in the old bars. A note gets the sign it needs
 /// now. One that needs none keeps what is printed, as a courtesy, unless it
 /// needed one before.
-fn resign(
+pub(super) fn resign(
     measure: &mut Measure,
     key: &Key,
     time: &TimeSignature,

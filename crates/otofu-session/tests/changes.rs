@@ -152,6 +152,7 @@ fn repeat_marks_every_staff_and_undoes() {
         clef: Some(Clef::TREBLE),
         takes_clef: true,
         key: Some(Key::C_MAJOR),
+        time: TimeSignature::new(4, 4),
     };
     assert_eq!(session.bar_marks(&range(1, 2)), Some(off));
 
@@ -169,6 +170,7 @@ fn repeat_marks_every_staff_and_undoes() {
         clef: Some(Clef::TREBLE),
         takes_clef: true,
         key: Some(Key::C_MAJOR),
+        time: TimeSignature::new(4, 4),
     };
     assert_eq!(session.bar_marks(&range(1, 2)), Some(on));
 

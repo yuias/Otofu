@@ -50,6 +50,7 @@ mod curves;
 mod hairpins;
 mod insert;
 mod keys;
+mod rebar;
 
 pub use bars::{BarEdit, BarRefusal};
 pub use change::{BarChange, BarMarks};

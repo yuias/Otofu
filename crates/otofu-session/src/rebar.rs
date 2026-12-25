@@ -1,0 +1,1334 @@
+//! Changing the metre of selected bars, which divides their music again.
+//!
+//! The old bars are read as one timeline for each voice of each staff, in whole
+//! notes from where the first starts ([`lay`]), and the new barlines cut it
+//! ([`Grid`], [`cut`]). What no single event answers for, which is clefs,
+//! directions and silence, is then settled on the new bars. One
+//! `ReplaceMeasures` writes the lot, since a command for each bar or event
+//! would walk the score each time.
+//!
+//! Every moment keeps its distance from the start of the run, except where
+//! none of the bars holds a note: those stay one for one and take the new
+//! length.
+
+use super::change::{needed, range_end, resign, restate};
+use super::insert::{chord_spelling, is_absorbable, parts_blocks, pieces, written_rests};
+use super::keys::notes_of;
+use super::{
+    BarEdit, BarRange, BarRefusal, InForce, Mint, Session, is_spacer, is_tuplet_member, rehomed,
+};
+use otofu_model::{
+    Barline, Beats, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Measure,
+    MeasureAttributes, Rest, SourceBreak, Spanner, SpannerKind, TimeSignature, Voice,
+};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
+
+/// An event of a voice, on the run's timeline.
+struct Item {
+    /// The old bar it comes from, counted within the run.
+    bar: usize,
+    at: Beats,
+    length: Beats,
+    event: Event,
+}
+
+/// One voice of a staff over the whole run.
+struct Line {
+    number: u8,
+    items: Vec<Item>,
+}
+
+/// One voice of a new bar, each event with where it starts in the bar.
+struct Held {
+    number: u8,
+    events: Vec<(Beats, Event)>,
+}
+
+impl Held {
+    /// Where its last event ends.
+    fn end(&self, time: &TimeSignature) -> Beats {
+        self.events
+            .last()
+            .map_or_else(Beats::default, |(at, event)| *at + event.whole_notes(time))
+    }
+}
+
+/// Where the barlines of a run stand, old and new, from where it starts.
+struct Grid {
+    /// Where each old bar starts, then where the run ends.
+    starts: Vec<Beats>,
+    /// Where each new bar starts, then where the last ends.
+    edges: Vec<Beats>,
+    /// For each stretch, which the division starts afresh with, its old bars
+    /// and the new ones they make.
+    stretches: Vec<(Range<usize>, Range<usize>)>,
+    time: TimeSignature,
+    /// The length of a full new bar.
+    full: Beats,
+}
+
+impl Grid {
+    fn new(lengths: &[Beats], stretches: Vec<Range<usize>>, time: TimeSignature) -> Self {
+        let mut starts = vec![Beats::default()];
+        for &length in lengths {
+            starts.push(starts[starts.len() - 1] + length);
+        }
+        let full = time.measure_length();
+        let mut edges = vec![Beats::default()];
+        let stretches = stretches
+            .into_iter()
+            .map(|old| {
+                let first = edges.len() - 1;
+                let mut at = starts[old.start];
+                while at < starts[old.end] {
+                    at = (at + full).min(starts[old.end]);
+                    edges.push(at);
+                }
+                (old, first..edges.len() - 1)
+            })
+            .collect();
+        Self {
+            starts,
+            edges,
+            stretches,
+            time,
+            full,
+        }
+    }
+
+    /// The old bar a moment falls in; the last one past the end.
+    fn old_at(&self, at: Beats) -> usize {
+        self.starts[..self.starts.len() - 1]
+            .partition_point(|&start| start <= at)
+            .saturating_sub(1)
+    }
+
+    fn bars(&self) -> usize {
+        self.edges.len() - 1
+    }
+
+    fn length(&self, bar: usize) -> Beats {
+        self.edges[bar + 1] - self.edges[bar]
+    }
+
+    /// The new bar a moment falls in; the last one past the end.
+    fn bar_of(&self, at: Beats) -> usize {
+        self.edges[..self.bars()]
+            .partition_point(|&edge| edge <= at)
+            .saturating_sub(1)
+    }
+
+    /// Whether a new barline lies inside `from..to`.
+    fn crosses(&self, from: Beats, to: Beats) -> bool {
+        let bar = self.bar_of(from);
+        bar + 1 < self.bars() && to > self.edges[bar + 1]
+    }
+}
+
+/// The directions of an old event, to go where their moments are now.
+struct Carried {
+    at: Beats,
+    /// Where its old bar starts and ends.
+    from: Beats,
+    to: Beats,
+    /// The events it was written as, in order.
+    pieces: Vec<Id>,
+    directions: Vec<Direction>,
+}
+
+/// What splitting the notes of a part does to its curves.
+#[derive(Default)]
+struct Splits {
+    /// The last piece of each chord and note that was split.
+    last: HashMap<Id, Id>,
+    /// The notes the pieces are tied across.
+    ties: Vec<(Id, Id)>,
+}
+
+/// A staff of the score, with what stands on its old bars.
+struct Source<'a> {
+    part: usize,
+    /// The old bars of the run.
+    old: &'a [Measure],
+    /// The metre of each.
+    times: Vec<TimeSignature>,
+    /// What the first one inherits.
+    entering: InForce,
+}
+
+/// A staff as the division leaves it.
+struct Divided {
+    bars: Vec<Measure>,
+    /// A clef that now takes effect after the last of them.
+    past: Option<Clef>,
+}
+
+impl Session {
+    /// Writes what makes `time` hold over the bars of `span`, or from its one
+    /// bar up to the next change of metre, and divides their music by it.
+    pub(super) fn change_time(
+        &self,
+        range: &BarRange,
+        span: &Range<usize>,
+        len: usize,
+        time: TimeSignature,
+    ) -> Result<BarEdit, BarRefusal> {
+        let a = span.start;
+        let staves: Vec<(usize, usize)> = self
+            .score
+            .parts
+            .iter()
+            .enumerate()
+            .flat_map(|(part, held)| (0..held.staves.len()).map(move |staff| (part, staff)))
+            .collect();
+        let measures = |(part, staff): (usize, usize)| &self.score.parts[part].staves[staff];
+        let entering = |at: usize| -> Result<Vec<InForce>, BarRefusal> {
+            staves
+                .iter()
+                .map(|&(part, staff)| self.entering(part, staff, at).ok_or(BarRefusal::Gone))
+                .collect()
+        };
+        // What each staff has in force after the first bar, which a later bar
+        // has to differ from to change it.
+        let running = entering(a + 1)?;
+        let (b, _) = range_end(span, len, |at| {
+            staves
+                .iter()
+                .zip(&running)
+                .any(|(&row, force)| {
+                    let stated = measures(row).measures[at].attributes.time.as_ref();
+                    stated.is_some_and(|stated| *stated != force.time)
+                })
+                .then_some(Beats::default())
+        });
+
+        let after = entering(b)?;
+        let sources: Vec<Source> = staves
+            .iter()
+            .zip(entering(a)?)
+            .map(|(&row, entering)| {
+                let old = &measures(row).measures[a..b];
+                let mut metre = entering.time.clone();
+                let times = old
+                    .iter()
+                    .map(|bar| {
+                        if let Some(stated) = &bar.attributes.time {
+                            metre = stated.clone();
+                        }
+                        metre.clone()
+                    })
+                    .collect();
+                Source {
+                    part: row.0,
+                    old,
+                    times,
+                    entering,
+                }
+            })
+            .collect();
+        let metres = || sources.iter().flat_map(|source| &source.times);
+        if metres().any(|metre| *metre == TimeSignature::Free) {
+            return Err(BarRefusal::FreeTime);
+        }
+
+        // The choice does not say how the metre is drawn, so one that is there
+        // already keeps its symbol, such as common time, and its groups.
+        let time = sources
+            .iter()
+            .flat_map(|source| [&source.times[0], &source.entering.time])
+            .find(|held| held.beats() == time.beats() && held.beat_type() == time.beat_type())
+            .cloned()
+            .unwrap_or(time);
+        let full = time.measure_length();
+        // Bars of the right length stay, and only say so.
+        let kept = metres().all(|metre| metre.measure_length() == full);
+        let mut mint = Mint(self.score.unminted());
+        let mut spanners: Vec<Vec<Spanner>> = self
+            .score
+            .parts
+            .iter()
+            .map(|part| part.spanners.clone())
+            .collect();
+        let (mut divided, grid) = if kept {
+            let divided = sources
+                .iter()
+                .map(|source| {
+                    let mut bars = source.old.to_vec();
+                    for (bar, metre) in bars.iter_mut().zip(&source.times) {
+                        if *metre != time {
+                            clear_beams(bar);
+                        }
+                    }
+                    Divided { bars, past: None }
+                })
+                .collect();
+            (divided, None)
+        } else {
+            let (divided, grid) =
+                self.divide(&sources, a, b == len, &time, &mut mint, &mut spanners)?;
+            (divided, Some(grid))
+        };
+
+        // The metre as each staff states it, on the new bars and the one after.
+        let count = divided.first().map_or(0, |staff| staff.bars.len());
+        let field: fn(&mut MeasureAttributes) -> &mut Option<TimeSignature> =
+            |attributes| &mut attributes.time;
+        let mut cuts = BTreeSet::new();
+        for ((&row, staff), (source, after)) in staves
+            .iter()
+            .zip(&mut divided)
+            .zip(sources.iter().zip(&after))
+        {
+            let held = &measures(row).measures;
+            if let Some(next) = held.get(b) {
+                let mut next = next.clone();
+                if let Some(clef) = staff.past
+                    && next.attributes.clef.is_none()
+                    && next
+                        .clef_changes(&after.time)
+                        .first()
+                        .is_none_or(|&(at, _)| at != Beats::default())
+                {
+                    next.attributes.clef = Some(clef);
+                }
+                if let Some(grid) = &grid {
+                    // What stood after the last new barline waits for this one.
+                    let last = grid.edges[grid.bars() - 1];
+                    for (old, _) in source
+                        .old
+                        .iter()
+                        .zip(&grid.starts)
+                        .filter(|&(_, &at)| at > last)
+                    {
+                        next.source_break = page_over(next.source_break, old.source_break);
+                        next.staff_size = next.staff_size.or(old.staff_size);
+                    }
+                    for (start, bar) in held[..b].iter().enumerate() {
+                        let end = start + bar.multiple_rest.unwrap_or(0) as usize;
+                        if end > b {
+                            next.multiple_rest = Some((end - b) as u32);
+                        }
+                    }
+                }
+                staff.bars.push(next);
+            } else if let (Some(clef), Some(last)) = (staff.past, staff.bars.last_mut()) {
+                last.closing_clef = last.closing_clef.or(Some(clef));
+            }
+
+            let opening = (a > 0).then_some(&source.entering.time);
+            restate(
+                &mut staff.bars,
+                count,
+                &time,
+                opening,
+                Some(&after.time),
+                field,
+            );
+            // A metre newly written or taken away is no longer hidden.
+            for (new, old) in staff.bars[..count].iter_mut().zip(source.old) {
+                if new.attributes.time != old.attributes.time {
+                    new.attributes.time_hidden = false;
+                }
+            }
+            if let (Some(new), Some(old)) = (staff.bars.get_mut(count), held.get(b))
+                && new.attributes.time != old.attributes.time
+            {
+                new.attributes.time_hidden = false;
+            }
+            for (at, (new, old)) in (a..).zip(staff.bars.iter().zip(&held[a..])) {
+                if new.attributes.time.is_some() && new.attributes.time != old.attributes.time {
+                    cuts.insert(at);
+                }
+            }
+        }
+
+        let next_changes = staves.iter().zip(&divided).any(|(&row, staff)| {
+            matches!(
+                (staff.bars.get(count), measures(row).measures.get(b)),
+                (Some(new), Some(old)) if new != old
+            )
+        });
+        let unchanged = !next_changes
+            && count == b - a
+            && sources
+                .iter()
+                .zip(&divided)
+                .all(|(source, staff)| staff.bars[..count] == *source.old);
+        if unchanged {
+            return Ok(BarEdit {
+                commands: Vec::new(),
+                select: Some(*range),
+            });
+        }
+
+        let removed = b - a + usize::from(next_changes);
+        let added = count + usize::from(next_changes);
+        let mut rows = divided.into_iter().map(|mut staff| {
+            staff.bars.truncate(added);
+            staff.bars
+        });
+        let replace = Command::ReplaceMeasures {
+            at: a,
+            removed,
+            measures: self
+                .score
+                .parts
+                .iter()
+                .map(|part| rows.by_ref().take(part.staves.len()).collect())
+                .collect(),
+            spanners,
+        };
+
+        let mut commands = Vec::new();
+        let Some(grid) = grid else {
+            commands.push(replace);
+            commands.extend(self.split_rests(&cuts.into_iter().collect::<Vec<_>>()));
+            return Ok(BarEdit {
+                commands,
+                select: Some(*range),
+            });
+        };
+        // A declared rest running into the bars ends before them. These name
+        // bars the replacement leaves alone.
+        for &row in &staves {
+            for (start, bar) in measures(row).measures[..a].iter().enumerate() {
+                if start + bar.multiple_rest.unwrap_or(0) as usize > a {
+                    commands.push(Command::SetMultipleRest {
+                        measure: bar.id,
+                        count: Some((a - start) as u32),
+                    });
+                }
+            }
+        }
+        commands.push(replace);
+
+        // The bars after count on, until the source starts counting again.
+        if count != b - a
+            && b < len
+            && let Some(&first) = staves.first()
+        {
+            let numbers = &measures(first).measures;
+            let stop = (b.max(1)..len)
+                .find(|&at| numbers[at].number < numbers[at - 1].number)
+                .unwrap_or(len);
+            let by = count as i64 - (b - a) as i64;
+            let fits = staves.iter().all(|&row| {
+                measures(row).measures[b..stop]
+                    .iter()
+                    .all(|bar| i64::from(bar.number) + by >= 0)
+            });
+            if stop > b && fits {
+                commands.push(Command::ShiftMeasureNumbers {
+                    from: a + count,
+                    to: a + count + (stop - b),
+                    by: by as i32,
+                });
+            }
+        }
+
+        // One selected bar gives the first new one, and several the new ones
+        // that begin before their old end.
+        let last = if span.len() == 1 {
+            a
+        } else {
+            let end = grid.starts[span.end - a];
+            a + grid.edges[..grid.bars()].partition_point(|&at| at < end) - 1
+        };
+        let mut select = *range;
+        let (first_corner, last_corner) = if range.from.measure <= range.to.measure {
+            (&mut select.from, &mut select.to)
+        } else {
+            (&mut select.to, &mut select.from)
+        };
+        first_corner.measure = a;
+        last_corner.measure = last;
+        Ok(BarEdit {
+            commands,
+            select: Some(select),
+        })
+    }
+
+    /// The new bars of every staff where the metre changes the bar length. `a`
+    /// is where the run starts, and `ends` says it reaches the end of the
+    /// score. The metre statements are left to the caller.
+    fn divide(
+        &self,
+        sources: &[Source],
+        a: usize,
+        ends: bool,
+        time: &TimeSignature,
+        mint: &mut Mint<impl Iterator<Item = Id>>,
+        spanners: &mut [Vec<Spanner>],
+    ) -> Result<(Vec<Divided>, Grid), BarRefusal> {
+        let full = time.measure_length();
+        let old_bars = sources.first().map_or(0, |source| source.old.len());
+        // With no note there is nothing whose moment to keep.
+        let silent = sources
+            .iter()
+            .flat_map(|source| source.old)
+            .all(|bar| notes_of(bar).next().is_none());
+
+        let (lengths, stretches): (Vec<Beats>, Vec<Range<usize>>) = if silent {
+            (
+                vec![full; old_bars],
+                (0..old_bars).map(|bar| bar..bar + 1).collect(),
+            )
+        } else {
+            let lengths = bar_lengths(sources, old_bars);
+            let pickup = a == 0 && lengths[0] < full && lengths[0] < longest_metre(sources, 0);
+            // A division that has to start afresh inside the run is not
+            // written yet, and neither is one that keeps a pickup.
+            if pickup || !self.boundaries(a, a + old_bars).is_empty() {
+                return Err(BarRefusal::Gone);
+            }
+            #[allow(clippy::single_range_in_vec_init)]
+            let whole = vec![0..old_bars];
+            (lengths, whole)
+        };
+
+        let mut grid = Grid::new(&lengths, stretches, time.clone());
+        // The score ends on a full bar, unless it ended on a short one, which
+        // completes a pickup.
+        let fill = ends && !silent && lengths[old_bars - 1] >= longest_metre(sources, old_bars - 1);
+        if fill {
+            let bar = grid.bars() - 1;
+            grid.edges[bar + 1] = grid.edges[bar] + full;
+        }
+
+        let mut splits: Vec<Splits> = spanners.iter().map(|_| Splits::default()).collect();
+        let mut staves = Vec::with_capacity(sources.len());
+        for source in sources {
+            let numbers: Vec<u32> = source.old.iter().map(|bar| bar.number).collect();
+            let (mut lines, spare) = if silent {
+                let quiet = source
+                    .old
+                    .iter()
+                    .zip(&source.times)
+                    .zip(&numbers)
+                    .map(|((bar, metre), &number)| {
+                        hushed(bar, metre, time).ok_or(BarRefusal::Crosses { number })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                lay(&quiet, &vec![time.clone(); old_bars], &grid.starts)
+            } else {
+                if let Some(bar) = cut_block(source, &grid) {
+                    return Err(BarRefusal::Crosses {
+                        number: numbers[bar],
+                    });
+                }
+                lay(source.old, &source.times, &grid.starts)
+            };
+            let end = grid.starts[old_bars];
+            if grid.edges[grid.bars()] > end {
+                line(&mut lines, spare).push(Item {
+                    bar: old_bars - 1,
+                    at: end,
+                    length: grid.edges[grid.bars()] - end,
+                    event: Event::Rest(Rest::new(Duration::Measure)),
+                });
+            }
+
+            let (mut bars, carried) = cut(lines, &grid, &numbers, mint, &mut splits[source.part])?;
+            let mut clefs = vec![None; grid.bars()];
+            let past = place_clefs(source, &grid, &mut bars, &mut clefs);
+            place_directions(carried, &grid, &mut bars);
+            for (bar, held) in bars.iter_mut().enumerate() {
+                // Named by the old bar it starts in.
+                let number = numbers[grid.old_at(grid.edges[bar])];
+                settle(held, &grid, bar, spare, mint).ok_or(BarRefusal::Crosses { number })?;
+            }
+            staves.push((bars, clefs, past));
+        }
+
+        // Playback leaves a lone whole-bar rest out of a bar's length, so
+        // another voice may have to reach the barline in its place.
+        for bar in 0..grid.bars() {
+            let longest = staves
+                .iter_mut()
+                .flat_map(|(bars, ..)| &mut bars[bar])
+                .filter(|voice| !is_whole_rest(voice.events.iter().map(|(_, event)| event)))
+                .max_by_key(|voice| voice.end(time));
+            if let Some(voice) = longest {
+                let mut end = voice.end(time);
+                if end < grid.length(bar) {
+                    // Named by the old bar standing where the gap is.
+                    let number = sources[0].old[grid.old_at(grid.edges[bar] + end)].number;
+                    let rests = written_rests(time, end, grid.length(bar) - end)
+                        .ok_or(BarRefusal::Crosses { number })?;
+                    for duration in rests {
+                        let mut rest = Event::Rest(Rest::spacer(duration));
+                        mint.adopt(&mut rest);
+                        let length = rest.whole_notes(time);
+                        voice.events.push((end, rest));
+                        end += length;
+                    }
+                }
+            }
+        }
+
+        // The ties of each part before the pieces are joined, which say what
+        // each note needed printed, and after.
+        let tied_before: Vec<HashSet<Id>> = spanners.iter().map(|curves| tied(curves)).collect();
+        for (curves, splits) in spanners.iter_mut().zip(&splits) {
+            let last = |id: Id| *splits.last.get(&id).unwrap_or(&id);
+            for curve in curves.iter_mut() {
+                match curve.kind {
+                    SpannerKind::Tie | SpannerKind::Glissando { .. } => {
+                        curve.from = last(curve.from);
+                    }
+                    SpannerKind::OctaveLine { .. } | SpannerKind::TrillLine => {
+                        curve.to = last(curve.to);
+                    }
+                    SpannerKind::Slur => {}
+                }
+            }
+            curves.extend(splits.ties.iter().map(|&(from, to)| Spanner {
+                id: mint.id(),
+                ..Spanner::new(SpannerKind::Tie, from, to)
+            }));
+        }
+        let tied_after: Vec<HashSet<Id>> = spanners.iter().map(|curves| tied(curves)).collect();
+
+        let divided = sources
+            .iter()
+            .zip(staves)
+            .map(|(source, (bars, clefs, past))| {
+                let mut bars = assemble(source, &grid, bars, clefs, silent, mint);
+                let mut key = source.entering.key.clone();
+                let mut before = HashMap::new();
+                for (old, metre) in source.old.iter().zip(&source.times) {
+                    if let Some(stated) = &old.attributes.key {
+                        key = stated.clone();
+                    }
+                    before.extend(needed(old, &key, metre, &tied_before[source.part]));
+                }
+                let mut key = source.entering.key.clone();
+                for (old, new) in &grid.stretches {
+                    if let Some(stated) = &source.old[old.start].attributes.key {
+                        key = stated.clone();
+                    }
+                    for bar in &mut bars[new.clone()] {
+                        resign(bar, &key, time, &tied_after[source.part], &before);
+                    }
+                }
+                Divided { bars, past }
+            })
+            .collect();
+        Ok((divided, grid))
+    }
+
+    /// The measures inside `a..b` that a division has to start afresh at,
+    /// counted from `a`: a repeat sign, an ending, a barline that is not single
+    /// or a change of key has to stay on a barline.
+    fn boundaries(&self, a: usize, b: usize) -> BTreeSet<usize> {
+        let mut found = BTreeSet::new();
+        for (part, held) in self.score.parts.iter().enumerate() {
+            for (staff, held) in held.staves.iter().enumerate() {
+                let Some(mut key) = self.entering(part, staff, a + 1).map(|force| force.key) else {
+                    continue;
+                };
+                for at in a + 1..b {
+                    let (before, bar) = (&held.measures[at - 1], &held.measures[at]);
+                    let keyed = bar.attributes.key.as_ref().filter(|&stated| *stated != key);
+                    if keyed.is_some()
+                        || bar
+                            .left_barline
+                            .is_some_and(|line| line != Barline::Regular)
+                        || bar.ending_start.is_some()
+                        || before.right_barline != Barline::Regular
+                        || before.ending_stop.is_some()
+                    {
+                        found.insert(at - a);
+                    }
+                    if let Some(stated) = keyed {
+                        key = stated.clone();
+                    }
+                }
+            }
+        }
+        found
+    }
+}
+
+/// How long each old bar lasts in playback: its longest voice, leaving out one
+/// that is only a whole-bar rest, or else its metre.
+fn bar_lengths(sources: &[Source], count: usize) -> Vec<Beats> {
+    (0..count)
+        .map(|bar| {
+            sources
+                .iter()
+                .flat_map(|source| {
+                    source.old[bar]
+                        .voices
+                        .iter()
+                        .filter(|voice| !is_whole_rest(voice.events.iter()))
+                        .map(move |voice| voice.length(&source.times[bar]))
+                })
+                .max()
+                .filter(|&length| length > Beats::default())
+                .unwrap_or_else(|| longest_metre(sources, bar))
+        })
+        .collect()
+}
+
+/// The bar length the metres of the old bar `bar` ask for.
+fn longest_metre(sources: &[Source], bar: usize) -> Beats {
+    sources
+        .iter()
+        .map(|source| source.times[bar].measure_length())
+        .max()
+        .unwrap_or_default()
+}
+
+/// Whether a voice's events are one rest lasting the measure.
+fn is_whole_rest<'a>(mut events: impl Iterator<Item = &'a Event>) -> bool {
+    matches!(
+        (events.next(), events.next()),
+        (Some(Event::Rest(rest)), None) if rest.duration == Duration::Measure
+    )
+}
+
+fn tied(curves: &[Spanner]) -> HashSet<Id> {
+    curves
+        .iter()
+        .filter(|curve| curve.kind == SpannerKind::Tie)
+        .map(|curve| curve.to)
+        .collect()
+}
+
+/// Written beams say nothing once the bar is beamed by another metre.
+fn clear_beams(bar: &mut Measure) {
+    for event in bar.voices.iter_mut().flat_map(|voice| &mut voice.events) {
+        if let Event::Chord(chord) = event {
+            chord.beams.clear();
+        }
+    }
+}
+
+/// A bar with no note as one that lasts a bar of `time`: one rest, with what
+/// its rests carried. A clef change inside it keeps its moment by cutting the
+/// rest there; one that no longer fits is left to the next bar. `None` where no
+/// written value reaches a change.
+fn hushed(bar: &Measure, old: &TimeSignature, time: &TimeSignature) -> Option<Measure> {
+    let full = time.measure_length();
+    let mut number: Option<u8> = None;
+    let mut kept: Option<Rest> = None;
+    let mut directions = Vec::new();
+    let mut fermata = None;
+    for voice in &bar.voices {
+        let mut onset = Beats::default();
+        for event in &voice.events {
+            if number.is_none_or(|lowest| voice.number < lowest)
+                && let Event::Rest(rest) = event
+            {
+                number = Some(voice.number);
+                kept = Some(rest.clone());
+            }
+            fermata = fermata.or(event.fermata());
+            directions.extend(event.directions().iter().cloned().map(|mut direction| {
+                direction.offset += onset;
+                if direction.offset >= full {
+                    direction.offset = Beats::default();
+                }
+                direction
+            }));
+            onset += event.whole_notes(old);
+        }
+    }
+    let mut rest = kept.unwrap_or_else(|| Rest::new(Duration::Measure));
+    rest.visible = true;
+    rest.tuplet_start = false;
+    rest.tuplet_stop = false;
+    rest.position = None;
+    rest.clef_change = None;
+    rest.duration = Duration::Measure;
+    rest.directions = directions;
+    rest.fermata = fermata;
+
+    let mut cuts: Vec<Beats> = bar
+        .clef_changes(old)
+        .into_iter()
+        .map(|(at, _)| at)
+        .filter(|&at| at > Beats::default() && at < full)
+        .collect();
+    let mut events = Vec::new();
+    if cuts.is_empty() {
+        events.push(Event::Rest(rest));
+    } else {
+        cuts.push(full);
+        let mut from = Beats::default();
+        for to in cuts {
+            for duration in written_rests(time, from, to - from)? {
+                let mut piece = if events.is_empty() {
+                    rest.clone()
+                } else {
+                    Rest::new(Duration::Measure)
+                };
+                piece.duration = duration;
+                events.push(Event::Rest(piece));
+            }
+            from = to;
+        }
+    }
+    let mut quiet = bar.clone();
+    quiet.voices = vec![Voice {
+        number: number.unwrap_or(1),
+        events,
+    }];
+    Some(quiet)
+}
+
+fn line(lines: &mut Vec<Line>, number: u8) -> &mut Vec<Item> {
+    let at = lines
+        .iter()
+        .position(|line| line.number == number)
+        .unwrap_or_else(|| {
+            lines.push(Line {
+                number,
+                items: Vec::new(),
+            });
+            lines.len() - 1
+        });
+    &mut lines[at].items
+}
+
+/// The voices of one staff over the run, and the voice that takes the silence
+/// nothing else is written for. A whole-bar rest is given the length it has
+/// now, since it would take the new bar's.
+fn lay(measures: &[Measure], times: &[TimeSignature], starts: &[Beats]) -> (Vec<Line>, u8) {
+    let spare = measures
+        .iter()
+        .flat_map(|bar| &bar.voices)
+        .map(|voice| voice.number)
+        .min()
+        .unwrap_or(1);
+    let mut lines = Vec::new();
+    for (bar, (measure, time)) in measures.iter().zip(times).enumerate() {
+        let length = starts[bar + 1] - starts[bar];
+        // A bar with nothing written is silence too, which needs a rest once it
+        // shares a bar with music.
+        if measure.voices.iter().all(|voice| voice.events.is_empty()) {
+            line(&mut lines, spare).push(Item {
+                bar,
+                at: starts[bar],
+                length,
+                event: Event::Rest(Rest::new(Duration::Measure)),
+            });
+        }
+        for voice in &measure.voices {
+            let whole = is_whole_rest(voice.events.iter());
+            let mut at = starts[bar];
+            for event in &voice.events {
+                let length = if whole {
+                    length
+                } else {
+                    event.whole_notes(time)
+                };
+                line(&mut lines, voice.number).push(Item {
+                    bar,
+                    at,
+                    length,
+                    event: event.clone(),
+                });
+                at += length;
+            }
+        }
+    }
+    (lines, spare)
+}
+
+/// The first old bar of a staff with a tuplet or a tremolo pair that a new
+/// barline would cut.
+fn cut_block(source: &Source, grid: &Grid) -> Option<usize> {
+    for (bar, (measure, time)) in source.old.iter().zip(&source.times).enumerate() {
+        for voice in &measure.voices {
+            let mut at = grid.starts[bar];
+            let mut begun = at;
+            for (index, event) in voice.events.iter().enumerate() {
+                let end = at + event.whole_notes(time);
+                if is_tuplet_member(event) {
+                    if index == 0
+                        || !is_tuplet_member(&voice.events[index - 1])
+                        || parts_blocks(voice, index)
+                    {
+                        begun = at;
+                    }
+                    if grid.crosses(begun, end) {
+                        return Some(bar);
+                    }
+                }
+                at = end;
+            }
+        }
+    }
+    None
+}
+
+/// Writes the voices of a staff into the new bars, splitting what crosses a
+/// barline. A gap in a voice is filled with spacers, so that what follows it
+/// keeps its moment; nothing is written after its last event. The directions
+/// come back apart, to be placed by their own moments.
+fn cut(
+    lines: Vec<Line>,
+    grid: &Grid,
+    numbers: &[u32],
+    mint: &mut Mint<impl Iterator<Item = Id>>,
+    splits: &mut Splits,
+) -> Result<(Vec<Vec<Held>>, Vec<Carried>), BarRefusal> {
+    let mut bars: Vec<Vec<Held>> = (0..grid.bars()).map(|_| Vec::new()).collect();
+    let mut carried = Vec::new();
+    for Line { number, items } in lines {
+        for Item {
+            bar,
+            at,
+            length,
+            mut event,
+        } in items
+        {
+            let refused = BarRefusal::Crosses {
+                number: numbers[bar],
+            };
+            let directions = std::mem::take(event.directions_mut());
+            // Placed again from the old bars, each at its moment.
+            *event.clef_change_mut() = None;
+            if let Event::Chord(chord) = &mut event {
+                chord.beams.clear();
+            }
+
+            let end = at + length;
+            let mut shares = Vec::new();
+            let mut from = at;
+            loop {
+                let into = grid.bar_of(from);
+                let to = if into + 1 < grid.bars() {
+                    end.min(grid.edges[into + 1])
+                } else {
+                    end
+                };
+                shares.push((into, from - grid.edges[into], to - from));
+                from = to;
+                if from >= end {
+                    break;
+                }
+            }
+
+            // A whole-bar rest is spelled for where it lands.
+            let spelled = if shares.len() == 1 && event.duration() != Duration::Measure {
+                vec![(shares[0].0, shares[0].1, event.duration())]
+            } else {
+                if is_tuplet_member(&event) {
+                    return Err(refused);
+                }
+                let mut spelled = Vec::new();
+                for (into, mut position, share) in shares {
+                    let durations = match &event {
+                        Event::Rest(_) if position == Beats::default() && share == grid.full => {
+                            Some(vec![Duration::Measure])
+                        }
+                        Event::Rest(rest) if rest.fermata.is_none() && directions.is_empty() => {
+                            written_rests(&grid.time, position, share)
+                        }
+                        _ => chord_spelling(position, share, &grid.time),
+                    };
+                    for duration in durations.ok_or(refused)? {
+                        spelled.push((into, position, duration));
+                        position += duration.whole_notes(&grid.time);
+                    }
+                }
+                spelled
+            };
+            // An imported metre of no beats leaves a rest no time to fill.
+            if spelled.is_empty() {
+                return Err(refused);
+            }
+            let mut written = pieces(&event, spelled, mint);
+            for (.., piece) in &mut written {
+                mint.adopt(piece);
+            }
+
+            if written.len() > 1
+                && let (Event::Chord(first), Some((.., Event::Chord(last)))) =
+                    (&event, written.last())
+            {
+                splits.last.insert(first.id, last.id);
+                for (note, ending) in first.notes.iter().zip(&last.notes) {
+                    splits.last.insert(note.id, ending.id);
+                }
+                for pair in written.windows(2) {
+                    if let [(.., Event::Chord(before)), (.., Event::Chord(after))] = pair {
+                        splits.ties.extend(
+                            before
+                                .notes
+                                .iter()
+                                .zip(&after.notes)
+                                .map(|(from, to)| (from.id, to.id)),
+                        );
+                    }
+                }
+            }
+            if !directions.is_empty() {
+                carried.push(Carried {
+                    at,
+                    from: grid.starts[bar],
+                    to: grid.starts[bar + 1],
+                    pieces: written.iter().map(|(.., piece)| piece.id()).collect(),
+                    directions,
+                });
+            }
+
+            for (into, position, piece) in written {
+                let held = &mut bars[into];
+                let index = held
+                    .iter()
+                    .position(|voice| voice.number == number)
+                    .unwrap_or_else(|| {
+                        held.push(Held {
+                            number,
+                            events: Vec::new(),
+                        });
+                        held.len() - 1
+                    });
+                let voice = &mut held[index];
+                let mut reached = voice.end(&grid.time);
+                if position > reached {
+                    let gap = written_rests(&grid.time, reached, position - reached);
+                    for duration in gap.ok_or(refused)? {
+                        let mut rest = Event::Rest(Rest::spacer(duration));
+                        mint.adopt(&mut rest);
+                        let length = rest.whole_notes(&grid.time);
+                        voice.events.push((reached, rest));
+                        reached += length;
+                    }
+                }
+                voice.events.push((position, piece));
+            }
+        }
+    }
+    Ok((bars, carried))
+}
+
+/// Writes the clefs of a staff back, each at the moment it took effect: at a
+/// barline as the bar's own, and inside one on the first event from there on.
+/// Answers the one that now takes effect after the last new bar.
+fn place_clefs(
+    source: &Source,
+    grid: &Grid,
+    bars: &mut [Vec<Held>],
+    clefs: &mut [Option<Clef>],
+) -> Option<Clef> {
+    let mut changes: Vec<(Beats, Clef)> = Vec::new();
+    for (bar, (measure, time)) in source.old.iter().zip(&source.times).enumerate() {
+        let start = grid.starts[bar];
+        let length = grid.starts[bar + 1] - start;
+        changes.extend(measure.attributes.clef.map(|clef| (start, clef)));
+        changes.extend(
+            measure
+                .clef_changes(time)
+                .into_iter()
+                .map(|(at, clef)| (start + at.min(length), clef)),
+        );
+    }
+    // A change on the first note overrides the bar's own clef.
+    changes.dedup_by(|later, kept| {
+        let same = later.0 == kept.0;
+        if same {
+            *kept = *later;
+        }
+        same
+    });
+
+    let mut running = source.entering.clef;
+    let mut past = None;
+    for (at, clef) in changes {
+        let bar = grid.bar_of(at);
+        let position = at - grid.edges[bar];
+        if at >= grid.edges[grid.bars()] {
+            past = Some(clef);
+        } else if position == Beats::default() {
+            clefs[bar] = Some(clef);
+        } else if clef != running {
+            // One that restates what runs into it would draw inside the bar.
+            let event = bars[bar]
+                .iter_mut()
+                .filter_map(|voice| voice.events.iter_mut().find(|(here, _)| *here >= position))
+                .min_by_key(|(here, event)| (*here, !matches!(event, Event::Chord(_))));
+            match event {
+                Some((_, event)) => *event.clef_change_mut() = Some(clef),
+                None if bar + 1 < clefs.len() => clefs[bar + 1] = Some(clef),
+                None => past = Some(clef),
+            }
+        }
+        running = clef;
+    }
+    past
+}
+
+/// Puts each direction on the piece that holds its moment, or where its old
+/// event no longer reaches that bar, on what stands there now.
+fn place_directions(mut carried: Vec<Carried>, grid: &Grid, bars: &mut [Vec<Held>]) {
+    if carried.is_empty() {
+        return;
+    }
+    // Hairpin ends are paired in the order they are read.
+    carried.sort_by_key(|carried| carried.at);
+    let places: HashMap<Id, (usize, usize, usize)> = bars
+        .iter()
+        .enumerate()
+        .flat_map(|(bar, held)| {
+            held.iter().enumerate().flat_map(move |(voice, held)| {
+                held.events
+                    .iter()
+                    .enumerate()
+                    .map(move |(index, (_, event))| (event.id(), (bar, voice, index)))
+            })
+        })
+        .collect();
+    let span = |bars: &[Vec<Held>], (bar, voice, index): (usize, usize, usize)| {
+        let (at, event) = &bars[bar][voice].events[index];
+        let start = grid.edges[bar] + *at;
+        (start, start + event.whole_notes(&grid.time))
+    };
+
+    for carried in carried {
+        let pieces: Vec<_> = carried.pieces.iter().map(|id| places[id]).collect();
+        let (first, last) = (pieces[0], pieces[pieces.len() - 1]);
+        let number = bars[first.0][first.1].number;
+        for mut direction in carried.directions {
+            let written = carried.at + direction.offset;
+            // Playback reads one written before its bar at the barline, so it
+            // stays as written only where that barline still is.
+            let ahead = written < carried.from
+                && carried.at == carried.from
+                && carried.at == grid.edges[first.0];
+            let moment = if ahead {
+                written
+            } else {
+                written.max(carried.from)
+            };
+            let (start, _) = span(bars, first);
+            let (_, end) = span(bars, last);
+            let barline = grid.edges[last.0 + 1];
+            let closes = matches!(
+                direction.kind,
+                DirectionKind::HairpinStop { .. }
+                    | DirectionKind::DashesStop { .. }
+                    | DirectionKind::BracketStop { .. }
+                    | DirectionKind::PedalUp
+            );
+            let holding = pieces.iter().copied().find(|&piece| {
+                let (from, to) = span(bars, piece);
+                from <= moment && moment < to
+            });
+            let target = if ahead {
+                first
+            } else if let Some(piece) = holding {
+                piece
+            } else if moment < start && moment >= grid.edges[first.0] {
+                first
+            } else if moment >= end
+                && (moment < barline
+                    || last.0 + 1 == grid.bars()
+                    || moment == barline && (moment == carried.to || closes))
+            {
+                last
+            } else {
+                let bar = grid.bar_of(moment);
+                (0..bars[bar].len())
+                    .flat_map(|voice| {
+                        (0..bars[bar][voice].events.len()).map(move |index| (bar, voice, index))
+                    })
+                    .min_by_key(|&place| {
+                        let (from, to) = span(bars, place);
+                        (
+                            !(from <= moment && moment < to),
+                            from > moment,
+                            bars[bar][place.1].number != number,
+                            if from > moment {
+                                from - moment
+                            } else {
+                                moment - from
+                            },
+                        )
+                    })
+                    .unwrap_or(first)
+            };
+            direction.offset = moment - span(bars, target).0;
+            let (bar, voice, index) = target;
+            bars[bar][voice].events[index]
+                .1
+                .directions_mut()
+                .push(direction);
+        }
+    }
+}
+
+/// Writes the silence of one staff's new bar: a voice of spacers that say
+/// nothing goes, and in a full bar a voice of plain rests is one whole-bar
+/// rest. A short bar keeps written rests, since playback would give a lone
+/// whole-bar rest the full metre.
+fn settle(
+    held: &mut Vec<Held>,
+    grid: &Grid,
+    bar: usize,
+    spare: u8,
+    mint: &mut Mint<impl Iterator<Item = Id>>,
+) -> Option<()> {
+    let length = grid.length(bar);
+    let idle = |voice: &Held| {
+        voice.events.iter().all(|(_, event)| {
+            is_spacer(event) && is_absorbable(event) && event.directions().is_empty()
+        })
+    };
+    // The staff keeps one voice, whose rests then show.
+    let mut shown = None;
+    if held.iter().all(idle) {
+        shown = held.iter().map(|voice| voice.number).min();
+        held.retain(|voice| Some(voice.number) == shown);
+        for (_, event) in held.iter_mut().flat_map(|voice| &mut voice.events) {
+            if let Event::Rest(rest) = event {
+                rest.visible = true;
+            }
+        }
+    } else {
+        held.retain(|voice| !idle(voice));
+    }
+
+    if held.is_empty() {
+        // Every written value fits a bar from its start.
+        let durations = if length == grid.full {
+            vec![Duration::Measure]
+        } else {
+            written_rests(&grid.time, Beats::default(), length)?
+        };
+        let mut at = Beats::default();
+        let events = durations
+            .into_iter()
+            .map(|duration| {
+                let mut rest = Event::Rest(Rest::new(duration));
+                mint.adopt(&mut rest);
+                let here = at;
+                at += rest.whole_notes(&grid.time);
+                (here, rest)
+            })
+            .collect();
+        held.push(Held {
+            number: spare,
+            events,
+        });
+    }
+
+    if length != grid.full {
+        return Some(());
+    }
+    let alone = held.len() == 1;
+    for voice in held.iter_mut() {
+        if !voice.events.iter().all(|(_, event)| is_absorbable(event)) {
+            continue;
+        }
+        let Some((_, Event::Rest(first))) = voice.events.first() else {
+            continue;
+        };
+        let mut whole = first.clone();
+        whole.duration = Duration::Measure;
+        whole.visible = shown == Some(voice.number)
+            || alone
+            || voice.events.iter().any(|(_, event)| !is_spacer(event));
+        if voice.events.len() > 1 {
+            whole.position = None;
+        }
+        whole.directions = voice
+            .events
+            .iter()
+            .flat_map(|(at, event)| rehomed(event.directions().to_vec(), *at, Beats::default()))
+            .collect();
+        voice.events = vec![(Beats::default(), Event::Rest(whole))];
+    }
+    Some(())
+}
+
+/// The new bars of one staff. Each stretch hands what stands at its left edge
+/// to its first bar and what stands at its right edge to its last.
+fn assemble(
+    source: &Source,
+    grid: &Grid,
+    bars: Vec<Vec<Held>>,
+    clefs: Vec<Option<Clef>>,
+    silent: bool,
+    mint: &mut Mint<impl Iterator<Item = Id>>,
+) -> Vec<Measure> {
+    let old = source.old;
+    let mut new: Vec<Measure> = bars
+        .into_iter()
+        .zip(clefs)
+        .enumerate()
+        .map(|(bar, (mut held, clef))| {
+            // Stems and rests are placed by the order of the voices, which so
+            // far is the one they first came up in.
+            held.sort_by_key(|voice| voice.number);
+            // Numbers count on, but for bars that stay one for one.
+            let number = if silent {
+                old[bar].number
+            } else {
+                old[0].number.saturating_add(bar as u32)
+            };
+            let mut measure = Measure::new(number);
+            measure.id = old.get(bar).map_or_else(|| mint.id(), |old| old.id);
+            measure.voices = held
+                .into_iter()
+                .map(|voice| Voice {
+                    number: voice.number,
+                    events: voice.events.into_iter().map(|(_, event)| event).collect(),
+                })
+                .collect();
+            let (from, to) = (grid.edges[bar], grid.edges[bar + 1]);
+            measure.attributes.clef = clef;
+            measure.attributes.key_hidden = old[grid.old_at(from)].attributes.key_hidden;
+            if silent {
+                measure.attributes.time = old[bar].attributes.time.clone();
+                measure.attributes.time_hidden = old[bar].attributes.time_hidden;
+            }
+            let under = grid.old_at(from)..grid.starts[..old.len()].partition_point(|&at| at < to);
+            measure.hidden_in_source = old[under].iter().all(|old| old.hidden_in_source);
+            measure
+        })
+        .collect();
+
+    for (from, into) in &grid.stretches {
+        let (opening, closing) = (&old[from.start], &old[from.end - 1]);
+        let first = &mut new[into.start];
+        first.left_barline = opening.left_barline;
+        first.ending_start = opening.ending_start.clone();
+        first.attributes.key = opening.attributes.key.clone();
+        first.attributes.key_hidden = opening.attributes.key_hidden;
+        let last = &mut new[into.end - 1];
+        last.right_barline = closing.right_barline;
+        last.ending_stop = closing.ending_stop;
+        last.repeat_times = closing.repeat_times;
+    }
+    // The first bar keeps what says whether the metre there is drawn.
+    new[0].attributes.time = old[0].attributes.time.clone();
+    new[0].attributes.time_hidden = old[0].attributes.time_hidden;
+
+    // A break or a change of size goes to the first new bar at or after it.
+    for (held, &at) in old.iter().zip(&grid.starts) {
+        let bar = grid.edges[..grid.bars()].partition_point(|&edge| edge < at);
+        if let Some(measure) = new.get_mut(bar) {
+            measure.source_break = page_over(measure.source_break, held.source_break);
+            measure.staff_size = held.staff_size.or(measure.staff_size);
+        }
+    }
+    if let Some(last) = new.last_mut() {
+        last.closing_clef = old.last().and_then(|bar| bar.closing_clef);
+    }
+    new
+}
+
+/// Two breaks that fall on one bar are a page break if either is.
+fn page_over(held: Option<SourceBreak>, other: Option<SourceBreak>) -> Option<SourceBreak> {
+    if held == Some(SourceBreak::Page) {
+        held
+    } else {
+        other.or(held)
+    }
+}
