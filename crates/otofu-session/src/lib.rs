@@ -44,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod bars;
 mod clip;
+mod curves;
 mod insert;
 mod keys;
 
@@ -1701,7 +1702,7 @@ impl Session {
         );
         commands.extend(pair_repairs);
 
-        (!commands.is_empty()).then_some(commands)
+        (!commands.is_empty()).then(|| self.mended(commands))
     }
 
     /// What Delete takes off when the selection holds marks, as one batch.
@@ -1892,7 +1893,10 @@ impl Session {
             }
         }
 
-        Some(Erasure { commands, owners })
+        Some(Erasure {
+            commands: self.mended(commands),
+            owners,
+        })
     }
 
     /// What toggling a selection between notes and rests takes, as one batch.
@@ -2131,7 +2135,7 @@ impl Session {
         commands.extend(pair_repairs);
         commands.extend(beam_sets);
 
-        (!commands.is_empty()).then_some(commands)
+        (!commands.is_empty()).then(|| self.mended(commands))
     }
 
     /// What one voice loses to a batch of removals: the rests that refill it,
@@ -2659,6 +2663,9 @@ impl Session {
     /// one and the kind is still checked, to say so rather than to rely on
     /// it.
     ///
+    /// The batch ends with the sign of each note such a tie led to, where its
+    /// pitch needs one now that it is struck again.
+    ///
     /// `None` where nothing would change: `steps` is zero, or no id resolves
     /// to a note.
     pub fn moving(&self, notes: &[Id], steps: i32) -> Option<Vec<Command>> {
@@ -2695,7 +2702,7 @@ impl Session {
                 accidental: None,
             });
         }
-        Some(commands)
+        Some(self.mended(commands))
     }
 
     /// What a selection resolves to, for a front end to gate its menus, its
@@ -3417,7 +3424,7 @@ impl Session {
         let mut commands = sets;
         commands.extend(removes);
         commands.extend(inserts);
-        (!commands.is_empty()).then_some(commands)
+        (!commands.is_empty()).then(|| self.mended(commands))
     }
 
     /// What a click in entry mode takes: where the point falls, what a note
@@ -3578,7 +3585,9 @@ impl Session {
                 || (matches!(landing.time, TimeSignature::Free)
                     && landing.onset == landing.filled));
         if mode == EntryMode::Insert || at_end {
-            return self.insertion(spot, &landing, event, &mut mint);
+            let mut entry = self.insertion(spot, &landing, event, &mut mint)?;
+            entry.commands = self.mended(entry.commands);
+            return Some(entry);
         }
         let entered = match &event {
             Event::Chord(chord) => chord.notes.iter().map(|note| note.id).collect(),
@@ -3663,7 +3672,7 @@ impl Session {
         }
         Some(Entry {
             onset,
-            commands,
+            commands: self.mended(commands),
             entered,
         })
     }

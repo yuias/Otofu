@@ -17,8 +17,8 @@ use otofu_model::{
     VoiceRef,
 };
 use otofu_session::{
-    BarAt, BarRange, BarsTaken, Entry, EntryMode, Erasure, Marked, PartView, Reading, Session,
-    Toward, View,
+    BarAt, BarRange, BarsTaken, Caret, Entry, EntryMode, Erasure, Marked, PartView, Reading,
+    Session, Toward, View,
 };
 use std::collections::BTreeSet;
 
@@ -3560,6 +3560,242 @@ fn toggling_a_tied_chord_to_a_rest_takes_the_tie_with_it() {
         1,
         "undo brought the tie back too"
     );
+}
+
+/// A quarter F sharp printing its sign, tied to an unsigned one over a
+/// barline.
+fn tied_over_the_barline() -> (Score, Id, Id) {
+    let mut score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+            signed_at(Step::F, 1, Some(Accidental::Sharp)),
+        ],
+        vec![signed_at(Step::F, 1, None)],
+    ]);
+    let first = chord_ids(&score, 0, 3).1[0];
+    let second = chord_ids(&score, 1, 0).1[0];
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, first, second));
+    score.assign_ids();
+    (score, first, second)
+}
+
+#[test]
+fn a_note_whose_tie_is_cut_prints_its_sign() {
+    type Edit = fn(&Session, Id) -> Vec<Command>;
+    let font = font_or_skip!();
+    let edits: [(&str, Edit); 5] = [
+        ("delete", |session, note| {
+            session.deletion(&[note]).expect("deletes")
+        }),
+        ("rest", |session, note| {
+            session.rest_toggle(&[note]).expect("toggles")
+        }),
+        ("move", |session, note| {
+            session.moving(&[note], 1).expect("moves")
+        }),
+        ("overwrite", |session, _| {
+            let caret = Caret {
+                part: 0,
+                staff: 0,
+                measure: 0,
+                onset: beats(3, 4),
+            };
+            session
+                .entry_at(caret, None, quarter_at(Step::G), EntryMode::Overwrite)
+                .expect("enters")
+                .commands
+        }),
+        ("insert", |session, _| {
+            let caret = Caret {
+                part: 0,
+                staff: 0,
+                measure: 1,
+                onset: beats(0, 1),
+            };
+            session
+                .entry_at(caret, None, quarter_at(Step::G), EntryMode::Insert)
+                .expect("enters")
+                .commands
+        }),
+    ];
+
+    let mut printed = Vec::new();
+    for (name, edit) in edits {
+        let (score, first, second) = tied_over_the_barline();
+        let before = score.clone();
+        let mut session = opened(score, font_or_skip!());
+        let commands = edit(&session, first);
+        session.apply(commands).expect("the edit applies");
+        assert!(session.score().parts[0].spanners.is_empty(), "{name}");
+        printed.push((name, spelling(&session, second)));
+        session.undo().expect("undoable");
+        assert_restored(session.score(), &before);
+    }
+    let sharp = (1, Some(Accidental::Sharp));
+    assert_eq!(
+        printed,
+        [
+            ("delete", sharp),
+            ("rest", sharp),
+            ("move", sharp),
+            ("overwrite", sharp),
+            ("insert", sharp),
+        ]
+    );
+
+    // An earlier sharp of the same bar still carries to the freed note.
+    let mut score = scored(vec![vec![
+        signed_at(Step::F, 1, Some(Accidental::Sharp)),
+        signed_at(Step::F, 1, None),
+        signed_at(Step::F, 1, None),
+    ]]);
+    let middle = chord_ids(&score, 0, 1).1[0];
+    let last = chord_ids(&score, 0, 2).1[0];
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, middle, last));
+    score.assign_ids();
+    let mut session = opened(score, font);
+    let commands = session.deletion(&[middle]).expect("deletes");
+    session.apply(commands).expect("the edit applies");
+    assert_eq!(spelling(&session, last), (1, None));
+
+    // A tie may lead to another staff, whose own bar is what gets the sign.
+    for (from_staff, to_staff) in [(1, 0), (0, 1)] {
+        let mut score = scored_full(
+            vec![Clef::TREBLE, Clef::TREBLE],
+            Key::default(),
+            TimeSignature::new(4, 4),
+            vec![vec![rest_of(NoteValue::Whole)]],
+        );
+        score.parts[0].staves[from_staff].measures[0].voices[0].events =
+            vec![signed_at(Step::F, 1, Some(Accidental::Sharp))];
+        score.parts[0].staves[to_staff].measures[0].voices[0].events =
+            vec![rest_of(NoteValue::Quarter), signed_at(Step::F, 1, None)];
+        score.assign_ids();
+        let note = |staff: usize, event: usize| match &score.parts[0].staves[staff].measures[0]
+            .voices[0]
+            .events[event]
+        {
+            Event::Chord(chord) => chord.notes[0].id,
+            Event::Rest(_) => panic!("a chord was written"),
+        };
+        let (from, to) = (note(from_staff, 0), note(to_staff, 1));
+        score.parts[0]
+            .spanners
+            .push(Spanner::new(SpannerKind::Tie, from, to));
+        score.assign_ids();
+        let mut session = opened(score, font_or_skip!());
+        let commands = session.deletion(&[from]).expect("deletes");
+        session.apply(commands).expect("the edit applies");
+        assert_eq!(spelling(&session, to), (1, Some(Accidental::Sharp)));
+    }
+}
+
+#[test]
+fn mending_a_tie_signs_only_the_freed_note_and_only_where_the_key_asks() {
+    let font = font_or_skip!();
+    // The G sharp was unsigned before the edit, and stays so.
+    let (mut score, first, second) = tied_over_the_barline();
+    score.parts[0].staves[0].measures[1].voices[0]
+        .events
+        .push(signed_at(Step::G, 1, None));
+    score.assign_ids();
+    let other = chord_ids(&score, 1, 1).1[0];
+    let mut session = opened(score, font);
+    let commands = session.deletion(&[first]).expect("deletes");
+    session.apply(commands).expect("the edit applies");
+    assert_eq!(spelling(&session, second), (1, Some(Accidental::Sharp)));
+    assert_eq!(spelling(&session, other), (1, None));
+
+    // In G major the freed F sharp is what the signature says.
+    let (mut score, first, second) = tied_over_the_barline();
+    score.parts[0].staves[0].measures[0].attributes.key = Some(Key::Fifths(1));
+    let mut session = opened(score, font_or_skip!());
+    let commands = session.deletion(&[first]).expect("deletes");
+    session.apply(commands).expect("the edit applies");
+    assert_eq!(spelling(&session, second), (1, None));
+}
+
+#[test]
+fn an_edit_elsewhere_leaves_a_tie_across_staves() {
+    let font = font_or_skip!();
+    let mut score = scored_full(
+        vec![Clef::TREBLE, Clef::TREBLE],
+        Key::default(),
+        TimeSignature::new(4, 4),
+        vec![vec![quarter_at(Step::F), quarter_at(Step::C)]],
+    );
+    score.parts[0].staves[1].measures[0].voices[0].events =
+        vec![rest_of(NoteValue::Quarter), quarter_at(Step::F)];
+    score.assign_ids();
+    let Event::Chord(chord) = &score.parts[0].staves[1].measures[0].voices[0].events[1] else {
+        panic!("a chord was written");
+    };
+    let to = chord.notes[0].id;
+    let from = chord_ids(&score, 0, 0).1[0];
+    let other = chord_ids(&score, 0, 1).1[0];
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, from, to));
+    score.assign_ids();
+    let mut session = opened(score, font);
+    let commands = session.moving(&[other], 1).expect("moves");
+    session.apply(commands).expect("the edit applies");
+    assert_eq!(session.score().parts[0].spanners.len(), 1);
+}
+
+#[test]
+fn a_tie_does_not_run_over_a_rest_an_edit_opens() {
+    let font = font_or_skip!();
+    // C D E F#~ | F#: losing the C pulls the F sharp away from the barline,
+    // and so does giving the F sharp a shorter value.
+    let mut outcomes = Vec::new();
+    for shorten in [false, true] {
+        let (score, first, second) = tied_over_the_barline();
+        let earlier = chord_ids(&score, 0, 0).1[0];
+        let before = score.clone();
+        let mut session = opened(score, font_or_skip!());
+        let commands = if shorten {
+            session.revaluing(&[first], NoteValue::Eighth)
+        } else {
+            session.deletion(&[earlier])
+        }
+        .expect("something changes");
+        session.apply(commands).expect("the edit applies");
+        outcomes.push((
+            shorten,
+            session.score().parts[0].spanners.len(),
+            spelling(&session, second),
+        ));
+        session.undo().expect("undoable");
+        assert_restored(session.score(), &before);
+    }
+    let sharp = (1, Some(Accidental::Sharp));
+    assert_eq!(outcomes, [(false, 0, sharp), (true, 0, sharp)]);
+
+    // Within a bar the two notes slide together, so the tie stays.
+    let mut score = scored(vec![vec![
+        quarter_at(Step::C),
+        signed_at(Step::F, 1, Some(Accidental::Sharp)),
+        signed_at(Step::F, 1, None),
+    ]]);
+    let earlier = chord_ids(&score, 0, 0).1[0];
+    let from = chord_ids(&score, 0, 1).1[0];
+    let to = chord_ids(&score, 0, 2).1[0];
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, from, to));
+    score.assign_ids();
+    let mut session = opened(score, font);
+    let commands = session.deletion(&[earlier]).expect("deletes");
+    session.apply(commands).expect("the edit applies");
+    assert_eq!(session.score().parts[0].spanners.len(), 1);
+    assert_eq!(spelling(&session, to), (1, None));
 }
 
 #[test]
