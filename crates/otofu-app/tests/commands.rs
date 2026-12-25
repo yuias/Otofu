@@ -1,11 +1,13 @@
 //! The keys that act on the selection, driven through the editor as the window
 //! drives it: each is one batch, so one undo takes it back.
 
+use eframe::egui::{Event, Key, Modifiers};
 use otofu_app::{
-    actions::Action,
+    actions::{Action, pressed},
     assets::Fonts,
     doc::Doc,
     editor::{Editor, Effect},
+    menu::{Entry, context},
 };
 use otofu_drawlist::{Point, Rect};
 use otofu_engrave::{
@@ -13,7 +15,8 @@ use otofu_engrave::{
     layout::{Attached, MarkRole, Source},
 };
 use otofu_model::{
-    Accidental, Command, Duration, Fingering, Id, NotePlacement, NoteValue, StemDirection,
+    Accidental, Command, Duration, Fingering, Id, NotePlacement, NoteValue, SpannerKind,
+    StemDirection,
 };
 use otofu_session::{EntryMode, NewDocument, Reading};
 
@@ -479,4 +482,174 @@ fn a_finger_choice_sets_every_held_note() {
     assert_eq!(fingering(&editor, notes[1]).as_deref(), Some("2"));
     editor.perform(Action::Undo);
     assert_eq!(editor.doc().session().score(), &score);
+}
+
+/// Two quarter notes side by side in the first bar, entered by clicking as a
+/// user would, `first` and `second` staff spaces below the top line. The editor
+/// is left entering, with the second note selected.
+fn side_by_side(first: f32, second: f32) -> Option<(Editor, Id, Id)> {
+    let Setup { mut editor, .. } = setup(&[])?;
+    editor.perform(Action::Enter);
+    let staff = &editor.doc().session().layout().pages[0].systems[0].staves[0];
+    let (bar, top) = (&staff.measures[0], staff.top);
+    let at = Point::new(bar.left + (bar.right - bar.left) * 0.1, top + first);
+    editor.click(at, false, false);
+    let first = editor.picks()[0].source.id;
+
+    // The second goes where the rest after the first is drawn.
+    let after = notehead(&editor, first).rect.right;
+    let page = editor.page().unwrap();
+    let rest = editor
+        .doc()
+        .session()
+        .within(
+            0,
+            Rect::new(
+                after,
+                0.0,
+                page.size.width_mm / page.staff_space_mm,
+                page.size.height_mm / page.staff_space_mm,
+            ),
+        )
+        .into_iter()
+        .filter(|target| target.role == MarkRole::Rest)
+        .min_by(|a, b| {
+            (a.rect.top, a.rect.left)
+                .partial_cmp(&(b.rect.top, b.rect.left))
+                .unwrap()
+        })
+        .expect("a rest follows the note");
+    editor.click(Point::new(centre(rest.rect).x, top + second), false, false);
+    let second = editor.picks()[0].source.id;
+    assert_ne!(first, second);
+    Some((editor, first, second))
+}
+
+/// The curves of `kind`, by what each joins.
+fn curves(editor: &Editor, kind: SpannerKind) -> Vec<(Id, Id)> {
+    editor
+        .doc()
+        .session()
+        .score()
+        .parts
+        .iter()
+        .flat_map(|part| &part.spanners)
+        .filter(|spanner| spanner.kind == kind)
+        .map(|spanner| (spanner.from, spanner.to))
+        .collect()
+}
+
+#[test]
+fn tie_and_slur_toggle_through_the_editor() {
+    let Some((mut editor, first, second)) = side_by_side(2.0, 2.0) else {
+        return;
+    };
+    // Bare keys: with the primary key, S stays Save.
+    let primary = Modifiers {
+        ctrl: true,
+        command: true,
+        ..Modifiers::NONE
+    };
+    for (key, modifiers, action) in [
+        (Key::T, Modifiers::NONE, Action::Tie),
+        (Key::S, Modifiers::NONE, Action::Slur),
+        (Key::S, primary, Action::Save),
+    ] {
+        let event = Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        assert_eq!(pressed(&[event], false, false), [action]);
+    }
+
+    // While entering, the note just entered has nothing after it, so the tie
+    // reaches back.
+    let bare = editor.doc().session().score().clone();
+    assert_eq!(editor.perform(Action::Tie), Effect::Redraw);
+    assert_eq!(curves(&editor, SpannerKind::Tie), [(first, second)]);
+    assert_eq!(editor.picks()[0].source.id, second, "the selection stands");
+    let tied = editor.doc().session().score().clone();
+
+    editor.perform(Action::Select);
+    select(&mut editor, first, false);
+    select(&mut editor, second, true);
+    assert_eq!(editor.perform(Action::Tie), Effect::Redraw);
+    assert!(curves(&editor, SpannerKind::Tie).is_empty());
+
+    assert_eq!(editor.perform(Action::Slur), Effect::Redraw);
+    let chords = (chord_of(&editor, first), chord_of(&editor, second));
+    assert_eq!(curves(&editor, SpannerKind::Slur), [chords]);
+    assert_eq!(editor.picks().len(), 2, "the selection stands");
+    assert_eq!(editor.perform(Action::Slur), Effect::Redraw);
+    assert!(curves(&editor, SpannerKind::Slur).is_empty());
+
+    // Each press is one undo step.
+    editor.perform(Action::Undo);
+    assert_eq!(curves(&editor, SpannerKind::Slur), [chords]);
+    editor.perform(Action::Undo);
+    assert!(curves(&editor, SpannerKind::Slur).is_empty());
+    editor.perform(Action::Undo);
+    assert_eq!(editor.doc().session().score(), &tied);
+    editor.perform(Action::Undo);
+    assert_eq!(editor.doc().session().score(), &bare);
+}
+
+#[test]
+fn delete_takes_a_selected_slur_off() {
+    // A tie goes the same way.
+    for (action, kind, role, down) in [
+        (Action::Slur, SpannerKind::Slur, MarkRole::Slur, 1.0),
+        (Action::Tie, SpannerKind::Tie, MarkRole::Tie, 2.0),
+    ] {
+        let Some((mut editor, _, _)) = side_by_side(2.0, down) else {
+            return;
+        };
+        let bare = editor.doc().session().score().clone();
+        editor.perform(action);
+        editor.perform(Action::Select);
+        assert_eq!(curves(&editor, kind).len(), 1);
+        let curved = editor.doc().session().score().clone();
+
+        let page = editor.page().unwrap();
+        let whole = Rect::new(
+            0.0,
+            0.0,
+            page.size.width_mm / page.staff_space_mm,
+            page.size.height_mm / page.staff_space_mm,
+        );
+        let drawn = editor
+            .doc()
+            .session()
+            .within(0, whole)
+            .into_iter()
+            .find(|target| target.role == role)
+            .expect("the curve is drawn");
+        editor.click(centre(drawn.rect), false, false);
+        let [pick] = editor.picks() else {
+            panic!("the curve is selected, got {:?}", editor.picks());
+        };
+        assert_eq!(pick.role, role);
+        assert_eq!(editor.held().curves, [drawn.source.id]);
+
+        // Only Delete applies to it, beside File Info.
+        let offered: Vec<Action> = context(&editor)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(item) => Some(item.action),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(offered, [Action::Delete, Action::FileInfo]);
+        let hints: Vec<_> = editor.hints(false).into_iter().map(|h| h.keys).collect();
+        assert_eq!(hints, [Action::Delete.keys(false)]);
+
+        assert_eq!(editor.perform(Action::Delete), Effect::Redraw);
+        assert_eq!(editor.doc().session().score(), &bare);
+        assert!(editor.picks().is_empty());
+        editor.perform(Action::Undo);
+        assert_eq!(editor.doc().session().score(), &curved);
+    }
 }

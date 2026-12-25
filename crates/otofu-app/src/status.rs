@@ -134,7 +134,8 @@ pub fn describe(picks: &[Pick]) -> String {
 }
 
 /// What the keys offer for what is held. A note, a chord and a rest each
-/// stand for a different set; anything else (a barline, a slur) offers none.
+/// stand for a different set, a tie or slur can only be deleted, and anything
+/// else (a barline) offers none.
 /// While entering, `entering` says whether anything is picked, and the keys
 /// are those of entry, and `mode` is the one a click enters in, so that the
 /// Alt hint can name the other.
@@ -212,6 +213,8 @@ pub fn hints(held: &Held, entering: Option<bool>, mode: EntryMode, mac: bool) ->
         ]
     } else if !held.rests.is_empty() {
         vec![navigate, delete, rest]
+    } else if !held.curves.is_empty() {
+        vec![delete]
     } else {
         Vec::new()
     }

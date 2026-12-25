@@ -1417,6 +1417,14 @@ impl Editor {
                 }
                 changed
             }
+            Action::Tie => {
+                let commands = self.doc.session().tie_toggle(&self.ids());
+                self.carry_out(commands)
+            }
+            Action::Slur => {
+                let commands = self.doc.session().slur_toggle(&self.ids());
+                self.carry_out(commands)
+            }
             Action::Dot => {
                 let commands = self.doc.session().dot_toggle(&self.ids());
                 self.carry_out(commands)

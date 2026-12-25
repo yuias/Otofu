@@ -34,6 +34,10 @@ pub enum Action {
     Sharp,
     Flat,
     Natural,
+    /// Ties the held notes, or takes their ties off.
+    Tie,
+    /// Slurs the held notes, or takes the slur off.
+    Slur,
     Deselect,
     Delete,
     /// Adds as many empty bars after the selected ones as are selected.
@@ -123,6 +127,8 @@ impl Action {
             "sharp" => Action::Sharp,
             "flat" => Action::Flat,
             "natural" => Action::Natural,
+            "tie" => Action::Tie,
+            "slur" => Action::Slur,
             "deselect" => Action::Deselect,
             "delete" => Action::Delete,
             "insertBars" => Action::InsertBarsAfter,

@@ -64,6 +64,14 @@
   "stem": { "bindings": [{ "code": "KeyL" }] },
   "stemAuto": { "bindings": [{ "code": "KeyL", "shift": true }] },
   "dot": { "bindings": [{ "code": "Period" }, { "code": "NumpadDecimal" }] },
+  "tie": {
+    "why": "The initial of the word. It is none of A to G, which stay free for entering notes by name.",
+    "bindings": [{ "code": "KeyT" }]
+  },
+  "slur": {
+    "why": "The initial of the word. Only the bare key, so primary+S stays Save.",
+    "bindings": [{ "code": "KeyS" }]
+  },
   "select": { "bindings": [{ "code": "Escape" }] },
   "enter": { "bindings": [{ "code": "KeyE" }] },
   "entryMode": {

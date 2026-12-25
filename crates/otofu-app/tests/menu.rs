@@ -388,6 +388,19 @@ fn the_page_menu_offers_marks_for_what_is_held() {
             })
             .collect::<Vec<_>>()
     };
+    // What follows Automatic Stem, for as long as it is offered.
+    let after_stem = |editor: &Editor| {
+        context(editor)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(item) => Some(item.action),
+                _ => None,
+            })
+            .skip_while(|action| *action != Action::StemAuto)
+            .skip(1)
+            .take(2)
+            .collect::<Vec<_>>()
+    };
     let choices = |ticked: Option<u8>| {
         [None, Some(1), Some(2), Some(3), Some(4), Some(5)]
             .map(|finger| (Action::Fingering(finger), Some(finger == ticked)))
@@ -400,6 +413,7 @@ fn the_page_menu_offers_marks_for_what_is_held() {
         [(Action::Breath, Some(false)), (Action::Cue, Some(false))]
     );
     assert_eq!(fingering(&editor), Some(choices(None)));
+    assert_eq!(after_stem(&editor), [Action::Tie, Action::Slur]);
 
     // The ticks follow what is marked.
     editor.perform(Action::Breath);
@@ -418,6 +432,13 @@ fn the_page_menu_offers_marks_for_what_is_held() {
     assert!(!editor.held().rests.is_empty(), "the rest stays held");
     assert_eq!(toggles(&editor), [(Action::Cue, Some(false))]);
     assert_eq!(fingering(&editor), None);
+    assert!(
+        !context(&editor).iter().any(|entry| matches!(
+            entry,
+            Entry::Item(item) if matches!(item.action, Action::Tie | Action::Slur)
+        )),
+        "a rest takes neither"
+    );
     editor.perform(Action::Cue);
     assert_eq!(toggles(&editor), [(Action::Cue, Some(true))]);
 }

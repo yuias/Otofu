@@ -122,6 +122,8 @@
   "ctx_dot": "付点",
   "ctx_stem_flip": "符幹を反転",
   "ctx_stem_auto": "符幹を自動に",
+  "ctx_tie": "タイ",
+  "ctx_slur": "スラー",
   "ctx_notehead": "符頭",
   "ctx_breath": "ブレス記号",
   "ctx_cue": "キュー音符",

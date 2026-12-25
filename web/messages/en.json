@@ -122,6 +122,8 @@
   "ctx_dot": "Dot",
   "ctx_stem_flip": "Flip Stem",
   "ctx_stem_auto": "Automatic Stem",
+  "ctx_tie": "Tie",
+  "ctx_slur": "Slur",
   "ctx_notehead": "Notehead",
   "ctx_breath": "Breath Mark",
   "ctx_cue": "Cue Note",

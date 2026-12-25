@@ -254,6 +254,7 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
     let held = editor.held();
     let (notes, chords) = (!held.notes.is_empty(), !held.chords.is_empty());
     let (graces, rests) = (!held.graces.is_empty(), !held.rests.is_empty());
+    let curves = !held.curves.is_empty();
     let plain = |action, text| Entry::Item(item(action, text));
 
     // Delete only empties selected bars, so it is told apart from taking them
@@ -271,7 +272,7 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
     }
 
     let mut top = Vec::new();
-    if notes || chords || graces || rests {
+    if notes || chords || graces || rests || curves {
         let text = if bars {
             Msg::CtxClearBars
         } else {
@@ -294,6 +295,8 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
         kinds.push(plain(Action::Dot, Msg::CtxDot));
         kinds.push(plain(Action::Stem, Msg::CtxStemFlip));
         kinds.push(plain(Action::StemAuto, Msg::CtxStemAuto));
+        kinds.push(plain(Action::Tie, Msg::CtxTie));
+        kinds.push(plain(Action::Slur, Msg::CtxSlur));
     }
     if notes {
         let current = editor.head();
