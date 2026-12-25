@@ -184,6 +184,10 @@ pub fn hints(held: &Held, entering: Option<bool>, mode: EntryMode, mac: bool) ->
                 EntryMode::Overwrite => Msg::HintClickInsert,
             }),
         });
+        hints.push(Hint {
+            keys: vec!["Shift".to_owned()],
+            label: tr(Msg::HintClickChord),
+        });
         return hints;
     }
     if !held.notes.is_empty() {

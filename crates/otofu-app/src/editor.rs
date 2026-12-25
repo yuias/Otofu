@@ -622,6 +622,34 @@ impl Editor {
         };
     }
 
+    /// Adds the note at `point` to the chord nearest it.
+    fn add_to_chord(&mut self, point: Point) {
+        let session = self.doc.session();
+        let Some(entry) = session.chording(self.index, point, self.voice) else {
+            self.status = match session.spot(self.index, point) {
+                Some(_) => Status::Refused,
+                None => Status::Nothing,
+            };
+            return;
+        };
+        let Some(changed) = self.carry_out(Some(entry.commands)) else {
+            return;
+        };
+        self.keys.entered(self.doc.session(), &entry.entered);
+        self.redraw |= self.settle(&changed);
+        self.picks = entry
+            .entered
+            .iter()
+            .map(|&id| self.pick(Source::new(id), MarkRole::Notehead))
+            .collect();
+        if let Some(&added) = entry.entered.first() {
+            let notes = self.chord_notes(added);
+            self.hear(notes);
+        }
+        // The value chosen says nothing about a note that takes the chord's.
+        self.describe();
+    }
+
     /// Acts on a key of a MIDI keyboard going down or up. A press enters a
     /// note only while entering and where `accept`; a release always counts.
     /// Returns whether the page shown has to be drawn again.
@@ -767,9 +795,14 @@ impl Editor {
     /// A click at `point` on the page shown, in staff spaces. Shift adds to
     /// the selection what is hit, or takes it away where it is held already;
     /// on a staff line it extends the selected bars to the bar clicked.
-    /// While entering, `alternate` (Option or Alt) makes this one click use the
-    /// other entry mode; selecting ignores it.
+    /// While entering, Shift adds the note to a chord instead, and `alternate`
+    /// (Option or Alt) makes this one click use the other entry mode; selecting
+    /// ignores it.
     pub fn click(&mut self, point: Point, additive: bool, alternate: bool) {
+        if self.entering && additive {
+            self.add_to_chord(point);
+            return;
+        }
         if self.entering {
             let mode = match (self.mode, alternate) {
                 (EntryMode::Insert, false) | (EntryMode::Overwrite, true) => EntryMode::Insert,

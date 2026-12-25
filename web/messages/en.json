@@ -138,6 +138,7 @@
   "hint_place": "Click to enter",
   "hint_click_insert": "Click to insert",
   "hint_click_overwrite": "Click to overwrite",
+  "hint_click_chord": "Click to add to chord",
   "hint_leave": "Select",
   "hint_move": "Move",
   "hint_navigate": "Next / previous",

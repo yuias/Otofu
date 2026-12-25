@@ -7,6 +7,7 @@ use otofu_app::{
     assets::Fonts,
     doc::Doc,
     editor::{Editor, Effect},
+    i18n::{Msg, tr},
     menu::{Entry, context},
 };
 use otofu_drawlist::{Point, Rect};
@@ -523,6 +524,51 @@ fn side_by_side(first: f32, second: f32) -> Option<(Editor, Id, Id)> {
     let second = editor.picks()[0].source.id;
     assert_ne!(first, second);
     Some((editor, first, second))
+}
+
+#[test]
+fn shift_click_adds_to_the_chord_while_entering() {
+    let Some((mut editor, first, second)) = side_by_side(2.0, 2.0) else {
+        return;
+    };
+    editor.take_heard();
+    let before = editor.doc().session().score().clone();
+    let drawn = notehead(&editor, first).rect;
+
+    // One space up, a third above the note there.
+    let above = Point::new(centre(drawn).x, centre(drawn).y - 1.0);
+    editor.click(above, true, false);
+    let added = editor.picks()[0].source.id;
+    assert_eq!(editor.picks().len(), 1);
+    assert!(added != first && added != second);
+    let session = editor.doc().session();
+    assert_eq!(
+        session.held(&[added]).chords,
+        session.held(&[first]).chords,
+        "both notes are one chord"
+    );
+    let mut heard = editor.take_heard();
+    heard.sort();
+    let mut chord = vec![first, added];
+    chord.sort();
+    assert_eq!(heard, chord);
+
+    // The line is taken now, and a rest has no chord to add to.
+    let chorded = editor.doc().session().score().clone();
+    let nothing_there = {
+        let staff = &editor.doc().session().layout().pages[0].systems[0].staves[0];
+        let bar = &staff.measures[1];
+        Point::new((bar.left + bar.right) / 2.0, staff.top + 2.0)
+    };
+    for refused in [above, nothing_there] {
+        editor.click(refused, true, false);
+        assert_eq!(editor.status(), tr(Msg::StatusRefused));
+        assert_eq!(editor.doc().session().score(), &chorded);
+        assert!(editor.take_heard().is_empty());
+    }
+
+    assert_eq!(editor.perform(Action::Undo), Effect::Redraw);
+    assert_eq!(editor.doc().session().score(), &before);
 }
 
 /// The curves of `kind`, by what each joins.
