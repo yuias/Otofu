@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Whether the push may use an event up: a rest that is only time. A rest
 /// carrying a fermata or a clef change says something at that moment, so it is
 /// moved rather than absorbed.
-fn is_absorbable(event: &Event) -> bool {
+pub(super) fn is_absorbable(event: &Event) -> bool {
     is_plain_rest(event) && event.fermata().is_none() && event.clef_change().is_none()
 }
 
@@ -46,7 +46,7 @@ fn is_absorbable(event: &Event) -> bool {
 /// recorded are what tell them apart (a tuplet closing or opening, a different
 /// ratio, a two-chord tremolo starting or ending). Two tuplets of one ratio
 /// with no boundary recorded cannot be told apart and stay one block.
-fn parts_blocks(voice: &Voice, index: usize) -> bool {
+pub(super) fn parts_blocks(voice: &Voice, index: usize) -> bool {
     let closes = |event: &Event| match event {
         Event::Chord(chord) => chord.tuplet_stop,
         Event::Rest(rest) => rest.tuplet_stop,
@@ -96,7 +96,11 @@ fn respell_whole_bar_rests(events: &[Event], removed: &BTreeSet<Id>) -> Vec<Comm
 /// Silence from `from` for `length` written as rests, where every one is a
 /// written value. A rest of [`Duration::Exact`] is what is left beside an
 /// incomplete tuplet, and an edit does not write one; `None` there.
-fn written_rests(time: &TimeSignature, from: Beats, length: Beats) -> Option<Vec<Duration>> {
+pub(super) fn written_rests(
+    time: &TimeSignature,
+    from: Beats,
+    length: Beats,
+) -> Option<Vec<Duration>> {
     let spelled = time.rests(from, length);
     spelled
         .iter()
@@ -105,32 +109,75 @@ fn written_rests(time: &TimeSignature, from: Beats, length: Beats) -> Option<Vec
 }
 
 /// How a chord is written over `length` from `position` in a bar: one value
-/// where it fills the bar and has one, and otherwise the rest spelling of the
-/// stretch, which keeps every piece on the beat grid. `None` where that takes a
-/// length no written value expresses, since a note cannot be written as one.
-fn chord_spelling(position: Beats, length: Beats, time: &TimeSignature) -> Option<Vec<Duration>> {
+/// where it fills the bar and has one, and otherwise the longest values that
+/// leave the beats in sight. Unlike rests they may be dotted: a compound metre
+/// is read in dotted beats, and elsewhere a dotted value stands where the value
+/// twice its undotted one could. `None` where that takes a length no written
+/// value expresses, since a note cannot be written as one.
+pub(super) fn chord_spelling(
+    position: Beats,
+    length: Beats,
+    time: &TimeSignature,
+) -> Option<Vec<Duration>> {
     if position == Beats::default()
         && length == time.measure_length()
         && let Some(value) = filled_value(length, time)
     {
         return Some(vec![value]);
     }
-    let mut spelled = time.rests(position, length);
-    if spelled == [Duration::Measure] {
-        // A bar of no single value: the longest value that fits, then the
-        // rest of it from where that ends.
-        let value = NoteValue::ALL
+    let zero = Beats::default();
+    // Six quarters are two dotted halves here, though they beam by quarters.
+    let compound = time.groups().len() == 1
+        && time.beats().is_multiple_of(3)
+        && (time.beats() > 3 || time.beat_type() >= 8);
+    let beat = Beats::new(3, i64::from(time.beat_type().max(1)));
+    let two = Beats::from_integer(2);
+    let plain = |value: NoteValue, at: Beats| (at / value.whole_notes()).is_integer();
+    let dotted = |value: NoteValue, at: Beats| (at / (value.whole_notes() * two)).is_integer();
+
+    let mut spelled = Vec::new();
+    let (mut at, mut left) = (position, length);
+    while left > zero {
+        // How far into its beat this starts, in a compound metre.
+        let into = at - beat * (at / beat).floor();
+        let fits = |value: NoteValue, dots: u8| {
+            let span = Duration::dotted(value, dots).whole_notes(time);
+            if span > left {
+                return false;
+            }
+            if !compound {
+                return if dots == 0 {
+                    plain(value, at)
+                } else {
+                    dotted(value, at)
+                };
+            }
+            if span >= beat {
+                // One, two or four whole beats, and not two from the second.
+                return dots == 1 && (at / span).is_integer();
+            }
+            if into + span > beat {
+                return false;
+            }
+            // Two thirds of a beat are one value from either end of it.
+            let most = span * Beats::from_integer(3) == beat * two;
+            if dots == 0 {
+                plain(value, into) || most && into + span == beat
+            } else {
+                dotted(value, into)
+            }
+        };
+        let duration = NoteValue::ALL
             .into_iter()
-            .find(|value| value.whole_notes() <= length)?;
-        let first = value.whole_notes();
-        spelled = std::iter::once(Duration::new(value))
-            .chain(time.rests(first, length - first))
-            .collect();
+            .flat_map(|value| [(value, 1), (value, 0)])
+            .find(|&(value, dots)| fits(value, dots))
+            .map(|(value, dots)| Duration::dotted(value, dots))?;
+        let span = duration.whole_notes(time);
+        spelled.push(duration);
+        at += span;
+        left -= span;
     }
-    spelled
-        .iter()
-        .all(|duration| !matches!(duration, Duration::Exact(_)))
-        .then_some(spelled)
+    Some(spelled)
 }
 
 /// Writes `held` as one event for each of `spelled` (a bar, a position in it
@@ -138,7 +185,7 @@ fn chord_spelling(position: Beats, length: Beats, time: &TimeSignature) -> Optio
 /// the fermata goes to the last. The others are new events: a chord's notes
 /// keep their placement and head but not the accidental, and nothing tied to
 /// the attack is repeated.
-fn pieces(
+pub(super) fn pieces(
     held: &Event,
     spelled: Vec<(usize, Beats, Duration)>,
     mint: &mut Mint<impl Iterator<Item = Id>>,
