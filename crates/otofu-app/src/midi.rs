@@ -10,6 +10,7 @@ use otofu_quantise::Settings;
 
 use crate::{
     dialogs::new_score::clamp,
+    editor,
     i18n::Msg,
     prefs::{KeyFrom, Layout, MidiImport, TimeFrom},
 };
@@ -81,32 +82,19 @@ const fn transpose(chromatic: i8, diatonic: i8, octave_change: i8) -> Transpose 
 /// The clefs the Track/Channel Mapping dialog offers, By register first.
 pub const CLEFS: [(Msg, ClefChoice); 8] = [
     (Msg::MapClefAuto, ClefChoice::ByRegister),
-    (Msg::MapClefTreble, ClefChoice::Clef(Clef::TREBLE)),
-    (Msg::MapClefBass, ClefChoice::Clef(Clef::BASS)),
-    (Msg::MapClefAlto, ClefChoice::Clef(Clef::ALTO)),
-    (
-        Msg::MapClefTenor,
-        ClefChoice::Clef(Clef {
-            line: 4,
-            ..Clef::ALTO
-        }),
-    ),
-    (
-        Msg::MapClefTreble8vb,
-        ClefChoice::Clef(Clef {
-            octave_change: -1,
-            ..Clef::TREBLE
-        }),
-    ),
-    (
-        Msg::MapClefBass8vb,
-        ClefChoice::Clef(Clef {
-            octave_change: -1,
-            ..Clef::BASS
-        }),
-    ),
+    pitched(0),
+    pitched(1),
+    pitched(2),
+    pitched(3),
+    pitched(4),
+    pitched(5),
     (Msg::MapClefPercussion, ClefChoice::Clef(Clef::PERCUSSION)),
 ];
+
+const fn pitched(nth: usize) -> (Msg, ClefChoice) {
+    let (clef, name) = editor::CLEFS[nth];
+    (name, ClefChoice::Clef(clef))
+}
 
 /// How a row's notes are spread over staves, as the Split select names them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

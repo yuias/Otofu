@@ -9,7 +9,7 @@ use otofu_engrave::{
 };
 use otofu_font::TextMetrics;
 use otofu_model::{
-    Accidental, Command, Event, Hairpin, Id, Located, NoteValue, NoteheadShape, ScoreInfo,
+    Accidental, Clef, Command, Event, Hairpin, Id, Located, NoteValue, NoteheadShape, ScoreInfo,
 };
 use otofu_playback::Moment;
 use otofu_session::{
@@ -32,6 +32,35 @@ const HIT_SLACK: f32 = 3.0;
 /// The most notes one gesture sounds: what two hands play at once. More is a
 /// passage, which would only be a noise when sounded together.
 const MOST_HEARD: usize = 10;
+
+/// The clefs a staff of pitched notes can be given, in the order menus and
+/// dialogs offer them.
+pub const CLEFS: [(Clef, Msg); 6] = [
+    (Clef::TREBLE, Msg::MapClefTreble),
+    (Clef::BASS, Msg::MapClefBass),
+    (Clef::ALTO, Msg::MapClefAlto),
+    (
+        Clef {
+            line: 4,
+            ..Clef::ALTO
+        },
+        Msg::MapClefTenor,
+    ),
+    (
+        Clef {
+            octave_change: -1,
+            ..Clef::TREBLE
+        },
+        Msg::MapClefTreble8vb,
+    ),
+    (
+        Clef {
+            octave_change: -1,
+            ..Clef::BASS
+        },
+        Msg::MapClefBass8vb,
+    ),
+];
 
 /// The heads the Notehead key cycles through and the page menu offers, in the
 /// web editor's order.

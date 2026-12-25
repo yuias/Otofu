@@ -114,6 +114,8 @@
   "ctx_insert_before": "Insert Measures Before",
   "ctx_insert_after": "Insert Measures After",
   "ctx_remove_bars": "Delete Measures",
+  "ctx_clef": "Clef",
+  "ctx_key": "Key",
   "ctx_barline": "Barline",
   "barline_single": "Single",
   "barline_double": "Double",

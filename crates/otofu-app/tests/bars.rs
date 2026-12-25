@@ -22,7 +22,10 @@ use otofu_app::{
 };
 use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
-use otofu_model::{Barline, Command, Event as Music, Id, Instrument, Measure, NoteValue};
+use otofu_model::{
+    Barline, Clef, Command, Event as Music, Id, Instrument, Key as Signature, Measure,
+    MeasureAttributes, NoteValue,
+};
 use otofu_session::{BarChange, EntryMode, NewDocument, Reading};
 
 const WINDOW: egui::Vec2 = vec2(1280.0, 800.0);
@@ -977,4 +980,79 @@ fn an_unchanged_choice_adds_no_undo() {
     assert_eq!(revision(&harness), repeated);
     undo(&mut harness);
     assert!(!harness.state().editor.doc().session().can_undo());
+}
+
+#[test]
+fn the_menu_sets_a_clef_on_the_selected_staff() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    let clefs = |harness: &Harness<'_, App>, measure| -> Vec<Option<Clef>> {
+        across(harness, measure)
+            .iter()
+            .map(|bar| bar.attributes.clef)
+            .collect()
+    };
+    select(&mut harness, 1, 2);
+    assert_eq!(tick(&harness, BarChange::Clef(Clef::TREBLE)), Some(true));
+
+    choose_within(&mut harness, 1, Msg::CtxClef, Msg::MapClefAlto);
+    assert_eq!(clefs(&harness, 1), [Some(Clef::ALTO), None]);
+    assert_eq!(clefs(&harness, 3), [Some(Clef::TREBLE), None]);
+    assert_eq!(tick(&harness, BarChange::Clef(Clef::TREBLE)), Some(false));
+    assert_eq!(tick(&harness, BarChange::Clef(Clef::ALTO)), Some(true));
+
+    undo(&mut harness);
+    assert_eq!(clefs(&harness, 1), [None; 2]);
+    assert_eq!(clefs(&harness, 3), [None; 2]);
+}
+
+#[test]
+fn the_menu_sets_a_key_on_every_staff() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    let keys = |harness: &Harness<'_, App>, measure| -> Vec<Option<Signature>> {
+        across(harness, measure)
+            .iter()
+            .map(|bar| bar.attributes.key.clone())
+            .collect()
+    };
+    select(&mut harness, 1, 1);
+    assert_eq!(tick(&harness, BarChange::Key(0)), Some(true));
+
+    choose_within(&mut harness, 1, Msg::CtxKey, Msg::KeyFlats3);
+    assert_eq!(keys(&harness, 1), vec![Some(Signature::Fifths(-3)); 2]);
+    assert_eq!(keys(&harness, 2), [None, None]);
+    assert_eq!(tick(&harness, BarChange::Key(0)), Some(false));
+    assert_eq!(tick(&harness, BarChange::Key(-3)), Some(true));
+
+    // The key from before takes the change off.
+    choose_within(&mut harness, 1, Msg::CtxKey, Msg::KeyNone);
+    assert_eq!(keys(&harness, 1), [None, None]);
+}
+
+#[test]
+fn a_percussion_staff_offers_no_clef() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    let first = across(&harness, 0)[0];
+    let command = Command::SetAttributes {
+        measure: first.id,
+        attributes: MeasureAttributes {
+            clef: Some(Clef::PERCUSSION),
+            ..first.attributes.clone()
+        },
+    };
+    harness
+        .state_mut()
+        .editor
+        .doc_mut()
+        .session_mut()
+        .apply(vec![command])
+        .expect("the bar takes a clef");
+    harness.run();
+
+    select(&mut harness, 1, 1);
+    assert_eq!(tick(&harness, BarChange::Clef(Clef::TREBLE)), None);
+    // The other staff still has a key to choose.
+    assert_eq!(tick(&harness, BarChange::Key(0)), Some(true));
 }

@@ -7,12 +7,13 @@
 //! is what lets the native side update items in place.
 
 use otofu_formats::Format;
-use otofu_model::{Articulation, Barline, NoteheadShape};
+use otofu_model::{Articulation, Barline, Key, NoteheadShape};
 use otofu_session::BarChange;
 
 use crate::{
     actions::{self, Action, Binding},
-    editor::{DYNAMICS, Editor, HEADS},
+    dialogs::new_score::KEYS,
+    editor::{CLEFS, DYNAMICS, Editor, HEADS},
     i18n::Msg,
     prefs::Paper,
 };
@@ -280,6 +281,28 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                 ..item(Action::Bars(change), text)
             })
         };
+        if marks.takes_clef {
+            signs.push(Entry::Submenu(Menu {
+                kind: Kind::Plain(Msg::CtxClef),
+                entries: CLEFS
+                    .into_iter()
+                    .map(|(clef, text)| {
+                        choice(BarChange::Clef(clef), text, marks.clef == Some(clef))
+                    })
+                    .collect(),
+            }));
+        }
+        if let Some(key) = marks.key {
+            signs.push(Entry::Submenu(Menu {
+                kind: Kind::Plain(Msg::CtxKey),
+                entries: KEYS
+                    .into_iter()
+                    .map(|(fifths, text)| {
+                        choice(BarChange::Key(fifths), text, key == Key::Fifths(fifths))
+                    })
+                    .collect(),
+            }));
+        }
         let barlines = [
             (Barline::Regular, Msg::BarlineSingle),
             (Barline::Double, Msg::BarlineDouble),
