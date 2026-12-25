@@ -255,6 +255,8 @@ pub enum Effect {
     FileInfo,
     /// Show the Page Layout dialog.
     Layout,
+    /// Show the Time Signature dialog for the bars held.
+    TimeSignature,
     /// Pick a file and write the PDF.
     ExportPdf,
     ExportMusicXml,
@@ -1651,6 +1653,7 @@ impl Editor {
                 let edit = self.doc.session().change_bars(&range, change);
                 self.apply_bars(edit)
             }
+            Action::TimeSignature if self.bars().is_some() => return Effect::TimeSignature,
             Action::ClefHere(clef) => {
                 let commands = self
                     .clef_here()

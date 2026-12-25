@@ -116,6 +116,7 @@
   "ctx_remove_bars": "Delete Measures",
   "ctx_clef": "Clef",
   "ctx_key": "Key",
+  "ctx_time": "Time Signature…",
   "ctx_barline": "Barline",
   "barline_single": "Single",
   "barline_double": "Double",
@@ -408,5 +409,8 @@
   "layout_left": "Left",
   "layout_staff": "Staff space (mm)",
   "layout_ok": "OK",
-  "layout_cancel": "Cancel"
+  "layout_cancel": "Cancel",
+  "time_title": "Time Signature",
+  "time_ok": "OK",
+  "time_cancel": "Cancel"
 }

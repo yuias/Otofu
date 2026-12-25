@@ -313,6 +313,7 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                     .collect(),
             }));
         }
+        signs.push(plain(Action::TimeSignature, Msg::CtxTime));
         let barlines = [
             (Barline::Regular, Msg::BarlineSingle),
             (Barline::Double, Msg::BarlineDouble),

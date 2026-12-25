@@ -1,4 +1,5 @@
-//! The New Score, File Info and Export PDF dialogs, driven through the window.
+//! The New Score, File Info, Page Layout, Time Signature and Export PDF dialogs,
+//! driven through the window.
 
 mod reference;
 mod ui_font;
@@ -20,12 +21,18 @@ use otofu_app::{
         new_score::{PAPERS, Wanted},
         pdf_export,
     },
-    i18n::{Locale, Msg, tr},
+    doc::Doc,
+    editor::Editor,
+    i18n::{Locale, Msg, tr, trf},
     menu::{self, Entry},
     prefs::{PdfExport, Prefs},
     style,
 };
-use otofu_model::{Command, Instrument};
+use otofu_drawlist::Point;
+use otofu_model::{
+    Chord, Command, Event as Music, Instrument, MeasureAttributes, NoteValue, Pitch, Step,
+    TimeSignature, TimeSymbol, TupletRatio,
+};
 use otofu_session::NewDocument;
 use reference::HarnessExt;
 
@@ -587,6 +594,258 @@ fn pdf_export_dialog_looks_right() {
     ] {
         let mut harness = harness(theme, &fonts);
         open(&mut harness, Action::ExportPdf);
+        settle(&mut harness);
+        harness.snapshot_or_create(name);
+        results.extend(harness.take_snapshot_results());
+    }
+}
+
+/// Holds the bars `first..=last` of the top staff, as clicks on its lines do.
+fn hold_bars(harness: &mut Harness<'_, App>, first: usize, last: usize) {
+    let on_bar = |harness: &Harness<'_, App>, measure: usize| {
+        let staff = &harness.state().editor.doc().session().layout().pages[0].systems[0].staves[0];
+        Point::new(staff.measures[measure].right - 2.5, staff.top + 3.0)
+    };
+    let (from, to) = (on_bar(harness, first), on_bar(harness, last));
+    let editor = &mut harness.state_mut().editor;
+    editor.click(from, false, false);
+    if last != first {
+        editor.click(to, true, false);
+    }
+    harness.run();
+}
+
+/// What the dialog's two fields show.
+fn metre_shown(harness: &Harness<'_, App>) -> (String, String) {
+    let unit = harness.get_by_role_and_label(Role::ComboBox, tr(Msg::NewUnit));
+    (
+        field(harness, tr(Msg::NewBeats)).value().unwrap(),
+        unit.value().unwrap(),
+    )
+}
+
+fn choose_unit(harness: &mut Harness<'_, App>, unit: &str) {
+    harness
+        .get_by_role_and_label(Role::ComboBox, tr(Msg::NewUnit))
+        .click();
+    harness.run();
+    harness.get_by_role_and_label(Role::MenuItem, unit).click();
+    harness.run();
+}
+
+/// The metre each bar of the top staff states.
+fn stated(harness: &Harness<'_, App>) -> Vec<Option<TimeSignature>> {
+    let score = harness.state().editor.doc().session().score();
+    score.parts[0].staves[0]
+        .measures
+        .iter()
+        .map(|bar| bar.attributes.time.clone())
+        .collect()
+}
+
+/// Puts `time` on the first bar of every staff, outside the undo history a test
+/// goes on to count.
+fn open_with_metre(harness: &mut Harness<'_, App>, time: TimeSignature) {
+    let settings = NewDocument::default();
+    let mut document = settings.document();
+    for staff in &mut document.score.parts[0].staves {
+        staff.measures[0].attributes = MeasureAttributes {
+            time: Some(time.clone()),
+            ..staff.measures[0].attributes.clone()
+        };
+    }
+    let fonts = Fonts::load().expect("the fonts loaded above");
+    let doc = Doc::recovered(&document.to_file(), "metre.otofu", &fonts).unwrap();
+    harness.state_mut().editor = Editor::new(doc);
+    harness.run();
+}
+
+/// Writes `events` as the first voice of bar `measure` of the top staff, then
+/// opens the document afresh so that no undo step is left behind.
+fn write_bar(harness: &mut Harness<'_, App>, measure: usize, events: Vec<Music>) {
+    let mut document = harness.state().editor.doc().session().document().clone();
+    document.score.parts[0].staves[0].measures[measure].voices[0].events = events;
+    document.score.assign_ids();
+    let fonts = Fonts::load().expect("the fonts loaded above");
+    let doc = Doc::recovered(&document.to_file(), "bars.otofu", &fonts).unwrap();
+    harness.state_mut().editor = Editor::new(doc);
+    harness.run();
+}
+
+#[test]
+fn time_signature_starts_from_the_metre_in_force() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    let offered = |harness: &Harness<'_, App>| {
+        menu::context(&harness.state().editor)
+            .iter()
+            .any(|entry| matches!(entry, Entry::Item(item) if item.action == Action::TimeSignature))
+    };
+    assert!(!offered(&harness));
+    // With no bars held there is nothing to ask about.
+    open(&mut harness, Action::TimeSignature);
+    assert!(!harness.state().dialog_open());
+
+    hold_bars(&mut harness, 2, 2);
+    assert!(offered(&harness));
+    open(&mut harness, Action::TimeSignature);
+    assert_eq!(metre_shown(&harness), ("4".to_owned(), "4".to_owned()));
+    assert!(field(&harness, tr(Msg::NewBeats)).is_focused());
+    type_into(&mut harness, tr(Msg::NewBeats), "6");
+    choose_unit(&mut harness, "8");
+    harness.get_by_label(tr(Msg::TimeOk)).click();
+    harness.run();
+
+    // From there on the new one is in force, and before it the old one.
+    for (bar, want) in [(0, ("4", "4")), (3, ("6", "8"))] {
+        hold_bars(&mut harness, bar, bar);
+        open(&mut harness, Action::TimeSignature);
+        assert_eq!(
+            metre_shown(&harness),
+            (want.0.to_owned(), want.1.to_owned())
+        );
+        harness.get_by_label(tr(Msg::TimeCancel)).click();
+        harness.run();
+    }
+
+    // An additive metre is shown as its sum and common time as numbers, and OK
+    // on either leaves it as it is written.
+    let common = TimeSignature::new(4, 4).with_symbol(TimeSymbol::Common);
+    for (time, want) in [
+        (TimeSignature::grouped(vec![3, 2], 8), ("5", "8")),
+        (common, ("4", "4")),
+    ] {
+        open_with_metre(&mut harness, time.clone());
+        hold_bars(&mut harness, 0, 0);
+        open(&mut harness, Action::TimeSignature);
+        assert_eq!(
+            metre_shown(&harness),
+            (want.0.to_owned(), want.1.to_owned())
+        );
+        harness.key_press(Key::Enter);
+        harness.run();
+        assert!(!harness.state().dialog_open());
+        assert!(!harness.state().editor.doc().session().can_undo());
+        assert_eq!(stated(&harness)[0], Some(time));
+    }
+
+    // Free time has no numbers, so the dialog starts from four-four.
+    open_with_metre(&mut harness, TimeSignature::Free);
+    hold_bars(&mut harness, 0, 0);
+    open(&mut harness, Action::TimeSignature);
+    assert_eq!(metre_shown(&harness), ("4".to_owned(), "4".to_owned()));
+}
+
+#[test]
+fn time_signature_ok_is_one_undo() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    // Empty bars would stay one for one and only change their signature.
+    for measure in [1, 2] {
+        let value = otofu_model::Duration::new(NoteValue::Whole);
+        let note = Chord::single(Pitch::new(Step::C, 0, 5), value);
+        write_bar(&mut harness, measure, vec![Music::Chord(note)]);
+    }
+    let before = score_json(&harness);
+    hold_bars(&mut harness, 1, 2);
+
+    // OK with nothing changed, Escape and Cancel are no edits.
+    open(&mut harness, Action::TimeSignature);
+    harness.get_by_label(tr(Msg::TimeOk)).click();
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    assert!(!harness.state().editor.doc().session().can_undo());
+    for cancel in [true, false] {
+        open(&mut harness, Action::TimeSignature);
+        type_into(&mut harness, tr(Msg::NewBeats), "3");
+        if cancel {
+            harness.get_by_label(tr(Msg::TimeCancel)).click();
+        } else {
+            harness.key_press(Key::Escape);
+        }
+        harness.run();
+        assert!(!harness.state().dialog_open());
+        assert!(!harness.state().editor.doc().session().can_undo());
+    }
+    assert_eq!(score_json(&harness), before);
+
+    open(&mut harness, Action::TimeSignature);
+    type_into(&mut harness, tr(Msg::NewBeats), "3");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    // Two bars of four quarters make two of three and one of the two left over,
+    // and the old metre comes back after them.
+    let times = stated(&harness);
+    assert_eq!(times[1], Some(TimeSignature::new(3, 4)));
+    assert_eq!(times[4], Some(TimeSignature::new(4, 4)));
+    let held: Vec<usize> = harness
+        .state()
+        .editor
+        .picked_bars()
+        .iter()
+        .filter(|bar| bar.staff == 0)
+        .map(|bar| bar.measure)
+        .collect();
+    assert_eq!(held, [1, 2, 3]);
+
+    harness.state_mut().editor.perform(Action::Undo);
+    assert_eq!(score_json(&harness), before);
+    assert!(!harness.state().editor.doc().session().can_undo());
+}
+
+#[test]
+fn time_signature_refusal_names_the_measure() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    // A quarter-note triplet on the second to fourth beats of the second bar,
+    // which a barline of two-four would cut.
+    let quarter = |tuplet: Option<(bool, bool)>| {
+        let mut value = otofu_model::Duration::new(NoteValue::Quarter);
+        if tuplet.is_some() {
+            value = value.with_tuplet(TupletRatio::new(3, 2));
+        }
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 5), value);
+        (chord.tuplet_start, chord.tuplet_stop) = tuplet.unwrap_or_default();
+        Music::Chord(chord)
+    };
+    let events = vec![
+        quarter(None),
+        quarter(Some((true, false))),
+        quarter(Some((false, false))),
+        quarter(Some((false, true))),
+        quarter(None),
+    ];
+    write_bar(&mut harness, 1, events);
+    let before = score_json(&harness);
+    let revision = harness.state().editor.doc().session().revision();
+
+    hold_bars(&mut harness, 0, 0);
+    open(&mut harness, Action::TimeSignature);
+    type_into(&mut harness, tr(Msg::NewBeats), "2");
+    harness.get_by_label(tr(Msg::TimeOk)).click();
+    harness.run();
+
+    assert!(!harness.state().dialog_open());
+    assert_eq!(
+        harness.state().editor.status(),
+        trf(Msg::StatusBarsCrossing, &[("number", "2")])
+    );
+    assert_eq!(score_json(&harness), before);
+    assert_eq!(harness.state().editor.doc().session().revision(), revision);
+}
+
+#[test]
+fn time_signature_dialog_looks_right() {
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in [
+        (Theme::Light, "time_signature_light"),
+        (Theme::Dark, "time_signature_dark"),
+    ] {
+        let mut harness = harness(theme, &fonts);
+        hold_bars(&mut harness, 1, 1);
+        open(&mut harness, Action::TimeSignature);
         settle(&mut harness);
         harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());

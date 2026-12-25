@@ -81,6 +81,9 @@ pub enum Action {
     /// A choice from the page menu for the selected bars' barlines, repeats
     /// and endings.
     Bars(BarChange),
+    /// The page menu's Time Signature…, which asks for the metre of the
+    /// selected bars.
+    TimeSignature,
     /// A choice from the page menu's Clef submenu for one note or rest.
     ClefHere(Clef),
     ImportMusicXml,

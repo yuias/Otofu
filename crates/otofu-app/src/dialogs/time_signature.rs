@@ -1,0 +1,112 @@
+//! The Time Signature dialog: the metre the selected bars are divided by.
+
+use eframe::egui::{self, RichText};
+use otofu_model::TimeSignature;
+use otofu_session::BarChange;
+
+use super::new_score::clamp;
+use crate::{
+    i18n::{Msg, tr},
+    style::{self, MenuItem, Sheet, SheetText, menu_item, palette_of, select, text_field, well},
+};
+
+/// A beat is a note value, so no other number can be chosen.
+const UNITS: [u8; 7] = [1, 2, 4, 8, 16, 32, 64];
+
+/// What the dialog holds while it is open. The beats stay as typed, and
+/// nothing reaches the app until OK.
+pub struct Wanted {
+    beats: String,
+    unit: u8,
+    focused: bool,
+    composing: bool,
+}
+
+/// How the dialog was answered.
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Apply(BarChange),
+    Cancel,
+}
+
+impl Wanted {
+    /// Starting from `time`, the metre in force where the change begins.
+    pub fn new(time: &TimeSignature) -> Self {
+        // Free time has no numbers to start from.
+        let (beats, unit) = match time {
+            TimeSignature::Free => (4, 4),
+            TimeSignature::Measured { .. } => (time.beats(), time.beat_type()),
+        };
+        Self {
+            beats: beats.to_string(),
+            unit,
+            focused: false,
+            composing: false,
+        }
+    }
+
+    fn result(&self) -> BarChange {
+        BarChange::Time {
+            beats: clamp(&self.beats, 1.0, 32.0) as u8,
+            unit: self.unit,
+        }
+    }
+}
+
+/// Shows the dialog over the window until it is answered.
+pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
+    let text = SheetText {
+        heading: tr(Msg::TimeTitle),
+        description: None,
+        cancel: tr(Msg::TimeCancel),
+        submit: tr(Msg::TimeOk),
+    };
+    let mut composing = wanted.composing;
+    let Sheet {
+        cancelled,
+        submitted,
+        ..
+    } = style::sheet(ctx, "otofu-time-signature", &text, &mut composing, |ui| {
+        let across = ui.available_width();
+        well(ui, across, "", |ui| {
+            let p = palette_of(ui);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let field = (across - 28.0 - 12.0 - 7.0) / 2.0;
+                let beats = text_field(ui, &mut wanted.beats, tr(Msg::NewBeats), field);
+                if !std::mem::replace(&mut wanted.focused, true) {
+                    beats.request_focus();
+                }
+                ui.label(RichText::new("/").color(p.muted));
+                select(
+                    ui,
+                    "time-unit",
+                    tr(Msg::NewUnit),
+                    &wanted.unit.to_string(),
+                    field,
+                    |ui| {
+                        for unit in UNITS {
+                            let row = MenuItem {
+                                label: &unit.to_string(),
+                                checked: wanted.unit == unit,
+                                ..MenuItem::default()
+                            };
+                            if menu_item(ui, &row).clicked() {
+                                wanted.unit = unit;
+                                ui.close();
+                            }
+                        }
+                    },
+                );
+            });
+        });
+    });
+    wanted.composing = composing;
+    if cancelled {
+        Some(Outcome::Cancel)
+    } else if submitted {
+        Some(Outcome::Apply(wanted.result()))
+    } else {
+        None
+    }
+}

@@ -14,6 +14,7 @@ pub mod dialogs {
     pub mod preferences;
     #[cfg(feature = "midi")]
     pub mod quantisation;
+    pub mod time_signature;
     #[cfg(feature = "midi")]
     pub mod track_mapping;
 }
@@ -46,7 +47,7 @@ use assets::Fonts;
 use dialogs::{
     file_info, layout, new_score,
     notice::{self, Answer, Notice},
-    pdf_export, preferences,
+    pdf_export, preferences, time_signature,
 };
 use doc::{Doc, Opening};
 use editor::{Editor, Effect, Leave};
@@ -93,6 +94,8 @@ enum Form {
     NewScore,
     FileInfo(Box<file_info::Wanted>),
     Layout(Box<layout::Wanted>),
+    /// The page menu's Time Signature…, for the bars held.
+    TimeSignature(time_signature::Wanted),
     Preferences(preferences::Wanted),
     /// File › Export › PDF…: the options of the job, before the save panel.
     PdfExport(pdf_export::Wanted),
@@ -698,6 +701,14 @@ impl App {
                 ))));
                 ctx.request_repaint();
             }
+            Effect::TimeSignature => {
+                if let Some(marks) = self.editor.bar_marks() {
+                    self.form = Some(Form::TimeSignature(time_signature::Wanted::new(
+                        &marks.time,
+                    )));
+                    ctx.request_repaint();
+                }
+            }
             Effect::Leave(leave) => self.job = Some(Job::Leave(leave)),
             Effect::Unsaved(leave) => self.ask = Some(Ask::Unsaved(leave)),
             Effect::Save { as_new } => self.job = Some(Job::Save { as_new, then: None }),
@@ -964,6 +975,16 @@ impl eframe::App for App {
                     if self.editor.take_redraw() {
                         self.page.invalidate();
                     }
+                    true
+                }
+            },
+            // The dialog takes the whole window, so the bars held are still
+            // the ones it was opened on.
+            Some(Form::TimeSignature(wanted)) => match time_signature::show(&ctx, wanted) {
+                None => false,
+                Some(time_signature::Outcome::Cancel) => true,
+                Some(time_signature::Outcome::Apply(change)) => {
+                    self.perform(&ctx, Action::Bars(change));
                     true
                 }
             },
