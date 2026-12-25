@@ -8546,3 +8546,256 @@ fn slur_toggle_slurs_each_staff_by_itself() {
     session.undo().expect("one step");
     assert_restored(session.score(), &before);
 }
+
+/// Where a click lands at staff `position`, `along` the way from the moment
+/// `column` of a bar of the top staff to the next one.
+fn clicked(session: &Session, measure: usize, column: usize, along: f32, position: i32) -> Point {
+    let (top, held) = session.layout().pages[0]
+        .systems
+        .iter()
+        .find_map(|system| {
+            let staff = &system.staves[0];
+            let held = staff.measures.iter().find(|held| held.index == measure)?;
+            Some((staff.top, held))
+        })
+        .expect("the bar is on the first page");
+    let x = held.columns.get(column).map_or(held.left + 1.0, |from| {
+        let to = held.columns.get(column + 1).map_or(from.x, |to| to.x);
+        from.x + along * (to - from.x)
+    });
+    Point::new(x, top + otofu_engrave::staffpos::offset(position))
+}
+
+fn chord_of_pitches(value: NoteValue, pitches: &[Pitch]) -> Event {
+    let mut chord = Chord::single(pitches[0], Duration::new(value));
+    chord.notes = pitches.iter().map(|&pitch| Note::new(pitch)).collect();
+    Event::Chord(chord)
+}
+
+/// The pitches and printed signs of the chord at `index` of a voice.
+fn heads(
+    session: &Session,
+    measure: usize,
+    voice: usize,
+    index: usize,
+) -> Vec<(Pitch, Option<Accidental>)> {
+    match &voice_events(session, measure, voice)[index] {
+        Event::Chord(chord) => chord
+            .notes
+            .iter()
+            .map(|note| (note.pitch().expect("pitched"), note.accidental))
+            .collect(),
+        Event::Rest(_) => panic!("expected a chord"),
+    }
+}
+
+#[test]
+fn chording_adds_above_below_and_between_in_staff_order() {
+    let font = font_or_skip!();
+    let (e, b) = (Pitch::new(Step::E, 0, 4), Pitch::new(Step::B, 0, 4));
+    let score = scored(vec![vec![
+        chord_of_pitches(NoteValue::Quarter, &[e, b]),
+        quarter_at(Step::D),
+    ]]);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    for (position, pitch, index) in [
+        (6, Pitch::new(Step::D, 0, 5), 2),
+        (-2, Pitch::new(Step::C, 0, 4), 0),
+        (2, Pitch::new(Step::G, 0, 4), 1),
+    ] {
+        let point = clicked(&session, 0, 0, 0.0, position);
+        let entry = session.chording(0, point, None).expect("a free line");
+        assert_eq!(entry.onset, beats(0, 1));
+        session.apply(entry.commands).expect("the edit applies");
+
+        let mut wanted = vec![(e, None), (b, None)];
+        wanted.insert(index, (pitch, None));
+        assert_eq!(heads(&session, 0, 0, 0), wanted);
+        assert_eq!(entry.entered, [note_id_at(session.score(), 0, 0, 0, index)]);
+
+        session.undo().expect("one step");
+        assert_restored(session.score(), &before);
+        session.redo().expect("redoable");
+        assert_eq!(entry.entered, [note_id_at(session.score(), 0, 0, 0, index)]);
+        session.undo().expect("one step");
+    }
+}
+
+#[test]
+fn chording_refuses_a_rest_an_empty_bar_and_a_used_line() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![
+        vec![
+            chord_of_pitches(NoteValue::Quarter, &[Pitch::new(Step::F, 1, 4)]),
+            rest_of(NoteValue::Quarter),
+        ],
+        vec![Event::Rest(Rest::new(Duration::Measure))],
+        vec![],
+    ]);
+    score.parts[0].staves[0].measures[2].voices.clear();
+    let session = opened(score, font);
+
+    // The F line is taken by the F sharp, whatever a click there would spell.
+    for (measure, column, position) in [(0, 0, 1), (0, 1, 3), (1, 0, 3), (2, 0, 3)] {
+        let point = clicked(&session, measure, column, 0.0, position);
+        assert!(session.spot(0, point).is_some(), "on the staff");
+        assert_eq!(session.chording(0, point, None), None, "bar {measure}");
+    }
+    assert_eq!(session.chording(0, Point::new(0.0, 0.0), None), None);
+    let free = clicked(&session, 0, 0, 0.0, 3);
+    assert!(session.chording(0, free, None).is_some());
+}
+
+#[test]
+fn chording_takes_the_chord_whose_start_is_nearest() {
+    let font = font_or_skip!();
+    let session = opened(
+        scored(vec![vec![quarter_at(Step::C), quarter_at(Step::D)]]),
+        font,
+    );
+
+    for (along, onset) in [(0.4, beats(0, 1)), (0.6, beats(1, 4))] {
+        let point = clicked(&session, 0, 0, along, 6);
+        let entry = session.chording(0, point, None).expect("a free line");
+        assert_eq!(entry.onset, onset);
+    }
+}
+
+#[test]
+fn chording_adds_in_the_voice_asked_for() {
+    let font = font_or_skip!();
+    let (high, low) = (Pitch::new(Step::C, 0, 5), Pitch::new(Step::E, 0, 4));
+    let mut score = scored(vec![vec![chord_of_pitches(NoteValue::Quarter, &[high])]]);
+    let mut second = Voice::new(2);
+    second
+        .events
+        .push(chord_of_pitches(NoteValue::Quarter, &[low]));
+    score.parts[0].staves[0].measures[0].voices.push(second);
+    score.assign_ids();
+    let mut session = opened(score, font);
+
+    let point = clicked(&session, 0, 0, 0.0, 2);
+    assert_eq!(session.chording(0, point, Some(3)), None);
+    let added = (Pitch::new(Step::G, 0, 4), None);
+    for (voice, index, wanted) in [
+        (None, 0, vec![added, (high, None)]),
+        (Some(2), 1, vec![(low, None), added]),
+    ] {
+        let entry = session.chording(0, point, voice).expect("a free line");
+        session.apply(entry.commands).expect("the edit applies");
+        assert_eq!(heads(&session, 0, index, 0), wanted);
+        session.undo().expect("one step");
+    }
+}
+
+#[test]
+fn chording_a_tied_chord_adds_the_note_to_it_alone() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![quarter_at(Step::C)], vec![quarter_at(Step::C)]]);
+    let ties = [(head_of(&score, 0, 0), head_of(&score, 1, 0))];
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, ties[0].0, ties[0].1));
+    score.assign_ids();
+    let mut session = opened(score, font);
+
+    let point = clicked(&session, 0, 0, 0.0, 2);
+    let entry = session.chording(0, point, None).expect("a free line");
+    session.apply(entry.commands).expect("the edit applies");
+
+    assert_eq!(heads(&session, 0, 0, 0).len(), 2);
+    assert_eq!(heads(&session, 1, 0, 0).len(), 1);
+    assert_eq!(curve_ends(&session, SpannerKind::Tie), ties);
+}
+
+#[test]
+fn chording_prints_the_sign_the_note_needs() {
+    let f_sharp = Pitch::new(Step::F, 1, 4);
+    let mut signed = chord_of_pitches(NoteValue::Quarter, &[f_sharp]);
+    let Event::Chord(chord) = &mut signed else {
+        unreachable!("built as a chord");
+    };
+    chord.notes[0].accidental = Some(Accidental::Sharp);
+    let natural = (Pitch::new(Step::F, 0, 4), Some(Accidental::Natural));
+    let tied = chord_of_pitches(NoteValue::Quarter, &[f_sharp]);
+
+    // After a sign earlier in the bar, after a note tied over the barline, and
+    // under a signature that already says it.
+    let after_a_sign = scored(vec![vec![signed.clone(), quarter_at(Step::G)]]);
+    let mut after_a_tie = scored(vec![vec![signed], vec![tied, quarter_at(Step::G)]]);
+    let (from, to) = (head_of(&after_a_tie, 0, 0), head_of(&after_a_tie, 1, 0));
+    after_a_tie.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, from, to));
+    after_a_tie.assign_ids();
+    let in_g = scored_full(
+        vec![Clef::TREBLE],
+        Key::Fifths(1),
+        TimeSignature::new(4, 4),
+        vec![vec![quarter_at(Step::G), quarter_at(Step::G)]],
+    );
+
+    for (score, measure, wanted) in [
+        (after_a_sign, 0, natural),
+        (after_a_tie, 1, natural),
+        (in_g, 0, (f_sharp, None)),
+    ] {
+        let font = font_or_skip!();
+        let mut session = opened(score, font);
+        let point = clicked(&session, measure, 1, 0.0, 1);
+        let entry = session.chording(0, point, None).expect("a free line");
+        session.apply(entry.commands).expect("the edit applies");
+        assert_eq!(heads(&session, measure, 0, 1)[0], wanted);
+    }
+}
+
+#[test]
+fn chording_reads_the_clef_at_the_chord() {
+    let font = font_or_skip!();
+    let mut low = chord_of_pitches(NoteValue::Quarter, &[Pitch::new(Step::E, 0, 3)]);
+    *low.clef_change_mut() = Some(Clef::BASS);
+    let mut session = opened(scored(vec![vec![quarter_at(Step::C), low]]), font);
+
+    // Short of the second chord the treble clef is still in force, but the
+    // note joins that chord, which the bass clef draws.
+    let point = clicked(&session, 0, 0, 0.8, 2);
+    let entry = session.chording(0, point, None).expect("a free line");
+    session.apply(entry.commands).expect("the edit applies");
+
+    assert_eq!(
+        heads(&session, 0, 0, 1)[0],
+        (Pitch::new(Step::B, 0, 2), None)
+    );
+}
+
+#[test]
+fn chording_adds_an_unpitched_note_on_a_percussion_staff() {
+    let font = font_or_skip!();
+    let mut session = opened(
+        fixture(include_str!(
+            "../../otofu-musicxml/tests/fixtures/percussion.musicxml"
+        )),
+        font,
+    );
+
+    // The first note is a cross on the C space, the second says no position
+    // and so stands on the middle line.
+    for (column, position) in [(0, 5), (1, 4)] {
+        let point = clicked(&session, 0, column, 0.0, position);
+        assert_eq!(session.chording(0, point, None), None);
+    }
+    let point = clicked(&session, 0, 1, 0.0, 5);
+    let entry = session.chording(0, point, None).expect("a free line");
+    session.apply(entry.commands).expect("the edit applies");
+
+    let note = session.score().note(entry.entered[0]).expect("added");
+    assert_eq!(
+        note.placement,
+        NotePlacement::Unpitched {
+            display: Some((Step::C, 5)),
+            sound: None
+        }
+    );
+}

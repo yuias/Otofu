@@ -95,6 +95,15 @@ pub struct KeyedEntry {
     pub heard: Vec<Id>,
 }
 
+/// What adding a note to a chord takes.
+pub(crate) struct ChordAddition {
+    pub commands: Vec<Command>,
+    /// Every note of the pieces once the note is in them.
+    pub entered: Vec<Id>,
+    /// The new note of each piece.
+    pub added: Vec<Id>,
+}
+
 /// Where the next key of a keyboard goes, and which keys are held.
 ///
 /// The place is remembered by ids rather than as a [`Caret`], so that it
@@ -356,8 +365,7 @@ impl KeyEntry {
         Some((start, pieces.into_iter().map(|(_, chord)| chord).collect()))
     }
 
-    /// Adds the note of `key` to every piece of a chord, tying the new notes
-    /// as the pieces are.
+    /// Adds the note of `key` to every piece of the open chord.
     fn join(
         &mut self,
         session: &mut Session,
@@ -384,46 +392,11 @@ impl KeyEntry {
             return Ok(Pressed::Ignored);
         }
 
-        // From the bottom of the chord up, as the engraver orders its notes.
-        let height = |note: &Note| {
-            let alter = note.pitch().map(|pitch| pitch.alter_quarters);
-            (staffpos::diatonic(note), alter)
-        };
-        let mut mint = Mint(session.score.unminted());
-        let mut commands = Vec::new();
-        let mut entered = Vec::new();
-        let mut added = Vec::new();
-        for chord in pieces {
-            let index = chord
-                .notes
-                .iter()
-                .take_while(|held| height(held) < height(&note))
-                .count();
-            let id = mint.id();
-            commands.push(Command::InsertNote {
-                chord: chord.id,
-                index,
-                note: Note { id, ..note.clone() },
-            });
-            let mut notes: Vec<Id> = chord.notes.iter().map(|held| held.id).collect();
-            notes.insert(index, id);
-            entered.extend(notes);
-            added.push(id);
-        }
-        let next = added.iter().skip(1);
-        commands.extend(
-            added
-                .iter()
-                .zip(next)
-                .map(|(&from, &to)| Command::AddSpanner {
-                    spanner: Spanner {
-                        id: mint.id(),
-                        ..Spanner::new(SpannerKind::Tie, from, to)
-                    },
-                }),
-        );
-        let signs = session.missing_signs(start.part, start.staff, &commands)?;
-        commands.extend(signs);
+        let ChordAddition {
+            commands,
+            entered,
+            added,
+        } = session.chord_addition(start.part, start.staff, pieces, &note)?;
         let changed = session.apply(commands)?;
         self.held.insert(key);
         Ok(Pressed::Entered(KeyedEntry {
@@ -581,7 +554,7 @@ pub(crate) fn notes_of(measure: &Measure) -> impl Iterator<Item = &Note> {
 }
 
 /// The voice asked for, or the measure's first where none is.
-fn voice_of(voices: &[Voice], number: Option<u8>) -> Option<&Voice> {
+pub(crate) fn voice_of(voices: &[Voice], number: Option<u8>) -> Option<&Voice> {
     match number {
         Some(number) => voices.iter().find(|voice| voice.number == number),
         None => voices.first(),
@@ -599,6 +572,62 @@ impl Session {
         }
         let signature = self.in_force(caret.part, caret.staff, caret.measure)?.key;
         keyed_pitch(part, &signature, key).map(Note::new)
+    }
+
+    /// Adds `note` to every piece of a chord, tying the new notes as the
+    /// pieces are and printing the signs that leaves missing.
+    pub(crate) fn chord_addition(
+        &self,
+        part: usize,
+        staff: usize,
+        pieces: &[Chord],
+        note: &Note,
+    ) -> Result<ChordAddition, EditError> {
+        // From the bottom of the chord up, as the engraver orders its notes.
+        let height = |note: &Note| {
+            let alter = note.pitch().map(|pitch| pitch.alter_quarters);
+            (staffpos::diatonic(note), alter)
+        };
+        let mut mint = Mint(self.score.unminted());
+        let mut commands = Vec::new();
+        let mut entered = Vec::new();
+        let mut added = Vec::new();
+        for chord in pieces {
+            let index = chord
+                .notes
+                .iter()
+                .take_while(|held| height(held) < height(note))
+                .count();
+            let id = mint.id();
+            commands.push(Command::InsertNote {
+                chord: chord.id,
+                index,
+                note: Note { id, ..note.clone() },
+            });
+            let mut notes: Vec<Id> = chord.notes.iter().map(|held| held.id).collect();
+            notes.insert(index, id);
+            entered.extend(notes);
+            added.push(id);
+        }
+        let next = added.iter().skip(1);
+        commands.extend(
+            added
+                .iter()
+                .zip(next)
+                .map(|(&from, &to)| Command::AddSpanner {
+                    spanner: Spanner {
+                        id: mint.id(),
+                        ..Spanner::new(SpannerKind::Tie, from, to)
+                    },
+                }),
+        );
+        let signs = self.missing_signs(part, staff, &commands)?;
+        commands.extend(signs);
+        Ok(ChordAddition {
+            commands,
+            entered,
+            added,
+        })
     }
 
     /// The signs a batch would leave missing on a staff. Unlike a click, a key

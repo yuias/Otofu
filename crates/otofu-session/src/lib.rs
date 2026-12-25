@@ -50,7 +50,7 @@ mod keys;
 
 pub use bars::{BarEdit, BarRefusal};
 pub use keys::{Caret, CaretLine, KeyEntry, KeyEvent, KeyedEntry, Pressed, With};
-use keys::{notes_of, sign_context};
+use keys::{notes_of, sign_context, voice_of};
 
 /// A drawn bar of a [`BarRange`], and the score's measures it stands for:
 /// several for a gathered rest.
@@ -3113,6 +3113,61 @@ impl Session {
             .collect()
     }
 
+    /// What Shift-click takes in entry mode: the note at `point` added to the
+    /// chord nearest it in `voice`, or in the bar's first voice. It joins that
+    /// chord alone, not the ones tied to it, and unlike other entries
+    /// [`Entry::entered`] names only the new note.
+    ///
+    /// On a percussion staff the note is unpitched and names no drum, as a
+    /// clicked one is.
+    ///
+    /// `None` where the point is off every staff, where the voice is not in the
+    /// bar, where what is nearest is a rest, or where the chord already has a
+    /// note on that line or space.
+    pub fn chording(&self, page: usize, point: Point, voice: Option<u8>) -> Option<Entry> {
+        let spot = self.spot(page, point)?;
+        let staff = self.score.parts.get(spot.part)?.staves.get(spot.staff)?;
+        let voices = &staff.measures.get(spot.measure)?.voices;
+        let time = self.in_force(spot.part, spot.staff, spot.measure)?.time;
+        let wanted = pointed(spot);
+        let gap = |onset: Beats| (as_length(onset) - wanted).abs();
+        // `min_by` answers the first of equals, so the earlier one.
+        let (onset, event) = voice_of(voices, voice)?
+            .events
+            .iter()
+            .scan(Beats::default(), |end, event| {
+                let onset = *end;
+                *end += event.whole_notes(&time);
+                Some((onset, event))
+            })
+            .min_by(|(a, _), (b, _)| gap(*a).total_cmp(&gap(*b)))?;
+        let Event::Chord(chord) = event else {
+            return None;
+        };
+        // Read at the chord, not at the point: a clef or an octave line
+        // starting between the two would put the note on another line.
+        let note = Note::placed(self.placement_at(Spot {
+            before: onset,
+            ..spot
+        })?);
+        let line = staffpos::diatonic(&note);
+        if chord
+            .notes
+            .iter()
+            .any(|held| staffpos::diatonic(held) == line)
+        {
+            return None;
+        }
+        let addition = self
+            .chord_addition(spot.part, spot.staff, std::slice::from_ref(chord), &note)
+            .ok()?;
+        Some(Entry {
+            onset,
+            commands: addition.commands,
+            entered: addition.added,
+        })
+    }
+
     /// Puts a comma after every held chord that has no breath mark or
     /// caesura, or takes the breath marks off where every held chord has one.
     /// A caesura is left alone either way: the engraver draws only the first
@@ -3733,11 +3788,7 @@ impl Session {
         };
         let events = found.map_or(&[][..], |voice| &voice.events);
 
-        // Where the point fell, as a length. `across` is a fraction of the
-        // gap's width and not of its duration, so this is an estimate: it says
-        // which moment was meant and nothing more exact than that.
-        let before = as_length(spot.before);
-        let wanted = (before + spot.across as f64 * (as_length(spot.after) - before)).max(0.0);
+        let wanted = pointed(spot);
 
         let mut onsets = Vec::with_capacity(events.len());
         let mut filled = Beats::default();
@@ -4802,6 +4853,15 @@ fn snapped(from: Beats, to: Beats, step: Beats, wanted: f64) -> Beats {
         onset -= step;
     }
     onset.max(from)
+}
+
+/// Where the point of a spot falls, as a length from the start of its measure.
+/// `across` is a fraction of the gap's width and not of its duration, so this
+/// is an estimate: it says which moment was meant and nothing more exact than
+/// that.
+fn pointed(spot: Spot) -> f64 {
+    let before = as_length(spot.before);
+    (before + spot.across as f64 * (as_length(spot.after) - before)).max(0.0)
 }
 
 fn as_length(beats: Beats) -> f64 {
