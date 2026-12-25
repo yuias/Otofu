@@ -1,8 +1,8 @@
 # Entering notes from a MIDI keyboard
 
 In note entry, a key pressed on a connected MIDI keyboard enters its pitch,
-as a click on the staff would. The desktop app takes keys on macOS, and the
-browser editor where the browser has Web MIDI
+as a click on the staff would. The desktop app takes keys on macOS and Windows,
+and the browser editor where the browser has Web MIDI
 ([web-editor.md](web-editor.md#entering-notes)).
 
 It is step entry: a note gets the value chosen in the palette or by a digit,
@@ -24,8 +24,10 @@ however long the key is held, and there is no metronome.
 - `R` turns the note just entered into a rest, and the caret stands after it.
 
 Every connected keyboard is listened to, on every MIDI channel. One plugged in
-or out is noticed within about a second. Keys count only while the window has
-the focus and no dialog is open. Velocity, pedals and controllers are ignored.
+or out is noticed within about a second; on Windows the first look can take
+about ten seconds, while the system starts its MIDI service. Keys count only
+while the window has the focus and no dialog is open. Velocity, pedals and
+controllers are ignored.
 
 ## The caret
 
