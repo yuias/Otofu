@@ -355,7 +355,8 @@ impl ToolPalette {
         // the next entered note takes: while entering, the note just put in is
         // what is selected, so a press still reaches it.
         let held = editor.held();
-        let (can_accidental, can_dot) = (!held.notes.is_empty(), !held.chords.is_empty());
+        let can_accidental = !held.notes.is_empty();
+        let can_dot = !held.chords.is_empty() || !held.rests.is_empty();
         let signs = [
             (Icon::Sharp, Msg::ToolSharp, Action::Sharp, can_accidental),
             (Icon::Flat, Msg::ToolFlat, Action::Flat, can_accidental),

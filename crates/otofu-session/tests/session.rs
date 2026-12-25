@@ -5870,6 +5870,160 @@ fn double_dot_inside_a_tuplet() {
     );
 }
 
+#[test]
+fn dotted_rest_takes_room_from_the_rests_after_it() {
+    let score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            rest_of(NoteValue::Quarter),
+            rest_of(NoteValue::Half),
+        ],
+        vec![
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+            quarter_at(Step::F),
+            rest_of(NoteValue::Quarter),
+        ],
+        vec![Event::Rest(Rest::new(Duration::Measure))],
+    ]);
+    let rest = event_id(&score, 0, 0, 1);
+    let last = event_id(&score, 1, 0, 3);
+    let whole = event_id(&score, 2, 0, 0);
+    let mut session = opened(score, font_or_skip!());
+    let note = (false, Duration::new(NoteValue::Quarter));
+    let written = rhythm(&session);
+
+    let change = session.dot_toggle(&[rest], 1);
+    rewrite(&mut session, change);
+    assert_eq!(
+        rhythm(&session),
+        vec![
+            note,
+            (true, Duration::dotted(NoteValue::Quarter, 1)),
+            (true, Duration::new(NoteValue::Eighth)),
+            (true, Duration::new(NoteValue::Quarter)),
+        ]
+    );
+    let change = session.dot_toggle(&[rest], 1);
+    rewrite(&mut session, change);
+    assert_eq!(rhythm(&session), written);
+
+    // The menu's two dots, ticked like a chord's.
+    assert!(!session.marked(&[rest]).double_dot);
+    let change = session.dot_toggle(&[rest], 2);
+    rewrite(&mut session, change);
+    assert_eq!(
+        rhythm(&session)[1],
+        (true, Duration::dotted(NoteValue::Quarter, 2))
+    );
+    assert!(session.marked(&[rest]).double_dot);
+    let change = session.dot_toggle(&[rest], 2);
+    rewrite(&mut session, change);
+    assert_eq!(rhythm(&session), written);
+
+    // Nothing is left after the last rest of a full bar.
+    assert_eq!(session.dot_toggle(&[last], 1), Err(RhythmRefusal::NoRoom));
+    // A whole-measure rest has no value to dot.
+    assert_eq!(session.dot_toggle(&[whole], 1), Ok(Vec::new()));
+    assert!(!session.marked(&[whole]).double_dot);
+}
+
+#[test]
+fn dotted_rest_held_beside_another_keeps_its_dot() {
+    let dotted = Duration::dotted(NoteValue::Quarter, 1);
+    let score = scored(vec![vec![
+        rest_of(NoteValue::Quarter),
+        Event::Rest(Rest::new(dotted)),
+        rest_of(NoteValue::Eighth),
+        rest_of(NoteValue::Quarter),
+    ]]);
+    let ids = [event_id(&score, 0, 0, 0), event_id(&score, 0, 0, 1)];
+    let mut session = opened(score, font_or_skip!());
+
+    // The first takes a dot, and the push passes over the second.
+    let change = session.dot_toggle(&ids, 1);
+    rewrite(&mut session, change);
+    assert_eq!(
+        rhythm(&session),
+        vec![
+            (true, dotted),
+            (true, dotted),
+            (true, Duration::new(NoteValue::Quarter)),
+        ]
+    );
+    assert_eq!(event_id(session.score(), 0, 0, 1), ids[1]);
+}
+
+#[test]
+fn dotted_rest_inside_a_tuplet() {
+    let score = tuplet_bar(
+        flagged(vec![
+            member(Some(Step::C), NoteValue::Quarter),
+            member(None, NoteValue::Quarter),
+            member(None, NoteValue::Quarter),
+        ]),
+        vec![rest_of(NoteValue::Half)],
+    );
+    let middle = event_id(&score, 0, 0, 1);
+    let last = event_id(&score, 0, 0, 2);
+    let mut session = opened(score, font_or_skip!());
+    let written = rhythm(&session);
+
+    // Nothing inside follows the last member, and the half rest is outside.
+    assert_eq!(
+        session.dot_toggle(&[last], 1),
+        Err(RhythmRefusal::NoRoomInTuplet)
+    );
+
+    let change = session.dot_toggle(&[middle], 1);
+    rewrite(&mut session, change);
+    assert_eq!(
+        rhythm(&session),
+        vec![
+            (false, in_triplet(NoteValue::Quarter, 0)),
+            (true, in_triplet(NoteValue::Quarter, 1)),
+            (true, in_triplet(NoteValue::Eighth, 0)),
+            (true, Duration::new(NoteValue::Half)),
+        ]
+    );
+    let change = session.dot_toggle(&[middle], 1);
+    rewrite(&mut session, change);
+    assert_eq!(rhythm(&session), written);
+}
+
+#[test]
+fn dotted_rest_is_left_alone_beside_a_selected_note() {
+    let score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            rest_of(NoteValue::Quarter),
+            rest_of(NoteValue::Half),
+        ],
+        vec![Event::Chord(Chord::single(
+            Pitch::new(Step::F, 0, 4),
+            Duration::Measure,
+        ))],
+    ]);
+    let note = chord_ids(&score, 0, 0).0;
+    let rest = event_id(&score, 0, 0, 1);
+    let whole = chord_ids(&score, 1, 0).0;
+    let mut session = opened(score, font_or_skip!());
+
+    // A chord without a written value still keeps the rest out of it.
+    assert_eq!(session.dot_toggle(&[whole, rest], 1), Ok(Vec::new()));
+
+    let change = session.dot_toggle(&[rest, note], 1);
+    rewrite(&mut session, change);
+    assert_eq!(
+        rhythm(&session),
+        vec![
+            (false, Duration::dotted(NoteValue::Quarter, 1)),
+            (true, Duration::new(NoteValue::Eighth)),
+            (true, Duration::new(NoteValue::Half)),
+        ]
+    );
+}
+
 /// `value`, `dots` times dotted, under a triplet's ratio.
 fn in_triplet(value: NoteValue, dots: u8) -> Duration {
     Duration::dotted(value, dots).with_tuplet(TupletRatio::new(3, 2))

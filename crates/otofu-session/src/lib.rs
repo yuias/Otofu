@@ -380,7 +380,8 @@ pub struct Marked {
     pub fermata: bool,
     /// Some chord or rest is held and every one is a cue.
     pub cue: bool,
-    /// Some chord with a written value is held and every one has two dots.
+    /// Some chord with a written value is held and every one has two dots;
+    /// with no chord held, the same of the rests.
     pub double_dot: bool,
     /// The first held chord note's fingering as written ("3", "12").
     pub fingering: Option<String>,
@@ -3007,35 +3008,23 @@ impl Session {
 
     /// What dotting a selection takes, as one batch.
     ///
-    /// `dots` is 1 for the key and 2 for the menu item. With 1 the first held
-    /// chord with a written duration decides for all of them, the same rule as
-    /// the stem, for the same reason: they take one dot if it has none and lose
-    /// their dots otherwise. With 2 they take two, or lose them where all have
-    /// two, which is what the menu ticks. The key does not cycle 0, 1, 2, which
-    /// would make taking a dot off, the common case, cost two presses. A
-    /// whole-measure rest and a captured length have no value to dot, and a
-    /// chord keeps its value and its tuplet.
+    /// The dots go on the held chords with a written duration, or, where no
+    /// chord is held, on the held rests with one: a rest beside a chord is not
+    /// dotted, since a dot on selected bars would then mostly be refused.
     ///
-    /// An empty batch where no held chord has a written duration, and a refusal
+    /// `dots` is 1 for the key and 2 for the menu item. With 1 the first of
+    /// those decides for all of them, the same rule as the stem, for the same
+    /// reason: they take one dot if it has none and lose their dots otherwise.
+    /// With 2 they take two, or lose them where all have two, which is what
+    /// the menu ticks. The key does not cycle 0, 1, 2, which would make taking
+    /// a dot off, the common case, cost two presses. A whole-measure rest and a
+    /// captured length have no value to dot, and a chord keeps its value and
+    /// its tuplet.
+    ///
+    /// An empty batch where nothing held has a value to dot, and a refusal
     /// where a measure or a tuplet cannot take the change.
     pub fn dot_toggle(&self, ids: &[Id], dots: u8) -> Result<Vec<Command>, RhythmRefusal> {
-        let written: Vec<(Id, NoteValue, u8, Option<TupletRatio>)> = self
-            .held(ids)
-            .chords
-            .into_iter()
-            .filter_map(|chord| match self.read(chord)? {
-                Reading::Chord {
-                    duration:
-                        Duration::Written {
-                            value,
-                            dots,
-                            tuplet,
-                        },
-                    ..
-                } => Some((chord, value, dots, tuplet)),
-                _ => None,
-            })
-            .collect();
+        let written = dottable(&self.held_events(ids));
         let Some(&(_, _, first, _)) = written.first() else {
             return Ok(Vec::new());
         };
@@ -3045,6 +3034,13 @@ impl Session {
             written.iter().all(|&(_, _, had, _)| had == dots)
         };
         let dots = if off { 0 } else { dots };
+        // A rest that is or will be dotted must not give up its room to a push
+        // from another, even where it already has the dots asked for.
+        let held: HashSet<Id> = written
+            .iter()
+            .filter(|&&(_, _, had, _)| had != 0 || dots != 0)
+            .map(|&(event, ..)| event)
+            .collect();
         let changes: Vec<(Id, Duration)> = written
             .into_iter()
             .filter(|&(_, _, had, _)| had != dots)
@@ -3059,7 +3055,7 @@ impl Session {
                 )
             })
             .collect();
-        self.resized(&changes)
+        self.resized(&changes, &held)
     }
 
     /// What flipping a selection's stems takes, as one batch.
@@ -3634,11 +3630,8 @@ impl Session {
                     Event::Rest(rest) => rest.cue,
                 }),
             double_dot: {
-                let mut written = chords
-                    .iter()
-                    .filter(|chord| chord.duration.value().is_some())
-                    .peekable();
-                written.peek().is_some() && written.all(|chord| chord.duration.dots() == 2)
+                let written = dottable(&events);
+                !written.is_empty() && written.iter().all(|&(_, _, dots, _)| dots == 2)
             },
             fingering: self
                 .held(ids)
@@ -3683,7 +3676,7 @@ impl Session {
                 _ => None,
             })
             .collect();
-        let mut commands = self.resized(&changes)?;
+        let mut commands = self.resized(&changes, &HashSet::new())?;
         commands.extend(
             held.graces
                 .into_iter()
@@ -3695,8 +3688,9 @@ impl Session {
         Ok(commands)
     }
 
-    /// What giving chords new durations takes, with the rests of each bar
-    /// rewritten so that it still adds up.
+    /// What giving chords and rests new durations takes, with the rests of
+    /// each bar rewritten so that it still adds up. The rests in `held` are
+    /// never taken up; every rest being changed must be among them.
     ///
     /// A longer chord pushes what follows it later, and the plain rests after
     /// it in the bar take up the push, as in insert mode; a shorter one pulls
@@ -3717,7 +3711,11 @@ impl Session {
     /// silence that no written rest can spell,
     /// [`RhythmRefusal::NoRoomInTuplet`] likewise for a tuplet, and an empty
     /// batch where nothing would change.
-    fn resized(&self, changes: &[(Id, Duration)]) -> Result<Vec<Command>, RhythmRefusal> {
+    fn resized(
+        &self,
+        changes: &[(Id, Duration)],
+        held: &HashSet<Id>,
+    ) -> Result<Vec<Command>, RhythmRefusal> {
         // A rest that says nothing at its moment: taking it up moves nothing
         // a reader would miss. A spacer stays, since the rests that replace
         // it would show, and so does a rest a line (an octave line, say) ends
@@ -3736,12 +3734,13 @@ impl Session {
                 && event.clef_change().is_none()
                 && event.directions().is_empty()
                 && !spanned.contains(&event.id())
+                && !held.contains(&event.id())
         };
 
         let mut by_voice: BTreeMap<(usize, usize, usize, usize), BTreeMap<Id, Duration>> =
             BTreeMap::new();
         for &(id, duration) in changes {
-            let Some(Located::Chord(at)) = self.score.locate(id) else {
+            let Some(Located::Chord(at) | Located::Rest(at)) = self.score.locate(id) else {
                 continue;
             };
             by_voice
@@ -4945,6 +4944,24 @@ fn rejoined_beams(
         }
     }
     changed
+}
+
+/// What dots go on among `events`, with what each is written as: the chords
+/// with a written value, or, where there is no chord, the rests with one.
+fn dottable(events: &[&Event]) -> Vec<(Id, NoteValue, u8, Option<TupletRatio>)> {
+    let chords = events.iter().any(|event| matches!(event, Event::Chord(_)));
+    events
+        .iter()
+        .filter(|event| matches!(event, Event::Chord(_)) == chords)
+        .filter_map(|event| match event.duration() {
+            Duration::Written {
+                value,
+                dots,
+                tuplet,
+            } => Some((event.id(), value, dots, tuplet)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Whether an event belongs to a tuplet, by either the ratio its duration

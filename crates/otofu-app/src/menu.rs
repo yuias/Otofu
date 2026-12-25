@@ -372,12 +372,15 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
         kinds.push(plain(Action::Flat, Msg::CtxFlat));
         kinds.push(plain(Action::Natural, Msg::CtxNatural));
     }
-    if chords {
+    // Dots go on rests where no chord is held.
+    if chords || rests {
         kinds.push(plain(Action::Dot, Msg::CtxDot));
         kinds.push(Entry::Item(Item {
             checked: Some(marked.double_dot),
             ..item(Action::DoubleDot, Msg::CtxDoubleDot)
         }));
+    }
+    if chords {
         kinds.push(plain(Action::Stem, Msg::CtxStemFlip));
         kinds.push(plain(Action::StemAuto, Msg::CtxStemAuto));
         kinds.push(plain(Action::Tie, Msg::CtxTie));

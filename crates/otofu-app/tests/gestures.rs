@@ -393,7 +393,7 @@ fn the_context_menu_offers_only_what_applies() {
     harness.key_press(egui::Key::Escape);
     harness.run();
 
-    // A rest takes the two at the top and nothing else.
+    // A rest takes the two at the top and the dots, but nothing of a chord's.
     let rest = targets(&harness.state().editor)
         .into_iter()
         .find(|target| target.role == MarkRole::Rest)
@@ -401,7 +401,9 @@ fn the_context_menu_offers_only_what_applies() {
     right_click_on(&mut harness, &rest);
     menu_item(&harness, tr(Msg::CtxDelete));
     menu_item(&harness, tr(Msg::CtxRest));
-    assert!(!has_menu_item(&harness, tr(Msg::CtxDot)));
+    menu_item(&harness, tr(Msg::CtxDot));
+    menu_item(&harness, tr(Msg::CtxDoubleDot));
+    assert!(!has_menu_item(&harness, tr(Msg::CtxStemFlip)));
     harness.key_press(egui::Key::Escape);
     harness.run();
 

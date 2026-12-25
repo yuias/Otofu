@@ -158,22 +158,26 @@ grace notes take no dot.
 
 The `.` key puts one dot on the selected chords, or takes their dots off where
 the first of them has any. The context menu's Double Dot puts two, or takes them
-off where all have two; no key does.
+off where all have two; no key does. Where no chord is selected, both act on the
+selected rests in the same way; beside a selected chord a rest takes no dot. A
+whole-bar rest has no value to dot.
 
-A dot or a longer value pushes what follows later, and the plain rests after the
-chord in its bar give up the room; a shorter value pulls what follows earlier, as
-Delete does, and the length joins the first rests after the chord or the end of
-the bar, so taking a dot off undoes putting it on. Where the rests after it and
-the bar's unwritten end are not enough, the change is refused rather than the bar
-overfilled or a note written over, and the status line says there is no room. It
-is refused the same way where no written rest could spell the silence left, as
-beside an incomplete tuplet. A bar in free time grows or shrinks instead.
+A dot or a longer value pushes what follows later, and the plain rests after
+the chord or rest in its bar give up the room, apart from dotted rests that are
+selected with it; a shorter value pulls what follows earlier, as Delete does,
+and the length joins the first rests after it or the end of the bar, so taking
+a dot off undoes putting it on. Where the rests after it and the bar's
+unwritten end are not enough, the change is refused rather than the bar
+overfilled or a note written over, and the status line says there is no room.
+It is refused the same way where no written rest could spell the silence left,
+as beside an incomplete tuplet. A bar in free time grows or shrinks instead.
 
-In a tuplet a note keeps the ratio when it takes a value or a dot, and the
-tuplet keeps its length, in free time too: a longer note takes up the rests after
-it inside the tuplet, and a shorter one moves the later members earlier and
-leaves rests at the end. What does not fit is refused, and the status line says
-there is no room in the tuplet. A two-note tremolo takes no new value or dot.
+In a tuplet a note keeps the ratio when it takes a value or a dot, as a rest
+does with a dot, and the tuplet keeps its length, in free time too: a longer
+one takes up the rests after it inside the tuplet, and a shorter one moves the
+later members earlier and leaves rests at the end. What does not fit is
+refused, and the status line says there is no room in the tuplet. A two-note
+tremolo takes no new value or dot.
 
 Delete takes the selected notes and rests out of the bar; what follows them in
 the bar moves earlier and rests fill the bar up again at its end. A rest

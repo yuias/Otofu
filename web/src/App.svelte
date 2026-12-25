@@ -524,6 +524,8 @@
   const canRestToggle = $derived(
     notes.length > 0 || chords.length > 0 || holding.rests.length > 0,
   );
+  // Dots go on rests where no chord is held.
+  const canDot = $derived(chords.length > 0 || holding.rests.length > 0);
   /// The head the context menu's Notehead submenu marks as current: the first
   /// selected note's, since `setHead` sets every selected note to the one
   /// chosen regardless of what each started as.
@@ -637,7 +639,7 @@
     // staff line — is not a selection a deletion or a toggle touches, so the
     // keys are offered only where a rest is actually among what is held. A tie
     // or a slur can only be deleted.
-    if (holding.rests.length > 0) return [nav, del, rest];
+    if (holding.rests.length > 0) return [dot, nav, del, rest];
     if (holding.curves.length > 0) return [del];
     return [];
   });
@@ -1998,11 +2000,16 @@
       return;
     }
 
-    if (chords.length > 0 && (action === 'stem' || action === 'stemAuto' || action === 'dot')) {
+    if (canDot && action === 'dot') {
+      event.preventDefault();
+      dot();
+      return;
+    }
+
+    if (chords.length > 0 && (action === 'stem' || action === 'stemAuto')) {
       event.preventDefault();
       if (action === 'stem') turn();
-      else if (action === 'stemAuto') autoStem();
-      else dot();
+      else autoStem();
       return;
     }
 
@@ -2078,8 +2085,9 @@
     edit(JSON.parse(answer));
   }
 
-  /// Dots every selected chord, or takes the dots off where the first of them
-  /// already has any — the same rule as the stem, for the same reason.
+  /// Dots every selected chord, or every selected rest where no chord is, or
+  /// takes the dots off where the first of them already has any — the same
+  /// rule as the stem, for the same reason.
   ///
   /// The key does not cycle 0, 1, 2, which would make taking a dot off, the
   /// common case, cost two presses; two dots are a menu item of their own.
@@ -2087,7 +2095,7 @@
     rhythmDone(engine?.dotToggle(pickedIds, 1));
   }
 
-  /// Two dots on every selected chord, or none where all have two.
+  /// Two dots on the same, or none where all have two.
   function doubleDot() {
     rhythmDone(engine?.dotToggle(pickedIds, 2));
   }
@@ -2417,9 +2425,11 @@
                     {@render menuItem(m.ctx_flat(), () => accidental('Flat'), keysFor('flat'))}
                     {@render menuItem(m.ctx_natural(), () => accidental('Natural'), keysFor('natural'))}
                   {/if}
-                  {#if chords.length > 0}
+                  {#if canDot}
                     {@render menuItem(m.ctx_dot(), dot, keysFor('dot'))}
                     {@render menuToggle(m.ctx_double_dot(), doubleDot, marked.double_dot)}
+                  {/if}
+                  {#if chords.length > 0}
                     {@render menuItem(m.ctx_stem_flip(), turn, keysFor('stem'))}
                     {@render menuItem(m.ctx_stem_auto(), autoStem, keysFor('stemAuto'))}
                     {@render menuItem(m.ctx_tie(), tie, keysFor('tie'))}
@@ -2567,7 +2577,7 @@
           {entryMode}
           {rests}
           canAccidental={notes.length > 0}
-          canDot={chords.length > 0}
+          {canDot}
           onmode={mode}
           onvalue={chooseValue}
           onvoice={chooseVoice}

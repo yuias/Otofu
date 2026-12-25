@@ -16,10 +16,10 @@ use otofu_engrave::{
     layout::{Attached, MarkRole, Source},
 };
 use otofu_model::{
-    Accidental, Articulation, Command, DirectionKind, Duration, Event as Sounding, Fingering,
-    Hairpin, Id, NotePlacement, NoteValue, SpannerKind, StemDirection,
+    Accidental, Articulation, Beats, Command, DirectionKind, Duration, Event as Sounding,
+    Fingering, Hairpin, Id, NotePlacement, NoteValue, SpannerKind, StemDirection, TimeSignature,
 };
-use otofu_session::{EntryMode, NewDocument, Reading};
+use otofu_session::{EntryMode, KeyEvent, NewDocument, Reading};
 
 /// A blank score with a quarter note entered into each of its first measures.
 struct Setup {
@@ -399,6 +399,85 @@ fn a_fingering_does_not_start_a_drag() {
 
     assert!(!editor.grab(centre(fingering_of(&editor, note).rect)));
     assert!(editor.grab(centre(notehead(&editor, note).rect)));
+}
+
+#[test]
+fn dotted_rest_right_after_entry() {
+    for overwrite in [false, true] {
+        let Some(Setup { mut editor, .. }) = setup(&[]) else {
+            return;
+        };
+        editor.perform(Action::Enter);
+        if overwrite {
+            editor.perform(Action::EntryMode);
+        }
+        editor.perform(Action::EnterRest);
+        let rest = editor.picks()[0].source.id;
+        let bar = |editor: &Editor| {
+            editor.doc().session().score().parts[0].staves[0].measures[0].voices[0]
+                .events
+                .clone()
+        };
+        let written = bar(&editor);
+        let quarter = NoteValue::Quarter;
+
+        assert_eq!(editor.perform(Action::Dot), Effect::Redraw);
+        let durations: Vec<Duration> = bar(&editor).iter().map(Sounding::duration).collect();
+        assert_eq!(
+            durations,
+            [
+                Duration::dotted(quarter, 1),
+                Duration::new(NoteValue::Eighth),
+                Duration::new(NoteValue::Half),
+            ]
+        );
+        let [pick] = editor.picks() else {
+            panic!("the rest stays selected, got {:?}", editor.picks());
+        };
+        assert_eq!((pick.source.id, pick.role), (rest, MarkRole::Rest));
+
+        // The caret is after the dotted rest.
+        editor.key(KeyEvent::Down(60), true);
+        editor.key(KeyEvent::Up(60), true);
+        let time = TimeSignature::new(4, 4);
+        let onset: Beats = bar(&editor)
+            .iter()
+            .take_while(|event| matches!(event, Sounding::Rest(_)))
+            .map(|event| event.whole_notes(&time))
+            .sum();
+        assert_eq!(onset, Beats::new(3, 8));
+        editor.perform(Action::Undo);
+
+        editor.perform(Action::Undo);
+        assert_eq!(bar(&editor), written);
+
+        // Outside entry a selected rest is offered the dots. The note struck
+        // above took the selection, so the rest is entered once more.
+        editor.perform(Action::Undo);
+        editor.perform(Action::EnterRest);
+        editor.perform(Action::Select);
+        let offered = |editor: &Editor| -> Vec<(Action, Option<bool>)> {
+            context(editor)
+                .into_iter()
+                .filter_map(|entry| match entry {
+                    Entry::Item(item) => Some((item.action, item.checked)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let entries = offered(&editor);
+        assert!(entries.iter().any(|&(action, _)| action == Action::Dot));
+        assert!(entries.contains(&(Action::DoubleDot, Some(false))));
+        assert!(!entries.iter().any(|&(action, _)| action == Action::Stem));
+        assert!(
+            editor
+                .hints(false)
+                .iter()
+                .any(|hint| hint.keys == Action::Dot.keys(false))
+        );
+        assert_eq!(editor.perform(Action::DoubleDot), Effect::Redraw);
+        assert!(offered(&editor).contains(&(Action::DoubleDot, Some(true))));
+    }
 }
 
 #[test]

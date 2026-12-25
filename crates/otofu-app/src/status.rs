@@ -222,7 +222,7 @@ pub fn hints(held: &Held, entering: Option<bool>, mode: EntryMode, mac: bool) ->
             delete,
         ]
     } else if !held.rests.is_empty() {
-        vec![navigate, delete, rest]
+        vec![dot, navigate, delete, rest]
     } else if !held.curves.is_empty() {
         vec![delete]
     } else {

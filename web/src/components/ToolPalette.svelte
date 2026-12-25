@@ -33,7 +33,7 @@
     rests: boolean;
     /// Whether a note is selected to take an accidental.
     canAccidental: boolean;
-    /// Whether a chord is selected to take a dot.
+    /// Whether a chord or a rest is selected to take a dot.
     canDot: boolean;
     onmode: (entering: boolean) => void;
     onvalue: (value: Enterable) => void;
