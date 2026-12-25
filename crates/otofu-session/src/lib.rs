@@ -3185,8 +3185,8 @@ impl Session {
     /// clicked one is.
     ///
     /// `None` where the point is off every staff, where the voice is not in the
-    /// bar, where what is nearest is a rest, or where the chord already has a
-    /// note on that line or space.
+    /// bar, where what is nearest is a rest or a chord drawn on another staff,
+    /// or where the chord already has a note on that line or space.
     pub fn chording(&self, page: usize, point: Point, voice: Option<u8>) -> Option<Entry> {
         let spot = self.spot(page, point)?;
         let staff = self.score.parts.get(spot.part)?.staves.get(spot.staff)?;
@@ -3207,6 +3207,10 @@ impl Session {
         let Event::Chord(chord) = event else {
             return None;
         };
+        // Drawn on another staff than the one clicked.
+        if chord.staff_shift != 0 {
+            return None;
+        }
         // Read at the chord, not at the point: a clef or an octave line
         // starting between the two would put the note on another line.
         let note = Note::placed(self.placement_at(Spot {

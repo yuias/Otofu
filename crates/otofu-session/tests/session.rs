@@ -8728,6 +8728,27 @@ fn chording_refuses_a_rest_an_empty_bar_and_a_used_line() {
 }
 
 #[test]
+fn chording_leaves_a_chord_drawn_on_another_staff_alone() {
+    let mut shifted = Chord::single(Pitch::new(Step::E, 0, 4), Duration::new(NoteValue::Quarter));
+    shifted.staff_shift = 1;
+    let mut score = scored(vec![vec![Event::Chord(shifted), quarter_at(Step::D)]]);
+    let mut below = score.parts[0].staves[0].clone();
+    below.id = Id::default();
+    for measure in &mut below.measures {
+        measure.id = Id::default();
+        measure.voices[0].events = vec![Event::Rest(Rest::new(Duration::Measure))];
+    }
+    score.parts[0].staves.push(below);
+    score.assign_ids();
+    let session = opened(score, font_or_skip!());
+
+    let on_shifted = clicked(&session, 0, 0, 0.0, 6);
+    assert_eq!(session.chording(0, on_shifted, None), None);
+    let on_other = clicked(&session, 0, 1, 0.0, 6);
+    assert!(session.chording(0, on_other, None).is_some());
+}
+
+#[test]
 fn chording_takes_the_chord_whose_start_is_nearest() {
     let font = font_or_skip!();
     let session = opened(
