@@ -2784,6 +2784,64 @@ fn a_tuplet_bracket_stays_off_the_staff() {
     }
 }
 
+/// The number belongs by its note, so the bracket goes outside it.
+#[test]
+fn a_tuplet_bracket_goes_past_finger_numbers() {
+    let font = font_or_skip!();
+    for above in [true, false] {
+        let placement = if above {
+            Placement::Above
+        } else {
+            Placement::Below
+        };
+        let mut score = tuplet_score();
+        for event in &mut score.parts[0].staves[0].measures[0].voices[0].events {
+            let Event::Chord(chord) = event else {
+                unreachable!()
+            };
+            chord.notes[0].fingering = Some(Fingering {
+                text: "2".to_owned(),
+                placement: Some(placement),
+            });
+            chord.tuplet_style.placement = Some(placement);
+            chord.tuplet_style.bracket = otofu_model::TupletBracket::Shown;
+        }
+        score.assign_ids();
+        let layout = engrave(&score, &font, &NominalText, &options());
+        let system = &layout.pages[0].systems[0];
+        let ys = |role: MarkRole| {
+            system
+                .marks()
+                .filter(move |mark| mark.role() == role)
+                .flat_map(|mark| match &mark.kind {
+                    MarkKind::Line(line) => {
+                        vec![(line.from.x, line.from.y), (line.to.x, line.to.y)]
+                    }
+                    MarkKind::Glyph(glyph) => vec![(glyph.position.x, glyph.position.y)],
+                    _ => Vec::new(),
+                })
+        };
+        // Each of the two tuplets is compared with its own three numbers.
+        let digits: Vec<_> = ys(MarkRole::Fingering).collect();
+        assert_eq!(digits.len(), 6);
+        for (own, others) in [(&digits[..3], &digits[3..]), (&digits[3..], &digits[..3])] {
+            let near = |x: f32, set: &[(f32, f32)]| {
+                set.iter()
+                    .map(|digit| (digit.0 - x).abs())
+                    .fold(f32::MAX, f32::min)
+            };
+            for (x, y) in ys(MarkRole::Tuplet).filter(|at| near(at.0, own) < near(at.0, others)) {
+                for digit in own {
+                    assert!(
+                        if above { y < digit.1 } else { y > digit.1 },
+                        "{placement:?}: {y} at {x}, number at {digit:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn two_voices_engrave_as_expected() {
     let font = font_or_skip!();

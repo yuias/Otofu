@@ -8207,7 +8207,7 @@ fn emit_system(
         tuplets: cross_staff_tuplets,
     };
     let curves = early_curves;
-    clear_tuplets_of_curves(&mut system, metrics, &curves, &tuplet_sides, &cross.tuplets);
+    clear_tuplets(&mut system, metrics, &curves, &tuplet_sides, &cross.tuplets);
     clear_fermatas_of_curves(&mut system, metrics, &curves);
     attach_curves(&mut system, curves);
     // Words set inside a staff are plain ink of that staff from here on, so the
@@ -18638,11 +18638,12 @@ const FERMATA_CURVE_GAP: f32 = 0.3;
 /// Moves each tuplet that a slur or tie runs through out past the curve, on
 /// the tuplet's own side, as Finale does. The curve keeps the shape it took
 /// against the notes; a curve passing clear of a tuplet, over or under it,
-/// leaves it where it is.
+/// leaves it where it is. A finger number is passed the same way, since it
+/// belongs by its note.
 ///
 /// A tuplet set against a cross-staff beam is left alone: where it lies
 /// depends on the gap, and the curves are drawn against this staff only.
-fn clear_tuplets_of_curves(
+fn clear_tuplets(
     system: &mut SystemLayout,
     metrics: &Metrics,
     curves: &[Vec<Mark>],
@@ -18658,7 +18659,14 @@ fn clear_tuplets_of_curves(
                 _ => None,
             })
             .collect();
-        if paths.is_empty() {
+        let fingerings: Vec<Rect> = staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .filter(|mark| mark.role() == MarkRole::Fingering)
+            .map(|mark| hit::bounds(mark, metrics))
+            .collect();
+        if paths.is_empty() && fingerings.is_empty() {
             continue;
         }
         for &(id, above) in sides {
@@ -18672,9 +18680,9 @@ fn clear_tuplets_of_curves(
                 .flat_map(|measure| measure.marks.iter_mut())
                 .filter(|mark| mark.role() == MarkRole::Tuplet && mark.source == source)
                 .collect();
-            // Moving past one curve can land on another; each pass clears at
-            // least one, so there are never more passes than curves.
-            for _ in 0..=paths.len() {
+            // Moving past one can land on another; each pass clears at least
+            // one, so there are never more passes than things to clear.
+            for _ in 0..=paths.len() + fingerings.len() {
                 let Some(rect) = tuplet
                     .iter()
                     .map(|mark| hit::bounds(mark, metrics))
@@ -18683,11 +18691,14 @@ fn clear_tuplets_of_curves(
                     break;
                 };
                 let mut shift = 0.0f32;
-                for path in &paths {
-                    let Some((top, bottom)) = path_extent_between(path, rect.left, rect.right)
-                    else {
-                        continue;
-                    };
+                let curves = paths
+                    .iter()
+                    .filter_map(|path| path_extent_between(path, rect.left, rect.right));
+                let digits = fingerings
+                    .iter()
+                    .filter(|digit| digit.left < rect.right && digit.right > rect.left)
+                    .map(|digit| (digit.top, digit.bottom));
+                for (top, bottom) in curves.chain(digits) {
                     if top >= rect.bottom || bottom <= rect.top {
                         continue;
                     }
@@ -18716,7 +18727,8 @@ fn clear_tuplets_of_curves(
     }
 }
 
-/// Clearance kept between a tuplet and a slur or tie it was moved past.
+/// Clearance kept between a tuplet and a curve or finger number it was moved
+/// past.
 const TUPLET_CURVE_GAP: f32 = 0.3;
 
 /// How high and low a flattened path reaches between `left` and `right`, or
@@ -34070,7 +34082,7 @@ mod tests {
         assert_eq!(none, 0.0);
     }
 
-    /// Runs [`clear_tuplets_of_curves`] over one staff holding a tuplet "3"
+    /// Runs [`clear_tuplets`] over one staff holding a tuplet "3"
     /// at (10, 5) and a flat slur at `slur_y` from x 5 to 15. Returns how far
     /// the digit moved, and its bounds before moving.
     fn tuplet_moved_by_slur(above: bool, slur_y: f32, cross_staff: bool) -> Option<(f32, Rect)> {
@@ -34120,7 +34132,7 @@ mod tests {
         } else {
             FxHashSet::default()
         };
-        clear_tuplets_of_curves(
+        clear_tuplets(
             &mut system,
             &metrics,
             &[vec![slur]],
