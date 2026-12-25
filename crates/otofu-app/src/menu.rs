@@ -11,7 +11,7 @@ use otofu_model::NoteheadShape;
 
 use crate::{
     actions::{self, Action, Binding},
-    editor::{Editor, HEADS},
+    editor::{DYNAMICS, Editor, HEADS},
     i18n::Msg,
     prefs::Paper,
 };
@@ -316,6 +316,25 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
 
     if notes || chords || rests {
         let marked = editor.marked();
+        if chords || rests {
+            let none = (None, Msg::DynamicNone);
+            let dynamics = DYNAMICS.map(|(dynamic, text)| (Some(dynamic), text));
+            kinds.push(Entry::Submenu(Menu {
+                kind: Kind::Plain(Msg::CtxDynamic),
+                entries: std::iter::once(none)
+                    .chain(dynamics)
+                    .map(|(dynamic, text)| {
+                        Entry::Item(Item {
+                            // An unlisted dynamic ticks nothing.
+                            checked: Some(marked.dynamic.as_deref() == dynamic),
+                            ..item(Action::Dynamic(dynamic), text)
+                        })
+                    })
+                    .collect(),
+            }));
+            kinds.push(plain(Action::Crescendo, Msg::CtxCrescendo));
+            kinds.push(plain(Action::Diminuendo, Msg::CtxDiminuendo));
+        }
         if chords {
             kinds.push(Entry::Item(Item {
                 checked: Some(marked.breath),

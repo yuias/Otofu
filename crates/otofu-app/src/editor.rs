@@ -1,14 +1,17 @@
 //! What a window shows of its document: which page, and at what zoom.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, mem::discriminant};
 
 use otofu_drawlist::{DrawItem, FontSpec, Page, Point, Rect, Text, TextAlign};
 use otofu_engrave::{
     EngraveOptions, Target,
-    layout::{MarkRole, Source},
+    layout::{Attached, MarkRole, Source},
 };
 use otofu_font::TextMetrics;
-use otofu_model::{Accidental, Command, Event, Id, Located, NoteValue, NoteheadShape, ScoreInfo};
+use otofu_model::{
+    Accidental, Command, Direction, Event, Hairpin, Id, Located, NoteValue, NoteheadShape,
+    ScoreInfo,
+};
 use otofu_playback::Moment;
 use otofu_session::{
     Bar, BarAt, BarEdit, BarRange, BarRefusal, CaretLine, Changed, EntryMode, HeldBars, KeyEntry,
@@ -42,6 +45,21 @@ pub const HEADS: [NoteheadShape; 8] = [
     NoteheadShape::Cross,
     NoteheadShape::Slash,
     NoteheadShape::Square,
+];
+
+/// The dynamics the page menu offers, softest first and then the accents.
+pub const DYNAMICS: [(&str, Msg); 11] = [
+    ("ppp", Msg::DynamicPpp),
+    ("pp", Msg::DynamicPp),
+    ("p", Msg::DynamicP),
+    ("mp", Msg::DynamicMp),
+    ("mf", Msg::DynamicMf),
+    ("f", Msg::DynamicF),
+    ("ff", Msg::DynamicFf),
+    ("fff", Msg::DynamicFff),
+    ("fp", Msg::DynamicFp),
+    ("sf", Msg::DynamicSf),
+    ("sfz", Msg::DynamicSfz),
 ];
 
 /// What the status line is about. The words are chosen when it is read.
@@ -729,6 +747,56 @@ impl Editor {
             }
         }
         ids
+    }
+
+    /// What is picked, for the gestures that tell a mark from the note,
+    /// chord or rest it is written on. Selected bars hold no marks.
+    fn sources(&self) -> Vec<Source> {
+        match self.bars() {
+            Some(bars) => bars.held.ids.iter().copied().map(Source::new).collect(),
+            None => self.picks.iter().map(|pick| pick.source).collect(),
+        }
+    }
+
+    /// The directions of the event whose direction `source` names, and which
+    /// of them it is.
+    fn direction_at(&self, source: Source) -> Option<(&[Direction], usize)> {
+        let (Attached::Direction, at) = source.attachment()? else {
+            return None;
+        };
+        let score = self.doc.session().score();
+        match score.locate(source.id)? {
+            Located::Chord(event) | Located::Rest(event) => {
+                Some((score.event(event)?.directions(), at))
+            }
+            _ => None,
+        }
+    }
+
+    /// Carries out an edit of directions. A pick names one by its place in the
+    /// list, so it is let go where that place may hold another: unless nothing
+    /// up to it changed, or it was only turned or reworded where it was.
+    fn redirect(&mut self, commands: Option<Vec<Command>>) -> Option<Changed> {
+        let had: Vec<(Source, Vec<Direction>, usize)> = self
+            .picks
+            .iter()
+            .filter_map(|pick| {
+                let (all, at) = self.direction_at(pick.source)?;
+                Some((pick.source, all.to_vec(), at))
+            })
+            .collect();
+        let changed = self.carry_out(commands)?;
+        for (source, had, at) in had {
+            let stays = self.direction_at(source).is_some_and(|(has, _)| {
+                has.get(..=at) == had.get(..=at)
+                    || has.len() == had.len()
+                        && discriminant(&has[at].kind) == discriminant(&had[at].kind)
+            });
+            if !stays {
+                self.picks.retain(|pick| pick.source != source);
+            }
+        }
+        Some(changed)
     }
 
     /// Sends what a gesture method of the session answered, as one batch so
@@ -1457,6 +1525,18 @@ impl Editor {
             Action::Slur => {
                 let commands = self.doc.session().slur_toggle(&self.ids());
                 self.carry_out(commands)
+            }
+            Action::Crescendo | Action::Diminuendo => {
+                let shape = match action {
+                    Action::Crescendo => Hairpin::Crescendo,
+                    _ => Hairpin::Diminuendo,
+                };
+                let commands = self.doc.session().hairpin_toggle(&self.sources(), shape);
+                self.redirect(commands)
+            }
+            Action::Dynamic(text) => {
+                let commands = self.doc.session().dynamic_set(&self.sources(), text);
+                self.redirect(commands)
             }
             Action::Dot => {
                 let commands = self.doc.session().dot_toggle(&self.ids());

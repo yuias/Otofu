@@ -72,6 +72,14 @@
     "why": "The initial of the word. Only the bare key, so primary+S stays Save.",
     "bindings": [{ "code": "KeyS" }]
   },
+  "crescendo": {
+    "why": "The key that prints <, which looks like the hairpin. With Shift, so primary+Comma stays Preferences.",
+    "bindings": [{ "code": "Comma", "shift": true }]
+  },
+  "diminuendo": {
+    "why": "The key that prints >. The bare key stays the dot.",
+    "bindings": [{ "code": "Period", "shift": true }]
+  },
   "select": { "bindings": [{ "code": "Escape" }] },
   "enter": { "bindings": [{ "code": "KeyE" }] },
   "entryMode": {

@@ -16,8 +16,8 @@ use otofu_engrave::{
     layout::{Attached, MarkRole, Source},
 };
 use otofu_model::{
-    Accidental, Command, Duration, Fingering, Id, NotePlacement, NoteValue, SpannerKind,
-    StemDirection,
+    Accidental, Command, DirectionKind, Duration, Event as Sounding, Fingering, Hairpin, Id,
+    NotePlacement, NoteValue, SpannerKind, StemDirection,
 };
 use otofu_session::{EntryMode, NewDocument, Reading};
 
@@ -698,4 +698,220 @@ fn delete_takes_a_selected_slur_off() {
         editor.perform(Action::Undo);
         assert_eq!(editor.doc().session().score(), &curved);
     }
+}
+
+#[test]
+fn hairpin_keys_are_apart_from_the_dot() {
+    let primary = Modifiers {
+        ctrl: true,
+        command: true,
+        ..Modifiers::NONE
+    };
+    // The logical key is what the layout prints there. egui has no `<` or `>`
+    // and then repeats the physical key; another layout prints something else.
+    for (key, physical_key, modifiers, wanted) in [
+        (
+            Key::Comma,
+            Some(Key::Comma),
+            Modifiers::SHIFT,
+            Some(Action::Crescendo),
+        ),
+        (
+            Key::Period,
+            Some(Key::Period),
+            Modifiers::SHIFT,
+            Some(Action::Diminuendo),
+        ),
+        (
+            Key::Period,
+            Some(Key::Comma),
+            Modifiers::SHIFT,
+            Some(Action::Crescendo),
+        ),
+        (
+            Key::Colon,
+            Some(Key::Period),
+            Modifiers::SHIFT,
+            Some(Action::Diminuendo),
+        ),
+        (Key::Comma, None, Modifiers::SHIFT, Some(Action::Crescendo)),
+        (
+            Key::Period,
+            Some(Key::Period),
+            Modifiers::NONE,
+            Some(Action::Dot),
+        ),
+        (Key::Comma, Some(Key::Comma), Modifiers::NONE, None),
+        (
+            Key::Comma,
+            Some(Key::Comma),
+            primary,
+            Some(Action::Preferences),
+        ),
+    ] {
+        let event = Event::Key {
+            key,
+            physical_key,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        assert_eq!(
+            pressed(&[event], false, false),
+            Vec::from_iter(wanted),
+            "{key:?} on {physical_key:?}"
+        );
+    }
+    assert_eq!(Action::Crescendo.keys(false), ["Shift", ","]);
+    assert_eq!(Action::Diminuendo.keys(false), ["Shift", "."]);
+}
+
+/// Every direction of the score, by the event it is on.
+fn directions(editor: &Editor) -> Vec<(Id, DirectionKind)> {
+    editor
+        .doc()
+        .session()
+        .score()
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .flat_map(|staff| &staff.measures)
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .flat_map(|event: &Sounding| {
+            event
+                .directions()
+                .iter()
+                .map(|direction| (event.id(), direction.kind.clone()))
+        })
+        .collect()
+}
+
+/// Clicks what the page draws for the `index`th direction of `event`.
+fn click_direction(editor: &mut Editor, event: Id, index: usize, additive: bool) {
+    let page = editor.page().unwrap();
+    let whole = Rect::new(
+        0.0,
+        0.0,
+        page.size.width_mm / page.staff_space_mm,
+        page.size.height_mm / page.staff_space_mm,
+    );
+    let drawn = editor
+        .doc()
+        .session()
+        .within(0, whole)
+        .into_iter()
+        .find(|target| {
+            target.source.id == event
+                && target.source.attachment() == Some((Attached::Direction, index))
+        })
+        .expect("the direction is drawn");
+    editor.click(centre(drawn.rect), additive, false);
+}
+
+#[test]
+fn a_dynamic_choice_marks_the_first_held_chord() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0, 2.0]) else {
+        return;
+    };
+    let (first, second) = (notes[0], notes[1]);
+    // The first in the score, not the first picked.
+    select(&mut editor, second, false);
+    select(&mut editor, first, true);
+    let chord = chord_of(&editor, first);
+    let bare = editor.doc().session().score().clone();
+    let dynamic = |text: &str| (chord, DirectionKind::Dynamic(text.to_owned()));
+
+    assert_eq!(editor.perform(Action::Dynamic(Some("f"))), Effect::Redraw);
+    assert_eq!(directions(&editor), [dynamic("f")]);
+    assert_eq!(editor.picks().len(), 2, "the notes stay selected");
+    let marked = editor.doc().session().score().clone();
+    // Not a toggle: the None item is what removes.
+    assert_eq!(editor.perform(Action::Dynamic(Some("f"))), Effect::None);
+    assert_eq!(editor.doc().session().score(), &marked);
+    assert_eq!(editor.perform(Action::Dynamic(None)), Effect::Redraw);
+    assert!(directions(&editor).is_empty());
+    editor.perform(Action::Undo);
+    assert_eq!(editor.doc().session().score(), &marked);
+    editor.perform(Action::Undo);
+    assert_eq!(editor.doc().session().score(), &bare);
+    editor.perform(Action::Redo);
+
+    // A clicked mark is changed where it is and stays selected, then goes.
+    click_direction(&mut editor, chord, 0, false);
+    editor.perform(Action::Dynamic(Some("pp")));
+    assert_eq!(directions(&editor), [dynamic("pp")]);
+    assert_eq!(editor.picks().len(), 1);
+    editor.perform(Action::Dynamic(None));
+    assert!(directions(&editor).is_empty());
+    assert!(editor.picks().is_empty());
+}
+
+#[test]
+fn a_clicked_hairpin_turns_round_with_the_other_key() {
+    let Some((mut editor, first, second)) = side_by_side(2.0, 2.0) else {
+        return;
+    };
+    let (from, to) = (chord_of(&editor, first), chord_of(&editor, second));
+    let start = |shape| DirectionKind::HairpinStart { number: 1, shape };
+    let stop = DirectionKind::HairpinStop { number: 1 };
+
+    // While entering, the note just entered takes one over its own length.
+    assert_eq!(editor.perform(Action::Crescendo), Effect::Redraw);
+    assert_eq!(
+        directions(&editor),
+        [(to, start(Hairpin::Crescendo)), (to, stop.clone())]
+    );
+    editor.perform(Action::Crescendo);
+    assert!(directions(&editor).is_empty());
+
+    editor.perform(Action::Select);
+    select(&mut editor, first, false);
+    select(&mut editor, second, true);
+    editor.perform(Action::Crescendo);
+    let drawn = [(from, start(Hairpin::Crescendo)), (to, stop.clone())];
+    assert_eq!(directions(&editor), drawn);
+    assert_eq!(editor.picks().len(), 2, "the notes stay selected");
+
+    click_direction(&mut editor, from, 0, false);
+    assert_eq!(editor.picks()[0].role, MarkRole::Hairpin);
+    assert_eq!(editor.perform(Action::Diminuendo), Effect::Redraw);
+    let turned = [(from, start(Hairpin::Diminuendo)), (to, stop)];
+    assert_eq!(directions(&editor), turned);
+    assert_eq!(editor.picks().len(), 1, "the hairpin stays selected");
+    editor.perform(Action::Diminuendo);
+    assert!(directions(&editor).is_empty());
+    assert!(editor.picks().is_empty());
+    editor.perform(Action::Undo);
+    assert_eq!(directions(&editor), turned);
+}
+
+#[test]
+fn a_hairpin_taken_off_leaves_no_mark_selected_that_it_moved() {
+    let Some((mut editor, first, second)) = side_by_side(2.0, 2.0) else {
+        return;
+    };
+    editor.perform(Action::Select);
+    select(&mut editor, first, false);
+    select(&mut editor, second, true);
+    let chord = chord_of(&editor, first);
+    editor.perform(Action::Crescendo);
+    editor.perform(Action::Dynamic(Some("p")));
+
+    // The dynamic is after the hairpin's start on the chord, so it moves up.
+    click_direction(&mut editor, chord, 1, false);
+    click_direction(&mut editor, chord, 0, true);
+    assert_eq!(editor.picks().len(), 2);
+    editor.perform(Action::Crescendo);
+    assert_eq!(
+        directions(&editor),
+        [(chord, DirectionKind::Dynamic("p".to_owned()))]
+    );
+    assert!(editor.picks().is_empty(), "got {:?}", editor.picks());
+
+    // One that stays in its place keeps its selection.
+    click_direction(&mut editor, chord, 0, false);
+    select(&mut editor, second, true);
+    editor.perform(Action::Diminuendo);
+    assert_eq!(editor.picks().len(), 2, "got {:?}", editor.picks());
 }

@@ -38,6 +38,10 @@ pub enum Action {
     Tie,
     /// Slurs the held notes, or takes the slur off.
     Slur,
+    /// Draws a crescendo over what is held, or takes it off.
+    Crescendo,
+    /// The same for a diminuendo.
+    Diminuendo,
     Deselect,
     Delete,
     /// Adds as many empty bars after the selected ones as are selected.
@@ -90,6 +94,8 @@ pub enum Action {
     Cue,
     /// A choice from the page menu's Fingering submenu: a finger, or `None` for none.
     Fingering(Option<u8>),
+    /// A choice from the page menu's Dynamic submenu, or `None` for none.
+    Dynamic(Option<&'static str>),
     /// A choice from the bar's view menu: the full score or one part.
     ShowView(View),
     /// A choice from the bar's speed menu: a percentage of the written tempo.
@@ -129,6 +135,8 @@ impl Action {
             "natural" => Action::Natural,
             "tie" => Action::Tie,
             "slur" => Action::Slur,
+            "crescendo" => Action::Crescendo,
+            "diminuendo" => Action::Diminuendo,
             "deselect" => Action::Deselect,
             "delete" => Action::Delete,
             "insertBars" => Action::InsertBarsAfter,
@@ -342,6 +350,7 @@ fn label(code: &str) -> String {
         "ArrowDown" => "↓".to_owned(),
         "ArrowRight" => "→".to_owned(),
         "ArrowLeft" => "←".to_owned(),
+        "Comma" => ",".to_owned(),
         "Period" => ".".to_owned(),
         "Backspace" => "⌫".to_owned(),
         "Delete" => "⌦".to_owned(),

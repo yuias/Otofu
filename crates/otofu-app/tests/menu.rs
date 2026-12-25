@@ -13,7 +13,7 @@ use otofu_app::{
 use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_formats::{Format, FormatError, Imported};
-use otofu_model::{Command, NoteValue};
+use otofu_model::{Command, DirectionKind, NoteValue};
 use otofu_session::{EntryMode, NewDocument, Reading};
 
 fn editor() -> Option<Editor> {
@@ -407,6 +407,36 @@ fn the_page_menu_offers_marks_for_what_is_held() {
             .to_vec()
     };
 
+    // What the Dynamic group ticks, where it is offered with the hairpins.
+    let dynamics = |editor: &Editor| {
+        let entries = context(editor);
+        let hairpins = entries
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry,
+                    Entry::Item(item)
+                        if matches!(item.action, Action::Crescendo | Action::Diminuendo)
+                )
+            })
+            .count();
+        let menu = entries.iter().find_map(|entry| match entry {
+            Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxDynamic)) => Some(menu),
+            _ => None,
+        })?;
+        assert_eq!(hairpins, 2);
+        assert_eq!(menu.entries.len(), 12);
+        Some(
+            menu.entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    Entry::Item(item) if item.checked == Some(true) => Some(item.action),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+
     // A note: both toggles, unticked, and the fingering group with None ticked.
     assert_eq!(
         toggles(&editor),
@@ -414,6 +444,32 @@ fn the_page_menu_offers_marks_for_what_is_held() {
     );
     assert_eq!(fingering(&editor), Some(choices(None)));
     assert_eq!(after_stem(&editor), [Action::Tie, Action::Slur]);
+    assert_eq!(dynamics(&editor), Some(vec![Action::Dynamic(None)]));
+    editor.perform(Action::Dynamic(Some("mf")));
+    assert_eq!(dynamics(&editor), Some(vec![Action::Dynamic(Some("mf"))]));
+    // One the menu does not list ticks nothing.
+    let (event, mut directions) = {
+        let score = editor.doc().session().score();
+        let event = score
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .flat_map(|staff| &staff.measures)
+            .flat_map(|measure| &measure.voices)
+            .flat_map(|voice| &voice.events)
+            .find(|event| !event.directions().is_empty())
+            .expect("the dynamic is on an event");
+        (event.id(), event.directions().to_vec())
+    };
+    directions[0].kind = DirectionKind::Dynamic("rfz".to_owned());
+    let changed = editor
+        .doc_mut()
+        .session_mut()
+        .apply(vec![Command::SetDirections { event, directions }])
+        .expect("an event takes directions");
+    editor.settle(&changed);
+    assert_eq!(dynamics(&editor), Some(Vec::new()));
+    editor.perform(Action::Dynamic(None));
 
     // The ticks follow what is marked.
     editor.perform(Action::Breath);
@@ -439,6 +495,7 @@ fn the_page_menu_offers_marks_for_what_is_held() {
         )),
         "a rest takes neither"
     );
+    assert_eq!(dynamics(&editor), Some(vec![Action::Dynamic(None)]));
     editor.perform(Action::Cue);
     assert_eq!(toggles(&editor), [(Action::Cue, Some(true))]);
 }

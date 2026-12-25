@@ -185,7 +185,7 @@ fn primary_is_command_on_macos_and_ctrl_elsewhere() {
     assert_eq!(Action::Delete.keys(true), ["⌦"]);
     assert_eq!(Action::Select.keys(true), ["Esc"]);
     assert_eq!(Action::Value(NoteValue::Whole).keys(true), ["1"]);
-    assert_eq!(Action::Preferences.keys(true), ["⌘", "Comma"]);
+    assert_eq!(Action::Preferences.keys(true), ["⌘", ","]);
     assert!(Action::About.keys(true).is_empty());
 }
 
