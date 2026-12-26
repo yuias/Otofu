@@ -17,8 +17,9 @@ use otofu_model::{
 };
 use otofu_session::{
     BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, Entry, Held,
-    KeyedEntry, MarkChange, Marked, NewDocument, PartView, PlaceMarks, Pressed, Reading,
-    RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText, TempoText, TextKind, View,
+    KeyedEntry, Leave, MarkChange, Marked, NewDocument, PartView, PlaceMarks, Pressed, Reading,
+    RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText, TempoText, TextKind, TypeLine,
+    TypePlace, TypeRefusal, Typed, View,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -739,4 +740,43 @@ fn a_mark_change_and_place_marks_cross() {
     let place = session.place_marks(&held).expect("offered");
     assert_eq!(place.tempo.text, "Allegro");
     assert_eq!(place.tempo.per_minute, "c. 120");
+}
+
+#[test]
+fn a_typing_place_and_answer_cross() {
+    fn crosses<T>(value: T, json: &str)
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+    {
+        assert_eq!(serde_json::to_string(&value).expect("writable"), json);
+        assert_eq!(
+            serde_json::from_str::<T>(json).expect("and readable"),
+            value
+        );
+    }
+
+    let place = TypePlace::Syllable {
+        chord: Id::UNASSIGNED,
+        verse: 2,
+    };
+    crosses(place, r#"{"Syllable":{"chord":0,"verse":2}}"#);
+    crosses(
+        TypePlace::ChordName {
+            measure: Id::UNASSIGNED,
+            onset: Beats::new(1, 4),
+        },
+        r#"{"ChordName":{"measure":0,"onset":[1,4]}}"#,
+    );
+    crosses(TypeLine::Lyrics, r#""Lyrics""#);
+    crosses(Leave::VerseDown, r#""VerseDown""#);
+    crosses(TypeRefusal::NotAChordName, r#""NotAChordName""#);
+    crosses(
+        Typed {
+            commands: Vec::new(),
+            to: Some(place),
+            text: None,
+            left_over: 0,
+        },
+        r#"{"commands":[],"to":{"Syllable":{"chord":0,"verse":2}},"text":null,"left_over":0}"#,
+    );
 }

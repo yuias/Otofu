@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// The event after `at` in its voice: past the bar's last, the first event of
 /// the voice of the same number in the next bar of the staff. No other voice
 /// stands in, since a tie cannot be said to go on into it.
-fn following(score: &Score, at: EventAt) -> Option<EventAt> {
+pub(super) fn following(score: &Score, at: EventAt) -> Option<EventAt> {
     let measures = &score.parts[at.part].staves[at.staff].measures;
     let voice = &measures[at.measure].voices[at.voice];
     if at.event + 1 < voice.events.len() {
@@ -29,7 +29,7 @@ fn following(score: &Score, at: EventAt) -> Option<EventAt> {
 }
 
 /// [`following`] looking back.
-fn preceding(score: &Score, at: EventAt) -> Option<EventAt> {
+pub(super) fn preceding(score: &Score, at: EventAt) -> Option<EventAt> {
     if let Some(event) = at.event.checked_sub(1) {
         return Some(EventAt { event, ..at });
     }

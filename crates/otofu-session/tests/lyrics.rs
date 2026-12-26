@@ -1,4 +1,5 @@
-//! Syllables taken off, and the hyphens beside them.
+//! Lyrics typed along the notes, syllables taken off, and the hyphens and
+//! lines beside them.
 
 use otofu_document::Document;
 use otofu_drawlist::{Point, Rect};
@@ -8,9 +9,10 @@ use otofu_font::{NominalText, SmuflFont};
 use otofu_model::Syllabic::{Begin, End, Middle, Single};
 use otofu_model::{
     Beats, Blank, Chord, Command, Direction, DirectionKind, Duration, Enclosure, Event, Fingering,
-    Id, Lyric, LyricAlign, Note, NoteValue, Pitch, Rest, Score, Step, Syllabic, Voice,
+    Grace, Id, Located, Lyric, LyricAlign, Note, NoteValue, Part, Pitch, Rest, Score, Spanner,
+    SpannerKind, Step, Syllabic, Voice,
 };
-use otofu_session::{Erasure, Session};
+use otofu_session::{Erasure, Leave, Session, TypeLine, TypePlace, Typed, View, lyric_paste};
 use std::collections::HashSet;
 
 fn font() -> Option<SmuflFont> {
@@ -405,4 +407,1102 @@ fn removed_selects_the_note() {
     assert_eq!(erasure.owners, notes);
     assert!(chord(&session, 0, 0).lyrics.is_empty());
     assert!(session.deletion(&erasure.owners).is_some());
+}
+
+/// A quarter note with nothing sung on it.
+fn note() -> Event {
+    sung(&[])
+}
+
+fn notes(count: usize) -> Vec<Event> {
+    (0..count).map(|_| note()).collect()
+}
+
+/// Ties the first note of each chord to that of the chord after it, each chord
+/// given by its bar and place in the first voice.
+fn tie(score: &mut Score, ties: &[[(usize, usize); 2]]) {
+    for &[from, to] in ties {
+        let [from, to] = [from, to].map(|(measure, index)| {
+            match &score.parts[0].staves[0].measures[measure].voices[0].events[index] {
+                Event::Chord(chord) => chord.notes[0].id,
+                Event::Rest(_) => panic!("expected a chord"),
+            }
+        });
+        score.parts[0]
+            .spanners
+            .push(Spanner::new(SpannerKind::Tie, from, to));
+    }
+    score.assign_ids();
+}
+
+fn chord_of(session: &Session, id: Id) -> &Chord {
+    let Some(Located::Chord(at)) = session.score().locate(id) else {
+        panic!("the field stands on a chord");
+    };
+    match session.score().event(at) {
+        Some(Event::Chord(chord)) => chord,
+        _ => panic!("the field stands on a chord"),
+    }
+}
+
+/// A syllable as `Twin-`, `-kle-`, `-y` or `star`, with `_` after a held one.
+fn spelled(lyric: &Lyric) -> String {
+    let before = matches!(lyric.syllabic, Middle | End);
+    let after = matches!(lyric.syllabic, Begin | Middle);
+    format!(
+        "{}{}{}{}",
+        if before { "-" } else { "" },
+        lyric.text,
+        if after { "-" } else { "" },
+        if lyric.extend { "_" } else { "" },
+    )
+}
+
+/// The verse as each chord of the first voice has it, `.` where it has none.
+fn line(session: &Session, number: u8) -> Vec<String> {
+    session.score().parts[0].staves[0]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices[0].events)
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(
+                chord
+                    .lyrics
+                    .iter()
+                    .find(|lyric| lyric.number == number)
+                    .map_or_else(|| ".".into(), spelled),
+            ),
+            Event::Rest(_) => None,
+        })
+        .collect()
+}
+
+/// A lyrics field as a front end keeps it.
+struct Field {
+    at: TypePlace,
+    held: String,
+    /// What is held is selected whole, so typing replaces it.
+    selected: bool,
+    ended: bool,
+    left_over: usize,
+    /// Batches applied.
+    steps: usize,
+}
+
+impl Field {
+    fn at(session: &Session, chord: Id, verse: u8) -> Self {
+        let mut field = Field {
+            at: TypePlace::Syllable { chord, verse },
+            held: String::new(),
+            selected: true,
+            ended: false,
+            left_over: 0,
+            steps: 0,
+        };
+        field.held = field.written(session);
+        field
+    }
+
+    /// Started on the chord at a place in the first voice.
+    fn start(session: &Session, measure: usize, index: usize) -> Self {
+        Self::at(session, chord(session, measure, index).id, 1)
+    }
+
+    fn place(&self) -> (Id, u8) {
+        match self.at {
+            TypePlace::Syllable { chord, verse } => (chord, verse),
+            TypePlace::ChordName { .. } => panic!("expected a syllable"),
+        }
+    }
+
+    fn written(&self, session: &Session) -> String {
+        let (chord, verse) = self.place();
+        chord_of(session, chord)
+            .lyrics
+            .iter()
+            .find(|lyric| lyric.number == verse)
+            .map_or_else(String::new, |lyric| lyric.text.clone())
+    }
+
+    fn send(&mut self, session: &mut Session, text: &str, leave: Leave) -> Typed {
+        assert!(!self.ended, "typing has ended");
+        let typed = session
+            .typed(&self.at, &self.held, text, leave)
+            .expect("lyrics are never refused");
+        let mut sent = HashSet::new();
+        for command in &typed.commands {
+            let Command::SetLyrics { chord, .. } = command else {
+                panic!("lyrics alone are changed");
+            };
+            assert!(sent.insert(*chord), "two lists for one chord");
+        }
+        if !typed.commands.is_empty() {
+            session
+                .apply(typed.commands.clone())
+                .expect("the edit applies");
+            self.steps += 1;
+        }
+        self.left_over = typed.left_over;
+        match typed.to {
+            Some(to) => {
+                self.at = to;
+                self.selected = typed.text.is_none();
+                self.held = match &typed.text {
+                    Some(text) => text.clone(),
+                    None => self.written(session),
+                };
+            }
+            None => self.ended = true,
+        }
+        typed
+    }
+
+    /// Types letter by letter.
+    fn types(&mut self, session: &mut Session, letters: &str) {
+        for letter in letters.chars() {
+            let mut text = match self.selected {
+                true => String::new(),
+                false => self.held.clone(),
+            };
+            text.push(letter);
+            self.send(session, &text, Leave::Stay);
+        }
+    }
+
+    /// Leaves with the field as it is.
+    fn leave(&mut self, session: &mut Session, leave: Leave) -> Typed {
+        let held = self.held.clone();
+        self.send(session, &held, leave)
+    }
+}
+
+/// Every batch undone gives back the score as it was, to the letter.
+fn undo_all(session: &mut Session, steps: usize, before: &str) {
+    for _ in 0..steps {
+        session.undo().expect("a step for each batch");
+    }
+    assert_eq!(json(session), before);
+    assert!(session.undo().is_none(), "there were no other steps");
+}
+
+#[test]
+fn typed_hyphen_joins_and_space_ends_the_word() {
+    let font = font_or_skip!();
+    let mut session = opened(scored(vec![notes(4)]), font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.types(&mut session, "Twin-");
+    assert_eq!(line(&session, 1), ["Twin-", ".", ".", "."]);
+    assert_eq!(field.place().0, chord(&session, 0, 1).id);
+    assert_eq!(field.held, "");
+    field.types(&mut session, "kle twin-kle");
+    field.leave(&mut session, Leave::End);
+    assert!(field.ended);
+    assert_eq!(line(&session, 1), ["Twin-", "-kle", "twin-", "-kle"]);
+    assert!(
+        chord(&session, 0, 0)
+            .lyrics
+            .iter()
+            .all(|lyric| lyric.align == LyricAlign::Center)
+    );
+    assert_eq!(field.steps, 4);
+    undo_all(&mut session, field.steps, &before);
+}
+
+#[test]
+fn typed_skips_rests_and_tied_notes() {
+    let font = font_or_skip!();
+    let mut unseen = note();
+    let Event::Chord(hidden) = &mut unseen else {
+        unreachable!()
+    };
+    hidden.notes[0].visible = false;
+    let mut two = note();
+    let Event::Chord(both) = &mut two else {
+        unreachable!()
+    };
+    both.notes.push(Note::new(Pitch::new(Step::E, 0, 5)));
+    let mut score = scored(vec![
+        vec![note(), rest(), note(), note()],
+        vec![note(), unseen, note(), two],
+    ]);
+    // A chain over the barline, and a chord only one of whose notes is tied.
+    tie(
+        &mut score,
+        &[[(0, 2), (0, 3)], [(0, 3), (1, 0)], [(1, 2), (1, 3)]],
+    );
+    let mut session = opened(score, font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.send(&mut session, "a b c d e", Leave::End);
+    assert_eq!(field.left_over, 1);
+    assert_eq!(
+        line(&session, 1),
+        ["a", "b_", ".", ".", ".", "c", "d"],
+        "the hidden chord, the tied ones and the rest are passed over"
+    );
+    // A tied note with a syllable is a stop all the same.
+    let mut field = Field::start(&session, 0, 2);
+    field.leave(&mut session, Leave::Next);
+    assert_eq!(field.place().0, chord(&session, 1, 2).id);
+    field.leave(&mut session, Leave::Previous);
+    assert_eq!(field.place().0, chord(&session, 0, 2).id);
+    undo_all(&mut session, 1, &before);
+
+    let mut score = scored(vec![notes(3)]);
+    tie(&mut score, &[[(0, 0), (0, 1)]]);
+    let Event::Chord(tied) = &mut score.parts[0].staves[0].measures[0].voices[0].events[1] else {
+        unreachable!()
+    };
+    let Event::Chord(with) = sung(&[(1, "too", Single)]) else {
+        unreachable!()
+    };
+    tied.lyrics = with.lyrics;
+    let mut session = opened(score, font_or_skip!());
+    let mut field = Field::start(&session, 0, 0);
+    field.leave(&mut session, Leave::Next);
+    assert_eq!(field.held, "too");
+}
+
+#[test]
+fn typed_over_a_tie_is_held() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![notes(2), notes(2)]);
+    tie(&mut score, &[[(0, 0), (0, 1)], [(1, 0), (1, 1)]]);
+    let mut session = opened(score, font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.types(&mut session, "Ah ");
+    assert_eq!(line(&session, 1), ["Ah_", ".", ".", "."]);
+    field.types(&mut session, "oh");
+    field.leave(&mut session, Leave::End);
+    assert_eq!(line(&session, 1), ["Ah_", ".", "oh_", "."]);
+
+    // A word that goes on has no line; changed text keeps the one it has
+    // otherwise.
+    let mut field = Field::start(&session, 0, 0);
+    field.send(&mut session, "O", Leave::Next);
+    assert_eq!(line(&session, 1), ["O_", ".", "oh_", "."]);
+    field.leave(&mut session, Leave::Previous);
+    field.types(&mut session, "Ah-");
+    assert_eq!(line(&session, 1), ["Ah-", ".", "-oh_", "."]);
+    undo_all(&mut session, 4, &before);
+}
+
+#[test]
+fn typed_space_on_an_empty_note_draws_the_line() {
+    let font = font_or_skip!();
+    let mut session = opened(scored(vec![notes(2), notes(2)]), font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.types(&mut session, "a ");
+    assert_eq!(line(&session, 1), ["a", ".", ".", "."]);
+    field.types(&mut session, " ");
+    assert_eq!(line(&session, 1), ["a_", ".", ".", "."]);
+    assert!(
+        field
+            .send(&mut session, " ", Leave::Stay)
+            .commands
+            .is_empty()
+    );
+    assert_eq!(field.place().0, chord(&session, 1, 1).id);
+    undo_all(&mut session, field.steps, &before);
+
+    // No line over a rest, a bar without the voice, or within a word.
+    let mut broken = scored(vec![vec![note()], vec![rest()], vec![note()]]);
+    let Event::Chord(first) = &mut broken.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        unreachable!()
+    };
+    let Event::Chord(with) = sung(&[(1, "a", Single)]) else {
+        unreachable!()
+    };
+    first.lyrics = with.lyrics;
+    let mut absent = broken.clone();
+    absent.parts[0].staves[0].measures[1].voices.clear();
+    let word = scored(vec![vec![sung(&[(1, "a", Begin)]), note(), note()]]);
+    for score in [broken, absent, word] {
+        let mut session = opened(score, font_or_skip!());
+        let last = session.score().parts[0].staves[0]
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.voices)
+            .flat_map(|voice| &voice.events)
+            .filter(|event| matches!(event, Event::Chord(_)))
+            .map(Event::id)
+            .next_back()
+            .expect("a chord");
+        let mut field = Field::at(&session, last, 1);
+        assert!(
+            field
+                .send(&mut session, " ", Leave::Stay)
+                .commands
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn typed_a_new_syllable_ends_the_line_before() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![notes(4)]);
+    let Event::Chord(first) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        unreachable!()
+    };
+    let Event::Chord(with) = sung(&[(1, "Ah", Single)]) else {
+        unreachable!()
+    };
+    first.lyrics = with.lyrics;
+    first.lyrics[0].extend = true;
+    let mut session = opened(score.clone(), font);
+    let before = json(&session);
+
+    // In the middle of the held line, which runs on up to it.
+    let mut field = Field::start(&session, 0, 2);
+    field.send(&mut session, "oh", Leave::End);
+    assert_eq!(line(&session, 1), ["Ah_", ".", "oh", "."]);
+    // Directly after it.
+    let mut near = Field::start(&session, 0, 1);
+    near.send(&mut session, "so", Leave::End);
+    assert_eq!(line(&session, 1), ["Ah", "so", "oh", "."]);
+    undo_all(&mut session, 2, &before);
+
+    tie(&mut score, &[[(0, 0), (0, 1)]]);
+    let mut session = opened(score, font_or_skip!());
+    let mut field = Field::start(&session, 0, 1);
+    field.send(&mut session, "so", Leave::End);
+    assert_eq!(line(&session, 1), ["Ah_", "so", ".", "."]);
+}
+
+#[test]
+fn typed_line_ends_at_a_blank_syllable() {
+    let font = font_or_skip!();
+    let mut session = opened(scored(vec![notes(4)]), font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.types(&mut session, "Ah  \u{a0} ");
+    assert_eq!(line(&session, 1), ["Ah_", ".", "\u{a0}", "."]);
+    // A blank syllable starts no line of its own.
+    field.types(&mut session, " ");
+    assert_eq!(line(&session, 1), ["Ah_", ".", "\u{a0}", "."]);
+    undo_all(&mut session, field.steps, &before);
+}
+
+#[test]
+fn typed_space_over_an_unchanged_syllable_changes_nothing() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        sung(&[(1, "Twin", Begin)]),
+        sung(&[(1, "kle", End)]),
+        // As imports may have them.
+        sung(&[(1, "1. my", Single)]),
+        sung(&[(1, "lit-tle", Single)]),
+        sung(&[(1, "star", Single)]),
+    ]]);
+    let mut session = opened(score, font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    for next in 1..5 {
+        assert!(
+            field
+                .send(&mut session, " ", Leave::Stay)
+                .commands
+                .is_empty()
+        );
+        assert_eq!(field.place().0, chord(&session, 0, next).id);
+        assert!(field.selected);
+    }
+    for leave in [Leave::Previous, Leave::Previous, Leave::Next] {
+        assert!(field.leave(&mut session, leave).commands.is_empty());
+    }
+    assert_eq!(field.held, "lit-tle");
+    assert!(
+        field
+            .send(&mut session, "lit-tle", Leave::End)
+            .commands
+            .is_empty()
+    );
+    assert_eq!(json(&session), before);
+
+    // Editing beside a separator that was there leaves it whole.
+    let mut field = Field::start(&session, 0, 2);
+    assert!(
+        field
+            .send(&mut session, "2. my", Leave::Stay)
+            .commands
+            .is_empty()
+    );
+    assert_eq!(field.held, "2. my");
+    assert!(
+        field
+            .send(&mut session, "2. m", Leave::Stay)
+            .commands
+            .is_empty()
+    );
+    field.send(&mut session, "2. m ", Leave::Stay);
+    assert_eq!(line(&session, 1)[2], "2. m");
+    assert_eq!(field.held, "lit-tle");
+    undo_all(&mut session, 1, &before);
+}
+
+#[test]
+fn typed_two_spaces_at_once_are_two_spaces() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        note(),
+        note(),
+        sung(&[(1, "kle", Begin)]),
+        note(),
+    ]]);
+    let mut slow = opened(score.clone(), font);
+    let mut fast = opened(score, font_or_skip!());
+    let before = json(&fast);
+
+    let mut typed = Field::start(&slow, 0, 0);
+    typed.types(&mut slow, "a   ");
+    let mut pasted = Field::start(&fast, 0, 0);
+    pasted.send(&mut fast, "a   ", Leave::Stay);
+    assert_eq!(line(&fast, 1), line(&slow, 1));
+    // The third Space went over what was there.
+    assert_eq!(line(&fast, 1), ["a_", ".", "kle-", "."]);
+    assert_eq!(pasted.place().0, chord(&fast, 0, 3).id);
+    assert_eq!(typed.place().0, chord(&slow, 0, 3).id);
+    undo_all(&mut fast, 1, &before);
+}
+
+#[test]
+fn typed_over_a_middle_syllable_mends_the_next() {
+    let font = font_or_skip!();
+    let mut session = opened(twinkley(), font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 1);
+    field.types(&mut session, "kly ");
+    assert_eq!(line(&session, 1), ["Twin-", "-kly", "y", "star"]);
+    // A hyphen over what is there joins it, and Space over it does not part it.
+    field.types(&mut session, "-");
+    assert_eq!(line(&session, 1), ["Twin-", "-kly", "y-", "-star"]);
+    undo_all(&mut session, 2, &before);
+
+    let score = scored(vec![vec![
+        sung(&[(1, "Twin", Begin)]),
+        note(),
+        sung(&[(1, "kle", End)]),
+    ]]);
+    let mut session = opened(score, font_or_skip!());
+    let before = json(&session);
+    let mut field = Field::start(&session, 0, 1);
+    field.send(&mut session, "a", Leave::End);
+    assert_eq!(line(&session, 1), ["Twin-", "-a", "kle"]);
+    undo_all(&mut session, 1, &before);
+}
+
+#[test]
+fn typed_empty_removes() {
+    let font = font_or_skip!();
+    let mut session = opened(twinkley(), font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 1);
+    assert!(
+        field
+            .send(&mut session, "", Leave::Stay)
+            .commands
+            .is_empty()
+    );
+    field.leave(&mut session, Leave::End);
+    assert_eq!(line(&session, 1), ["Twin-", ".", "-y", "star"]);
+    assert!(chord(&session, 0, 1).lyrics.is_empty());
+    undo_all(&mut session, 1, &before);
+
+    // With Space the word before is held over the note instead.
+    let score = scored(vec![vec![
+        sung(&[(1, "a", Single)]),
+        sung(&[(1, "b", Single)]),
+        note(),
+    ]]);
+    let mut session = opened(score, font_or_skip!());
+    let before = json(&session);
+    let mut field = Field::start(&session, 0, 1);
+    field.send(&mut session, "", Leave::Stay);
+    field.types(&mut session, " ");
+    assert_eq!(line(&session, 1), ["a_", ".", "."]);
+    undo_all(&mut session, 1, &before);
+}
+
+#[test]
+fn typed_kana_go_one_to_a_note() {
+    let font = font_or_skip!();
+    let mut session = opened(scored(vec![notes(8)]), font);
+    let before = json(&session);
+
+    // As an input method confirms it.
+    let mut field = Field::start(&session, 0, 0);
+    field.send(&mut session, "さくら", Leave::Stay);
+    assert_eq!(line(&session, 1)[..3], ["さ", "く", "."]);
+    assert_eq!(field.held, "ら");
+    field.leave(&mut session, Leave::End);
+    assert_eq!(line(&session, 1)[..3], ["さ", "く", "ら"]);
+    undo_all(&mut session, 2, &before);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.types(&mut session, "春よ来い");
+    field.leave(&mut session, Leave::End);
+    assert_eq!(line(&session, 1)[..5], ["春", "よ", "来", "い", "."]);
+    undo_all(&mut session, 4, &before);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.send(&mut session, "「さ」、く。（ら）時々ゝ", Leave::End);
+    assert_eq!(
+        line(&session, 1),
+        ["「さ」、", "く。", "（ら）", "時", "々", "ゝ", ".", "."]
+    );
+}
+
+#[test]
+fn typed_small_kana_stay_together() {
+    let font = font_or_skip!();
+    let mut session = opened(scored(vec![notes(8)]), font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.send(&mut session, "しょっちゅうキャンディー", Leave::End);
+    assert_eq!(
+        line(&session, 1),
+        ["しょ", "っ", "ちゅ", "う", "キャ", "ン", "ディ", "ー"]
+    );
+    undo_all(&mut session, 1, &before);
+
+    // Letter by letter, the small kana joins the one in the field.
+    let mut field = Field::start(&session, 0, 0);
+    field.types(&mut session, "きょう");
+    field.leave(&mut session, Leave::End);
+    assert_eq!(line(&session, 1)[..3], ["きょ", "う", "."]);
+}
+
+#[test]
+fn typed_bracket_opens_a_syllable_but_not_inside_a_latin_word() {
+    let font = font_or_skip!();
+    let mut session = opened(scored(vec![notes(4)]), font);
+    let mut field = Field::start(&session, 0, 0);
+    field.send(&mut session, "belov(e)d あ「い", Leave::End);
+    assert_eq!(line(&session, 1), ["belov(e)d", "あ", "「い", "."]);
+}
+
+#[test]
+fn typed_full_width_space_goes_on() {
+    let font = font_or_skip!();
+    let mut session = opened(scored(vec![notes(4)]), font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.types(&mut session, "a\u{3000}b\u{ff0d}c");
+    field.leave(&mut session, Leave::End);
+    assert_eq!(line(&session, 1), ["a", "b-", "-c", "."]);
+    // Over selected text too.
+    let mut field = Field::start(&session, 0, 0);
+    field.send(&mut session, "\u{3000}", Leave::Stay);
+    assert_eq!(field.place().0, chord(&session, 0, 1).id);
+    assert_eq!(line(&session, 1), ["a", "b-", "-c", "."]);
+    undo_all(&mut session, 3, &before);
+}
+
+#[test]
+fn typed_backspace_joins_and_is_not_cut_again() {
+    let font = font_or_skip!();
+    let mut session = opened(scored(vec![notes(4)]), font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.send(&mut session, "ない", Leave::Stay);
+    field.leave(&mut session, Leave::Join);
+    assert_eq!(field.place().0, chord(&session, 0, 0).id);
+    assert_eq!((field.held.as_str(), field.selected), ("ない", false));
+    field.leave(&mut session, Leave::End);
+    assert_eq!(line(&session, 1), ["ない", ".", ".", "."]);
+
+    // Opened later it stays whole, and what follows it goes on.
+    let mut field = Field::start(&session, 0, 0);
+    field.leave(&mut session, Leave::Next);
+    field.leave(&mut session, Leave::Previous);
+    field.send(&mut session, "ないよ", Leave::End);
+    assert_eq!(line(&session, 1), ["ない", "よ", ".", "."]);
+    undo_all(&mut session, 3, &before);
+
+    // Twice over: what was written on the note on the way goes too.
+    let mut field = Field::start(&session, 0, 0);
+    field.send(&mut session, "さくら", Leave::Stay);
+    field.leave(&mut session, Leave::Join);
+    assert_eq!(field.held, "くら");
+    field.leave(&mut session, Leave::Join);
+    assert_eq!(field.held, "さくら");
+    // There is nothing before the first note.
+    let typed = field.leave(&mut session, Leave::Join);
+    assert!(typed.commands.is_empty());
+    assert_eq!(typed.to, Some(field.at));
+    field.leave(&mut session, Leave::End);
+    assert_eq!(line(&session, 1), ["さくら", ".", ".", "."]);
+    undo_all(&mut session, field.steps, &before);
+
+    // A syllable taken along leaves no hyphen behind.
+    let score = scored(vec![vec![
+        sung(&[(1, "Twin", Begin)]),
+        sung(&[(1, "kle", End)]),
+    ]]);
+    let mut session = opened(score, font_or_skip!());
+    let before = json(&session);
+    let mut field = Field::start(&session, 0, 1);
+    field.leave(&mut session, Leave::Join);
+    field.leave(&mut session, Leave::End);
+    assert_eq!(line(&session, 1), ["Twinkle", "."]);
+    undo_all(&mut session, 2, &before);
+}
+
+#[test]
+fn typed_backspace_keeps_what_was_not_opened() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![note(), note(), sung(&[(1, "x", Single)])]]);
+    let mut session = opened(score, font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.send(&mut session, "さくら", Leave::Stay);
+    assert_eq!(field.held, "ら");
+    assert!(field.leave(&mut session, Leave::Join).commands.is_empty());
+    assert_eq!(field.held, "くら");
+    field.leave(&mut session, Leave::End);
+    assert_eq!(line(&session, 1), ["さ", "くら", "x"]);
+    undo_all(&mut session, 2, &before);
+}
+
+#[test]
+fn typed_verse_goes_one_past_the_last() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![sung(&[(1, "one", Single)]), note()]]);
+    let mut session = opened(score, font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.leave(&mut session, Leave::VerseUp);
+    assert_eq!(field.place().1, 1);
+    field.leave(&mut session, Leave::VerseDown);
+    assert_eq!((field.place().1, field.held.as_str()), (2, ""));
+    field.leave(&mut session, Leave::VerseDown);
+    assert_eq!(field.place().1, 2, "nothing is sung there yet");
+    field.types(&mut session, "two");
+    field.leave(&mut session, Leave::VerseDown);
+    assert_eq!(field.place().1, 3);
+    field.leave(&mut session, Leave::VerseUp);
+    assert_eq!(field.held, "two");
+    assert_eq!(line(&session, 2), ["two", "."]);
+    undo_all(&mut session, 1, &before);
+
+    // The list stays in the order of the verses.
+    let score = scored(vec![vec![sung(&[(1, "a", Single), (3, "c", Single)])]]);
+    let mut session = opened(score, font_or_skip!());
+    let mut field = Field::at(&session, chord(&session, 0, 0).id, 2);
+    field.send(&mut session, "b", Leave::End);
+    let numbers: Vec<u8> = chord(&session, 0, 0)
+        .lyrics
+        .iter()
+        .map(|lyric| lyric.number)
+        .collect();
+    assert_eq!(numbers, [1, 2, 3]);
+}
+
+#[test]
+fn typed_tab_goes_by_bars() {
+    let font = font_or_skip!();
+    let score = scored(vec![notes(2), vec![rest()], notes(2)]);
+    let mut session = opened(score, font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.send(&mut session, "a", Leave::NextBar);
+    assert_eq!(field.place().0, chord(&session, 2, 0).id);
+    field.leave(&mut session, Leave::Next);
+    field.leave(&mut session, Leave::PreviousBar);
+    assert_eq!(field.place().0, chord(&session, 0, 0).id);
+    // Where there is nowhere to go, the field stays.
+    for leave in [Leave::PreviousBar, Leave::Previous] {
+        field.leave(&mut session, leave);
+        assert_eq!(field.place().0, chord(&session, 0, 0).id);
+    }
+    field.leave(&mut session, Leave::NextBar);
+    field.leave(&mut session, Leave::Next);
+    for leave in [Leave::NextBar, Leave::Next] {
+        field.leave(&mut session, leave);
+        assert!(!field.ended);
+        assert_eq!(field.place().0, chord(&session, 2, 1).id);
+    }
+    undo_all(&mut session, 1, &before);
+}
+
+#[test]
+fn typed_stays_in_its_voice() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![note()], vec![note()], vec![note()]]);
+    let measures = &mut score.parts[0].staves[0].measures;
+    for (measure, number) in [(0, 2), (2, 3), (2, 2)] {
+        measures[measure].voices.push(Voice {
+            number,
+            events: vec![note()],
+        });
+    }
+    score.assign_ids();
+    let voice = |score: &Score, measure: usize, number: u8| {
+        score.parts[0].staves[0].measures[measure]
+            .voices
+            .iter()
+            .find(|voice| voice.number == number)
+            .expect("the voice")
+            .events[0]
+            .clone()
+    };
+    let mut session = opened(score.clone(), font);
+    let before = json(&session);
+
+    let mut field = Field::at(&session, voice(&score, 0, 2).id(), 1);
+    field.send(&mut session, "Twin-kle star", Leave::End);
+    assert_eq!(field.left_over, 1);
+    let sung = |measure, number| {
+        let Event::Chord(chord) = voice(session.score(), measure, number) else {
+            unreachable!()
+        };
+        chord.lyrics.iter().map(spelled).collect::<Vec<_>>()
+    };
+    assert_eq!(sung(0, 2), ["Twin-"]);
+    assert_eq!(sung(2, 2), ["-kle"]);
+    assert!(sung(2, 3).is_empty());
+    assert_eq!(line(&session, 1), [".", ".", "."]);
+    undo_all(&mut session, 1, &before);
+}
+
+#[test]
+fn typed_stays_in_what_the_view_draws() {
+    let font = font_or_skip!();
+    // Two bars of rest, which the part view gathers.
+    let mut score = scored(vec![notes(1), vec![rest()], vec![rest()], notes(1)]);
+    let mut other: Part = score.parts[0].clone();
+    other.id = Id::UNASSIGNED;
+    for staff in &mut other.staves {
+        staff.id = Id::UNASSIGNED;
+        for event in staff
+            .measures
+            .iter_mut()
+            .flat_map(|measure| &mut measure.voices)
+            .flat_map(|voice| &mut voice.events)
+        {
+            *event = match event {
+                Event::Chord(_) => note(),
+                Event::Rest(_) => rest(),
+            };
+        }
+    }
+    score.parts.push(other);
+    score.assign_ids();
+    let (first, second) = (score.parts[0].id, score.parts[1].id);
+    let mut session = opened(score, font);
+    let before = json(&session);
+    session.set_view(View::Part(first)).expect("a part");
+    let held = |session: &Session, part: usize| {
+        let measure = &session.score().parts[part].staves[0].measures[0];
+        [Source::new(measure.voices[0].events[0].id())]
+    };
+    assert!(
+        session
+            .type_start(&held(&session, 1), TypeLine::Lyrics)
+            .is_none()
+    );
+
+    let mut field = Field::start(&session, 0, 0);
+    field.send(&mut session, "a b", Leave::End);
+    assert_eq!(line(&session, 1), ["a", "b"]);
+    session.set_view(View::Part(second)).expect("a part");
+    assert!(
+        session
+            .type_start(&held(&session, 1), TypeLine::Lyrics)
+            .is_some()
+    );
+    undo_all(&mut session, 1, &before);
+}
+
+#[test]
+fn typed_past_the_last_note_counts_what_is_left() {
+    let font = font_or_skip!();
+    let mut session = opened(scored(vec![notes(2)]), font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.send(&mut session, "a b c d ", Leave::Stay);
+    assert!(field.ended);
+    assert_eq!(field.left_over, 2);
+    assert_eq!(line(&session, 1), ["a", "b"]);
+    undo_all(&mut session, 1, &before);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.types(&mut session, "a b ");
+    assert!(field.ended);
+    assert_eq!(field.left_over, 0);
+    undo_all(&mut session, 2, &before);
+}
+
+#[test]
+fn typed_each_piece_is_one_undo() {
+    let font = font_or_skip!();
+    let mut session = opened(scored(vec![notes(3)]), font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.types(&mut session, "a b c");
+    field.leave(&mut session, Leave::End);
+    assert_eq!(field.steps, 3);
+    for expected in [["a", "b", "."], ["a", ".", "."], [".", ".", "."]] {
+        session.undo().expect("a step");
+        assert_eq!(line(&session, 1), expected);
+    }
+    assert_eq!(json(&session), before);
+    assert!(session.undo().is_none());
+}
+
+#[test]
+fn typed_other_scripts_are_not_cut() {
+    let font = font_or_skip!();
+    let mut session = opened(scored(vec![notes(2)]), font);
+    let before = json(&session);
+    for text in [
+        "Héllo",
+        "e\u{301}té",
+        "o'er",
+        "c’est",
+        "a\u{2013}b",
+        "1.\u{a0}Twin",
+        "1.\u{a0}さ",
+        "あ\u{2013}あ",
+        "か\u{3099}",
+        "ｱｲｳ",
+        "🎵👩‍🎤",
+        "Straße,",
+    ] {
+        let mut field = Field::start(&session, 0, 0);
+        for typed in [text.to_owned(), format!("{text} ")] {
+            field.send(&mut session, &typed, Leave::Stay);
+        }
+        assert_eq!(line(&session, 1), [text, "."], "{text:?}");
+        undo_all(&mut session, 1, &before);
+    }
+}
+
+#[test]
+fn typed_at_a_place_that_is_gone_ends() {
+    let font = font_or_skip!();
+    let session = opened(scored(vec![notes(1)]), font);
+    for at in [
+        TypePlace::Syllable {
+            chord: Id::UNASSIGNED,
+            verse: 1,
+        },
+        TypePlace::ChordName {
+            measure: session.score().parts[0].staves[0].measures[0].id,
+            onset: Beats::from_integer(0),
+        },
+    ] {
+        let typed = session
+            .typed(&at, "", "a ", Leave::Stay)
+            .expect("nothing to refuse");
+        assert!(typed.commands.is_empty());
+        assert_eq!(typed.to, None);
+    }
+}
+
+#[test]
+fn pasted_text_is_one_undo() {
+    let font = font_or_skip!();
+    let mut session = opened(scored(vec![notes(4), notes(4)]), font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    let verse = lyric_paste("Twin-kle, twin-kle,\r\nlit-tle star\n");
+    field.send(&mut session, &verse, Leave::Stay);
+    assert_eq!(
+        line(&session, 1),
+        [
+            "Twin-", "-kle,", "twin-", "-kle,", "lit-", "-tle", "star", "."
+        ]
+    );
+    assert_eq!(field.place().0, chord(&session, 1, 3).id);
+    assert_eq!(field.steps, 1);
+    undo_all(&mut session, 1, &before);
+}
+
+#[test]
+fn pasted_runs_of_separators_are_one() {
+    for (text, pasted) in [
+        ("a  - b", "a b"),
+        ("a- \n b", "a-b"),
+        ("Ah___oh\t_\u{3000}so", "Ah oh so"),
+        ("a\u{ff0d}\u{3000}b", "a-b"),
+        ("a_-b", "a b"),
+        ("\na \r\n", " a "),
+        ("1.\u{a0}a\u{2013}b\u{202f}c", "1.\u{a0}a\u{2013}b\u{202f}c"),
+        ("", ""),
+    ] {
+        assert_eq!(lyric_paste(text), pasted, "{text:?}");
+    }
+}
+
+#[test]
+fn start_takes_the_first_note_of_a_tie() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![notes(2), notes(2)]);
+    tie(&mut score, &[[(0, 1), (1, 0)]]);
+    // A second voice listed first, and a second staff below.
+    score.parts[0].staves[0].measures[0].voices.insert(
+        0,
+        Voice {
+            number: 2,
+            events: notes(1),
+        },
+    );
+    score.parts[0].staves.truncate(1);
+    let mut lower = score.parts[0].staves[0].clone();
+    lower.id = Id::UNASSIGNED;
+    for measure in &mut lower.measures {
+        measure.id = Id::UNASSIGNED;
+        measure.voices.truncate(1);
+        measure.voices[0].number = 1;
+        measure.voices[0].events = notes(1);
+    }
+    score.parts[0].staves.push(lower);
+    score.assign_ids();
+    let session = opened(score, font);
+
+    let event = |staff: usize, measure: usize, voice: usize, index: usize| {
+        let measures = &session.score().parts[0].staves[staff].measures;
+        match &measures[measure].voices[voice].events[index] {
+            Event::Chord(chord) => chord.clone(),
+            Event::Rest(_) => panic!("expected a chord"),
+        }
+    };
+    let start = |ids: &[Id]| {
+        let held: Vec<Source> = ids.iter().copied().map(Source::new).collect();
+        session.type_start(&held, TypeLine::Lyrics)
+    };
+    let first = |chord: Id| Some(TypePlace::Syllable { chord, verse: 1 });
+
+    let tied = event(0, 1, 0, 0);
+    let origin = event(0, 0, 1, 1).id;
+    assert_eq!(start(&[tied.notes[0].id]), first(origin));
+    // The top staff and its lowest voice, whatever is held earlier below it.
+    let all = [
+        event(1, 0, 0, 0).id,
+        event(0, 0, 0, 0).id,
+        event(0, 1, 0, 1).notes[0].id,
+    ];
+    assert_eq!(start(&all), first(event(0, 1, 0, 1).id));
+    assert_eq!(start(&all[..2]), first(event(0, 0, 0, 0).id));
+    assert_eq!(start(&all[..1]), first(event(1, 0, 0, 0).id));
+    assert_eq!(session.type_start(&[], TypeLine::ChordNames), None);
+
+    let score = scored(vec![vec![
+        sung(&[(1, "a", Single)]),
+        sung(&[(1, "b", Single), (2, "c", Single)]),
+    ]]);
+    let session = opened(score, font_or_skip!());
+    let [a, b] = [chord(&session, 0, 0), chord(&session, 0, 1)].map(|chord| chord.id);
+    let syllable = |chord, index| Source::attached(chord, Attached::Lyric, index);
+    let second = Some(TypePlace::Syllable { chord: b, verse: 2 });
+    assert_eq!(session.type_at(syllable(b, 1), MarkRole::Lyric), second);
+    assert_eq!(session.type_at(syllable(b, 2), MarkRole::Lyric), None);
+    assert_eq!(session.type_at(Source::new(b), MarkRole::Notehead), None);
+    assert_eq!(
+        session.type_start(&[syllable(b, 1)], TypeLine::Lyrics),
+        second
+    );
+    // With notes held too, as bars are, the first note's first verse.
+    assert_eq!(
+        session.type_start(&[syllable(b, 1), Source::new(a)], TypeLine::Lyrics),
+        Some(TypePlace::Syllable { chord: a, verse: 1 })
+    );
+}
+
+#[test]
+fn start_needs_a_note() {
+    let font = font_or_skip!();
+    let mut graced = note();
+    let Event::Chord(chord_with) = &mut graced else {
+        unreachable!()
+    };
+    chord_with.graces.push(Grace {
+        id: Id::UNASSIGNED,
+        value: NoteValue::Eighth,
+        slash: true,
+        notes: vec![Note::new(Pitch::new(Step::D, 0, 5))],
+        staff_shift: 0,
+    });
+    let session = opened(scored(vec![vec![rest(), graced]]), font);
+    // The chord stands after the rest.
+    let grace = &chord(&session, 0, 1).graces[0];
+    let rest = session.score().parts[0].staves[0].measures[0].voices[0].events[0].id();
+    for held in [
+        vec![],
+        vec![rest],
+        vec![grace.id],
+        vec![grace.notes[0].id],
+        vec![Id::UNASSIGNED],
+    ] {
+        let sources: Vec<Source> = held.iter().copied().map(Source::new).collect();
+        assert_eq!(session.type_start(&sources, TypeLine::Lyrics), None);
+    }
+}
+
+#[test]
+fn typed_lyrics_come_back_from_musicxml() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![notes(4), notes(4)]);
+    tie(&mut score, &[[(1, 0), (1, 1)]]);
+    let mut session = opened(score, font);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.send(
+        &mut session,
+        "Twin-kle lit-tle star  é\u{2013}a ",
+        Leave::Stay,
+    );
+    let mut second = Field::at(&session, chord(&session, 0, 0).id, 2);
+    second.send(&mut session, "1.\u{a0}さくら", Leave::End);
+    assert_eq!(
+        line(&session, 1),
+        [
+            "Twin-",
+            "-kle",
+            "lit-",
+            "-tle",
+            "star_",
+            ".",
+            ".",
+            "é\u{2013}a"
+        ]
+    );
+    assert_eq!(line(&session, 2)[..3], ["1.\u{a0}さ", "く", "ら"]);
+
+    let xml = otofu_musicxml::write_score(session.score(), &Default::default());
+    let back = otofu_musicxml::parse_score(&xml).expect("what was written reads");
+    let lyrics = |score: &Score| {
+        score.parts[0].staves[0]
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.voices[0].events)
+            .map(|event| match event {
+                Event::Chord(chord) => chord.lyrics.clone(),
+                Event::Rest(_) => Vec::new(),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lyrics(&back), lyrics(session.score()));
 }
