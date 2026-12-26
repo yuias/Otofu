@@ -98,7 +98,7 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
         cancel: tr(Msg::TimeCancel),
         submit: tr(Msg::TimeOk),
     };
-    drop_opening_key(ctx, &mut wanted.key_down, !wanted.focused);
+    drop_opening_key(ctx, egui::Key::X, &mut wanted.key_down, !wanted.focused);
     let mut composing = wanted.composing;
     let Sheet {
         cancelled,

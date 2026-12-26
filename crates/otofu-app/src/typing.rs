@@ -17,6 +17,7 @@ use otofu_font::FontLibrary;
 use otofu_session::{Leave, lyric_paste};
 
 use crate::{
+    dialogs::text::drop_opening_key,
     editor::{Editor, Typing},
     i18n::{Msg, tr},
     style::{palette_of, score_family},
@@ -69,6 +70,8 @@ pub struct Field {
     /// Events that came after a key which may move the field, for the next
     /// frame.
     held: Vec<Event>,
+    /// Whether the key that opened a field along the notes is still down.
+    key_down: bool,
 }
 
 impl Field {
@@ -104,15 +107,21 @@ impl Field {
             self.end(ui, editor, Editor::commit_text);
             return;
         }
+        let edit = match &typing.along {
+            Some(along) => Edit::Along(along.run),
+            None => Edit::Text(typing.source),
+        };
+        if typing.along.is_some() {
+            // Read before anything can end the frame early: the first frame of
+            // a field holds the press that asked for it.
+            let opening = self.session != Some(edit);
+            drop_opening_key(ui.ctx(), Key::V, &mut self.key_down, opening);
+        }
         // The faces reach egui a frame after they are asked for. A field in
         // use is drawn meanwhile, or it would lose the focus.
         let loaded = score_family(ui.ctx(), &library, &typing.font);
         let Some(family) = loaded.or_else(|| self.family.clone()) else {
             return;
-        };
-        let edit = match &typing.along {
-            Some(along) => Edit::Along(along.run),
-            None => Edit::Text(typing.source),
         };
         if self.session != Some(edit) {
             // The click that opened the text is still being released, and a
@@ -120,6 +129,7 @@ impl Field {
             // later.
             *self = Self {
                 session: Some(edit),
+                key_down: self.key_down,
                 ..Self::default()
             };
             ui.ctx().request_repaint();
@@ -232,6 +242,11 @@ impl Field {
             Msg::CtxEditText
         };
         response.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, tr(name)));
+        // An input method would take the repeats as a composition, and the
+        // release with them, so it stays off until the key is up.
+        if self.key_down {
+            ui.ctx().output_mut(|output| output.ime = None);
+        }
 
         let focused = response.has_focus();
         if self.had_focus && !focused {

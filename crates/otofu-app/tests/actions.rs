@@ -209,6 +209,38 @@ fn x_opens_text_and_shift_x_tempo() {
 }
 
 #[test]
+fn v_opens_lyrics() {
+    let v = |modifiers| [press(Key::V, Some(Key::V), modifiers)];
+    for (mac, primary) in [(false, CTRL), (true, CMD)] {
+        assert_eq!(pressed(&v(Modifiers::NONE), mac, true), [Action::Lyrics]);
+        assert!(pressed(&v(SHIFT), mac, true).is_empty());
+        // primary+V stays Paste, as a key or as egui's own event, whose text
+        // the caller reads.
+        assert_eq!(pressed(&v(primary), mac, true), [Action::Paste]);
+        assert!(pressed(&[Event::Paste("bars".to_owned())], mac, true).is_empty());
+    }
+    // With an input method on, the logical key can be anything.
+    assert_eq!(
+        pressed(
+            &[press(Key::A, Some(Key::V), Modifiers::NONE)],
+            false,
+            false
+        ),
+        [Action::Lyrics]
+    );
+    // Held, it would start the field over before it has the focus.
+    let held = Event::Key {
+        key: Key::V,
+        physical_key: Some(Key::V),
+        pressed: true,
+        repeat: true,
+        modifiers: Modifiers::NONE,
+    };
+    assert!(pressed(&[held], false, false).is_empty());
+    assert_eq!(Action::Lyrics.keys(true), ["V"]);
+}
+
+#[test]
 fn alt_nine_is_not_nine() {
     let alt = Modifiers {
         alt: true,

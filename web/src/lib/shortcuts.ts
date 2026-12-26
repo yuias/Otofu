@@ -45,6 +45,7 @@ export type Action =
   | 'diminuendo'
   | 'text'
   | 'tempo'
+  | 'lyrics'
   | 'select'
   | 'enter'
   | 'entryMode'

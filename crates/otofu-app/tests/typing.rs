@@ -1093,3 +1093,90 @@ fn lyrics_while_entering_keep_the_selection() {
     assert!(harness.state().editor.typing().is_none());
     assert!(verse(&harness, 1).iter().any(|s| s.1 == "z"));
 }
+
+/// What a key struck or held gives in one frame: the key and its text.
+fn strike(harness: &mut Harness<'_, App>, logical: Key, physical: Key, repeat: bool, typed: &str) {
+    at_once(
+        harness,
+        [
+            egui::Event::Key {
+                key: logical,
+                physical_key: Some(physical),
+                pressed: true,
+                repeat,
+                modifiers: Modifiers::NONE,
+            },
+            text(typed),
+        ],
+    );
+}
+
+fn let_go(harness: &mut Harness<'_, App>, key: Key) {
+    let [_, up] = key_events(key, Modifiers::NONE);
+    at_once(harness, [up]);
+}
+
+#[test]
+fn opening_key_types_nothing_into_the_lyrics() {
+    let Some(mut harness) = window("opening", &quarters(2, None)) else {
+        return;
+    };
+    let at = on_note(&harness, 0);
+    click(&mut harness, at);
+    let before = score_json(&harness);
+
+    // Held down.
+    strike(&mut harness, Key::V, Key::V, false, "v");
+    focused(&harness);
+    for _ in 0..3 {
+        strike(&mut harness, Key::V, Key::V, true, "v");
+    }
+    assert_eq!(stands(&harness), (0, 1, String::new()));
+    // No composition can begin while it is.
+    assert!(harness.output().platform_output.ime.is_none());
+    let_go(&mut harness, Key::V);
+    assert!(harness.output().platform_output.ime.is_some());
+    // Struck again, it is a letter like any other.
+    strike(&mut harness, Key::V, Key::V, false, "v");
+    let_go(&mut harness, Key::V);
+    assert_eq!(stands(&harness), (0, 1, "v".to_owned()));
+    press(&mut harness, Key::Escape);
+    assert_eq!(score_json(&harness), before);
+
+    // Tapped, with an input method making something else of the logical key.
+    let [down, up] = key_events(Key::V, Modifiers::NONE);
+    at_once(&mut harness, [down, text("v"), up]);
+    focused(&harness);
+    assert_eq!(stands(&harness).2, "");
+    press(&mut harness, Key::Escape);
+    strike(&mut harness, Key::A, Key::V, false, "ｖ");
+    assert_eq!(stands(&harness).2, "");
+    // The release can be lost to another window.
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::WindowFocused(false));
+    harness.run();
+    assert!(harness.output().platform_output.ime.is_some());
+    press(&mut harness, Key::Escape);
+
+    // Opened from the menu, no key is held back.
+    perform(&mut harness, Action::Lyrics);
+    strike(&mut harness, Key::V, Key::V, false, "v");
+    let_go(&mut harness, Key::V);
+    assert_eq!(stands(&harness).2, "v");
+    press(&mut harness, Key::Escape);
+
+    // And while entering, on the note a right-click takes.
+    perform(&mut harness, Action::Enter);
+    let at = on_note(&harness, 2);
+    harness.event(egui::Event::PointerMoved(at));
+    button(&harness, at, PointerButton::Secondary, true);
+    button(&harness, at, PointerButton::Secondary, false);
+    harness.run();
+    press(&mut harness, Key::Escape);
+    strike(&mut harness, Key::V, Key::V, false, "v");
+    strike(&mut harness, Key::V, Key::V, true, "v");
+    assert_eq!(stands(&harness), (2, 1, String::new()));
+    assert!(harness.state().editor.entering());
+}

@@ -508,10 +508,12 @@ instead.
 
 ### Lyrics
 
-Select a note, or bars, and choose Text and Signs, Lyrics in the page menu. A
-field opens under the note, where its syllable stands, and moves along the
-notes of that voice as you type. A double-click on a syllable opens the same
-field there. Rests are passed over, and so are tied notes without a syllable.
+Select a note, or bars, and press `v` or choose Text and Signs, Lyrics in the
+page menu, while selecting or while entering. A field opens under the note,
+where its syllable stands, and moves along the notes of that voice as you type.
+The press that opens it types nothing, however long the key is held. A
+double-click on a syllable opens the same field there. Rests are passed over,
+and so are tied notes without a syllable.
 
 | Key | What it does |
 | --- | --- |

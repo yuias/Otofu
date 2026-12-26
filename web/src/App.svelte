@@ -2408,6 +2408,15 @@
       if (!event.repeat) openTuplet();
       return;
     }
+    if (action === 'lyrics') {
+      if (!placeMarks || !lyricsStart) return;
+      // Or the field would get the character.
+      event.preventDefault();
+      if (event.repeat) return;
+      openingKey = event.code;
+      typeAlong(lyricsStart);
+      return;
+    }
     if (action === 'text' || action === 'tempo') {
       if (!placeMarks) return;
       // Or the dialog's field would get the character.
@@ -2628,8 +2637,8 @@
     remark(engine?.markSet(sources(), JSON.stringify(change)));
   }
 
-  /// The code of the key that opened the Text or Tempo Mark dialog, while it is
-  /// still down. Held, it repeats into the field, over the words selected there.
+  /// The code of the key that opened the Text or Tempo Mark dialog, or the field
+  /// that goes along the notes, while it is still down. Held, it repeats into the field, over the words selected there.
   /// An input method may compose a repeat all the same; a field locked until
   /// the release would risk the input method staying off after every tap.
   let openingKey: string | null = null;
@@ -3051,7 +3060,7 @@
                         {#if lyricsStart}
                           {@render menuItem(m.ctx_lyrics(), () => {
                             if (lyricsStart) typeAlong(lyricsStart);
-                          })}
+                          }, keysFor('lyrics'))}
                         {/if}
                         <ContextMenu.Separator class="menu-separator" />
                         {#each rehearsalChoices as [style, label] (style)}

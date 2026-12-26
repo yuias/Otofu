@@ -25,10 +25,11 @@ pub struct Wanted {
     key_down: bool,
 }
 
-/// Drops what X types while it is still down from opening a dialog, since held
-/// it repeats into the field, over the words selected there. `opening` is set
-/// in the dialog's first frame, which still holds the press that asked for it.
-pub(super) fn drop_opening_key(ctx: &egui::Context, down: &mut bool, opening: bool) {
+/// Drops what `opener` types while it is still down from opening a field,
+/// since held it repeats into the field, over the words selected there.
+/// `opening` is set in the field's first frame, which still holds the press
+/// that asked for it.
+pub(crate) fn drop_opening_key(ctx: &egui::Context, opener: Key, down: &mut bool, opening: bool) {
     ctx.input_mut(|input| {
         // The text of a press is the event right after it.
         let mut typing = false;
@@ -41,7 +42,7 @@ pub(super) fn drop_opening_key(ctx: &egui::Context, down: &mut bool, opening: bo
                 ..
             } => {
                 typing = false;
-                if physical_key.unwrap_or(*key) == Key::X {
+                if physical_key.unwrap_or(*key) == opener {
                     if !*pressed {
                         *down = false;
                     } else if opening && !*repeat {
@@ -98,7 +99,7 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
         cancel: tr(Msg::TimeCancel),
         submit: tr(Msg::TimeOk),
     };
-    drop_opening_key(ctx, &mut wanted.key_down, !wanted.focused);
+    drop_opening_key(ctx, Key::X, &mut wanted.key_down, !wanted.focused);
     let mut composing = wanted.composing;
     let Sheet {
         cancelled,

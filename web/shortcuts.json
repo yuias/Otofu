@@ -100,6 +100,10 @@
     "why": "The text key with Shift, since a tempo mark is words too, for the whole score.",
     "bindings": [{ "code": "KeyX", "shift": true }]
   },
+  "lyrics": {
+    "why": "V for verse, since L turns stems. Only the bare key, so primary+V stays Paste.",
+    "bindings": [{ "code": "KeyV" }]
+  },
   "select": { "bindings": [{ "code": "Escape" }] },
   "enter": { "bindings": [{ "code": "KeyE" }] },
   "entryMode": {
