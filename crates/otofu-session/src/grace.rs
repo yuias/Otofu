@@ -1,17 +1,25 @@
 //! Grace notes: notes turned into the graces of the note after them and back,
-//! and the strokes through their stems.
+//! a click that puts one in, and the strokes through their stems.
 //!
 //! A grace takes no time, so a note that becomes one gives its time up as
 //! Delete does, and a grace that becomes a note again takes it back as Insert
 //! does.
 
 use crate::curves::{following, places};
+use crate::keys::voice_of;
 use crate::{Caret, Entry, EntryMode, Mint, Session};
+use otofu_drawlist::Point;
+use otofu_engrave::hit;
+use otofu_engrave::layout::MarkRole;
+use otofu_engrave::metrics::Metrics;
+use otofu_engrave::place::Spot;
+use otofu_engrave::staffpos;
 use otofu_model::{
-    Chord, Command, Duration, EditError, Event, EventAt, Grace, Id, Note, NoteValue, Pitch, Step,
+    Beats, Chord, Command, Duration, EditError, Event, EventAt, Grace, Id, Note, NoteValue, Pitch,
+    Step,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Why no grace note was made or turned back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,5 +335,161 @@ impl Session {
         };
         let measure = &self.score.parts[at.part].staves[at.staff].measures[at.measure];
         Some((stays, caret, measure.voices[at.voice].number, made))
+    }
+}
+
+impl Session {
+    /// What a click with the Grace button on takes: a grace note of `value`
+    /// leading to the first chord whose heads reach as far right as `point`, in
+    /// its bar and in `voice`, or in the bar's first voice. It goes after the
+    /// graces whose heads stand left of the point. With `join` the note goes
+    /// into the grace nearest the point instead. [`Entry::entered`] names the
+    /// new note alone, and `onset` is that of the chord led to.
+    pub fn gracing(
+        &self,
+        page: usize,
+        point: Point,
+        value: NoteValue,
+        voice: Option<u8>,
+        join: bool,
+    ) -> Result<Entry, GraceRefusal> {
+        let spot = self.spot(page, point).ok_or(GraceRefusal::NoPlace)?;
+        let measure = &self.score.parts[spot.part].staves[spot.staff].measures[spot.measure];
+        let events = &voice_of(&measure.voices, voice)
+            .ok_or(GraceRefusal::NoNote)?
+            .events;
+        let time = self
+            .in_force(spot.part, spot.staff, spot.measure)
+            .ok_or(GraceRefusal::NoPlace)?
+            .time;
+        let mut chords = events
+            .iter()
+            .scan(Beats::default(), |end, event| {
+                let onset = *end;
+                *end += event.whole_notes(&time);
+                Some((onset, event))
+            })
+            .filter_map(|(onset, event)| match event {
+                Event::Chord(chord) => Some((onset, chord)),
+                Event::Rest(_) => None,
+            });
+
+        // Where each head is drawn, from its left edge to its right.
+        let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.engraved.lines);
+        let heads: HashMap<Id, (f32, f32)> = hit::targets(&self.layout.pages[page], &metrics)
+            .into_iter()
+            .filter(|target| target.role == MarkRole::Notehead)
+            .map(|target| (target.source.id, (target.rect.left, target.rect.right)))
+            .collect();
+        let span = |notes: &[Note]| {
+            notes
+                .iter()
+                .filter_map(|note| heads.get(&note.id).copied())
+                .reduce(|(left, right), (l, r)| (left.min(l), right.max(r)))
+        };
+
+        // Read at the chord, not at the point: a clef or an octave line
+        // starting between the two would put the note on another line.
+        let placed = |onset| {
+            self.placement_at(Spot {
+                before: onset,
+                ..spot
+            })
+            .map(Note::placed)
+            .ok_or(GraceRefusal::NoPlace)
+        };
+        let mut mint = Mint(self.score.unminted());
+        let (onset, chord, graces, entered) = if join {
+            let distance = |grace: &Grace| {
+                let (left, right) = span(&grace.notes)?;
+                Some(((left + right) * 0.5 - point.x).abs())
+            };
+            let (_, onset, chord, index) = chords
+                .flat_map(|(onset, chord)| {
+                    chord
+                        .graces
+                        .iter()
+                        .enumerate()
+                        .filter_map(move |(index, grace)| {
+                            Some((distance(grace)?, onset, chord, index))
+                        })
+                })
+                .min_by(|(a, ..), (b, ..)| a.total_cmp(b))
+                .ok_or(GraceRefusal::NoNote)?;
+            let mut graces = chord.graces.clone();
+            let grace = &mut graces[index];
+            // Drawn on another staff than the one clicked.
+            if chord.staff_shift.saturating_add(grace.staff_shift) != 0 {
+                return Err(GraceRefusal::NoPlace);
+            }
+            let mut note = placed(onset)?;
+            let line = staffpos::diatonic(&note);
+            if grace
+                .notes
+                .iter()
+                .any(|held| staffpos::diatonic(held) == line)
+            {
+                return Err(GraceRefusal::NoPlace);
+            }
+            note.id = mint.id();
+            // A grace is drawn with the head of its first note, which the new
+            // one may come to be.
+            if let Some(first) = grace.notes.first() {
+                note.head = first.head;
+                note.filled = first.filled;
+            }
+            let entered = note.id;
+            let index = grace
+                .notes
+                .iter()
+                .take_while(|held| staffpos::diatonic(held) < line)
+                .count();
+            grace.notes.insert(index, note);
+            (onset, chord, graces, entered)
+        } else {
+            let (onset, chord) = chords
+                .find(|(_, chord)| span(&chord.notes).is_some_and(|(_, right)| right >= point.x))
+                .ok_or(GraceRefusal::NoNote)?;
+            if chord.staff_shift != 0 {
+                return Err(GraceRefusal::NoPlace);
+            }
+            let mut note = placed(onset)?;
+            let grace = mint.id();
+            note.id = mint.id();
+            let entered = note.id;
+            let index = chord
+                .graces
+                .iter()
+                .take_while(|held| span(&held.notes).is_some_and(|(_, right)| right < point.x))
+                .count();
+            let mut graces = chord.graces.clone();
+            graces.insert(
+                index,
+                Grace {
+                    id: grace,
+                    notes: vec![note],
+                    value,
+                    slash: false,
+                    staff_shift: 0,
+                },
+            );
+            restroked(&mut graces);
+            (onset, chord, graces, entered)
+        };
+
+        let commands = self
+            .mended_and_signed(
+                vec![Command::SetGraces {
+                    chord: chord.id,
+                    graces,
+                }],
+                &BTreeSet::from([(spot.part, spot.staff)]),
+            )
+            .map_err(|_| GraceRefusal::NoPlace)?;
+        Ok(Entry {
+            onset,
+            commands,
+            entered: vec![entered],
+        })
     }
 }
