@@ -305,6 +305,7 @@
         font-style={fonts[item.draw.Text.font]?.style.italic ? 'italic' : 'normal'}
         font-weight={fonts[item.draw.Text.font]?.style.bold ? 'bold' : 'normal'}
         text-anchor={anchor[item.draw.Text.align]}
+        xml:space="preserve"
         transform={lift}
       >{item.draw.Text.content}</text>
     {:else if 'Path' in item.draw}
