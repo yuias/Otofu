@@ -1115,16 +1115,6 @@ fn every_piece_of_written_text_reads_back_and_can_be_rewritten() {
         ),
         ("Winds".into(), "Reeds".into(), "Winds".into())
     );
-    assert_eq!(
-        reworded(
-            &mut session,
-            chord,
-            Source::attached(chord, Attached::Lyric, 0).nth,
-            MarkRole::Lyric,
-            "sung"
-        ),
-        ("sing".into(), "sung".into(), "sing".into())
-    );
     // The words are the second direction on the chord; the first is a dynamic.
     assert_eq!(
         reworded(
@@ -1204,6 +1194,13 @@ fn what_is_not_text_a_person_wrote_reads_nothing() {
     // A notehead is not text at all.
     assert_eq!(session.wording(chord, 0, MarkRole::Notehead), None);
     assert_eq!(session.rewording(chord, 0, MarkRole::Notehead, "x"), None);
+    // A lyric is typed along the notes, through `typed`.
+    let syllable = Source::attached(chord, Attached::Lyric, 0).nth;
+    assert_eq!(session.wording(chord, syllable, MarkRole::Lyric), None);
+    assert_eq!(
+        session.rewording(chord, syllable, MarkRole::Lyric, "x"),
+        None
+    );
 }
 
 #[test]

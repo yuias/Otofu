@@ -493,17 +493,56 @@ none.
 ## Editing text
 
 Double-clicking written text (title, credit, lyric, part name, staff text,
-rehearsal mark) opens it for typing in place, in the font it is drawn in. The
-engine says whether there is editable text at the point; measure numbers,
-dynamics and metronome marks are not editable text. A double-click on a
-metronome mark opens the Tempo Mark dialog instead.
+rehearsal mark) opens it for typing in place, in the font it is drawn in; Edit
+Text in the page menu does the same. The engine says whether there is editable
+text at the point; measure numbers, dynamics and metronome marks are not
+editable text. A double-click on a metronome mark opens the Tempo Mark dialog
+instead.
 
 - Enter or clicking elsewhere commits; Escape cancels.
 - Emptying a title or a name removes it. Staff text or a rehearsal mark left
   empty, or with only spaces, is taken off, a rehearsal mark as Delete takes
-  it off. An emptied lyric stays as an empty syllable.
-- Enter commits only when no input-method composition is in progress, so
-  Japanese input works in the ordinary `<input>` field.
+  it off.
+- While an input method is composing, the keys are the input method's, so
+  Japanese is typed as in any other field.
+
+### Lyrics
+
+Select a note, or bars, and choose Text and Signs, Lyrics in the page menu. A
+field opens under the note, where its syllable stands, and moves along the
+notes of that voice as you type. A double-click on a syllable opens the same
+field there. Rests are passed over, and so are tied notes without a syllable.
+
+| Key | What it does |
+| --- | --- |
+| Space | goes to the next note; on a note left empty, also draws the line of the syllable held before |
+| `-` | goes to the next note, and the word goes on |
+| Shift+Space | goes to the previous note |
+| Tab, Shift+Tab | go to the first note of the next, the previous bar |
+| → at the end, ← at the start | go to the next, the previous note |
+| ↓, ↑ | go to the next, the previous verse |
+| Backspace at the start | goes back to the note before and takes the text along; held down, it stops at the start |
+| Alt+Space or Ctrl+Space (Option+Space on a Mac) | types a space inside the syllable |
+| Alt+`-` (Option+`-` on a Mac) | types a dash inside the syllable |
+| Enter | puts the syllable in and ends |
+| Escape | drops what is in the field and ends |
+
+- Each syllable goes into the score as you leave it and is one undo step. The
+  page is laid out again each time, so the notes may move under the field.
+- A field left empty removes the syllable.
+- Japanese is cut into one kana or kanji to a note, when a composition is
+  confirmed. Small kana such as ゃ stay with the one before. To put two on one
+  note, press Backspace at the start of the field.
+- A pasted text is spread over the notes by the same rules, in one step. Where
+  it runs out of notes, the status line says how many syllables are left.
+- Undo and Redo in the field take back and restore what was typed on that note
+  only. Undo in the top bar ends typing, then takes the last step back.
+- Clicking elsewhere, a menu, or a change of view ends typing. A click on a note
+  selects it; a click on empty paper selects the note typing was at. While
+  entering notes, the syllable goes in before the click enters a note, and the
+  selection is not changed by typing.
+- Switching to another window and back leaves the field as it was, for a text
+  copied from elsewhere.
 
 ## Text fonts
 

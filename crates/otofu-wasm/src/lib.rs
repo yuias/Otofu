@@ -40,7 +40,7 @@ use otofu_model::{
 };
 use otofu_session::{
     BarChange, BarRange, EntryMode, KeyEntry, KeyEvent, MarkChange, NewDocument, Pressed, Session,
-    View, With,
+    TypePlace, View, With,
 };
 use serde::{
     Serialize,
@@ -540,11 +540,11 @@ impl Otofu {
     /// What a piece of written text says, for a caller holding the source and
     /// the role a click answered with.
     ///
-    /// Both are needed: one id names all six credits of a title block and every
-    /// lyric of a chord, and a chord numbers its lyrics and its directions in
-    /// two separate lists that the source alone cannot tell apart. Answers
-    /// nothing for anything drawn from something other than a string — a
-    /// measure number, a dynamic.
+    /// Both are needed: one id names all six credits of a title block, and an
+    /// event numbers each kind of its marks in a list of its own that the
+    /// source alone cannot tell apart. Answers nothing for anything drawn from
+    /// something other than a string — a measure number, a dynamic — and for a
+    /// lyric, which `typeAt` answers for.
     pub fn wording(&self, id: f64, nth: u16, role: &str) -> Result<Option<String>, JsError> {
         Ok(self
             .session
@@ -554,8 +554,8 @@ impl Otofu {
 
     /// What setting that text to something else takes, as commands for `apply`.
     ///
-    /// Empty text clears a credit or a name, which stops it being drawn at all.
-    /// A lyric and a written direction keep it.
+    /// Empty text clears a credit or a name, which stops it being drawn at all,
+    /// and takes a written direction off.
     #[wasm_bindgen(js_name = rewording)]
     pub fn rewording(
         &self,
@@ -569,6 +569,51 @@ impl Otofu {
             .as_ref()
             .map(written)
             .transpose()
+    }
+
+    /// Where typing along the notes starts with `held`, a JSON array of
+    /// `{id, nth}`, selected. `line` is `"Lyrics"` or `"ChordNames"`. Answers
+    /// a `TypePlace`, or nothing where nothing held takes the line.
+    #[wasm_bindgen(js_name = typeStart)]
+    pub fn type_start(&self, held: &str, line: &str) -> Result<Option<String>, JsError> {
+        let held: Vec<Source> = serde_json::from_str(held).map_err(refused)?;
+        self.session
+            .type_start(&held, read_name(line)?)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// The `TypePlace` of the text a double-click lands on, `source` being
+    /// `{id, nth}`.
+    #[wasm_bindgen(js_name = typeAt)]
+    pub fn type_at(&self, source: &str, role: &str) -> Result<Option<String>, JsError> {
+        let source: Source = serde_json::from_str(source).map_err(refused)?;
+        self.session
+            .type_at(source, read_name(role)?)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// How to draw the field at `at`, a `TypePlace`: a `TypeSpot`, or nothing
+    /// where the place is not drawn.
+    #[wasm_bindgen(js_name = typeSpot)]
+    pub fn type_spot(&self, at: &str) -> Result<Option<String>, JsError> {
+        let at: TypePlace = serde_json::from_str(at).map_err(refused)?;
+        self.session
+            .type_spot(&at)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What the field's `text` at `at` takes, `leave` being one of the
+    /// session's `Leave`: `{"Ok": Typed}`, whose commands are for `apply`, or
+    /// `{"Err": TypeRefusal}`.
+    pub fn typed(&self, at: &str, was: &str, text: &str, leave: &str) -> Result<String, JsError> {
+        let at: TypePlace = serde_json::from_str(at).map_err(refused)?;
+        written(self.session.typed(&at, was, text, read_name(leave)?))
     }
 
     /// What deleting a selection takes, as one batch for `apply`.
@@ -1204,6 +1249,13 @@ struct FormatInfo {
     name: &'static str,
     reads: &'static [&'static str],
     writes: &'static [&'static str],
+}
+
+/// A text to paste into a lyrics field, its line ends and runs of separators
+/// made into single ones.
+#[wasm_bindgen(js_name = lyricPaste)]
+pub fn lyric_paste(text: &str) -> String {
+    otofu_session::lyric_paste(text)
 }
 
 /// The formats this build reads and writes, as JSON:

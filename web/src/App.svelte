@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { flushSync, onMount, tick } from 'svelte';
   import { ContextMenu, Tooltip } from 'bits-ui';
   import { m } from './paraglide/messages.js';
   import FileInfoDialog from './components/FileInfoDialog.svelte';
@@ -33,6 +33,7 @@
     formats,
     importFile,
     importMidi,
+    lyricPaste,
     midiSummary,
     open,
     quantisationDefaults,
@@ -81,6 +82,7 @@
     type FileSummary,
     type FormatInfo,
     type Held,
+    type Leave,
     type MarkChange,
     type Marked,
     type PlaceMarks,
@@ -100,6 +102,9 @@
     type StaffText,
     type TempoText,
     type TimeSignature,
+    type TypePlace,
+    type TypeSpot,
+    type TypedAnswer,
     type View,
   } from './lib/commands';
 
@@ -196,6 +201,27 @@
     align: string;
   };
   let typing: Typing | null = $state(null);
+  /// The field that goes along the notes. Its element holds its text, which is
+  /// written there at once when the field moves, so that keys already queued
+  /// find it; `text` here follows for the field's width.
+  type Along = {
+    /// Which typing this is: one element lasts for all of it.
+    run: number;
+    at: TypePlace;
+    spot: TypeSpot;
+    text: string;
+    /// The field's text at the last call to the engine, or as it set it.
+    was: string;
+    /// What the field was given here, which its Undo goes back to, and whether
+    /// that was selected whole.
+    given: string;
+    whole: boolean;
+    /// What its Undo took back, for Redo.
+    undone: string | null;
+  };
+  let along: Along | null = $state(null);
+  let field: HTMLInputElement | null = $state(null);
+  let runs = 0;
   let undoable = $state(false);
   let redoable = $state(false);
   // Whether a click puts a note in rather than selecting. Entering notes is a
@@ -827,6 +853,8 @@
   async function began(document: string, name: string): Promise<boolean> {
     try {
       const started = await open(document);
+      // A field opened while this one was loading belongs to the old document.
+      commit();
       engine = started.engine;
       savedRevision = engine.revision();
       void autosave?.clear();
@@ -856,6 +884,7 @@
       }
       return true;
     } catch (error) {
+      commit();
       engine = null;
       page = null;
       status = `${error}`;
@@ -1101,6 +1130,7 @@
   function ondrag(steps: number) {
     if (dragged.length === 0) {
       if (grabbedHit === null) return;
+      leaveField();
       const id = grabbedHit.source.id;
       if (notes.includes(id)) {
         dragged = [...notes];
@@ -1158,6 +1188,11 @@
     const answer = engine.hit(index, x, y, 3 / zoom);
     if (!answer) return;
     const hit: Hit = JSON.parse(answer);
+    const syllable = syllableAt(hit);
+    if (syllable) {
+      typeAlong(syllable);
+      return;
+    }
     const text = engine.wording(hit.source.id, hit.source.nth, hit.role);
     if (text === undefined) {
       // A metronome mark is drawn from a value and a rate, so there are no
@@ -1233,7 +1268,9 @@
     const hit: Hit = JSON.parse(answer);
     // The same check `openAt` makes, and the same guard: a click that would
     // place a note is not a click that would open one for typing.
-    contextTextHit = !entering && engine.wording(hit.source.id, hit.source.nth, hit.role) !== undefined;
+    contextTextHit =
+      !entering &&
+      (syllableAt(hit) !== null || engine.wording(hit.source.id, hit.source.nth, hit.role) !== undefined);
     const found = heldAt(hit, x, y);
     if (found && !holds(found, hit)) {
       picks = [found];
@@ -1260,8 +1297,15 @@
     );
   }
 
-  /// Puts what was typed into the score, or nothing where it is unchanged.
+  /// Ends typing, putting in what was typed, or nothing where it is unchanged.
+  /// The field is taken down first, so that nothing ends it twice.
   function commit() {
+    if (along) {
+      typeOn('End');
+      // Refused text has nowhere to go once the field is left.
+      if (along) abandon();
+      return;
+    }
     const at = typing;
     typing = null;
     if (!engine || !at) return;
@@ -1279,23 +1323,321 @@
     status = at.text === '' ? m.status_cleared() : m.status_retyped({ text: at.text });
   }
 
-  /// A key inside the editor.
-  ///
-  /// `isComposing` is the whole of IME support here: pressing Enter to accept a
-  /// candidate is a keydown like any other, and committing on it would end the
-  /// edit half way through a word.
+  /// A shortcut of the window pressed in a field: typing ends first, as it
+  /// does before the menu row, where the browser would otherwise act itself.
+  function accelerator(event: KeyboardEvent): boolean {
+    const action = actionFor(event);
+    if (action !== 'save' && action !== 'print' && action !== 'fileInfo') return false;
+    event.preventDefault();
+    commit();
+    if (action === 'save') save();
+    else if (action === 'print') void print();
+    else openInfo();
+    return true;
+  }
+
+  /// A key inside the editor of a title or another text.
   function typing_key(event: KeyboardEvent) {
+    // The input method's: Enter accepts a candidate with a keydown like any
+    // other, which Safari sends after the composition has ended, and
+    // committing on it would end the edit half way through a word.
+    if (event.isComposing || event.keyCode === 229) return;
+    if (accelerator(event)) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       typing = null;
       describe();
       return;
     }
-    if (event.key === 'Enter' && !event.isComposing) {
+    if (event.key === 'Enter') {
       event.preventDefault();
       commit();
     }
   }
+
+  /// The syllable a hit opens for typing. A chord name is not typed yet.
+  function syllableAt(hit: Hit): TypePlace | null {
+    const answer = engine?.typeAt(JSON.stringify(hit.source), hit.role);
+    const at: TypePlace | null = answer ? JSON.parse(answer) : null;
+    return at && 'Syllable' in at ? at : null;
+  }
+
+  /// Where the page menu's Lyrics would start, or nothing where it is not
+  /// offered.
+  const lyricsStart: TypePlace | null = $derived.by(() => {
+    const answer = engine?.typeStart(sources(), 'Lyrics');
+    return answer ? JSON.parse(answer) : null;
+  });
+
+  /// Stands the field of typing `run` at `at`, with `text` in it, or what is
+  /// written there, selected whole. Whether `at` is drawn. The element's own
+  /// text is the caller's to set.
+  function stand(run: number, at: TypePlace, text: string | null): boolean {
+    const answer = engine?.typeSpot(JSON.stringify(at));
+    if (!answer) return false;
+    const spot: TypeSpot = JSON.parse(answer);
+    const given = text ?? spot.text;
+    along = { run, at, spot, text: given, was: given, given, whole: text === null, undone: null };
+    follow(spot.page);
+    return true;
+  }
+
+  /// Writes the field's text, with the cursor at its end or all of it selected.
+  function put(text: string, whole: boolean) {
+    if (!field) return;
+    field.value = text;
+    field.setSelectionRange(whole ? 0 : text.length, text.length);
+  }
+
+  /// Turns to the field's page and scrolls the field into view.
+  function follow(wanted: number) {
+    if (wanted !== index) show(wanted);
+    tick().then(() => field?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+  }
+
+  /// Opens the field that goes along the notes at `at`.
+  function typeAlong(at: TypePlace) {
+    if (!stand(++runs, at, null) || !along) return;
+    // While entering, the selection is not typing's to change.
+    if (!entering) picks = [];
+    describe();
+    flushSync();
+    field?.focus({ preventScroll: true });
+    put(along.text, true);
+  }
+
+  /// Gives the engine what the field along the notes holds and how it is left,
+  /// applies what it answers and puts the field where it says.
+  function typeOn(leave: Leave) {
+    if (!engine || !along || !field) return;
+    const { run, at, was, spot } = along;
+    const text = field.value;
+    const answer: TypedAnswer = JSON.parse(engine.typed(JSON.stringify(at), was, text, leave));
+    // Refused, the text stays in the field.
+    if ('Err' in answer) return;
+    const { commands, to, text: given, left_over } = answer.Ok;
+    // A pasted text that ends the typing leaves the last note it reached
+    // selected, not the one it started on.
+    const owner =
+      leave === 'Stay' && !to && 'Syllable' in at ? lastReached(commands, at.Syllable) : spot.owner;
+    // An empty batch would still be a step to undo.
+    if (commands.length > 0 && !remark(JSON.stringify(commands))) {
+      along = null;
+      return;
+    }
+    if (!to) {
+      endTyping(owner);
+      if (left_over > 0) status = m.status_left_over({ count: left_over });
+      return;
+    }
+    // Left where it was, the field keeps its cursor and its own Undo.
+    if (along && JSON.stringify(to) === JSON.stringify(at) && given === text) {
+      along.was = text;
+    } else if (stand(run, to, given) && along) {
+      put(along.text, along.whole);
+      describe();
+    } else {
+      endTyping(owner);
+    }
+  }
+
+  /// The note or rest to select for the last syllable a batch writes, from
+  /// `start` on.
+  function lastReached(commands: Command[], start: { chord: number; verse: number }): number {
+    // All in one voice, where a bar and a place in it give the order.
+    const order = (id: number): [number, number] => {
+      const { Chord: at } = JSON.parse(engine!.locate(id)!);
+      return [at.measure, at.event];
+    };
+    let chord = start.chord;
+    for (const command of commands) {
+      if (!('SetLyrics' in command)) continue;
+      const [measure, event] = order(command.SetLyrics.chord);
+      const [last, place] = order(chord);
+      if (measure > last || (measure === last && event > place)) chord = command.SetLyrics.chord;
+    }
+    const spot = engine!.typeSpot(JSON.stringify({ Syllable: { chord, verse: start.verse } }));
+    return spot ? (JSON.parse(spot) as TypeSpot).owner : along!.spot.owner;
+  }
+
+  /// Closes the field along the notes and selects `owner`, the note it was at,
+  /// unless a click elsewhere has picked something or notes are being entered.
+  function endTyping(owner: number) {
+    along = null;
+    if (!entering && picks.length === 0) pickNotes([owner]);
+    if (entering) announce();
+    else describe();
+  }
+
+  /// Gives up what is in the field along the notes. What was left before stays.
+  function abandon() {
+    if (along) endTyping(along.spot.owner);
+  }
+
+  /// Ends typing along the notes for a click, as leaving the field would.
+  function leaveField() {
+    if (!along) return;
+    // Which ends a composition first, where one is under way.
+    field?.blur();
+    commit();
+  }
+
+  function alongBlurred(event: FocusEvent) {
+    // A window that loses the focus leaves the field the active element, so
+    // that typing is still there on return, with a text copied elsewhere say.
+    if (event.target !== field || document.activeElement === field) return;
+    commit();
+  }
+
+  /// The character a press puts inside a syllable, where typing the key alone
+  /// would cut the text there.
+  function insideSyllable(event: KeyboardEvent): string | null {
+    if (event.shiftKey || event.metaKey) return null;
+    // Option+Space on a Mac, Alt+Space or Ctrl+Space elsewhere.
+    if (event.code === 'Space') return event.altKey !== event.ctrlKey ? '\u00a0' : null;
+    // Ctrl with Alt is AltGr, which types characters of its own.
+    if (!event.altKey || event.ctrlKey) return null;
+    // Layouts have "-" on different keys, so the text tells which was pressed.
+    const dash =
+      event.key.length === 1
+        ? event.key === '-' || event.key === '\u2013'
+        : event.code === 'Minus';
+    return dash ? '\u2013' : null;
+  }
+
+  function alongKey(event: KeyboardEvent) {
+    // The input method's, as in `typing_key`. One that passes Tab on would
+    // take the focus off the field in the middle of a word.
+    if (event.isComposing || event.keyCode === 229) {
+      if (event.key === 'Tab') event.preventDefault();
+      return;
+    }
+    if (!field) return;
+    if (accelerator(event)) return;
+    const action = actionFor(event);
+    if (action === 'undo' || action === 'redo') {
+      event.preventDefault();
+      fieldHistory(action === 'undo');
+      return;
+    }
+    const inside = insideSyllable(event);
+    if (inside) {
+      event.preventDefault();
+      // Through the field, so that it is typed as any text is.
+      document.execCommand('insertText', false, inside);
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      abandon();
+      return;
+    }
+    const bare = !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
+    const shifted = event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
+    const cursor = field.selectionStart === field.selectionEnd ? field.selectionStart : null;
+    let leave: Leave | null = null;
+    if (event.key === 'Enter') leave = 'End';
+    else if (event.key === 'Tab' && bare) leave = 'NextBar';
+    else if (event.key === 'Tab' && shifted) leave = 'PreviousBar';
+    else if (event.code === 'Space' && shifted) leave = 'Previous';
+    else if (!bare) return;
+    else if (event.key === 'ArrowDown') leave = 'VerseDown';
+    else if (event.key === 'ArrowUp') leave = 'VerseUp';
+    else if (event.key === 'ArrowLeft' && cursor === 0) leave = 'Previous';
+    else if (event.key === 'ArrowRight' && cursor === field.value.length) leave = 'Next';
+    // Held down to delete, it stops at the start rather than go on into the
+    // notes before.
+    else if (event.key === 'Backspace' && !event.repeat && cursor === 0) leave = 'Join';
+    if (!leave) return;
+    event.preventDefault();
+    typeOn(leave);
+  }
+
+  /// The field's own Undo and Redo. The browser keeps its history when the
+  /// text is replaced, and would put another note's text back into this one.
+  function fieldHistory(undo: boolean) {
+    if (!along || !field) return;
+    const text = undo ? (field.value === along.given ? null : along.given) : along.undone;
+    if (text === null) return;
+    along.undone = undo ? field.value : null;
+    along.text = along.was = text;
+    put(text, undo && along.whole);
+  }
+
+  /// The browser's Undo and Redo asked for other than by their keys.
+  function alongHistory(event: InputEvent) {
+    if (event.inputType !== 'historyUndo' && event.inputType !== 'historyRedo') return;
+    event.preventDefault();
+    fieldHistory(event.inputType === 'historyUndo');
+  }
+
+  /// Cuts and applies what the field holds, unless it has been seen: after a
+  /// composition, browsers differ in which of `input` and `compositionend`
+  /// comes last.
+  function alongChanged() {
+    if (along && field && field.value !== along.was) typeOn('Stay');
+  }
+
+  function alongInput(event: Event) {
+    if (!along || !field) return;
+    along.text = field.value;
+    along.undone = null;
+    if (!(event as InputEvent).isComposing) alongChanged();
+  }
+
+  function alongPaste(event: ClipboardEvent) {
+    event.preventDefault();
+    const text = lyricPaste(event.clipboardData?.getData('text/plain') ?? '');
+    if (text) document.execCommand('insertText', false, text);
+  }
+
+  /// A press on the page leaves the field the focus, so that what is under it
+  /// is found before the last syllable moves the notes. Other buttons take the
+  /// focus as usual.
+  function pressed(event: PointerEvent) {
+    if (along && event.button === 0 && event.target instanceof SVGElement) event.preventDefault();
+  }
+
+  /// A click on the page, which ends typing along the notes.
+  function clickedAt(x: number, y: number, additive: boolean, alternate: boolean) {
+    // Before the click enters anything, since an overwrite can take away the
+    // note being typed on.
+    if (entering) leaveField();
+    pickAt(x, y, additive, alternate);
+    leaveField();
+  }
+
+  /// A sweep over the page, which ends typing as a click does.
+  function swept(box: Box, additive: boolean) {
+    sweepIn(box, additive);
+    leaveField();
+  }
+
+  /// What measures the field's text.
+  const ruler = document.createElement('canvas').getContext('2d')!;
+
+  /// Where the field along the notes stands on the sheet, in screen pixels: as
+  /// tall as its font's line, with its baseline where the ink's is, and as wide
+  /// as its text, growing from the ink's anchor.
+  const fieldBox = $derived.by(() => {
+    if (!along) return null;
+    const { spot, text } = along;
+    const size = (spot.size / capHeight) * zoom;
+    const font = `${size}px ${spot.family ? `"${spot.family}", ${family}` : family}`;
+    ruler.font = font;
+    const metrics = ruler.measureText(text);
+    // Room left after the last letter for the cursor to stand in.
+    const width = Math.max(metrics.width, size * 2) + 2;
+    const anchor = spot.align === 'Start' ? 0 : spot.align === 'End' ? 1 : 0.5;
+    return {
+      font,
+      width,
+      height: metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent,
+      left: spot.x * zoom - width * anchor,
+      top: spot.baseline * zoom - metrics.fontBoundingBoxAscent,
+      align: spot.align === 'Start' ? 'left' : spot.align === 'End' ? 'right' : 'center',
+    };
+  });
 
   /// What a sweep gathered.
   ///
@@ -1345,6 +1687,13 @@
 
   /// What the status line says about the selection.
   function describe() {
+    if (along) {
+      status =
+        'Syllable' in along.at
+          ? m.status_verse({ number: along.at.Syllable.verse })
+          : m.status_typing({ role: roleName('ChordSymbol') });
+      return;
+    }
     if (picks.length === 0) {
       status = m.status_nothing();
       return;
@@ -1504,6 +1853,16 @@
       const answer = engine?.bars_held(JSON.stringify(pick.bars.range));
       return answer ? [{ ...pick, bars: { ...pick.bars, ...JSON.parse(answer) } }] : [];
     });
+    // The edit may have moved what the field along the notes stands on.
+    if (along) {
+      const answer = engine?.typeSpot(JSON.stringify(along.at));
+      if (answer) {
+        along.spot = JSON.parse(answer);
+        follow(along.spot.page);
+      } else {
+        along = null;
+      }
+    }
     describe();
     if (engine && engine.revision() !== savedRevision) autosave?.edited();
   }
@@ -1785,6 +2144,7 @@
   /// of the view just left.
   function chooseView(key: string) {
     if (!engine) return;
+    commit();
     const next: View = key === 'score' ? 'Score' : { Part: Number(key) };
     const answer = engine.setView(JSON.stringify(next));
     if (answer === undefined) return;
@@ -1793,18 +2153,19 @@
     picks = [];
     hovered = undefined;
     hoveredBar = undefined;
-    typing = null;
     pages = changed.pages;
     show(0);
     settle(changed);
   }
 
   function undo() {
+    commit();
     const changed = engine?.undo();
     if (changed) settle(JSON.parse(changed));
   }
 
   function redo() {
+    commit();
     const changed = engine?.redo();
     if (changed) settle(JSON.parse(changed));
   }
@@ -1930,7 +2291,7 @@
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || timeOpen || tupletOpen || textOpen || tempoOpen || typing) return false;
+    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || timeOpen || tupletOpen || textOpen || tempoOpen || typing || along) return false;
     if (!engine) return false;
     // The window hears every key, including the ones meant for the controls:
     // a field and an open menu take all of them. A selection can make a text
@@ -2372,13 +2733,16 @@
   }
 
   /// The same for marks, letting go of a selected mark that it took off or
-  /// moved.
-  function remark(answer: string | undefined) {
-    if (!engine || !answer) return;
+  /// moved. Whether the batch was applied.
+  function remark(answer: string | undefined): boolean {
+    if (!engine || !answer) return false;
     const kept: Source[] = JSON.parse(engine.stillPicked(sources(), answer));
-    if (!carryOut(answer) || heldBars) return;
-    picks = picks.filter((pick) => kept.some(({ id, nth }) => id === pick.id && nth === pick.nth));
-    describe();
+    if (!carryOut(answer)) return false;
+    if (!heldBars) {
+      picks = picks.filter((pick) => kept.some(({ id, nth }) => id === pick.id && nth === pick.nth));
+      describe();
+    }
+    return true;
   }
 </script>
 
@@ -2523,7 +2887,7 @@
     />
     <div class="workspace">
       <main bind:this={workspace}>
-        <div class="sheet">
+        <div class="sheet" role="presentation" onpointerdown={pressed}>
           {#if page}
             {@const topGroup = canDelete || canRestToggle}
             {@const midGroup = notes.length > 0 || chords.length > 0 || holding.rests.length > 0 || clefHere !== null}
@@ -2542,9 +2906,9 @@
                   {zoom}
                   dragged={draggedNotes}
                   {dragSteps}
-                  muted={typing?.key}
-                  onpick={pickAt}
-                  onsweep={sweepIn}
+                  muted={along ? (along.spot.ink ? key(along.spot.ink) : undefined) : typing?.key}
+                  onpick={clickedAt}
+                  onsweep={swept}
                   onhover={hoverAt}
                   onopen={doubleAt}
                   oncontext={contextAt}
@@ -2684,6 +3048,11 @@
                       <ContextMenu.SubContent class="menu">
                         {@render menuItem(m.ctx_text(), openText, keysFor('text'))}
                         {@render menuItem(m.ctx_tempo(), openTempo, keysFor('tempo'))}
+                        {#if lyricsStart}
+                          {@render menuItem(m.ctx_lyrics(), () => {
+                            if (lyricsStart) typeAlong(lyricsStart);
+                          })}
+                        {/if}
                         <ContextMenu.Separator class="menu-separator" />
                         {#each rehearsalChoices as [style, label] (style)}
                           {@render menuToggle(label, () => setMark({ Rehearsal: style }), placeMarks.rehearsal === style)}
@@ -2773,6 +3142,34 @@
             onkeydown={typing_key}
             onblur={commit}
           />
+        {/if}
+        {#if along && fieldBox}
+          <!-- One element from the first note to the last, so that the input
+               method stays on. Its value is written by `put`. -->
+          {#key along.run}
+            <input
+              bind:this={field}
+              class="typing along"
+              aria-label={m.ctx_lyrics()}
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
+              autocorrect="off"
+              style:left="{fieldBox.left}px"
+              style:top="{fieldBox.top}px"
+              style:width="{fieldBox.width}px"
+              style:height="{fieldBox.height}px"
+              style:line-height="{fieldBox.height}px"
+              style:font={fieldBox.font}
+              style:text-align={fieldBox.align}
+              onkeydown={alongKey}
+              onbeforeinput={alongHistory}
+              oninput={alongInput}
+              oncompositionend={alongChanged}
+              onpaste={alongPaste}
+              onblur={alongBlurred}
+            />
+          {/key}
         {/if}
         </div>
       </main>
@@ -2900,5 +3297,15 @@
     background: var(--paper);
     color: var(--selected);
     line-height: 1;
+  }
+
+  /* Room kept around the field where it is scrolled to. */
+  .along {
+    scroll-margin: 2em 4em;
+  }
+
+  /* Light enough to read the text through, which is drawn in the same hue. */
+  .along::selection {
+    background: color-mix(in oklch, var(--selected) 25%, transparent);
   }
 </style>

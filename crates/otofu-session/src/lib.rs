@@ -34,7 +34,7 @@ use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Articulation, BeamAction, Beats, Blank, BreathShape, Chord, Clef, ClefShape,
     Command, Direction, DirectionKind, Duration, EditError, Event, EventAt, Fermata, Fingering,
-    Grace, Id, Instrument, Key, Located, Lyric, Measure, MeasureAttributes, Note, NotePlacement,
+    Grace, Id, Instrument, Key, Located, Measure, MeasureAttributes, Note, NotePlacement,
     NoteValue, NoteheadShape, Part, Pitch, Rest, Score, ScoreInfo, SpannerKind, StemDirection,
     Step, TREMOLO_PAIR_RATIO, TimeSignature, TupletRatio, VoiceRef,
 };
@@ -1385,18 +1385,17 @@ impl Session {
     /// the role a click answered with.
     ///
     /// Not part of [`Session::read`], which takes an id alone: one id names all
-    /// six credits of a title block and every lyric of a chord, so the `nth`
-    /// beside it is half the question. The role is the other half, because a
-    /// chord numbers its lyrics and its directions in two separate lists and
-    /// the source cannot tell them apart.
+    /// six credits of a title block, so the `nth` beside it is half the
+    /// question. The role is the other half, because an event numbers each kind
+    /// of its marks in a list of its own and the source cannot tell them apart.
     ///
     /// Answers `None` for anything that is not text a person wrote — a measure
     /// number, an ending, a dynamic, which are drawn from something other than
-    /// a string.
+    /// a string. A lyric is typed along the notes instead, through
+    /// [`Session::typed`].
     pub fn wording(&self, id: Id, nth: u16, role: MarkRole) -> Option<&str> {
         match self.written(id, nth, role)? {
             Written::Credit(text) | Written::Label(text) => text.as_deref(),
-            Written::Sung(lyric) => Some(&lyric.text),
             Written::Said(text) => Some(text),
         }
     }
@@ -1404,7 +1403,7 @@ impl Session {
     /// What setting that text to something else takes.
     ///
     /// The commands go straight to [`Session::apply`]. Several of them replace
-    /// a whole block or list — a title block, a chord's lyrics — because that
+    /// a whole block or list — a title block, an event's directions — because that
     /// is the shape the model offers; building the replacement is the engine's
     /// work rather than the caller's, since only the engine holds the rest of
     /// what goes in it.
@@ -1412,8 +1411,7 @@ impl Session {
     /// Empty text clears a credit or a name, which stops it being drawn at all.
     /// Blank words or rehearsal mark take the direction off, since kept they
     /// would be a mark nobody can see or click. A rehearsal mark goes as
-    /// [`Session::erasure`] takes it off. A lyric keeps empty text: a
-    /// blank syllable is a real thing to have typed.
+    /// [`Session::erasure`] takes it off.
     pub fn rewording(&self, id: Id, nth: u16, role: MarkRole, text: &str) -> Option<Vec<Command>> {
         let blank = |text: &str| (!text.is_empty()).then(|| text.to_owned());
         let command = match self.written(id, nth, role)? {
@@ -1447,14 +1445,6 @@ impl Session {
                 }
                 _ => return None,
             },
-            Written::Sung(_) => {
-                let Event::Chord(chord) = self.event_of(id)? else {
-                    return None;
-                };
-                let mut lyrics = chord.lyrics.clone();
-                lyrics.get_mut(listed(id, nth, Attached::Lyric)?)?.text = text.to_owned();
-                Command::SetLyrics { chord: id, lyrics }
-            }
             Written::Said(_) => {
                 let at = listed(id, nth, Attached::Direction)?;
                 if text.trim().is_empty() {
@@ -2728,12 +2718,6 @@ impl Session {
                 }
                 _ => return None,
             },
-            MarkRole::Lyric => {
-                let Event::Chord(chord) = self.event_of(id)? else {
-                    return None;
-                };
-                Written::Sung(chord.lyrics.get(listed(id, nth, Attached::Lyric)?)?)
-            }
             MarkRole::Direction => match &self
                 .event_of(id)?
                 .directions()
@@ -5365,7 +5349,6 @@ enum Written<'a> {
     /// A part's or a group's name, either the full one or the abbreviation,
     /// which are set as a pair.
     Label(&'a Option<String>),
-    Sung(&'a Lyric),
     Said(&'a String),
 }
 

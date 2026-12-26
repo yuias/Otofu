@@ -10,6 +10,7 @@ import init, {
   formats as formatsBinding,
   importFile as importFileBinding,
   importMidi as importMidiBinding,
+  lyricPaste,
   midiSummary as midiSummaryBinding,
   quantisationDefaults as quantisationDefaultsBinding,
 } from '../wasm/otofu.js';
@@ -31,7 +32,7 @@ import type {
   StaffMapping,
 } from './commands';
 
-export { Otofu };
+export { Otofu, lyricPaste };
 
 // The same pairing the command line falls back to, in the order it puts them:
 // a serif, upright regular first, then the Japanese face designed alongside it

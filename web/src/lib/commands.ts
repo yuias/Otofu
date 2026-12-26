@@ -193,7 +193,53 @@ export type Command =
   | { RemoveSpanner: { id: number } }
   | { SetGraces: { chord: number; graces: Grace[] } }
   | { SetDirections: { event: number; directions: Direction[] } }
-  | { SetInfo: { info: ScoreInfo } };
+  | { SetInfo: { info: ScoreInfo } }
+  | { SetLyrics: { chord: number; lyrics: unknown[] } };
+
+/// Where the field that goes along the notes stands, as `Otofu.typeStart` and
+/// `Otofu.typeAt` answer. `measure` is a bar of one staff, `onset` a moment in
+/// it.
+export type TypePlace =
+  | { Syllable: { chord: number; verse: number } }
+  | { ChordName: { measure: number; onset: Beats } };
+
+/// How to draw that field, in the page's staff spaces, as `Otofu.typeSpot`
+/// answers.
+export type TypeSpot = {
+  page: number;
+  x: number;
+  baseline: number;
+  /// Cap height.
+  size: number;
+  align: 'Start' | 'Center' | 'End';
+  /// Ahead of the document's text fonts.
+  family: string | null;
+  /// What is written there; empty where nothing is.
+  text: string;
+  /// The ink the field covers.
+  ink: { id: number; nth: number } | null;
+  /// The note or rest to select when typing ends.
+  owner: number;
+};
+
+/// How the field is left.
+export type Leave =
+  | 'Stay'
+  | 'Next'
+  | 'Previous'
+  | 'NextBar'
+  | 'PreviousBar'
+  | 'VerseDown'
+  | 'VerseUp'
+  | 'Join'
+  | 'End';
+
+/// What `Otofu.typed` answers. `to` is null where typing has ended. A null
+/// `text` is what is written at `to`, selected whole. `left_over` counts the
+/// pieces of a text that had no note left.
+export type TypedAnswer =
+  | { Ok: { commands: Command[]; to: TypePlace | null; text: string | null; left_over: number } }
+  | { Err: 'NotAChordName' };
 
 /// What a selection resolves to, as `Otofu.held` answers: the ids of its notes,
 /// of the chords and grace groups those belong to, of its rests, and of its ties
