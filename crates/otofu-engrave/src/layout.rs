@@ -290,6 +290,11 @@ impl<'a> Marks<'a> {
         }
     }
 
+    /// What the list holds, for a mark drawn clear of those before it.
+    pub(crate) fn drawn(&self) -> &[Mark] {
+        self.into
+    }
+
     /// Adds one mark, giving it this list's source unless it names its own.
     pub fn push(&mut self, mark: impl Into<Mark>) {
         let mut mark = mark.into();

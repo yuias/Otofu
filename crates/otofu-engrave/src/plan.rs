@@ -844,6 +844,32 @@ const GRACE_SLUR_LIFT: f32 = 1.0;
 /// How far left of the notehead it leads into that slur ends.
 const GRACE_SLUR_END_GAP: f32 = 0.4;
 
+// The slur from graces to a note on their staff. The ends and depth are set
+// near where Finale's exports of the Mozart, Beethoven sample songs and the
+// piano sonata put them, which differ among themselves; the rest is by eye.
+/// From the first grace's lowest head to the start of a slur under the notes.
+const GRACE_SLUR_UNDER_HEAD: f32 = 0.2;
+/// From the first grace's stem tip to the start of a slur over the notes.
+/// Finale: 0.5 to 0.7.
+const GRACE_SLUR_OVER_TIP: f32 = 0.5;
+/// From the left edge of the note to the end of a slur under the notes.
+/// Finale: 0.15 to 0.45.
+const GRACE_SLUR_BESIDE: f32 = 0.2;
+/// From the left edge of the note's head to the end of a slur over it.
+/// Finale: from 0.1 left of it to 0.6 right.
+const GRACE_SLUR_INSET: f32 = 0.2;
+/// From the middle of the note's head up to the end of a slur over it.
+/// Finale: 0.45 to 1.5.
+const GRACE_SLUR_OVER_HEAD: f32 = 0.8;
+/// The least the end of a slur over a beamed run stands above its last stem.
+const GRACE_SLUR_OVER_STEM: f32 = 0.25;
+/// Clearance between a grace slur and the stems, heads and signs it passes.
+const GRACE_SLUR_CLEAR: f32 = 0.15;
+/// The depth of a grace slur as a share of its length. Finale: 0.25 to 0.3.
+const GRACE_SLUR_DEPTH: f32 = 0.28;
+/// The most of its length a grace slur deepens to before its ends move off.
+const GRACE_SLUR_DEEPEST: f32 = 0.45;
+
 /// How far a slur reaches when its partner is on another system.
 const SLUR_STUB: f32 = 2.5;
 
@@ -8490,7 +8516,15 @@ fn emit_system(
     // wherever the verses are. So the curves are drawn here and measured, and
     // attached where they always were.
     let early_curves = curve_marks(
-        &system, metrics, staves, &ties, &glissandi, &slurs, left, right,
+        &system,
+        metrics,
+        staves,
+        &ties,
+        &glissandi,
+        &slurs,
+        &grace_slurs,
+        left,
+        right,
     );
     let mut cross_curves = cross_staff_curve_ids(&ties, &slurs);
     cross_curves.extend(grace_slurs);
@@ -8500,13 +8534,7 @@ fn emit_system(
     };
     // Now, so that the lyrics, the octave lines and the rows below all measure
     // these marks where they end up.
-    clear_tuplets(
-        &mut system,
-        metrics,
-        &early_curves,
-        &tuplet_sides,
-        &cross.tuplets,
-    );
+    clear_tuplets(&mut system, metrics, &early_curves, &tuplet_sides, &cross);
     clear_ornaments_of_curves(
         &mut system,
         metrics,
@@ -11753,6 +11781,7 @@ fn emit_chord(
     if chord.notes.is_empty() {
         return;
     }
+    let first_mark = marks.drawn().len();
     let ChordPlacement {
         x,
         displacement,
@@ -12094,9 +12123,36 @@ fn emit_chord(
             None => edge,
         }
     };
-    curves.spans.grace_slurs.extend(emit_graces(
-        marks, metrics, chord, reading, graces, x, ink_left,
-    ));
+    let grace_tips = emit_graces(marks, metrics, chord, graces, ink_left);
+    // What the slur draws by the note, which the marks stacked on it clear.
+    let mut slur_reach = (f32::MAX, f32::MIN);
+    if !grace_tips.is_empty() {
+        let heads: Vec<(i32, f32)> = positions
+            .iter()
+            .enumerate()
+            .map(|(index, &position)| (position, note_x(index)))
+            .collect();
+        let principal = GracePrincipal {
+            x,
+            heads: &heads,
+            head_width,
+            stem_up,
+            stem_down: !stem_up && stem_tip.is_some(),
+            shared_staff: voices >= 2,
+            first_mark,
+        };
+        let slur = emit_grace_slur(
+            marks,
+            metrics,
+            chord,
+            reading,
+            graces,
+            &grace_tips,
+            &principal,
+        );
+        curves.spans.grace_slurs.extend(slur.crossing);
+        slur_reach = slur.reach;
+    }
 
     if stem == StemDirection::None || !drawn_value(&chord.duration).has_stem() {
         let ink = chord_ink(
@@ -12113,6 +12169,7 @@ fn emit_chord(
             articulation_ink,
             scale,
         );
+        let (ink, _) = with_reach(ink, slur_reach, stem_up, None);
         let (ink, _) = with_reach(
             ink,
             emit_fingerings(
@@ -12198,13 +12255,15 @@ fn emit_chord(
     );
     // What stands outside the beam has cleared its thickness already, so the
     // marks stacked after it must not count it again.
+    let (ink, clear_tip) = with_reach(ink, slur_reach, stem_up, beam_tip);
     let (ink, clear_tip) = with_reach(
         ink,
         emit_fingerings(
-            marks, metrics, chord, &positions, centre, staff_top, ink, stem_up, beam_tip, placement,
+            marks, metrics, chord, &positions, centre, staff_top, ink, stem_up, clear_tip,
+            placement,
         ),
         stem_up,
-        beam_tip,
+        clear_tip,
     );
     let (ink, clear_tip) = with_reach(
         ink,
@@ -12340,32 +12399,27 @@ fn collect_trill_anchors(
     }
 }
 
-/// Draws the ornaments crushed in before a chord.
+/// Draws the ornaments crushed in before a chord, and returns the tip of each
+/// one's stem.
 ///
 /// Small, stems up whatever the voice does — which is the convention, and which
 /// also keeps a grace out of the argument the voices are having about stem
-/// direction. The slur to the principal is drawn whether or not the source
-/// wrote one, since it belongs to the notation rather than to the source.
+/// direction.
 ///
 /// `graces` reads each one: a grace written on another staff than its chord is
 /// placed against that staff's clef and top.
 ///
-/// `x` is the principal's notehead, where the slur lands; `ink_left` is its
-/// leftmost ink, which the run keeps `GRACE_PRINCIPAL_GAP` clear of.
-///
-/// Returns the grace note the slur is sourced by when it crosses to a chord on
-/// another staff.
+/// `ink_left` is the principal's leftmost ink, which the run keeps
+/// `GRACE_PRINCIPAL_GAP` clear of.
 fn emit_graces(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
     chord: &Chord,
-    reading: Reading,
     graces: &[Reading],
-    x: f32,
     ink_left: f32,
-) -> Option<Id> {
+) -> Vec<Point> {
     if chord.graces.is_empty() {
-        return None;
+        return Vec::new();
     }
     let step = grace_step(metrics, chord);
     // Laid out leftwards from the note they ornament, then drawn in playing
@@ -12533,22 +12587,67 @@ fn emit_graces(
         }
     }
 
-    // The small slur, from the first grace to the note it leads into. It is
-    // the ornament's own mark rather than the principal's, so the first grace
-    // names it as the beam over the run does.
+    tips
+}
+
+/// The chord a grace slur leads into, as its slur sees it.
+struct GracePrincipal<'a> {
+    /// The column of its noteheads.
+    x: f32,
+    /// Staff position and left edge of each notehead.
+    heads: &'a [(i32, f32)],
+    head_width: f32,
+    stem_up: bool,
+    /// Whether a stem is drawn, and downwards: it runs down the head's left.
+    stem_down: bool,
+    /// Whether another voice shares the staff.
+    shared_staff: bool,
+    /// Where the marks of the chord and its graces start in the list.
+    first_mark: usize,
+}
+
+struct GraceSlur {
+    /// The grace note the slur is sourced by, where it crosses to a chord on
+    /// another staff.
+    crossing: Option<Id>,
+    /// The vertical reach of the slur by the principal, `(f32::MAX, f32::MIN)`
+    /// where the marks stacked on the chord need not clear it.
+    reach: (f32, f32),
+}
+
+/// Draws the small slur from a chord's first grace to the chord, whether or not
+/// the source wrote one, since it belongs to the notation rather than to the
+/// source.
+///
+/// Set as Finale sets it: under the noteheads to the lower left of the note,
+/// except that graces rising to a note with its stem down take it over their
+/// stems to above the note's head.
+fn emit_grace_slur(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    chord: &Chord,
+    reading: Reading,
+    graces: &[Reading],
+    tips: &[Point],
+    principal: &GracePrincipal<'_>,
+) -> GraceSlur {
+    // It is the ornament's own mark rather than the principal's, so the first
+    // grace names it as the beam over the run does.
     let leader = chord
         .graces
         .first()
         .and_then(|grace| grace.notes.first())
         .map_or(chord.id, |note| note.id);
+    let head_width = metrics.width(grace_head(&chord.graces[0])) * metrics.grace_scale;
+    // The first stem stands at the right edge of the first head.
+    let first = tips[0].x + metrics.stem * metrics.grace_scale * 0.5 - head_width;
+    let head_x = first + head_width * 0.5;
 
     // The first grace stands on another staff than the chord: the slur
     // crosses between them, leaning away from the note it leads into.
     if graces[0].shift != reading.shift {
         let note_y = |position: i32| reading.staff_top + staffpos::offset(position);
         let positions = chord.notes.iter().map(|note| reading.position(note));
-        let head_x =
-            first + metrics.width(grace_head(&chord.graces[0])) * metrics.grace_scale * 0.5;
         let (from_y, to_y) = if graces[0].staff_top > reading.staff_top {
             // The grace is below: the slur leaves above its stem tip and lands
             // on the chord's lowest note.
@@ -12578,40 +12677,211 @@ fn emit_graces(
             metrics,
             MarkRole::Slur,
             Point::new(head_x, from_y),
-            Point::new(x - GRACE_SLUR_END_GAP, to_y),
+            Point::new(principal.x - GRACE_SLUR_END_GAP, to_y),
             SLUR_SHAPE,
         );
-        return Some(leader);
+        return GraceSlur {
+            crossing: Some(leader),
+            reach: (f32::MAX, f32::MIN),
+        };
     }
 
-    let from = Point::new(
-        first,
-        graces[0].staff_top + staffpos::offset(grace_top(chord, graces)) - SLUR_GAP,
-    );
-    let to = Point::new(x, from.y);
-    push_curve(
+    let outer = |reading: Reading, notes: &[Note]| {
+        let positions = notes.iter().map(|note| reading.position(note));
+        (
+            positions.clone().min().unwrap_or(0),
+            positions.max().unwrap_or(0),
+        )
+    };
+    let (grace_low, grace_high) = outer(graces[0], &chord.graces[0].notes);
+    let (low, high) = outer(reading, &chord.notes);
+    // A later grace of the run may stand on another staff, and takes the
+    // run's beam with it, or a slur would have to reach that far too.
+    let away: Vec<Id> = chord
+        .graces
+        .iter()
+        .zip(graces)
+        .filter(|(_, reading)| reading.shift != graces[0].shift)
+        .flat_map(|(grace, _)| {
+            std::iter::once(grace.id).chain(grace.notes.iter().map(|note| note.id))
+        })
+        .collect();
+    // Under a stem-down note of a shared staff's lower voice there is nothing
+    // but its own notes, where over it stands the other voice.
+    let above =
+        !principal.stem_up && !principal.shared_staff && away.is_empty() && grace_high < high;
+    // Towards the slur's side, `y` down.
+    let side = if above { -1.0 } else { 1.0 };
+    let outer_position = if above { high } else { low };
+    let outer_y = reading.staff_top + staffpos::offset(outer_position);
+    // A second puts a head on the other side of the stem, which the end stays
+    // left of too.
+    let outer_left = principal
+        .heads
+        .iter()
+        .filter(|(position, _)| (position - outer_position).abs() <= 1)
+        .map(|&(_, left)| left)
+        .fold(f32::MAX, f32::min);
+
+    let drawn = &marks.drawn()[principal.first_mark..];
+    let of_principal = |mark: &Mark| match mark.role() {
+        MarkRole::Arpeggio => true,
+        MarkRole::Accidental => mark
+            .source
+            .is_some_and(|source| chord.notes.iter().any(|note| note.id == source.id)),
+        _ => false,
+    };
+    // How far towards the side a box reaches, as a distance along `side`.
+    let reach = |rect: &Rect| {
+        if above { -rect.top } else { rect.bottom }
+    };
+
+    let (from, mut to) = if above {
+        let mut end_y = outer_y - GRACE_SLUR_OVER_HEAD;
+        // A beam reaches as far as the last stem, so the end stays over it; a
+        // lone flag is small enough to come down past.
+        if tips.len() > 1 {
+            end_y = end_y.min(tips[tips.len() - 1].y - GRACE_SLUR_OVER_STEM);
+        }
+        (
+            Point::new(tips[0].x, tips[0].y - GRACE_SLUR_OVER_TIP),
+            Point::new(outer_left + GRACE_SLUR_INSET, end_y),
+        )
+    } else {
+        (
+            Point::new(
+                head_x,
+                graces[0].staff_top
+                    + staffpos::offset(grace_low)
+                    + 0.5 * metrics.grace_scale
+                    + GRACE_SLUR_UNDER_HEAD,
+            ),
+            Point::new(outer_left - GRACE_SLUR_BESIDE, outer_y + 0.5),
+        )
+    };
+    // An articulation reaching to where the slur would end keeps its place.
+    // Over the stems there is room to end above it; under the heads the slur
+    // ends beside it, next to the head.
+    for rect in drawn
+        .iter()
+        .filter(|mark| mark.role() == MarkRole::Articulation)
+        .map(|mark| hit::bounds(mark, metrics))
+    {
+        // The curve bulges a little past its end.
+        let near = to.x + 3.0 * GRACE_SLUR_CLEAR;
+        if rect.left < near && reach(&rect) + GRACE_SLUR_CLEAR > side * to.y {
+            if above {
+                to.y = side * (reach(&rect) + GRACE_SLUR_CLEAR);
+            } else {
+                to.x = to.x.min(rect.left - 2.0 * GRACE_SLUR_CLEAR);
+            }
+        }
+    }
+    // How far the note's signs reach past where the slur would end.
+    let blocked = drawn
+        .iter()
+        .filter(|mark| of_principal(mark))
+        .map(|mark| reach(&hit::bounds(mark, metrics)) + GRACE_SLUR_CLEAR)
+        .fold(f32::MIN, f32::max);
+    if blocked > side * to.y {
+        let articulated = drawn
+            .iter()
+            .any(|mark| mark.role() == MarkRole::Articulation);
+        if above || principal.stem_down || articulated {
+            to.y = side * blocked;
+        } else {
+            // Ending under the head, the curve passes below the sign and
+            // still reaches its note.
+            to = Point::new(
+                outer_left + principal.head_width * 0.5,
+                outer_y + 0.5 + GRACE_SLUR_UNDER_HEAD,
+            );
+        }
+    }
+
+    // Articulations are left out: the end has moved clear of them, and arching
+    // around one beside the end would hook the curve past its note.
+    let obstacles: Vec<Rect> = drawn
+        .iter()
+        .filter(|mark| {
+            matches!(
+                mark.role(),
+                MarkRole::Notehead
+                    | MarkRole::Accidental
+                    | MarkRole::Arpeggio
+                    | MarkRole::Stem
+                    | MarkRole::Flag
+                    | MarkRole::Beam
+            ) && !mark.source.is_some_and(|source| away.contains(&source.id))
+        })
+        .map(|mark| hit::bounds(mark, metrics))
+        .collect();
+    let (dx, dy) = (to.x - from.x, to.y - from.y);
+    let len = dx.hypot(dy);
+    // The ends stand a head's width or more apart, so `len` is never zero and
+    // `dx` is positive, which makes this the normal on the slur's side.
+    let normal = (-side * dy / len, side * dx / len);
+    // How far each point of the obstacles' edges stands towards the side from
+    // the line joining the ends, clearance included, and where along it.
+    let reaches: Vec<(f32, f32)> = obstacles
+        .iter()
+        .flat_map(|rect| {
+            (0..=8).flat_map(move |step| {
+                let t = step as f32 / 8.0;
+                let x = rect.left + (rect.right - rect.left) * t;
+                let y = rect.top + (rect.bottom - rect.top) * t;
+                [
+                    Point::new(x, rect.top),
+                    Point::new(x, rect.bottom),
+                    Point::new(rect.left, y),
+                    Point::new(rect.right, y),
+                ]
+            })
+        })
+        .filter_map(|point| {
+            let (px, py) = (point.x - from.x, point.y - from.y);
+            let t = (px * dx + py * dy) / (len * len);
+            // Beside the ends the curve has no depth to spend; the ends are
+            // placed clear of what stands there.
+            (0.1..=0.9)
+                .contains(&t)
+                .then_some((t, px * normal.0 + py * normal.1 + GRACE_SLUR_CLEAR))
+        })
+        .collect();
+    let depth = (len * GRACE_SLUR_DEPTH).clamp(0.3, 0.8);
+    let deepest = (len * GRACE_SLUR_DEEPEST).clamp(0.6, 1.4);
+    // The curve leaves the line between its ends by `4 h t (1 - t)`.
+    let height = reaches
+        .iter()
+        .map(|&(t, reach)| reach / (4.0 * t * (1.0 - t)))
+        .fold(depth, f32::max)
+        .min(deepest);
+    // What an arch that deep still leaves in the way moves both ends off.
+    let lift = reaches
+        .iter()
+        .map(|&(t, reach)| reach - 4.0 * height * t * (1.0 - t))
+        .fold(0.0, f32::max);
+    let moved = |point: Point| Point::new(point.x + normal.0 * lift, point.y + normal.1 * lift);
+    let (from, to) = (moved(from), moved(to));
+    let start = marks.drawn().len();
+    push_arched_curve(
         &mut marks.on(Source::new(leader)),
         metrics,
         MarkRole::Slur,
         from,
         to,
-        false,
-        SLUR_SHAPE.height(to.x - from.x),
+        normal,
+        height,
     );
-    None
-}
-
-/// The highest note any of a chord's graces reaches on the staff the first of
-/// them is drawn on, which is what their slur has to clear.
-fn grace_top(chord: &Chord, graces: &[Reading]) -> i32 {
-    chord
-        .graces
-        .iter()
-        .zip(graces)
-        .filter(|(_, reading)| reading.shift == graces[0].shift)
-        .flat_map(|(grace, reading)| grace.notes.iter().map(|note| reading.position(note)))
-        .max()
-        .unwrap_or(0)
+    let right = outer_left + principal.head_width;
+    let reach = match &marks.drawn()[start].kind {
+        MarkKind::Path(shape) => path_extent_between(&shape.path, outer_left - 0.6, right),
+        _ => None,
+    };
+    GraceSlur {
+        crossing: None,
+        reach: reach.unwrap_or((f32::MAX, f32::MIN)),
+    }
 }
 
 /// One end of a tie, remembered while the measures are laid out.
@@ -19159,6 +19429,7 @@ fn emit_slurs(
     metrics: &Metrics,
     anchors: &[SlurAnchor],
     staves: &[StaffLayout],
+    crossing: &FxHashSet<Id>,
     left: f32,
     right: f32,
 ) {
@@ -19206,6 +19477,7 @@ fn emit_slurs(
             &mut Marks::of(&mut curves[anchor.staff], Source::new(anchor.spanner)),
             metrics,
             measures,
+            crossing,
             from,
             to,
             below,
@@ -19225,6 +19497,7 @@ fn emit_slurs(
             &mut Marks::of(&mut curves[anchor.staff], Source::new(anchor.spanner)),
             metrics,
             measures,
+            crossing,
             from,
             to,
             below,
@@ -19253,6 +19526,7 @@ fn curve_marks(
     ties: &[Vec<TieAnchor>],
     glissandi: &[Vec<GlissandoAnchor>],
     slurs: &[Vec<SlurAnchor>],
+    crossing: &FxHashSet<Id>,
     left: f32,
     right: f32,
 ) -> Vec<Vec<Mark>> {
@@ -19277,6 +19551,7 @@ fn curve_marks(
             metrics,
             &part_slurs,
             &system.staves,
+            crossing,
             left,
             right,
         );
@@ -19530,9 +19805,26 @@ fn clear_tuplets(
     metrics: &Metrics,
     curves: &[Vec<Mark>],
     sides: &[Vec<(Id, bool)>],
-    cross_staff: &FxHashSet<Id>,
+    cross: &CrossStaff,
 ) {
     for ((staff, curves), sides) in system.staves.iter_mut().zip(curves).zip(sides) {
+        // The small slurs of graces stand among the measures' marks, as the
+        // tuplets moved here do, so they are copied out.
+        let grace_slurs: Vec<Path> = staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .filter(|mark| {
+                mark.role() == MarkRole::Slur
+                    && !mark
+                        .source
+                        .is_some_and(|source| cross.curves.contains(&source.id))
+            })
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Path(shape) => Some(shape.path.clone()),
+                _ => None,
+            })
+            .collect();
         let paths: Vec<&Path> = curves
             .iter()
             .filter(|mark| matches!(mark.role(), MarkRole::Slur | MarkRole::Tie))
@@ -19540,6 +19832,7 @@ fn clear_tuplets(
                 MarkKind::Path(shape) => Some(&shape.path),
                 _ => None,
             })
+            .chain(&grace_slurs)
             .collect();
         let fingerings: Vec<Rect> = staff
             .measures
@@ -19552,7 +19845,7 @@ fn clear_tuplets(
             continue;
         }
         for &(id, above) in sides {
-            if cross_staff.contains(&id) {
+            if cross.tuplets.contains(&id) {
                 continue;
             }
             let source = Some(Source::new(id));
@@ -19647,20 +19940,21 @@ fn push_slur(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
     measures: &[MeasureLayout],
+    crossing: &FxHashSet<Id>,
     mut from: Point,
     mut to: Point,
     below: bool,
 ) {
     // Only as deep as the notes under it need: Finale raises a slur just
     // clear of them rather than adding its usual depth on top.
-    let needed = slur_clearance(measures, metrics, from, to, below);
+    let needed = slur_clearance(measures, metrics, crossing, from, to, below);
     let height = if needed > MAX_SLUR_HEIGHT {
         // Arching deeper would swing the curve far past the notes' own
         // staff, so the rest is made up by standing the ends off the notes,
         // which is how Finale draws a slur over a wide run.
         let side = if below { 1.0 } else { -1.0 };
         let (start, end) = slur_lift(
-            &slur_reaches(measures, metrics, from, to, below),
+            &slur_reaches(measures, metrics, crossing, from, to, below),
             side * (from.y - to.y),
         );
         // A lift beyond the arch's own height means the notes stand far past
@@ -19688,11 +19982,12 @@ fn push_slur(
 fn slur_clearance(
     measures: &[MeasureLayout],
     metrics: &Metrics,
+    crossing: &FxHashSet<Id>,
     from: Point,
     to: Point,
     below: bool,
 ) -> f32 {
-    slur_reaches(measures, metrics, from, to, below)
+    slur_reaches(measures, metrics, crossing, from, to, below)
         .iter()
         .fold(0.0f32, |needed, &(t, reach)| {
             needed.max(reach / (4.0 * t * (1.0 - t)))
@@ -19702,9 +19997,13 @@ fn slur_clearance(
 /// How far each note between a slur's ends stands out from the straight line
 /// joining them, towards the side the slur is on (SLUR_GAP included), as
 /// `(position along the slur from 0 to 1, reach)`.
+///
+/// The slurs of graces in `crossing` are left out: they run to the other staff,
+/// far past anything a slur on this one could clear.
 fn slur_reaches(
     measures: &[MeasureLayout],
     metrics: &Metrics,
+    crossing: &FxHashSet<Id>,
     from: Point,
     to: Point,
     below: bool,
@@ -19717,6 +20016,13 @@ fn slur_reaches(
     let mut reaches = Vec::new();
     for measure in measures {
         for mark in &measure.marks {
+            if mark.role() == MarkRole::Slur
+                && mark
+                    .source
+                    .is_some_and(|source| crossing.contains(&source.id))
+            {
+                continue;
+            }
             let Some(point) = obstacle(mark, metrics, below) else {
                 continue;
             };
@@ -19830,6 +20136,18 @@ fn obstacle(mark: &Mark, metrics: &Metrics, below: bool) -> Option<Point> {
             };
             Some(Point::new((line.from.x + line.to.x) * 0.5, y))
         }
+        // Only a grace's small slur stands among a measure's marks; the
+        // written curves are not attached to the staff yet.
+        MarkKind::Path(shape) if shape.role == MarkRole::Slur => {
+            let side = if below { 1.0 } else { -1.0 };
+            let mut furthest: Option<Point> = None;
+            for_each_chord(&shape.path.commands, |_, to| {
+                if furthest.is_none_or(|point| side * to.y > side * point.y) {
+                    furthest = Some(to);
+                }
+            });
+            furthest
+        }
         _ => None,
     }
 }
@@ -19925,7 +20243,22 @@ fn push_leaning_curve(
     if nx > 0.0 || (nx == 0.0 && ny > 0.0) {
         (nx, ny) = (-nx, -ny);
     }
-    let height = shape.height(len);
+    push_arched_curve(marks, metrics, role, from, to, (nx, ny), shape.height(len));
+}
+
+/// Builds a crescent between two points at any slope, `height` deep along the
+/// unit `normal` of the line between them.
+fn push_arched_curve(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    role: MarkRole,
+    from: Point,
+    to: Point,
+    normal: (f32, f32),
+    height: f32,
+) {
+    let (dx, dy) = (to.x - from.x, to.y - from.y);
+    let (nx, ny) = normal;
     // A cubic reaches three quarters of its control offset at the midpoint.
     let outer = height / 0.75;
     let inner = (height - metrics.tie_thickness).max(0.0) / 0.75;
@@ -29005,6 +29338,555 @@ mod tests {
         );
     }
 
+    /// A chord on `notes` with a grace before it for each of `graces`, each of
+    /// which may be a chord of its own. A pitch is a step, an alteration and
+    /// an octave; an alteration is written with its sign.
+    fn graced_chord(
+        value: NoteValue,
+        notes: &[(Step, i8, i8)],
+        graces: &[&[(Step, i8, i8)]],
+    ) -> Chord {
+        let note = |&(step, alter, octave): &(Step, i8, i8)| {
+            let mut note = Note::new(Pitch::new(step, alter, octave));
+            note.accidental = (alter != 0).then_some(Accidental::Sharp);
+            note
+        };
+        let (step, _, octave) = notes[0];
+        let mut chord = Chord::single(Pitch::new(step, 0, octave), Duration::new(value));
+        chord.notes = notes.iter().map(note).collect();
+        for pitches in graces {
+            let (step, _, octave) = pitches[0];
+            let mut grace = Grace::single(Pitch::new(step, 0, octave), NoteValue::Eighth);
+            grace.notes = pitches.iter().map(note).collect();
+            chord.graces.push(grace);
+        }
+        chord
+    }
+
+    /// What the slur of the one graced chord in `score` does.
+    struct GraceSlurDrawn {
+        above: bool,
+        from: Point,
+        to: Point,
+        /// The roles of the marks the curve runs through.
+        crossed: Vec<MarkRole>,
+        /// The notehead of the first grace.
+        grace: Point,
+        /// The top of the first grace's stem.
+        tip: f32,
+        /// The chord's noteheads, highest first.
+        heads: Vec<Point>,
+    }
+
+    fn grace_slur_drawn(font: &otofu_font::SmuflFont, score: &Score) -> GraceSlurDrawn {
+        let metrics = Metrics::new(font, &otofu_font::NominalText);
+        let chord = score.parts[0].staves[0].measures[0]
+            .voices
+            .iter()
+            .flat_map(|voice| &voice.events)
+            .find_map(|event| match event {
+                Event::Chord(chord) if !chord.graces.is_empty() => Some(chord),
+                _ => None,
+            })
+            .expect("a graced chord");
+        let layout = engrave(
+            score,
+            font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let grace_note = chord.graces[0].notes[0].id;
+        let (from, to, controls) = slur_of(staff, grace_note);
+        let mut segments = Vec::new();
+        for mark in marks_sourced_by(staff, &[grace_note]) {
+            if let MarkKind::Path(shape) = &mark.kind {
+                for_each_chord(&shape.path.commands, |a, b| segments.push((a, b)));
+            }
+        }
+        // Whether a segment has a point inside the box.
+        let cuts = |rect: Rect| {
+            segments.iter().any(|&(a, b)| {
+                (0..=16).any(|step| {
+                    let t = step as f32 / 16.0;
+                    rect.contains(Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
+                })
+            })
+        };
+        let measure_marks = staff.measures.iter().flat_map(|measure| &measure.marks);
+        let crossed = measure_marks
+            .chain(&staff.marks)
+            .filter(|mark| {
+                !matches!(
+                    mark.role(),
+                    MarkRole::StaffLine | MarkRole::Barline | MarkRole::LedgerLine | MarkRole::Slur
+                )
+            })
+            .filter(|mark| {
+                let rect = hit::bounds(mark, &metrics);
+                // A glyph's box is more than its ink. A line's is its ink, and
+                // a stem is thinner than the inset.
+                let inset = match mark.kind {
+                    MarkKind::Line(_) => 0.0,
+                    _ => 0.06,
+                };
+                cuts(Rect::new(
+                    rect.left + inset,
+                    rect.top + inset,
+                    rect.right - inset,
+                    rect.bottom - inset,
+                ))
+            })
+            .map(Mark::role)
+            .collect();
+        let tip = marks_sourced_by(staff, &[chord.graces[0].id])
+            .into_iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::Stem => Some(line.to.y),
+                _ => None,
+            })
+            .expect("the grace's stem");
+        let mut heads: Vec<Point> = chord
+            .notes
+            .iter()
+            .map(|note| notehead_at(staff, note.id).expect("a notehead"))
+            .collect();
+        heads.sort_by(|a, b| a.y.total_cmp(&b.y));
+        let straight = from.y + (to.y - from.y) / 3.0;
+        GraceSlurDrawn {
+            above: controls[0].y < straight,
+            from,
+            to,
+            crossed,
+            grace: notehead_at(staff, grace_note).expect("the grace's notehead"),
+            tip,
+            heads,
+        }
+    }
+
+    /// `voices` in one 4/4 treble measure, every element named.
+    fn graced_voices(voices: Vec<Vec<Event>>) -> Score {
+        let mut score = one_measure_score(TimeSignature::new(4, 4), voices);
+        score.assign_ids();
+        score
+    }
+
+    fn graced_score(chord: Chord) -> Score {
+        graced_voices(vec![vec![Event::Chord(chord)]])
+    }
+
+    #[test]
+    fn a_grace_slur_runs_under_the_heads_unless_it_rises_to_a_down_stem() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let e5 = (Step::E, 0, 5);
+        let a4 = (Step::A, 0, 4);
+        // (what, grace, note)
+        for (case, grace, note) in [
+            ("falling to a down stem", (Step::G, 0, 5), e5),
+            ("falling to an up stem", (Step::D, 0, 5), a4),
+            ("level with a down stem", e5, e5),
+            ("level with an up stem", a4, a4),
+            ("rising to an up stem", (Step::E, 0, 4), a4),
+            ("on ledger lines", (Step::B, 0, 3), (Step::C, 0, 4)),
+        ] {
+            let chord = graced_chord(NoteValue::Quarter, &[note], &[&[grace]]);
+            let slur = grace_slur_drawn(&font, &graced_score(chord));
+            assert!(!slur.above, "{case}: the slur should run under the heads");
+            assert!(
+                slur.from.y > slur.grace.y && (0.0..1.0).contains(&(slur.from.x - slur.grace.x)),
+                "{case}: it should start under the grace head: {:?} {:?}",
+                slur.from,
+                slur.grace
+            );
+            let head = slur.heads[0];
+            assert!(
+                slur.to.x < head.x && (0.0..1.0).contains(&(slur.to.y - head.y)),
+                "{case}: it should end at the note's lower left: {:?} {head:?}",
+                slur.to
+            );
+            assert_eq!(slur.crossed, [], "{case}");
+        }
+    }
+
+    #[test]
+    fn a_grace_slur_rising_to_a_down_stem_runs_over_the_stems() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let note = (Step::C, 0, 5);
+        for (case, graces, value) in [
+            ("a flag", vec![(Step::D, 0, 4)], NoteValue::Quarter),
+            (
+                "a beam above the note",
+                vec![(Step::G, 0, 4), (Step::A, 0, 4), (Step::B, 0, 4)],
+                NoteValue::Quarter,
+            ),
+            ("a leap", vec![(Step::C, 0, 4)], NoteValue::Quarter),
+            // No stem is drawn, but the slur goes where the stem would put it.
+            ("a whole note", vec![(Step::F, 0, 4)], NoteValue::Whole),
+        ] {
+            let graces: Vec<[(Step, i8, i8); 1]> = graces.iter().map(|&pitch| [pitch]).collect();
+            let graces: Vec<&[(Step, i8, i8)]> = graces.iter().map(|grace| &grace[..]).collect();
+            let chord = graced_chord(value, &[note], &graces);
+            let slur = grace_slur_drawn(&font, &graced_score(chord));
+            assert!(slur.above, "{case}: the slur should run over the stems");
+            assert!(
+                slur.from.y < slur.tip,
+                "{case}: it should start above the stem tip {}: {:?}",
+                slur.tip,
+                slur.from
+            );
+            let head = slur.heads[0];
+            assert!(
+                slur.to.y <= head.y - 0.5 && (-0.5..0.8).contains(&(slur.to.x - head.x)),
+                "{case}: it should end above the note's head: {:?} {head:?}",
+                slur.to
+            );
+            assert_eq!(slur.crossed, [], "{case}");
+        }
+    }
+
+    #[test]
+    fn a_grace_slur_goes_to_the_outer_note_of_a_chord() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let chord = [(Step::C, 0, 5), (Step::E, 0, 5), (Step::A, 0, 5)];
+        let falling = graced_chord(NoteValue::Quarter, &chord, &[&[(Step::B, 0, 5)]]);
+        let slur = grace_slur_drawn(&font, &graced_score(falling));
+        let lowest = slur.heads[2];
+        assert!(
+            !slur.above && slur.to.x < lowest.x && (0.0..1.0).contains(&(slur.to.y - lowest.y)),
+            "the slur should end left of the lowest head: {:?} {lowest:?}",
+            slur.to
+        );
+        assert_eq!(slur.crossed, []);
+
+        let rising = graced_chord(NoteValue::Quarter, &chord, &[&[(Step::E, 0, 4)]]);
+        let slur = grace_slur_drawn(&font, &graced_score(rising));
+        let highest = slur.heads[0];
+        assert!(
+            slur.above && slur.to.y < highest.y && slur.to.y > highest.y - 3.0,
+            "the slur should end over the highest head: {:?} {highest:?}",
+            slur.to
+        );
+        assert_eq!(slur.crossed, []);
+    }
+
+    #[test]
+    fn a_grace_slur_keeps_off_what_stands_by_its_note() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let q = NoteValue::Quarter;
+        let mut cases = vec![
+            (
+                "a sign, up stem",
+                graced_chord(q, &[(Step::F, 1, 4)], &[&[(Step::G, 0, 4)]]),
+            ),
+            (
+                "a sign, down stem",
+                graced_chord(q, &[(Step::F, 1, 5)], &[&[(Step::G, 0, 5)]]),
+            ),
+            (
+                "a sign, rising to a down stem",
+                graced_chord(q, &[(Step::F, 1, 5)], &[&[(Step::B, 0, 4)]]),
+            ),
+            (
+                "a sign on an upper note",
+                graced_chord(
+                    q,
+                    &[(Step::E, 0, 4), (Step::F, 1, 4)],
+                    &[&[(Step::G, 0, 4)]],
+                ),
+            ),
+            (
+                "a second left of the stem",
+                graced_chord(
+                    q,
+                    &[(Step::D, 0, 5), (Step::E, 0, 5)],
+                    &[&[(Step::F, 0, 5)]],
+                ),
+            ),
+            (
+                "a grace chord, falling",
+                graced_chord(
+                    q,
+                    &[(Step::A, 0, 4)],
+                    &[&[(Step::C, 0, 5), (Step::E, 0, 5)]],
+                ),
+            ),
+            (
+                "a grace chord, rising",
+                graced_chord(
+                    q,
+                    &[(Step::E, 0, 5)],
+                    &[&[(Step::F, 0, 4), (Step::A, 0, 4)]],
+                ),
+            ),
+            (
+                "a run dipping under its ends",
+                graced_chord(
+                    q,
+                    &[(Step::A, 0, 4)],
+                    &[&[(Step::B, 0, 4)], &[(Step::E, 0, 4)], &[(Step::G, 0, 4)]],
+                ),
+            ),
+        ];
+        let mut rolled = graced_chord(
+            q,
+            &[(Step::F, 0, 4), (Step::A, 0, 4)],
+            &[&[(Step::G, 0, 4)]],
+        );
+        rolled.arpeggio = Some(Arpeggio::Rolled { direction: None });
+        cases.push(("an arpeggio", rolled));
+        let mut cue = graced_chord(q, &[(Step::E, 0, 5)], &[&[(Step::A, 0, 4)]]);
+        cue.cue = true;
+        cases.push(("a cue chord", cue));
+        for placement in [Placement::Above, Placement::Below] {
+            let mut marked = graced_chord(q, &[(Step::E, 0, 5)], &[&[(Step::F, 0, 4)]]);
+            marked.articulations = vec![Articulation::Staccato];
+            marked.fermata = Some(Fermata {
+                placement: Some(placement),
+                ..Fermata::default()
+            });
+            cases.push(("an articulation and a fermata", marked));
+        }
+        let mut turned = graced_chord(q, &[(Step::A, 0, 5)], &[&[(Step::C, 0, 5)]]);
+        turned.ornament = Some(otofu_model::Ornament::new(OrnamentKind::Turn));
+        cases.push(("an ornament", turned));
+        let mut accented = graced_chord(q, &[(Step::A, 0, 4)], &[&[(Step::D, 0, 4)]]);
+        accented.articulations = vec![Articulation::Marcato];
+        cases.push(("an accent under the note", accented));
+
+        for (case, chord) in cases {
+            let slur = grace_slur_drawn(&font, &graced_score(chord));
+            assert_eq!(slur.crossed, [], "{case}");
+        }
+    }
+
+    #[test]
+    fn a_grace_slur_under_a_shared_staff_keeps_to_its_own_side() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let upper = graced_chord(NoteValue::Whole, &[(Step::G, 0, 5)], &[]);
+        let lower = graced_chord(NoteValue::Whole, &[(Step::A, 0, 4)], &[&[(Step::E, 0, 4)]]);
+        let score = graced_voices(vec![vec![Event::Chord(upper)], vec![Event::Chord(lower)]]);
+        let slur = grace_slur_drawn(&font, &score);
+        assert!(!slur.above, "over it stands the upper voice");
+        assert_eq!(slur.crossed, []);
+    }
+
+    #[test]
+    fn a_grace_slur_ignores_the_graces_of_its_run_on_the_other_staff() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let measure = |clef, event| {
+            let mut measure = Measure::new(1);
+            measure.attributes.clef = Some(clef);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+            measure.right_barline = Barline::Final;
+            let mut voice = Voice::new(1);
+            voice.events.push(event);
+            measure.voices.push(voice);
+            measure
+        };
+        let mut chord = graced_chord(
+            NoteValue::Whole,
+            &[(Step::A, 0, 3)],
+            &[&[(Step::F, 0, 3)], &[(Step::D, 0, 5)]],
+        );
+        chord.graces[1].staff_shift = -1;
+        let upper = measure(
+            Clef::TREBLE,
+            Event::Rest(Rest::new(Duration::new(NoteValue::Whole))),
+        );
+        let lower = measure(Clef::BASS, Event::Chord(chord));
+        let mut score = score_of(vec![part_of("P1", vec![vec![upper], vec![lower]])]);
+        score.assign_ids();
+        let Event::Chord(chord) = &score.parts[0].staves[1].measures[0].voices[0].events[0] else {
+            unreachable!("the lower staff holds a chord");
+        };
+
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let staff = &layout.pages[0].systems[0].staves[1];
+        let (from, to, _) = slur_of(staff, chord.graces[0].notes[0].id);
+        for end in [from, to] {
+            assert!(
+                (end.y - staff.top).abs() < 2.0 * STAFF_SPAN,
+                "the slur should stay by its own staff, at {}: {end:?}",
+                staff.top
+            );
+        }
+    }
+
+    #[test]
+    fn a_written_slur_does_not_arch_to_a_grace_slur_crossing_the_staves() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        // A grace's slur reaching far above the staff the written one is on.
+        let mut marks = Vec::new();
+        push_leaning_curve(
+            &mut Marks::of(&mut marks, Source::new(Id::UNASSIGNED)),
+            &metrics,
+            MarkRole::Slur,
+            Point::new(8.0, -12.0),
+            Point::new(10.0, 0.0),
+            SLUR_SHAPE,
+        );
+        let measures = vec![MeasureLayout {
+            marks,
+            ..MeasureLayout::default()
+        }];
+        let needed = |crossing: &FxHashSet<Id>| {
+            let (from, to) = (Point::new(0.0, 0.0), Point::new(20.0, 0.0));
+            slur_clearance(&measures, &metrics, crossing, from, to, false)
+        };
+        assert!(needed(&FxHashSet::default()) > MAX_SLUR_HEIGHT);
+        assert_eq!(needed(&FxHashSet::from_iter([Id::UNASSIGNED])), 0.0);
+    }
+
+    #[test]
+    fn a_click_on_a_grace_slur_finds_the_grace() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        for grace in [(Step::D, 0, 4), (Step::G, 0, 5)] {
+            let chord = graced_chord(NoteValue::Quarter, &[(Step::E, 0, 5)], &[&[grace]]);
+            let score = graced_score(chord);
+            let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[0]
+            else {
+                unreachable!("the measure holds the graced chord");
+            };
+            let grace_note = chord.graces[0].notes[0].id;
+            let layout = engrave(
+                &score,
+                &font,
+                &otofu_font::NominalText,
+                &EngraveOptions::default(),
+            );
+            let staff = &layout.pages[0].systems[0].staves[0];
+            // The middle of the curve: a cubic at half its length.
+            let (from, to, controls) = slur_of(staff, grace_note);
+            let middle = |a: f32, b: f32, c: f32, d: f32| (a + 3.0 * b + 3.0 * c + d) / 8.0;
+            let point = Point::new(
+                middle(from.x, controls[0].x, controls[1].x, to.x),
+                middle(from.y, controls[0].y, controls[1].y, to.y),
+            );
+            let targets = hit::targets(&layout.pages[0], &metrics);
+            let found = hit::at(&targets, point).expect("something under the curve");
+            assert_eq!(found.source.id, grace_note);
+        }
+    }
+
+    #[test]
+    fn a_tuplet_over_graces_clears_their_slur() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let ratio = TupletRatio::new(3, 2);
+        let events = (0..3)
+            .map(|index| {
+                let graces: &[&[(Step, i8, i8)]] = if index == 1 {
+                    &[&[(Step::F, 0, 4)], &[(Step::A, 0, 4)], &[(Step::B, 0, 4)]]
+                } else {
+                    &[]
+                };
+                let mut chord = graced_chord(NoteValue::Quarter, &[(Step::C, 0, 5)], graces);
+                chord.duration = chord.duration.with_tuplet(ratio);
+                chord.tuplet_start = index == 0;
+                chord.tuplet_stop = index == 2;
+                chord.tuplet_style.placement = (index == 0).then_some(Placement::Above);
+                Event::Chord(chord)
+            })
+            .collect();
+        let slur = grace_slur_drawn(&font, &graced_voices(vec![events]));
+        assert_eq!(slur.crossed, [], "the tuplet should clear the grace's slur");
+    }
+
+    #[test]
+    fn a_written_slur_passes_over_the_slur_of_a_grace() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        // The graces stand by the written slur's start, where it has little
+        // depth of its own.
+        let events = (0..8)
+            .map(|index| {
+                let graces: &[&[(Step, i8, i8)]] = if index == 1 {
+                    &[&[(Step::F, 0, 4)], &[(Step::A, 0, 4)], &[(Step::B, 0, 4)]]
+                } else {
+                    &[]
+                };
+                Event::Chord(graced_chord(NoteValue::Eighth, &[(Step::C, 0, 5)], graces))
+            })
+            .collect();
+        let mut score = graced_voices(vec![events]);
+        let ids: Vec<Id> = score.parts[0].staves[0].measures[0].voices[0]
+            .events
+            .iter()
+            .map(Event::id)
+            .collect();
+        score.parts[0].spanners.push(
+            Spanner::new(SpannerKind::Slur, ids[0], ids[7]).with_placement(Some(Placement::Above)),
+        );
+        score.assign_ids();
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let slurs: Vec<Vec<(Point, Point)>> = staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(&staff.marks)
+            .filter(|mark| mark.role() == MarkRole::Slur)
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Path(shape) => {
+                    let mut segments = Vec::new();
+                    for_each_chord(&shape.path.commands, |a, b| segments.push((a, b)));
+                    Some(segments)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(slurs.len(), 2);
+        // Which side of the line through `a` and `b` the point `c` is on.
+        let turn =
+            |a: Point, b: Point, c: Point| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        let crossing = slurs[0].iter().any(|&(a, b)| {
+            slurs[1].iter().any(|&(c, d)| {
+                turn(a, b, c) * turn(a, b, d) < 0.0 && turn(c, d, a) * turn(c, d, b) < 0.0
+            })
+        });
+        assert!(!crossing, "the written slur should pass over the grace's");
+    }
+
     /// A two-staff system whose second staff sits `max(8, needs[1])` below the
     /// first: a stand-in for a drawing that opens only as far as it is told.
     fn two_staff_drawing(needs: &[f32], ink_need: f32) -> Drawn {
@@ -35190,11 +36072,10 @@ mod tests {
                 stroke: None,
             }),
         };
-        let cross: FxHashSet<Id> = if cross_staff {
-            FxHashSet::from_iter([id])
-        } else {
-            FxHashSet::default()
-        };
+        let mut cross = CrossStaff::default();
+        if cross_staff {
+            cross.tuplets.insert(id);
+        }
         clear_tuplets(
             &mut system,
             &metrics,
@@ -35274,6 +36155,7 @@ mod tests {
         let clearance = slur_clearance(
             &measures,
             &metrics,
+            &FxHashSet::default(),
             Point::new(0.0, 0.0),
             Point::new(20.0, 0.0),
             false,
@@ -35321,6 +36203,7 @@ mod tests {
             &mut Marks::new(&mut curves),
             &metrics,
             &measures,
+            &FxHashSet::default(),
             from,
             to,
             below,
@@ -35411,7 +36294,7 @@ mod tests {
             marks,
             ..MeasureLayout::default()
         }];
-        let needed = slur_clearance(&measures, &metrics, from, to, false);
+        let needed = slur_clearance(&measures, &metrics, &FxHashSet::default(), from, to, false);
         assert!(needed > 0.0 && needed < MAX_SLUR_HEIGHT);
         let mut plain = Vec::new();
         push_curve(
