@@ -260,7 +260,9 @@ impl Session {
             BarChange::Key(_) => {}
             BarChange::Time { beats, unit } if beats > 0 && unit.is_power_of_two() => {
                 let time = TimeSignature::new(beats, unit);
-                return self.change_time(range, &span, len, time);
+                let mut edit = self.change_time(range, &span, len, time)?;
+                edit.commands = self.bars_with_lines(edit.commands, &HashMap::new());
+                return Ok(edit);
             }
             BarChange::Time { .. } => {}
         }

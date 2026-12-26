@@ -127,7 +127,9 @@ impl Session {
     }
 
     /// Takes the bars `range` covers out of every staff of the score, leaving
-    /// the bar after them reading as it did.
+    /// the bar after them reading as it did. An octave or trill line that
+    /// loses one end with them stays over the notes left, and no note moves on
+    /// the page against its staff.
     pub fn remove_bars(&self, range: &BarRange) -> Result<BarEdit, BarRefusal> {
         let span = self.span(range).ok_or(BarRefusal::Gone)?;
         let len = self.even_len().ok_or(BarRefusal::Uneven)?;
@@ -333,7 +335,7 @@ impl Session {
         }
 
         Ok(BarEdit {
-            commands,
+            commands: self.bars_with_lines(commands, &HashMap::new()),
             select: None,
         })
     }

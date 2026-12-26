@@ -168,9 +168,9 @@ wavy line over the selected notes of each voice, and takes both off again. Pedal
 Signs and Pedal Line put a pedal under the lowest staff of each selected part,
 from the first selected note or rest to the end of the last, and each turns a
 pedal already there into its own form. A new line replaces those of its kind
-that it overlaps. Rests alone take a pedal but no other line, and grace notes
-alone take none. With only an octave line or a pedal selected, Lines turns it
-into another of its kind or takes it off.
+that it overlaps. Rests alone take a hairpin or a pedal but no other line, and
+grace notes alone take none. With only an octave line or a pedal selected, Lines
+turns it into another of its kind or takes it off.
 
 Delete takes off a selected octave line, trill line, glissando or pedal too; a
 pedal goes whole from any part of it. Taking off an octave line moves no note on
@@ -178,8 +178,18 @@ the page: the notes that were under it change pitch instead, and sound as they
 are written.
 
 An octave line or trill line stays when a note it ends on is deleted, written
-over or made a rest: it runs over the notes that are left, and a note entered in
-place of one joins it. It goes when none is left.
+over or made a rest, or its bar is pasted over or removed: it runs over the
+notes that are left, and a note entered or pasted between them joins it. It goes
+when none of its notes is left. A trill line that loses its first note takes its
+`tr` to the new one, unless that has an ornament already.
+
+An edit that slides notes, or an end of an octave line, so that other notes come
+under the line or out from under it moves none of them on the page: their
+pitches change, in the same undo step. So do the pitches of pasted notes, which
+stand as they did in the bars they were copied from, and a clicked note stands
+where it was clicked. Where this would part two tied notes, the line goes on
+over the tie. An octave line that an edit brings over another replaces it, as a
+new one does: a pasted line wins, and otherwise the one that starts later.
 
 The ends of a hairpin, slur, octave line, trill line or pedal can be dragged,
 while selecting and while entering alike. A slur or trill line goes to the chords
@@ -378,7 +388,9 @@ right before their metronome mark), segno and coda are neither copied nor
 replaced. Other words are copied with the bars, tempo alterations such as "rit."
 among them. Clef changes inside the copied bars come along; the clef the copy
 opens in does not. Slurs, hairpins and other lines are copied only where both
-ends are in the copied bars. Accidentals are written again where the key
+ends are in the copied bars. Notes copied from under an octave line that stays
+behind still stand where they did on the page, and sound by the lines over the
+bars they are pasted into. Accidentals are written again where the key
 differs or the part transposes differently, and a note keeps its sound between
 transposing parts. A paste is refused, with a message and no change, when the
 text is not a copy of bars in this file-format version, when a copied bar is

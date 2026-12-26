@@ -2,6 +2,7 @@
 
 use crate::Session;
 use crate::keys::{notes_of, sign_context};
+use crate::lines::has_octave_lines;
 use otofu_drawlist::PathCommand;
 use otofu_engrave::Layout;
 use otofu_engrave::layout::{MarkKind, Source};
@@ -367,15 +368,16 @@ impl Session {
     /// `commands`, and what the syllables, lines and ties they leave behind
     /// need: the hyphens beside a syllable that goes with its chord are put
     /// right, a line that loses an end note keeps the rest of its notes, a
-    /// tie they pull apart from the note it led to comes off, and the notes of a
-    /// bar whose ties changed gain or lose the signs that the change makes
-    /// needed or not.
+    /// tie they pull apart from the note it led to comes off, the pitches
+    /// under octave lines change so that no other note moves on the page, and
+    /// the notes of a bar whose ties changed gain or lose the signs that the
+    /// change makes needed or not.
     ///
-    /// A batch the score refuses is not looked into for its ties, and is left
-    /// for [`Session::apply`] to report.
+    /// A batch the score refuses is not looked into past its lines, and is
+    /// left for [`Session::apply`] to report.
     pub(super) fn mended(&self, mut commands: Vec<Command>) -> Vec<Command> {
         commands.extend(self.mended_hyphens(&commands));
-        commands.extend(self.followed_lines(&commands));
+        commands.extend(self.followed_lines(&commands, false));
         let ties: Vec<_> = self
             .score
             .parts
@@ -387,7 +389,8 @@ impl Session {
         let adds = commands
             .iter()
             .any(|command| matches!(command, Command::AddSpanner { .. }));
-        if commands.is_empty() || ties.is_empty() && !adds {
+        let lined = self.score.parts.iter().any(has_octave_lines);
+        if commands.is_empty() || ties.is_empty() && !adds && !lined {
             return commands;
         }
         let mut after = self.score.clone();
@@ -421,6 +424,13 @@ impl Session {
         for part in &mut after.parts {
             part.spanners
                 .retain(|spanner| !parted.contains(&spanner.id));
+        }
+        if lined {
+            let settled = self.held_in_place(&after, &commands, &HashMap::new());
+            if after.apply_all(settled.clone()).is_err() {
+                return commands;
+            }
+            commands.extend(settled);
         }
 
         let tied: HashSet<Id> = after

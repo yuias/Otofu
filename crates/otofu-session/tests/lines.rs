@@ -14,7 +14,10 @@ use otofu_model::{
     GlissandoLine, Grace, Hairpin, Id, Note, NotePlacement, NoteValue, Ornament, OrnamentKind,
     Pitch, Placement, Rest, Score, Spanner, SpannerKind, Step, TimeSignature, Transpose, Voice,
 };
-use otofu_session::{EntryMode, GripEnd, LineGrip, LineKind, LineMove, LineStop, Session, View};
+use otofu_session::{
+    BarAt, BarChange, BarEdit, BarRange, BarRefusal, EntryMode, GripEnd, LineGrip, LineKind,
+    LineMove, LineStop, Session, View,
+};
 use std::collections::{HashMap, HashSet};
 
 macro_rules! font_or_skip {
@@ -2496,4 +2499,629 @@ fn end_moved_names_the_line() {
     assert!(named(&session, MarkRole::Hairpin).contains(&moved.line));
     let (left, _) = tips(&session, moved.line);
     assert_eq!(gripped(&session, left).line, moved.line);
+}
+
+/// One bar with C to F of the fifth octave in the first voice, and of the
+/// fourth in the second.
+fn scale_in_two_voices() -> Score {
+    let mut score = scored(vec![quarters([Step::C, Step::D, Step::E, Step::F])]);
+    score.parts[0].staves[0].measures[0].voices.push(Voice {
+        number: 2,
+        events: [Step::C, Step::D, Step::E, Step::F]
+            .map(|step| quarter(step, 4))
+            .into(),
+    });
+    score.assign_ids();
+    score
+}
+
+fn in_free_time(mut score: Score) -> Score {
+    score.parts[0].staves[0].measures[0].attributes.time = Some(TimeSignature::Free);
+    score
+}
+
+/// The notes of the first bar, four in each of two voices.
+fn both(score: &Score) -> [[Id; 4]; 2] {
+    [0, 1].map(|voice| [0, 1, 2, 3].map(|event| note(score, 0, 0, voice, event)))
+}
+
+fn octave_of(session: &Session, id: Id) -> i8 {
+    let note = session.score().note(id).expect("the note is there");
+    note.pitch().expect("pitched").octave
+}
+
+fn assert_ties_join_one_pitch(session: &Session) {
+    let score = session.score();
+    for tie in &score.parts[0].spanners {
+        if tie.kind == SpannerKind::Tie {
+            let ends = [tie.from, tie.to].map(|id| score.note(id).expect("a note").placement);
+            assert_eq!(ends[0], ends[1], "{tie:?}");
+        }
+    }
+}
+
+/// [`click`] into a voice.
+fn click_in(session: &mut Session, voice: u8, point: Point, mode: EntryMode) -> Vec<Id> {
+    let entry = session
+        .placing(0, point, NoteValue::Quarter, Some(voice), mode, false)
+        .expect("something to enter");
+    session.apply(entry.commands).expect("the batch applies");
+    entry.entered
+}
+
+#[test]
+fn unmoved_when_a_deletion_slides_the_end_in() {
+    for score in [scale_in_two_voices(), in_free_time(scale_in_two_voices())] {
+        let [[c, d, _, f], [.., low_f]] = both(&score);
+        let mut session = under(score, &[(c, f)], font_or_skip!());
+        let before = heads(&session);
+        let was = saved(&session);
+
+        delete(&mut session, &[d]);
+        assert_unmoved(&session, &before);
+        assert_eq!(spans(&session), [(c, f)]);
+        // No line is over it any more, so it sounds as written.
+        assert_eq!(octave_of(&session, low_f), 4);
+
+        session.undo().expect("undoable");
+        assert_eq!(saved(&session), was);
+    }
+}
+
+#[test]
+fn unmoved_when_a_line_comes_back_over_a_slid_note() {
+    for score in [scale_in_two_voices(), in_free_time(scale_in_two_voices())] {
+        let [[c, d, e, _], [low_c, low_d, _, _]] = both(&score);
+        let mut session = under(score, &[(c, d)], font_or_skip!());
+        let before = heads(&session);
+
+        delete(&mut session, &[c]);
+        assert_unmoved(&session, &before);
+        // The second voice has a chord at each of the line's two moments.
+        assert_eq!(spans(&session), [(low_c, low_d)]);
+        assert_eq!(octave_of(&session, e), 6);
+    }
+}
+
+#[test]
+fn unmoved_when_insert_moves_a_line_over_or_off_the_other_voice() {
+    for score in [scale_in_two_voices(), in_free_time(scale_in_two_voices())] {
+        let [upper, lower] = both(&score);
+        // The voice entered into, the note clicked on, and the line's ends.
+        let cases = [
+            // Pushes the end on, over the other voice's E.
+            (1, upper[1], (0, 1)),
+            // Pushes the line along, off its D and onto its F.
+            (1, upper[0], (1, 2)),
+            // Pushes the other voice's D out from under the line.
+            (2, lower[0], (0, 1)),
+        ];
+        for (voice, at, (from, to)) in cases {
+            let mut session = under(score.clone(), &[(upper[from], upper[to])], font_or_skip!());
+            let before = heads(&session);
+            let was = saved(&session);
+            let point = beside(&session, at, 0.3, 1.0);
+
+            click_in(&mut session, voice, point, EntryMode::Insert);
+            assert_unmoved(&session, &before);
+
+            session.undo().expect("undoable");
+            assert_eq!(saved(&session), was);
+        }
+    }
+}
+
+#[test]
+fn unmoved_grace_notes_too() {
+    let mut score = scale_in_two_voices();
+    let last = chord_of(&score, 0, 0, 1, 3).id;
+    let Some(Event::Chord(chord)) = score.parts[0].staves[0].measures[0].voices[1]
+        .events
+        .iter_mut()
+        .find(|event| event.id() == last)
+    else {
+        panic!("a chord");
+    };
+    chord.graces = vec![Grace::single(Pitch::new(Step::G, 0, 4), NoteValue::Eighth)];
+    score.assign_ids();
+    let grace = chord_of(&score, 0, 0, 1, 3).graces[0].notes[0].id;
+    let [[c, d, _, f], _] = both(&score);
+    let mut session = under(score, &[(c, f)], font_or_skip!());
+    assert_eq!(octave_of(&session, grace), 5);
+    delete(&mut session, &[d]);
+    assert_eq!(octave_of(&session, grace), 4);
+}
+
+/// [`scale_in_two_voices`] with the second voice's D tied to another on the third beat.
+fn tied_below() -> Score {
+    let mut score = scale_in_two_voices();
+    score.parts[0].staves[0].measures[0].voices[1].events[2] = quarter(Step::D, 4);
+    score.assign_ids();
+    let [_, [_, from, to, _]] = both(&score);
+    tie(&mut score, from, to);
+    score
+}
+
+#[test]
+fn unmoved_tie_keeps_one_pitch_as_the_line_goes_on_over_it() {
+    let score = tied_below();
+    let [[c, d, e, f], _] = both(&score);
+    let mut session = under(score, &[(c, e)], font_or_skip!());
+    let before = heads(&session);
+    let was = saved(&session);
+
+    // E slides to the second beat, which would leave the tie half under.
+    delete(&mut session, &[d]);
+    assert_unmoved(&session, &before);
+    assert_ties_join_one_pitch(&session);
+    assert_eq!(spans(&session), [(c, f)]);
+    assert!(
+        session.score().parts[0]
+            .spanners
+            .iter()
+            .any(|spanner| spanner.kind == SpannerKind::Tie)
+    );
+
+    session.undo().expect("undoable");
+    assert_eq!(saved(&session), was);
+}
+
+#[test]
+fn unmoved_pieces_of_a_note_split_over_the_barline() {
+    let mut score = scale_in_two_voices();
+    let voice = &mut score.parts[0].staves[0].measures[0].voices[1];
+    voice.events.truncate(2);
+    voice
+        .events
+        .push(Event::Chord(chord(NoteValue::Half, &[(Step::E, 0, 4)])));
+    score.assign_ids();
+    let [c, f] = [0, 3].map(|event| note(&score, 0, 0, 0, event));
+    let low = [0, 2].map(|event| note(&score, 0, 0, 1, event));
+    // Over the last beat, which the half note is pushed into and past, and
+    // over the third, where it starts.
+    for over in [f, note(&score, 0, 0, 0, 2)] {
+        let mut session = under(score.clone(), &[(over, f)], font_or_skip!());
+        let before = heads(&session);
+        let point = beside(&session, c, 0.3, 1.0);
+
+        click_in(&mut session, 2, point, EntryMode::Insert);
+        assert_unmoved(&session, &before);
+        assert_ties_join_one_pitch(&session);
+        let measures = &session.score().parts[0].staves[0].measures;
+        assert_eq!(measures.len(), 2);
+        let Event::Chord(rest_of_it) = &measures[1].voices[1].events[0] else {
+            panic!("the other piece");
+        };
+        // Drawn where the first piece is.
+        let heads = heads(&session);
+        assert_eq!(heads[&rest_of_it.notes[0].id], heads[&low[1]]);
+    }
+}
+
+/// A trill line with its `tr`, a sharp over it, on C to E.
+fn trilled(score: Score, font: SmuflFont) -> Session {
+    let [c, e] = [0, 2].map(|event| note(&score, 0, 0, 0, event));
+    let mut session = opened(score, font);
+    toggle(&mut session, &held([c, e]), LineKind::Trill);
+    let start = chord_holding(&session, c);
+    let sign = session
+        .ornament_sign(
+            &[Source::attached(start, Attached::Ornament, 0)],
+            Accidental::Sharp,
+        )
+        .expect("a sign");
+    session.apply(sign).expect("the batch applies");
+    session
+}
+
+/// The ornament of the chord the trill line starts on.
+fn trill_sign(session: &Session) -> Option<Ornament> {
+    let score = session.score();
+    let line = score.parts[0]
+        .spanners
+        .iter()
+        .find(|line| line.kind == SpannerKind::TrillLine)
+        .expect("a trill line");
+    score.parts[0].staves[0]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .find_map(|event| match event {
+            Event::Chord(chord) if chord.id == line.from => Some(chord.ornament),
+            _ => None,
+        })
+        .expect("it starts on a chord")
+}
+
+#[test]
+fn follow_takes_the_sign_of_a_trill_to_its_new_start() {
+    type Edit = fn(&mut Session, Id);
+    let overwrite: Edit = |session, c| {
+        let point = beside(session, c, 0.3, 2.0);
+        click(session, point, NoteValue::Quarter, EntryMode::Overwrite);
+    };
+    let remove: Edit = |session, c| delete(session, &[c]);
+    let rest: Edit = |session, c| {
+        rest_toggle(session, &[c]);
+    };
+    for edit in [overwrite, remove, rest] {
+        let score = run();
+        let c = note(&score, 0, 0, 0, 0);
+        let mut session = trilled(score, font_or_skip!());
+        let sign = trill_sign(&session);
+        assert_eq!(
+            sign.and_then(|sign| sign.accidental_above),
+            Some(Accidental::Sharp)
+        );
+        let was = saved(&session);
+
+        edit(&mut session, c);
+        assert_eq!(trill_sign(&session), sign);
+
+        session.undo().expect("undoable");
+        assert_eq!(saved(&session), was);
+    }
+}
+
+#[test]
+fn follow_leaves_the_ornament_of_the_new_start() {
+    let mut score = run();
+    let mordent = Ornament {
+        kind: OrnamentKind::Mordent,
+        placement: None,
+        accidental_above: None,
+        accidental_below: None,
+    };
+    let Event::Chord(second) = &mut score.parts[0].staves[0].measures[0].voices[0].events[1] else {
+        panic!("a chord");
+    };
+    second.ornament = Some(mordent);
+    let c = note(&score, 0, 0, 0, 0);
+    let mut session = trilled(score, font_or_skip!());
+    delete(&mut session, &[c]);
+    assert_eq!(trill_sign(&session), Some(mordent));
+}
+
+/// Bars 1 and 2 have C to F and G to the C above, bars 3 and 4 a C below.
+fn four_bars() -> Score {
+    let low = || vec![Event::Chord(chord(NoteValue::Whole, &[(Step::C, 0, 5)]))];
+    let mut bars: Vec<Vec<Event>> = run().parts[0].staves[0]
+        .measures
+        .iter()
+        .map(|measure| measure.voices[0].events.clone())
+        .collect();
+    bars.extend([low(), low()]);
+    let mut score = scored(bars);
+    for measure in &mut score.parts[0].staves[0].measures {
+        for event in &mut measure.voices[0].events {
+            if let Event::Chord(chord) = event {
+                chord.id = Id::UNASSIGNED;
+                chord.notes[0].id = Id::UNASSIGNED;
+            }
+        }
+    }
+    score.assign_ids();
+    score
+}
+
+fn bar(measure: usize) -> BarRange {
+    BarRange::one(BarAt {
+        part: 0,
+        staff: 0,
+        measure,
+    })
+}
+
+fn apply_bars(session: &mut Session, edit: Result<BarEdit, BarRefusal>) {
+    let commands = edit.expect("an edit of bars").commands;
+    session.apply(commands).expect("the batch applies");
+}
+
+/// Copies the bars from `from` to `to` over those at `over`.
+fn paste(session: &mut Session, from: usize, to: usize, over: usize) {
+    let mut range = bar(from);
+    range.to.measure = to;
+    let text = session.copy_bars(&range).expect("a copy");
+    let edit = session.paste_bars(&bar(over), &text);
+    apply_bars(session, edit);
+}
+
+/// How high the notes of a bar are drawn.
+fn heights(session: &Session, measure: usize) -> Vec<f32> {
+    let heads = heads(session);
+    session.score().parts[0].staves[0].measures[measure]
+        .voices
+        .iter()
+        .flat_map(|voice| &voice.events)
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(heads[&chord.notes[0].id]),
+            Event::Rest(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn unmoved_line_keeps_the_notes_left_of_pasted_or_removed_bars() {
+    let paste_over_end: fn(&mut Session) = |session| paste(session, 2, 2, 1);
+    let remove_end: fn(&mut Session) = |session| {
+        let edit = session.remove_bars(&bar(1));
+        apply_bars(session, edit);
+    };
+    let paste_over_start: fn(&mut Session) = |session| paste(session, 2, 2, 0);
+    for (edit, left) in [(paste_over_end, 0), (remove_end, 0), (paste_over_start, 1)] {
+        let score = four_bars();
+        let [c, high] = notes_at(&score, [(0, 0), (1, 3)]);
+        let mut session = under(score, &[(c, high)], font_or_skip!());
+        let was = heights(&session, left);
+        let saved_as = saved(&session);
+
+        edit(&mut session);
+        assert_eq!(lines(&session, 0).len(), 1);
+        let now = if left == 0 { 0 } else { 1 };
+        assert_eq!(heights(&session, now), was);
+
+        session.undo().expect("undoable");
+        assert_eq!(saved(&session), saved_as);
+    }
+}
+
+#[test]
+fn unmoved_line_goes_with_the_last_of_its_bars() {
+    let score = four_bars();
+    let [c, f] = notes_at(&score, [(0, 0), (0, 3)]);
+    for remove in [true, false] {
+        let mut session = under(score.clone(), &[(c, f)], font_or_skip!());
+        let other = heights(&session, 1);
+        if remove {
+            let edit = session.remove_bars(&bar(0));
+            apply_bars(&mut session, edit);
+        } else {
+            paste(&mut session, 2, 2, 0);
+        }
+        assert!(lines(&session, 0).is_empty());
+        assert_eq!(heights(&session, usize::from(!remove)), other);
+    }
+}
+
+#[test]
+fn unmoved_pasted_notes_stand_as_they_did_where_copied() {
+    // Out from under a line over bars 1 to 3, under it, and into another
+    // score with none.
+    for (from, over) in [(0, 3), (3, 1)] {
+        let score = four_bars();
+        let [c, third] = notes_at(&score, [(0, 0), (2, 0)]);
+        let mut session = under(score, &[(c, third)], font_or_skip!());
+        let was = heights(&session, from);
+        paste(&mut session, from, from, over);
+        assert_eq!(heights(&session, over), was, "{from} over {over}");
+    }
+
+    let score = four_bars();
+    let [c, high] = notes_at(&score, [(0, 0), (1, 3)]);
+    let session = under(score, &[(c, high)], font_or_skip!());
+    let text = session.copy_bars(&bar(0)).expect("a copy");
+    let was = heights(&session, 0);
+    let mut other = opened(four_bars(), font_or_skip!());
+    let edit = other.paste_bars(&bar(2), &text);
+    apply_bars(&mut other, edit);
+    assert_eq!(heights(&other, 2), was);
+}
+
+#[test]
+fn unmoved_pasted_line_replaces_the_one_it_overlaps() {
+    let score = four_bars();
+    let [c, third, last] = notes_at(&score, [(0, 0), (2, 0), (3, 0)]);
+    // One over bars 1 to 3, and one over bar 4, which is pasted over bar 2.
+    let mut session = under(score, &[(c, third), (last, last)], font_or_skip!());
+    let was = heights(&session, 0);
+    let pasted = heights(&session, 3);
+    paste(&mut session, 3, 3, 1);
+    // The line over bar 4, and the one now pasted over bar 2.
+    assert_eq!(lines(&session, 0).len(), 2);
+    assert_eq!(heights(&session, 0), was);
+    assert_eq!(heights(&session, 1), pasted);
+}
+
+#[test]
+fn unmoved_entered_note_split_under_a_line_stands_where_clicked() {
+    let mut score = two_voices_over_two_bars();
+    score.assign_ids();
+    let [from, to] = [0, 3].map(|event| note(&score, 0, 1, 0, event));
+    let low = note(&score, 0, 0, 1, 3);
+    let mut session = under(score, &[(from, to)], font_or_skip!());
+    let before = heads(&session);
+    let point = beside(&session, low, 0.0, 2.0);
+
+    let entry = session
+        .placing(0, point, NoteValue::Half, Some(2), EntryMode::Insert, false)
+        .expect("something to enter");
+    session.apply(entry.commands).expect("the batch applies");
+    assert_eq!(entry.entered.len(), 2, "cut at the barline");
+    assert_unmoved(&session, &before);
+    assert_ties_join_one_pitch(&session);
+    for id in entry.entered {
+        assert!((heads(&session)[&id] - 2.0).abs() < 0.01);
+    }
+}
+
+/// C to F of the fifth octave in the first voice over two bars, and of the
+/// fourth in the second.
+fn two_voices_over_two_bars() -> Score {
+    let mut score = scored(vec![quarters([Step::C, Step::D, Step::E, Step::F]); 2]);
+    for measure in &mut score.parts[0].staves[0].measures {
+        for event in &mut measure.voices[0].events {
+            if let Event::Chord(chord) = event {
+                chord.id = Id::UNASSIGNED;
+                chord.notes[0].id = Id::UNASSIGNED;
+            }
+        }
+        measure.voices.push(Voice {
+            number: 2,
+            events: [Step::C, Step::D, Step::E, Step::F]
+                .map(|step| quarter(step, 4))
+                .into(),
+        });
+    }
+    score
+}
+
+#[test]
+fn unmoved_by_a_metre_change() {
+    let mut score = scale_in_two_voices();
+    let voice = &mut score.parts[0].staves[0].measures[0].voices[1];
+    voice.events.truncate(2);
+    voice
+        .events
+        .push(Event::Chord(chord(NoteValue::Half, &[(Step::E, 0, 4)])));
+    score.assign_ids();
+    let third = note(&score, 0, 0, 0, 2);
+    // The line ends where the half note starts, which 3/4 cuts.
+    let mut session = under(score, &[(third, third)], font_or_skip!());
+    let before = heads(&session);
+    let change = BarChange::Time { beats: 3, unit: 4 };
+    let edit = session.change_bars(&bar(0), change);
+    apply_bars(&mut session, edit);
+    assert_unmoved(&session, &before);
+    assert_ties_join_one_pitch(&session);
+    let measures = &session.score().parts[0].staves[0].measures;
+    let Event::Chord(rest_of_it) = &measures[1].voices[1].events[0] else {
+        panic!("the other piece");
+    };
+    let Event::Chord(first) = &measures[0].voices[1].events[2] else {
+        panic!("the first piece");
+    };
+    let heads = heads(&session);
+    assert_eq!(heads[&rest_of_it.notes[0].id], heads[&first.notes[0].id]);
+}
+
+/// A small linear congruential generator, for edits that are the same on every
+/// run.
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as usize % bound
+    }
+}
+
+/// The chords of the first staff, each with its notes.
+fn chords_of(session: &Session) -> Vec<Chord> {
+    session.score().parts[0].staves[0]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord.clone()),
+            Event::Rest(_) => None,
+        })
+        .collect()
+}
+
+/// The score as saved, whatever order undo leaves the curves and lines in.
+fn saved_in_any_order(session: &Session) -> String {
+    let mut score = session.score().clone();
+    for part in &mut score.parts {
+        part.spanners.sort_by_key(|spanner| spanner.id);
+    }
+    serde_json::to_string(&score).expect("a score")
+}
+
+/// Deletions, rests, entries in both modes and undo on two voices with ties
+/// under one or two octave lines: no note that was there and is not entered
+/// moves on the page, no tie joins two pitches, and undo is exact.
+#[test]
+fn unmoved_under_random_edits() {
+    for seed in 1..=12 {
+        let mut random = Lcg(seed);
+        let mut score = scored(vec![quarters([Step::C, Step::D, Step::E, Step::F]); 3]);
+        for measure in &mut score.parts[0].staves[0].measures {
+            measure.voices.push(Voice {
+                number: 2,
+                events: [Step::C, Step::D, Step::D, Step::F]
+                    .map(|step| quarter(step, 4))
+                    .into(),
+            });
+        }
+        if seed % 4 == 0 {
+            score.parts[0].staves[0].measures[0].attributes.time = Some(TimeSignature::Free);
+        }
+        score.assign_ids();
+        for bar in 0..3 {
+            let [from, to] = [1, 2].map(|event| note(&score, 0, bar, 1, event));
+            tie(&mut score, from, to);
+        }
+        let mut session = opened(score, font_or_skip!());
+        for _ in 0..1 + seed % 2 {
+            let chords = chords_of(&session);
+            let [from, to] = [0; 2].map(|_| chords[random.below(chords.len())].notes[0].id);
+            let kind = OCTAVES[random.below(4)].0;
+            if let Some(commands) = session.line_toggle(&held([from, to]), kind) {
+                session.apply(commands).expect("the batch applies");
+            }
+        }
+
+        for step in 0..30 {
+            let chords = chords_of(&session);
+            if chords.is_empty() {
+                break;
+            }
+            let picked = chords[random.below(chords.len())].notes[0].id;
+            let before = heads(&session);
+            let was = saved_in_any_order(&session);
+            let mut entered = Vec::new();
+            let commands = match random.below(5) {
+                0 => session.deletion(&[picked]),
+                1 => session.rest_toggle(&[picked]),
+                choice => {
+                    let mode = if choice == 2 {
+                        EntryMode::Overwrite
+                    } else {
+                        EntryMode::Insert
+                    };
+                    let voice = 1 + random.below(2) as u8;
+                    let value =
+                        [NoteValue::Eighth, NoteValue::Quarter, NoteValue::Half][random.below(3)];
+                    let point = beside(&session, picked, 0.3, random.below(5) as f32);
+                    session
+                        .placing(0, point, value, Some(voice), mode, false)
+                        .map(|entry| {
+                            entered = entry.entered;
+                            entry.commands
+                        })
+                }
+            };
+            let Some(commands) = commands else { continue };
+            let mut given = HashSet::new();
+            for command in &commands {
+                if let Command::SetPlacement { note, .. } = command {
+                    assert!(given.insert(*note), "two pitches: seed {seed} step {step}");
+                }
+            }
+            session.apply(commands).expect("the batch applies");
+
+            for (id, height) in heads(&session) {
+                if let Some(was) = before.get(&id)
+                    && !entered.contains(&id)
+                {
+                    assert!(
+                        (was - height).abs() < 0.01,
+                        "seed {seed} step {step}: {id:?} went from {was} to {height}"
+                    );
+                }
+            }
+            assert_ties_join_one_pitch(&session);
+
+            if random.below(4) == 0 {
+                session.undo().expect("undoable");
+                let now = saved_in_any_order(&session);
+                assert_eq!(now, was, "seed {seed} step {step}");
+            }
+        }
+    }
 }

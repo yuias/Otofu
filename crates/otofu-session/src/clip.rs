@@ -5,6 +5,7 @@
 //! their own.
 
 use super::bars::separate;
+use super::lines::Displacement;
 use super::{BarAt, BarRange, Mint, Session, prepend_directions, rehomed};
 use otofu_document::{VERSION, repair};
 use otofu_model::score::is_for_the_score;
@@ -27,6 +28,11 @@ struct Clip {
     /// Only the copied staves, in their parts, holding only the copied
     /// measures.
     score: Score,
+    /// The octaves an octave line displaced notes by where they were copied,
+    /// whether or not the line is copied too, so that a paste leaves each
+    /// where it stood on the page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shifts: Vec<(Id, i8)>,
 }
 
 /// Marks that belong to where they were written, so a paste leaves the ones
@@ -76,7 +82,9 @@ impl Clip {
         let uniform = lengths
             .next()
             .is_some_and(|first| first > 0 && lengths.all(|len| len == first));
-        if !uniform || parts.iter().any(|part| part.staves.is_empty()) {
+        // No line reaches past three octaves.
+        let shifted = clip.shifts.iter().any(|(_, by)| !(-3..=3).contains(by));
+        if !uniform || shifted || parts.iter().any(|part| part.staves.is_empty()) {
             return Err(BarRefusal::NotBars);
         }
 
@@ -126,6 +134,7 @@ impl Session {
         let signs: HashMap<Id, Accidental> = separated.accidentals.into_iter().collect();
 
         let mut parts = Vec::new();
+        let mut shifts = Vec::new();
         for (part_at, held) in self.score.parts.iter().enumerate() {
             let mut staves = Vec::new();
             for (staff_at, staff) in held.staves.iter().enumerate() {
@@ -142,6 +151,7 @@ impl Session {
                 first.key = Some(force.key);
                 first.time = Some(force.time.clone());
 
+                let lines = Displacement::of(&self.score, part_at, staff_at);
                 let mut clef = force.clef;
                 let mut time = force.time;
                 for (nth, measure) in measures.iter_mut().enumerate() {
@@ -185,9 +195,13 @@ impl Session {
                             }
                             if let Event::Chord(chord) = event {
                                 let graces = chord.graces.iter_mut().flat_map(|g| &mut g.notes);
+                                let by = lines.at((span.start + nth, onset));
                                 for note in graces.chain(&mut chord.notes) {
                                     if let Some(&sign) = signs.get(&note.id) {
                                         note.accidental = Some(sign);
+                                    }
+                                    if by != 0 {
+                                        shifts.push((note.id, by));
                                     }
                                 }
                             }
@@ -232,6 +246,7 @@ impl Session {
         let clip = Clip {
             version: VERSION,
             score,
+            shifts,
         };
         Some(serde_json::to_string(&clip).expect("a score is plain data"))
     }
@@ -242,7 +257,9 @@ impl Session {
     /// replaced under new ids. What runs past the last bar goes in new bars,
     /// added on every staff. Where a bar's key or its part's transposition
     /// differs from the copy's, the notes keep their sound and the bar's
-    /// accidentals are written again under the key in force there.
+    /// accidentals are written again under the key in force there. Each note
+    /// stands on the page as it did where it was copied, and its pitch follows
+    /// the octave lines over the place it comes to.
     pub fn paste_bars(&self, range: &BarRange, text: &str) -> Result<BarEdit, BarRefusal> {
         let clip = Clip::read(text)?;
         let at = self.span(range).ok_or(BarRefusal::Gone)?.start;
@@ -503,6 +520,12 @@ impl Session {
             }
         }
 
+        let shifts: HashMap<Id, i8> = clip.shifts.iter().copied().collect();
+        let carried: HashMap<Id, i8> = renamed
+            .iter()
+            .map(|(was, &(now, _))| (now, shifts.get(was).copied().unwrap_or(0)))
+            .collect();
+
         let corner = |(part, staff), measure| BarAt {
             part,
             staff,
@@ -510,7 +533,7 @@ impl Session {
         };
         let (first, last) = (pairs[0].2, pairs[pairs.len() - 1].2);
         Ok(BarEdit {
-            commands,
+            commands: self.bars_with_lines(commands, &carried),
             select: Some(BarRange {
                 from: corner(first, at),
                 to: corner(last, block.end - 1),

@@ -3,18 +3,20 @@
 
 use crate::hairpins::{Rewritten, Wedge, rewritten_staff, wedges};
 use crate::marks::{self, Sounding, host};
-use crate::{BarAt, BarRange, Caret, CaretLine, Session};
+use crate::{BarAt, BarRange, Caret, CaretLine, Entry, Session};
 use otofu_drawlist::{PathCommand, Point, Rect};
 use otofu_engrave::hit::{self, Target};
 use otofu_engrave::layout::{Attached, Mark, MarkKind, MarkRole, Source};
 use otofu_engrave::metrics::Metrics;
+use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::STAFF_LINES;
 use otofu_model::{
-    Beats, Chord, Command, Direction, DirectionKind, Event, EventAt, Id, Located, NotePlacement,
-    Ornament, OrnamentKind, Part, Pitch, Placement, Score, Spanner, SpannerKind, Staff,
-    TimeSignature,
+    Beats, Chord, Command, Direction, DirectionKind, Event, EventAt, Id, Located, Note,
+    NotePlacement, Ornament, OrnamentKind, Part, Pitch, Placement, Score, Spanner, SpannerKind,
+    Staff, TimeSignature,
 };
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem::discriminant;
 
@@ -199,17 +201,45 @@ fn moments(chords: &[Timed]) -> HashMap<Id, Moment> {
         .collect()
 }
 
+/// The notes of a chord and of its graces.
+fn sounded(chord: &Chord) -> impl Iterator<Item = &Note> {
+    let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+    graces.chain(&chord.notes)
+}
+
 /// When each note of these chords and of their graces sounds.
 fn note_moments(chords: &[Timed]) -> HashMap<Id, Moment> {
     chords
         .iter()
-        .flat_map(|timed| {
-            let graces = timed.chord.graces.iter().flat_map(|grace| &grace.notes);
-            graces
-                .chain(&timed.chord.notes)
-                .map(|note| (note.id, timed.moment))
-        })
+        .flat_map(|timed| sounded(timed.chord).map(|note| (note.id, timed.moment)))
         .collect()
+}
+
+/// The pitch or position of each of them.
+fn note_placements(chords: &[Timed]) -> HashMap<Id, NotePlacement> {
+    chords
+        .iter()
+        .flat_map(|timed| sounded(timed.chord))
+        .map(|note| (note.id, note.placement))
+        .collect()
+}
+
+pub(super) fn has_octave_lines(part: &Part) -> bool {
+    part.spanners
+        .iter()
+        .any(|line| matches!(line.kind, SpannerKind::OctaveLine { .. }))
+}
+
+/// `placement` moved by `by` octaves. A drum has none to move.
+fn octaves_on(placement: NotePlacement, by: i8) -> NotePlacement {
+    match placement {
+        NotePlacement::Pitched(pitch) => NotePlacement::Pitched(Pitch {
+            // Saturating, since a copy's text can say anything.
+            octave: pitch.octave.saturating_add(by),
+            ..pitch
+        }),
+        unpitched => unpitched,
+    }
 }
 
 /// `from` and `to` moved out until no tie joins a note under an octave line
@@ -301,9 +331,10 @@ fn end_chords<R: Ord>(
 
 /// `line` over what a batch has left of the notes it covered in `before`: the
 /// chords it covered that still stand, and those the batch put in between its
-/// two old moments. `None` where neither is left, and where both its ends
-/// stand, since it was then taken off on purpose.
-fn followed(before: &Part, after: &Part, line: Spanner) -> Option<Spanner> {
+/// two old moments, save under a line the batch brings. `None` where neither is
+/// left, where only chords of replaced bars would be (`whole_bars`), and where
+/// both its ends stand, since it was then taken off on purpose.
+fn followed(before: &Part, after: &Part, line: Spanner, whole_bars: bool) -> Option<Spanner> {
     before
         .staves
         .iter()
@@ -325,12 +356,37 @@ fn followed(before: &Part, after: &Part, line: Spanner) -> Option<Spanner> {
                 .map(|timed| timed.voice)
                 .collect();
             let span = from.min(to)..=from.max(to);
+            // The stretches of the lines of its kind that the batch brings.
+            let now = moments(&chords);
+            let brought: Vec<(Moment, Moment)> = after
+                .spanners
+                .iter()
+                .filter(|new| {
+                    discriminant(&new.kind) == discriminant(&line.kind)
+                        && !before.spanners.iter().any(|held| held.id == new.id)
+                })
+                .filter_map(|new| {
+                    let (&one, &other) = (now.get(&new.from)?, now.get(&new.to)?);
+                    Some((one.min(other), one.max(other)))
+                })
+                .collect();
             // A chord that was there goes by where it was, so that one which only
             // slid up into the span is not taken in.
             chords.retain(|timed| {
                 (line.kind != SpannerKind::TrillLine || voices.contains(&timed.voice))
-                    && span.contains(was.get(&timed.chord.id).unwrap_or(&timed.moment))
+                    && match was.get(&timed.chord.id) {
+                        Some(old) => span.contains(old),
+                        None => {
+                            span.contains(&timed.moment)
+                                && !brought
+                                    .iter()
+                                    .any(|&(from, to)| (from..=to).contains(&timed.moment))
+                        }
+                    }
             });
+            if whole_bars && !chords.iter().any(|timed| was.contains_key(&timed.chord.id)) {
+                return None;
+            }
             let from = chords.iter().map(|timed| timed.moment).min()?;
             let to = chords.iter().map(|timed| timed.moment).max()?;
             let (first, last) = end_chords(&chords, from, to, |timed| {
@@ -742,24 +798,252 @@ impl Session {
         );
         for Timed { moment, chord, .. } in &chords {
             let by = after.at(*moment) - before.at(*moment);
-            if by == 0 {
-                continue;
-            }
-            let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
-            commands.extend(graces.chain(&chord.notes).filter_map(|note| {
-                let NotePlacement::Pitched(pitch) = note.placement else {
-                    return None;
-                };
-                Some(Command::SetPlacement {
+            commands.extend(sounded(chord).filter_map(|note| {
+                let placement = octaves_on(note.placement, by);
+                (placement != note.placement).then_some(Command::SetPlacement {
                     note: note.id,
-                    placement: NotePlacement::Pitched(Pitch {
-                        octave: pitch.octave + by,
-                        ..pitch
-                    }),
+                    placement,
                 })
             }));
         }
         commands
+    }
+
+    /// What keeps every note where it stands on the page through `commands`,
+    /// which leave the score as `after`: an edit can slide notes, or an end of
+    /// an octave line, so that other notes come under the line or out from
+    /// under it, and their pitches follow. A note the batch gives a pitch is
+    /// left alone, and so is one it puts in, with two exceptions: the later
+    /// pieces of a note split at a barline go as the note did, and `carried`
+    /// names pasted notes with the octaves a line displaced them by where they
+    /// were copied, so that they stand as they did there.
+    ///
+    /// Where that would part two tied notes, the line goes on over the tie, as
+    /// one drawn there would. A line that the batch brings over another
+    /// replaces it, as a new one does.
+    pub(super) fn held_in_place(
+        &self,
+        after: &Score,
+        commands: &[Command],
+        carried: &HashMap<Id, i8>,
+    ) -> Vec<Command> {
+        let given: HashSet<Id> = commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::SetPlacement { note, .. } => Some(*note),
+                _ => None,
+            })
+            .collect();
+        let mut kept = Vec::new();
+        for (was, is) in self.score.parts.iter().zip(&after.parts) {
+            if !has_octave_lines(was)
+                && !has_octave_lines(is)
+                && carried.values().all(|&by| by == 0)
+            {
+                continue;
+            }
+            for (was_staff, is_staff) in was.staves.iter().zip(&is.staves) {
+                let had = timed(was_staff);
+                let had_chords = moments(&had);
+                let before = Displacement::over(&was.spanners, &had_chords);
+                let chords = timed(is_staff);
+                let by_chord = moments(&chords);
+                let there: Vec<Spanner> = is
+                    .spanners
+                    .iter()
+                    .filter(|line| reach(line, &by_chord).is_some())
+                    .copied()
+                    .collect();
+                let pasted_under_a_line = || {
+                    let mut notes = chords.iter().flat_map(|timed| sounded(timed.chord));
+                    notes.any(|note| carried.get(&note.id).is_some_and(|&by| by != 0))
+                };
+                if before.0.is_empty() && there.is_empty() && !pasted_under_a_line() {
+                    continue;
+                }
+                let (had_at, had) = (note_moments(&had), note_placements(&had));
+                let (at, is_now) = (note_moments(&chords), note_placements(&chords));
+
+                let mut ties: Vec<&Spanner> = is
+                    .spanners
+                    .iter()
+                    .filter(|tie| {
+                        tie.kind == SpannerKind::Tie
+                            && at.contains_key(&tie.from)
+                            && at.contains_key(&tie.to)
+                    })
+                    .collect();
+                // The octaves each note was displaced by where it stands for
+                // one that was there, and its pitch then.
+                let mut bases: HashMap<Id, (i8, NotePlacement)> = is_now
+                    .iter()
+                    .filter_map(|(&id, &now)| {
+                        let base = match had.get(&id) {
+                            Some(&was) => (before.at(had_at[&id]), was),
+                            None => (*carried.get(&id)?, now),
+                        };
+                        Some((id, base))
+                    })
+                    .collect();
+                // A split note's pieces are tied one to the next, in no order
+                // in the list.
+                while let Some((to, base)) = ties.iter().find_map(|tie| {
+                    let base = *bases.get(&tie.from)?;
+                    (!bases.contains_key(&tie.to)).then_some((tie.to, base))
+                }) {
+                    bases.insert(to, base);
+                }
+
+                let mut lines = there.clone();
+                let mut grown: HashSet<Id> = HashSet::new();
+                loop {
+                    // Of the lines the batch brought together, the one grown
+                    // here wins, then the one it puts in, then the later.
+                    let mut ranked: Vec<usize> = (0..lines.len()).collect();
+                    ranked.sort_by_key(|&index| {
+                        let line = &lines[index];
+                        let new = !was.spanners.iter().any(|held| held.id == line.id);
+                        let from = reach(line, &by_chord).map(|reach| reach.from);
+                        Reverse((grown.contains(&line.id), new, from, index))
+                    });
+                    let meet = |one: &Spanner, other: &Spanner, at: &HashMap<Id, Moment>| match (
+                        reach(one, at),
+                        reach(other, at),
+                    ) {
+                        (Some(one), Some(other)) => one.from <= other.to && other.from <= one.to,
+                        _ => false,
+                    };
+                    let met_before = |one: &Spanner, other: &Spanner| {
+                        let held = |id: Id| was.spanners.iter().find(|held| held.id == id);
+                        matches!(
+                            (held(one.id), held(other.id)),
+                            (Some(one), Some(other)) if meet(one, other, &had_chords)
+                        )
+                    };
+                    let mut winners: Vec<usize> = Vec::new();
+                    for index in ranked {
+                        let beaten = winners.iter().any(|&winner| {
+                            meet(&lines[index], &lines[winner], &by_chord)
+                                && !met_before(&lines[index], &lines[winner])
+                        });
+                        if !beaten {
+                            winners.push(index);
+                        }
+                    }
+                    winners.sort_unstable();
+                    lines = winners.into_iter().map(|index| lines[index]).collect();
+
+                    let shifts = Displacement::over(&lines, &by_chord);
+                    let placed = |id: Id| {
+                        let now = is_now[&id];
+                        match bases.get(&id) {
+                            Some(&(by, was)) if !given.contains(&id) && was == now => {
+                                octaves_on(now, shifts.at(at[&id]).saturating_sub(by))
+                            }
+                            _ => now,
+                        }
+                    };
+                    // Two entered pieces keep their pitch, so what parts them
+                    // is being drawn apart.
+                    let parted = ties.iter().position(|tie| {
+                        let (from, to) = (tie.from, tie.to);
+                        is_now[&from] == is_now[&to]
+                            && (placed(from) != placed(to)
+                                || !bases.contains_key(&from)
+                                    && !bases.contains_key(&to)
+                                    && shifts.at(at[&from]) != shifts.at(at[&to]))
+                    });
+                    let Some(parted) = parted else {
+                        let notes = chords.iter().flat_map(|timed| sounded(timed.chord));
+                        kept.extend(notes.filter_map(|note| {
+                            let placement = placed(note.id);
+                            (placement != note.placement).then_some(Command::SetPlacement {
+                                note: note.id,
+                                placement,
+                            })
+                        }));
+                        break;
+                    };
+                    let ends = [at[&ties[parted].from], at[&ties[parted].to]];
+                    let wider = lines.iter().enumerate().find_map(|(index, line)| {
+                        let reach = reach(line, &by_chord)?;
+                        let covers = |moment| (reach.from..=reach.to).contains(&moment);
+                        if covers(ends[0]) == covers(ends[1]) {
+                            return None;
+                        }
+                        let from = reach.from.min(ends[0]).min(ends[1]);
+                        let to = reach.to.max(ends[0]).max(ends[1]);
+                        let (from, to) = end_chords(&chords, from, to, |timed| {
+                            (![line.from, line.to].contains(&timed.chord.id), timed.voice)
+                        })?;
+                        Some((index, Spanner { from, to, ..*line }))
+                    });
+                    match wider {
+                        // To the end of the list, where adding it again puts it.
+                        Some((index, line)) => {
+                            grown.insert(line.id);
+                            lines.remove(index);
+                            lines.push(line);
+                        }
+                        // The two were drawn apart before, as a file may have
+                        // them, and no line can join them now.
+                        None => kept.push(Command::RemoveSpanner {
+                            id: ties.remove(parted).id,
+                        }),
+                    }
+                }
+                for line in there.iter().filter(|line| !lines.contains(line)) {
+                    kept.push(Command::RemoveSpanner { id: line.id });
+                }
+                for &spanner in lines.iter().filter(|line| !there.contains(line)) {
+                    kept.push(Command::AddSpanner { spanner });
+                }
+            }
+        }
+        kept
+    }
+
+    /// `commands` on whole bars, with each line they cut put back over the
+    /// notes left, and the pitches that keep every note where it stands on the
+    /// page. `carried` is [`Session::held_in_place`]'s.
+    pub(super) fn bars_with_lines(
+        &self,
+        mut commands: Vec<Command>,
+        carried: &HashMap<Id, i8>,
+    ) -> Vec<Command> {
+        if commands.is_empty() {
+            return commands;
+        }
+        commands.extend(self.followed_lines(&commands, true));
+        // Spares the copy of the score where no pitch can change.
+        if !self.score.parts.iter().any(has_octave_lines) && carried.values().all(|&by| by == 0) {
+            return commands;
+        }
+        let mut after = self.score.clone();
+        // A batch the score refuses is left for `apply` to report.
+        if after.apply_all(commands.clone()).is_ok() {
+            commands.extend(self.held_in_place(&after, &commands, carried));
+        }
+        commands
+    }
+
+    /// The octaves the first note `entry` puts in is displaced by once it is
+    /// in. `None` where its part has no octave line, or it enters no note.
+    pub(super) fn shift_of_entered(&self, spot: Spot, entry: &Entry) -> Option<i8> {
+        let id = *entry.entered.first()?;
+        if !self
+            .score
+            .parts
+            .get(spot.part)
+            .is_some_and(has_octave_lines)
+        {
+            return None;
+        }
+        let mut after = self.score.clone();
+        after.apply_all(entry.commands.clone()).ok()?;
+        let chords = timed(after.parts.get(spot.part)?.staves.get(spot.staff)?);
+        let moment = *note_moments(&chords).get(&id)?;
+        Some(Displacement::of(&after, spot.part, spot.staff).at(moment))
     }
 
     fn line_picks(&self, held: &[Source]) -> Picks {
@@ -1332,9 +1616,11 @@ impl Session {
     }
 
     /// What puts back the octave and trill lines that `commands` take off with
-    /// an end that leaves the score, over what is left of their notes. No pitch
-    /// changes, since the line covered what now stands under it.
-    pub(super) fn followed_lines(&self, commands: &[Command]) -> Vec<Command> {
+    /// an end that leaves the score, over what is left of their notes. The
+    /// pitches are [`Session::held_in_place`]'s to settle. A trill line that
+    /// loses the chord with its `tr` hands the sign to its new start, unless
+    /// that has an ornament of its own.
+    pub(super) fn followed_lines(&self, commands: &[Command], whole_bars: bool) -> Vec<Command> {
         let mut taken: HashSet<Id> = commands
             .iter()
             .filter_map(|command| match command {
@@ -1369,11 +1655,34 @@ impl Session {
         if after.apply_all(commands.to_vec()).is_err() {
             return Vec::new();
         }
-        lines
-            .into_iter()
-            .filter_map(|(part, line)| followed(&self.score.parts[part], &after.parts[part], line))
-            .map(|spanner| Command::AddSpanner { spanner })
-            .collect()
+        let chord = |score: &Score, id: Id| match score.locate(id) {
+            Some(Located::Chord(at)) => match score.event(at) {
+                Some(Event::Chord(chord)) => Some(chord.ornament),
+                _ => None,
+            },
+            _ => None,
+        };
+        let mut kept = Vec::new();
+        for (part, line) in lines {
+            let was = &self.score.parts[part];
+            let Some(spanner) = followed(was, &after.parts[part], line, whole_bars) else {
+                continue;
+            };
+            kept.push(Command::AddSpanner { spanner });
+            if line.kind == SpannerKind::TrillLine
+                && chord(&after, line.from).is_none()
+                && chord(&after, spanner.from) == Some(None)
+                && let Some(sign) = chord(&self.score, line.from)
+                    .flatten()
+                    .filter(|sign| sign.kind == OrnamentKind::Trill)
+            {
+                kept.push(Command::SetOrnament {
+                    chord: spanner.from,
+                    ornament: Some(sign),
+                });
+            }
+        }
+        kept
     }
 
     /// The commands that take off the lines among `ids`.

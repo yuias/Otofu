@@ -4150,11 +4150,15 @@ impl Session {
         };
         let placement = self.placement_at(spot)?;
         let entered = entry(placement)?;
-        // The point is rounded to a start, which may be under an octave line
-        // where the point itself is not, or the other way about. The note
-        // stands where it was clicked by the lines over that start.
-        let lines = Displacement::of(&self.score, spot.part, spot.staff);
-        let by = lines.at((spot.measure, entered.onset)) - lines.at((spot.measure, spot.before));
+        // The note stands where it was clicked by the lines over it once it is
+        // in: the point is rounded to a start, which may be under an octave
+        // line where the point itself is not, and the batch may move a line's
+        // ends over what it enters.
+        let clicked =
+            Displacement::of(&self.score, spot.part, spot.staff).at((spot.measure, spot.before));
+        let by = self
+            .shift_of_entered(spot, &entered)
+            .map_or(0, |shift| shift.saturating_sub(clicked));
         match placement {
             NotePlacement::Pitched(pitch) if by != 0 => entry(NotePlacement::Pitched(Pitch {
                 octave: pitch.octave + by,
