@@ -48,6 +48,7 @@ mod bars;
 mod change;
 mod clip;
 mod curves;
+mod grace;
 mod hairpins;
 mod insert;
 mod keys;
@@ -60,6 +61,7 @@ mod typing;
 pub use bars::{BarEdit, BarRefusal};
 pub use change::{BarChange, BarMarks};
 use curves::places;
+pub use grace::GraceRefusal;
 pub use keys::{Caret, CaretLine, KeyEntry, KeyEvent, KeyedEntry, Pressed, With};
 use keys::{notes_of, sign_context, voice_of};
 use lines::Displacement;
@@ -409,6 +411,8 @@ pub struct Marked {
     pub chord_marks: Vec<ChordMark>,
     /// Some held chord has two notes or more, which an arpeggio needs.
     pub arpeggio: bool,
+    /// Some grace is held and every held one has a stroke.
+    pub grace_slash: bool,
 }
 
 /// A mark that stands on a chord and that [`Session::chord_mark_toggle`] puts
@@ -1518,7 +1522,9 @@ impl Session {
     /// notes, grace notes and grace groups in any mix, an id nothing answers
     /// to any more silently dropped rather than refused. Selecting every note
     /// of a chord is the same as selecting the chord itself, so a caller does
-    /// not have to work that out first.
+    /// not have to work that out first. A run of graces that loses one has its
+    /// strokes set anew: one left alone is slashed where it has a flag, and
+    /// several are not.
     ///
     /// One batch, so one undo restores everything the gesture touched: the
     /// curves that ended on what is gone, the words and dynamics that move to
@@ -1536,6 +1542,12 @@ impl Session {
     /// deleting the one whole-measure rest of an otherwise empty voice, say,
     /// refills to the same rest it took out.
     pub fn deletion(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        self.removal(ids).map(|commands| self.mended(commands))
+    }
+
+    /// [`Session::deletion`] before what it leaves behind is mended, for a
+    /// caller that puts more in the batch.
+    fn removal(&self, ids: &[Id]) -> Option<Vec<Command>> {
         #[derive(Default)]
         struct EventSel {
             whole: bool,
@@ -1652,7 +1664,7 @@ impl Session {
             }
             let Event::Chord(chord) = event else { continue };
             let mut changed = false;
-            let new_graces: Vec<Grace> = chord
+            let mut new_graces: Vec<Grace> = chord
                 .graces
                 .iter()
                 .filter_map(|group| {
@@ -1680,6 +1692,9 @@ impl Session {
                 })
                 .collect();
             if changed {
+                if new_graces.len() != chord.graces.len() {
+                    grace::restroked(&mut new_graces);
+                }
                 grace_edits.insert(chord.id, new_graces);
             }
         }
@@ -1782,7 +1797,7 @@ impl Session {
         );
         commands.extend(pair_repairs);
 
-        (!commands.is_empty()).then(|| self.mended(commands))
+        (!commands.is_empty()).then_some(commands)
     }
 
     /// What Delete takes off when the selection holds marks, as one batch.
@@ -3942,6 +3957,7 @@ impl Session {
                 })
                 .collect(),
             arpeggio: chords.iter().any(|chord| chord.notes.len() > 1),
+            grace_slash: self.graces_slashed(ids),
         }
     }
 

@@ -17,10 +17,10 @@ use otofu_model::{
 };
 use otofu_session::{
     BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, ChordMark,
-    Entry, GripEnd, Held, KeyedEntry, Leave, LineGrip, LineKind, LineMove, LineStop, MarkChange,
-    Marked, NewDocument, PartView, PlaceMarks, Pressed, Reading, RehearsalStyle, RepeatSign,
-    RhythmRefusal, Session, StaffText, TempoText, TextKind, TypeLine, TypePlace, TypeRefusal,
-    Typed, View,
+    Entry, GraceRefusal, GripEnd, Held, KeyedEntry, Leave, LineGrip, LineKind, LineMove, LineStop,
+    MarkChange, Marked, NewDocument, PartView, PlaceMarks, Pressed, Reading, RehearsalStyle,
+    RepeatSign, RhythmRefusal, Session, StaffText, TempoText, TextKind, TypeLine, TypePlace,
+    TypeRefusal, Typed, View,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -591,6 +591,35 @@ fn a_rhythm_refusal_crosses_as_err() {
         let json = serde_json::to_string(&Err::<Vec<Command>, _>(refusal)).expect("writable");
         assert_eq!(json, format!(r#"{{"Err":"{name}"}}"#));
     }
+}
+
+#[test]
+fn a_grace_crosses_as_ok_or_err() {
+    for (refusal, name) in [
+        (GraceRefusal::NoNote, "NoNote"),
+        (GraceRefusal::NoPlace, "NoPlace"),
+    ] {
+        let json = serde_json::to_string(&Err::<Entry, _>(refusal)).expect("writable");
+        assert_eq!(json, format!(r#"{{"Err":"{name}"}}"#));
+    }
+    let entry = Entry {
+        onset: Beats::default(),
+        commands: Vec::new(),
+        entered: Vec::new(),
+    };
+    let json = serde_json::to_string(&Ok::<_, GraceRefusal>(entry)).expect("writable");
+    assert_eq!(json, r#"{"Ok":{"onset":[0,1],"commands":[],"entered":[]}}"#);
+
+    let marked = Marked {
+        grace_slash: true,
+        ..Marked::default()
+    };
+    let json = serde_json::to_string(&marked).expect("serialisable");
+    assert!(json.contains(r#""grace_slash":true"#), "{json}");
+    assert_eq!(
+        serde_json::from_str::<Marked>(&json).expect("and readable"),
+        marked
+    );
 }
 
 #[test]

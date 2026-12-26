@@ -1611,22 +1611,17 @@ fn signs_are_offered_for_bars_and_rests() {
     assert_eq!(bar_directions(&editor)[2], [letter("A")]);
     assert_eq!(ticked(&editor), [LETTER]);
 
-    // A grace note alone takes no sign. No command mints a grace's ids, so the
-    // score is loaded again with one.
-    let mut document = editor.doc().session().document();
+    // A grace note alone takes no sign.
     let chord = chord_of(&editor, notes[0]);
-    for event in &mut document.score.parts[0].staves[0].measures[0].voices[0].events {
-        if let Sounding::Chord(held) = event
-            && held.id == chord
-        {
-            held.graces = vec![Grace::single(Pitch::new(Step::D, 0, 5), NoteValue::Eighth)];
-        }
-    }
-    document.score.assign_ids();
-    let fonts = Fonts::load().expect("loaded before");
-    let doc = Doc::recovered(document.to_json().as_bytes(), "grace.otofu", &fonts)
-        .expect("the document opens");
-    let mut editor = Editor::new(doc);
+    let changed = editor
+        .doc_mut()
+        .session_mut()
+        .apply(vec![Command::SetGraces {
+            chord,
+            graces: vec![Grace::single(Pitch::new(Step::D, 0, 5), NoteValue::Eighth)],
+        }])
+        .expect("a chord takes graces");
+    editor.settle(&changed);
     let grace = editor.doc().session().score().parts[0].staves[0].measures[0].voices[0]
         .events
         .iter()
@@ -2149,24 +2144,17 @@ fn lines_from_the_menu_are_ticked() {
         [Action::Crescendo, Action::Diminuendo, PEDAL, PEDAL_LINE]
     );
 
-    // A grace note alone takes none. No command mints a grace's ids, so the
-    // score is loaded again with one.
-    let mut document = editor.doc().session().document();
+    // A grace note alone takes none.
     let chord = chord_of(&editor, notes[1]);
-    for measure in &mut document.score.parts[0].staves[0].measures {
-        for event in &mut measure.voices[0].events {
-            if let Sounding::Chord(held) = event
-                && held.id == chord
-            {
-                held.graces = vec![Grace::single(Pitch::new(Step::D, 0, 5), NoteValue::Eighth)];
-            }
-        }
-    }
-    document.score.assign_ids();
-    let fonts = Fonts::load().expect("loaded before");
-    let doc = Doc::recovered(document.to_json().as_bytes(), "grace.otofu", &fonts)
-        .expect("the document opens");
-    let mut editor = Editor::new(doc);
+    let changed = editor
+        .doc_mut()
+        .session_mut()
+        .apply(vec![Command::SetGraces {
+            chord,
+            graces: vec![Grace::single(Pitch::new(Step::D, 0, 5), NoteValue::Eighth)],
+        }])
+        .expect("a chord takes graces");
+    editor.settle(&changed);
     let grace = editor.doc().session().score().parts[0].staves[0]
         .measures
         .iter()

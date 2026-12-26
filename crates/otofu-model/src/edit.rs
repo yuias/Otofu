@@ -680,10 +680,13 @@ impl Score {
                 chord,
                 lyrics: mem::replace(&mut self.chord_mut(chord)?.lyrics, lyrics),
             }),
-            Command::SetGraces { chord, graces } => Ok(Command::SetGraces {
-                chord,
-                graces: mem::replace(&mut self.chord_mut(chord)?.graces, graces),
-            }),
+            Command::SetGraces { chord, graces } => {
+                let was = mem::replace(&mut self.chord_mut(chord)?.graces, graces);
+                // As for an insertion: ids named ahead are not handed out
+                // again once an undo has taken these graces away.
+                self.assign_ids();
+                Ok(Command::SetGraces { chord, graces: was })
+            }
             Command::SetDirections { event, directions } => {
                 let was = match self.event_mut(event)? {
                     Event::Chord(chord) => mem::replace(&mut chord.directions, directions),
@@ -2824,6 +2827,28 @@ mod tests {
                 at.spanner.number()
             )
         );
+    }
+
+    #[test]
+    fn set_graces_moves_the_id_counter() {
+        let mut score = score();
+        let chord = chord_of(&score).id;
+        let mut ids = score.unminted();
+        let mut grace = Grace::single(Pitch::new(Step::D, 0, 4), NoteValue::Eighth);
+        grace.id = ids.next().expect("an id");
+        grace.notes[0].id = ids.next().expect("an id");
+        let largest = grace.notes[0].id;
+
+        let inverse = score
+            .apply(Command::SetGraces {
+                chord,
+                graces: vec![grace],
+            })
+            .expect("a chord takes graces");
+        score.apply(inverse).expect("and gives them back");
+
+        let next = score.unminted().next().expect("an id");
+        assert!(next > largest, "{next:?} was handed out already");
     }
 
     #[test]
