@@ -362,6 +362,10 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
         };
         top.push(plain(Action::Delete, text));
     }
+    if curves && !(notes || chords || graces || rests) {
+        top.push(plain(Action::Stem, Msg::CtxCurveFlip));
+        top.push(plain(Action::StemAuto, Msg::CtxCurveAuto));
+    }
     // A grace takes no rest.
     if notes || chords || rests {
         top.push(plain(Action::Rest, Msg::CtxRest));

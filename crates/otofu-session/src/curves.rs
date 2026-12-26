@@ -2,7 +2,12 @@
 
 use crate::Session;
 use crate::keys::{notes_of, sign_context};
-use otofu_model::{Chord, Command, Event, EventAt, Id, Note, Score, Spanner, SpannerKind};
+use otofu_drawlist::PathCommand;
+use otofu_engrave::Layout;
+use otofu_engrave::layout::{MarkKind, Source};
+use otofu_model::{
+    Chord, Command, Event, EventAt, Id, Note, Placement, Score, Spanner, SpannerKind,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The event after `at` in its voice: past the bar's last, the first event of
@@ -290,6 +295,73 @@ impl Session {
             missing
         };
         (!commands.is_empty()).then_some(commands)
+    }
+
+    /// Turns the held slurs and ties to the side opposite the first one's, all
+    /// to the one it leaves for, as [`Session::stem_flip`] does stems.
+    ///
+    /// `None` where no curve is held, or the first has no side set and is not
+    /// drawn to read one off.
+    pub fn curve_flip(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        let curves = self.held(ids).curves;
+        let first = *curves.first()?;
+        let below = match self.curves().find(|curve| curve.id == first)?.placement {
+            Some(side) => side == Placement::Below,
+            None => self.drawn_below(first)?,
+        };
+        let wanted = if below {
+            Placement::Above
+        } else {
+            Placement::Below
+        };
+        self.siding(&curves, Some(wanted))
+    }
+
+    /// Leaves the sides of the held slurs and ties to the engraver again.
+    ///
+    /// `None` where no held curve has a side set.
+    pub fn curve_auto(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        self.siding(&self.held(ids).curves, None)
+    }
+
+    /// `SetSpannerPlacement` to `placement` on each of `curves` not already there.
+    fn siding(&self, curves: &[Id], placement: Option<Placement>) -> Option<Vec<Command>> {
+        let there: HashMap<Id, Option<Placement>> = self
+            .curves()
+            .map(|curve| (curve.id, curve.placement))
+            .collect();
+        let commands: Vec<Command> = curves
+            .iter()
+            .filter(|id| there.get(id).is_some_and(|&had| had != placement))
+            .map(|&spanner| Command::SetSpannerPlacement { spanner, placement })
+            .collect();
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// Whether a curve is drawn bulging downwards. Of one broken over two
+    /// systems, the first half answers.
+    fn drawn_below(&self, curve: Id) -> Option<bool> {
+        let source = Some(Source::new(curve));
+        self.layout
+            .pages
+            .iter()
+            .flat_map(Layout::page_marks)
+            .filter(|mark| mark.source == source)
+            .find_map(|mark| {
+                let MarkKind::Path(shape) = &mark.kind else {
+                    return None;
+                };
+                match shape.path.commands[..] {
+                    // Each control point is set off from its own end, not from
+                    // the line between the two, which a steep curve crosses.
+                    [
+                        PathCommand::MoveTo(from),
+                        PathCommand::CubicTo { control1, .. },
+                        ..,
+                    ] => Some(control1.y > from.y),
+                    _ => None,
+                }
+            })
     }
 
     /// `commands`, and what the syllables and the ties they leave behind need:

@@ -18,7 +18,7 @@ use otofu_engrave::{
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Beats, Command, DirectionKind, Duration, Enclosure,
     Event as Sounding, Fingering, Grace, Hairpin, Id, NotePlacement, NoteValue, OrnamentKind,
-    Pitch, RollDirection, SpannerKind, StemDirection, Step, TimeSignature,
+    Pitch, Placement, RollDirection, SpannerKind, StemDirection, Step, TimeSignature,
 };
 use otofu_session::{
     ChordMark, EntryMode, KeyEvent, NewDocument, Reading, RehearsalStyle, RepeatSign,
@@ -836,7 +836,7 @@ fn delete_takes_a_selected_slur_off() {
         assert_eq!(pick.role, role);
         assert_eq!(editor.held().curves, [drawn.source.id]);
 
-        // Only Delete applies to it, beside File Info.
+        // Delete and the two sides apply to it, beside File Info.
         let offered: Vec<Action> = context(&editor)
             .into_iter()
             .filter_map(|entry| match entry {
@@ -844,7 +844,13 @@ fn delete_takes_a_selected_slur_off() {
                 _ => None,
             })
             .collect();
-        assert_eq!(offered, [Action::Delete, Action::FileInfo]);
+        let expected = [
+            Action::Delete,
+            Action::Stem,
+            Action::StemAuto,
+            Action::FileInfo,
+        ];
+        assert_eq!(offered, expected);
         let hints: Vec<_> = editor.hints(false).into_iter().map(|h| h.keys).collect();
         assert_eq!(hints, [Action::Delete.keys(false)]);
 
@@ -854,6 +860,118 @@ fn delete_takes_a_selected_slur_off() {
         editor.perform(Action::Undo);
         assert_eq!(editor.doc().session().score(), &curved);
     }
+}
+
+/// The side each slur of the score is given.
+fn slur_sides(editor: &Editor) -> Vec<Option<Placement>> {
+    editor
+        .doc()
+        .session()
+        .score()
+        .parts
+        .iter()
+        .flat_map(|part| &part.spanners)
+        .filter(|spanner| spanner.kind == SpannerKind::Slur)
+        .map(|spanner| spanner.placement)
+        .collect()
+}
+
+#[test]
+fn curve_flip_by_the_stem_key_and_not_with_a_note_held() {
+    let Some((mut editor, first, _)) = side_by_side(1.0, 1.0) else {
+        return;
+    };
+    editor.perform(Action::Slur);
+    editor.perform(Action::Select);
+    let slurred = editor.doc().session().score().clone();
+    let slur = editor
+        .doc()
+        .session()
+        .score()
+        .parts
+        .iter()
+        .flat_map(|part| &part.spanners)
+        .find(|spanner| spanner.kind == SpannerKind::Slur)
+        .expect("the slur is there")
+        .id;
+    let click_slur = |editor: &mut Editor, additive| {
+        let page = editor.page().unwrap();
+        let whole = Rect::new(
+            0.0,
+            0.0,
+            page.size.width_mm / page.staff_space_mm,
+            page.size.height_mm / page.staff_space_mm,
+        );
+        let drawn = editor
+            .doc()
+            .session()
+            .within(0, whole)
+            .into_iter()
+            .find(|target| target.source.id == slur)
+            .expect("the slur is drawn");
+        editor.click(centre(drawn.rect), additive, false);
+    };
+    let key = |editor: &mut Editor, shift: bool| {
+        let event = Event::Key {
+            key: Key::L,
+            physical_key: Some(Key::L),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::NONE
+            },
+        };
+        let [action] = pressed(&[event], false, false)[..] else {
+            panic!("L is one action");
+        };
+        editor.perform(action)
+    };
+    let labels = |editor: &Editor| -> Vec<Msg> {
+        context(editor)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(item) if matches!(item.action, Action::Stem | Action::StemAuto) => {
+                    Some(item.text)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    click_slur(&mut editor, false);
+    assert_eq!(editor.held().curves, [slur]);
+    assert_eq!(labels(&editor), [Msg::CtxCurveFlip, Msg::CtxCurveAuto]);
+    // Both notes stem down, so the slur is drawn above.
+    assert_eq!(key(&mut editor, false), Effect::Redraw);
+    assert_eq!(slur_sides(&editor), [Some(Placement::Below)]);
+    assert_eq!(editor.held().curves, [slur], "the slur stays selected");
+    assert_eq!(key(&mut editor, false), Effect::Redraw);
+    assert_eq!(slur_sides(&editor), [Some(Placement::Above)]);
+    // Back to the engraver, which draws this one above as well: the page is
+    // the same, so there is nothing to draw again.
+    assert_eq!(key(&mut editor, true), Effect::None);
+    assert_eq!(slur_sides(&editor), [None]);
+    for _ in 0..3 {
+        editor.perform(Action::Undo);
+    }
+    assert_eq!(editor.doc().session().score(), &slurred);
+
+    // With a note held beside it, the keys turn stems.
+    select(&mut editor, first, false);
+    click_slur(&mut editor, true);
+    assert_eq!(editor.held().curves, [slur]);
+    assert_eq!(labels(&editor), [Msg::CtxStemFlip, Msg::CtxStemAuto]);
+    assert_eq!(key(&mut editor, false), Effect::Redraw);
+    assert_eq!(slur_sides(&editor), [None]);
+    let session = editor.doc().session();
+    assert!(matches!(
+        session.read(chord_of(&editor, first)),
+        Some(Reading::Chord {
+            stem: StemDirection::Up,
+            ..
+        })
+    ));
 }
 
 #[test]

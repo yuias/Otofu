@@ -156,6 +156,8 @@
   "ctx_tuplet": "Tuplet…",
   "ctx_tuplet_off": "Remove Tuplet",
   "ctx_stem_flip": "Flip Stem",
+  "ctx_curve_flip": "Flip",
+  "ctx_curve_auto": "Automatic Side",
   "ctx_stem_auto": "Automatic Stem",
   "ctx_tie": "Tie",
   "ctx_slur": "Slur",

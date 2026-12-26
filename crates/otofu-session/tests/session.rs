@@ -1,7 +1,7 @@
 //! Editing a held document, and what each edit says to draw again.
 
 use otofu_document::{Document, Sound};
-use otofu_drawlist::{Point, Rect};
+use otofu_drawlist::{PathCommand, Point, Rect};
 use otofu_engrave::layout::{Attached, MarkKind, MarkRole, Source};
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
@@ -11038,4 +11038,185 @@ fn rest_entered_over_a_whole_bar_is_a_measure_rest() {
 
         assert_eq!(written(&session, 0, 0)[0], Duration::new(NoteValue::Whole));
     }
+}
+
+/// Whether a slur or tie is drawn bulging downwards: the side of the line
+/// between its ends that the outer control points are on.
+fn bulges_down(session: &Session, curve: Id) -> bool {
+    let source = Some(Source::new(curve));
+    let path = session
+        .layout()
+        .pages
+        .iter()
+        .flat_map(Layout::page_marks)
+        .filter(|mark| mark.source == source)
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Path(shape) => Some(&shape.path),
+            _ => None,
+        })
+        .expect("the curve is drawn");
+    let [
+        PathCommand::MoveTo(from),
+        PathCommand::CubicTo {
+            control1,
+            control2,
+            to,
+        },
+        ..,
+    ] = path.commands[..]
+    else {
+        panic!("a curve opens with a cubic: {path:?}");
+    };
+    control1.y + control2.y > from.y + to.y
+}
+
+fn side_set(session: &Session, curve: Id) -> Option<Placement> {
+    session.score().parts[0]
+        .spanners
+        .iter()
+        .find(|spanner| spanner.id == curve)
+        .expect("the curve is there")
+        .placement
+}
+
+fn flipped(session: &mut Session, curves: &[Id]) {
+    let commands = session
+        .curve_flip(curves)
+        .expect("there is a side to turn to");
+    session.apply(commands).expect("the batch applies");
+}
+
+/// A tie on a low note, which arches below, a slur from a low note to a much
+/// higher one, which arches above and steeply, and a slur over high notes.
+fn curved() -> (Score, [Id; 3]) {
+    let chord = |step, octave| {
+        Event::Chord(Chord::single(
+            Pitch::new(step, 0, octave),
+            Duration::new(NoteValue::Quarter),
+        ))
+    };
+    let mut score = scored(vec![
+        vec![
+            chord(Step::F, 4),
+            chord(Step::F, 4),
+            chord(Step::C, 4),
+            chord(Step::C, 6),
+        ],
+        vec![
+            chord(Step::F, 5),
+            chord(Step::G, 5),
+            chord(Step::F, 5),
+            chord(Step::E, 5),
+        ],
+    ]);
+    let notes = [0, 1].map(|index| note_id_at(&score, 0, 0, index, 0));
+    let rising = [2, 3].map(|index| chord_ids(&score, 0, index).0);
+    let high = [0, 3].map(|index| chord_ids(&score, 1, index).0);
+    let spanners = &mut score.parts[0].spanners;
+    spanners.push(Spanner::new(SpannerKind::Tie, notes[0], notes[1]));
+    spanners.push(Spanner::new(SpannerKind::Slur, rising[0], rising[1]));
+    spanners.push(Spanner::new(SpannerKind::Slur, high[0], high[1]));
+    score.assign_ids();
+    let ids = [0, 1, 2].map(|index| score.parts[0].spanners[index].id);
+    (score, ids)
+}
+
+#[test]
+fn curve_flip_leaves_the_drawn_side() {
+    let font = font_or_skip!();
+    let (score, curves) = curved();
+    let before = serde_json::to_string(&score).expect("a score");
+    let mut session = opened(score, font);
+
+    for curve in curves {
+        assert_eq!(side_set(&session, curve), None);
+        let down = bulges_down(&session, curve);
+        let (there, back) = if down {
+            (Placement::Above, Placement::Below)
+        } else {
+            (Placement::Below, Placement::Above)
+        };
+        flipped(&mut session, &[curve]);
+        assert_eq!(side_set(&session, curve), Some(there));
+        assert_eq!(bulges_down(&session, curve), !down);
+        flipped(&mut session, &[curve]);
+        assert_eq!(side_set(&session, curve), Some(back));
+        assert_eq!(bulges_down(&session, curve), down);
+        session.undo().expect("one step");
+        session.undo().expect("one step");
+    }
+    assert_eq!(
+        serde_json::to_string(session.score()).expect("a score"),
+        before
+    );
+
+    let note = note_id_at(session.score(), 0, 0, 0, 0);
+    assert_eq!(session.curve_flip(&[note]), None);
+}
+
+#[test]
+fn curve_flip_turns_all_to_one_side() {
+    let font = font_or_skip!();
+    let (score, curves) = curved();
+    let before = serde_json::to_string(&score).expect("a score");
+    let mut session = opened(score, font);
+    let [tie, rising, high] = curves;
+    assert!(bulges_down(&session, tie));
+    assert!(!bulges_down(&session, rising) && !bulges_down(&session, high));
+
+    // The first held is the tie, drawn below, so all go above.
+    flipped(&mut session, &curves);
+    for curve in curves {
+        assert_eq!(side_set(&session, curve), Some(Placement::Above));
+        assert!(!bulges_down(&session, curve));
+    }
+    session.undo().expect("one step for all three");
+    assert_eq!(
+        serde_json::to_string(session.score()).expect("a score"),
+        before
+    );
+
+    // With a slur drawn above held first, all go below.
+    flipped(&mut session, &[high, tie, rising]);
+    for curve in curves {
+        assert_eq!(side_set(&session, curve), Some(Placement::Below));
+        assert!(bulges_down(&session, curve));
+    }
+    // A side that is set is read before the drawing.
+    flipped(&mut session, &[tie]);
+    let commands = session
+        .curve_flip(&[rising, tie, high])
+        .expect("the slurs turn");
+    assert_eq!(
+        commands,
+        [rising, high].map(|spanner| Command::SetSpannerPlacement {
+            spanner,
+            placement: Some(Placement::Above),
+        })
+    );
+}
+
+#[test]
+fn curve_flip_auto_clears() {
+    let font = font_or_skip!();
+    let (score, curves) = curved();
+    let mut session = opened(score, font);
+    let sides = curves.map(|curve| bulges_down(&session, curve));
+    assert_eq!(session.curve_auto(&curves), None);
+
+    flipped(&mut session, &curves);
+    let flipped_score = serde_json::to_string(session.score()).expect("a score");
+    let commands = session.curve_auto(&curves).expect("three have a side set");
+    assert_eq!(commands.len(), 3);
+    session.apply(commands).expect("the batch applies");
+    for (curve, down) in curves.into_iter().zip(sides) {
+        assert_eq!(side_set(&session, curve), None);
+        assert_eq!(bulges_down(&session, curve), down);
+    }
+    assert_eq!(session.curve_auto(&curves), None);
+    session.undo().expect("one step");
+    assert_eq!(
+        serde_json::to_string(session.score()).expect("a score"),
+        flipped_score
+    );
 }

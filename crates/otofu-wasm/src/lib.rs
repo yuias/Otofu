@@ -823,6 +823,32 @@ impl Otofu {
             .transpose()
     }
 
+    /// What turning the held slurs and ties to the side opposite the first
+    /// one's takes, as one batch for `apply`.
+    ///
+    /// Answers nothing where no curve is held.
+    #[wasm_bindgen(js_name = curveFlip)]
+    pub fn curve_flip(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .curve_flip(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What leaving the sides of the held slurs and ties to the engraver takes,
+    /// as one batch for `apply`. Answers nothing where none has a side set.
+    #[wasm_bindgen(js_name = curveAuto)]
+    pub fn curve_auto(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .curve_auto(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
     /// What tying the held notes takes, as one batch for `apply`, or taking the
     /// ties off where every one is there. A note held alone is tied to the next
     /// event, or else to the one before.

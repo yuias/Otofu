@@ -594,6 +594,10 @@
   const canRestToggle = $derived(
     notes.length > 0 || chords.length > 0 || holding.rests.length > 0,
   );
+  const onlyCurves = $derived(
+    holding.curves.length > 0 &&
+      [notes, chords, graces, holding.rests].every((each) => each.length === 0),
+  );
   // Dots go on rests where no chord is held.
   const canDot = $derived(chords.length > 0 || holding.rests.length > 0);
   // A tuplet keeps its ratio until it is taken off.
@@ -2496,7 +2500,10 @@
       return;
     }
 
-    if (chords.length > 0 && (action === 'stem' || action === 'stemAuto')) {
+    if (
+      (chords.length > 0 || holding.curves.length > 0) &&
+      (action === 'stem' || action === 'stemAuto')
+    ) {
       event.preventDefault();
       if (action === 'stem') turn();
       else autoStem();
@@ -2639,15 +2646,18 @@
 
   /// Flips every selected chord's stem to the direction opposite the first of
   /// them, all to the one that first leaves. Flipping each from its own would
-  /// scatter a selection rather than settle it.
+  /// scatter a selection rather than settle it. With no chord selected, the
+  /// selected slurs and ties turn the same way.
   function turn() {
-    carryOut(engine?.stemFlip(pickedIds));
+    if (chords.length > 0) carryOut(engine?.stemFlip(pickedIds));
+    else remark(engine?.curveFlip(pickedIds));
   }
 
   /// Sets every selected chord's stem back to automatic, rather than round to
-  /// whatever `turn()` would cycle to next.
+  /// whatever `turn()` would cycle to next, or the sides of the curves the same.
   function autoStem() {
-    carryOut(engine?.stemAuto(pickedIds));
+    if (chords.length > 0) carryOut(engine?.stemAuto(pickedIds));
+    else remark(engine?.curveAuto(pickedIds));
   }
 
   /// Ties the selected notes, or takes the ties off where all are there.
@@ -3029,6 +3039,10 @@
                   {/if}
                   {#if canRestToggle}
                     {@render menuItem(m.ctx_rest(), restToggle, keysFor('rest'))}
+                  {/if}
+                  {#if onlyCurves}
+                    {@render menuItem(m.ctx_curve_flip(), turn, keysFor('stem'))}
+                    {@render menuItem(m.ctx_curve_auto(), autoStem, keysFor('stemAuto'))}
                   {/if}
                   {#if topGroup && (midGroup || contextTextHit)}
                     <ContextMenu.Separator class="menu-separator" />

@@ -2040,13 +2040,22 @@ impl Editor {
                 let edit = self.doc.session().dot_toggle(&self.ids(), 2);
                 self.apply_rhythm(edit)
             }
-            Action::Stem => {
-                let commands = self.doc.session().stem_flip(&self.ids());
-                self.carry_out(commands)
-            }
-            Action::StemAuto => {
-                let commands = self.doc.session().stem_auto(&self.ids());
-                self.carry_out(commands)
+            // With no chord held, the stem keys turn the held slurs and ties.
+            Action::Stem | Action::StemAuto => {
+                let (session, ids) = (self.doc.session(), self.ids());
+                if session.held(&ids).chords.is_empty() {
+                    let commands = match action {
+                        Action::Stem => session.curve_flip(&ids),
+                        _ => session.curve_auto(&ids),
+                    };
+                    self.remark(commands)
+                } else {
+                    let commands = match action {
+                        Action::Stem => session.stem_flip(&ids),
+                        _ => session.stem_auto(&ids),
+                    };
+                    self.carry_out(commands)
+                }
             }
             Action::Head => {
                 let next = self.head().map(|head| {

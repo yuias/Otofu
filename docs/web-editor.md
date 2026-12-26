@@ -145,6 +145,11 @@ handled by itself, and rests and grace notes take no curve. A tied note prints n
 sign; after a tie over a barline, the next note struck on that line or space
 prints its own. Delete takes off a selected tie or slur.
 
+With only slurs and ties selected, `L`, the key that turns stems, turns them to
+the side opposite the first one's, and Shift+L leaves their sides to Otofu
+again; the context menu offers the two as Flip and Automatic Side. With a note
+or chord selected too, the keys turn the stems instead.
+
 `<` and `>` (Shift with the comma and period keys, whatever the layout prints on
 them) draw a crescendo and a diminuendo over the selected notes; the same key
 again takes the hairpin off. It ends where the last selected note starts, and one

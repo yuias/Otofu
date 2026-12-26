@@ -156,6 +156,8 @@
   "ctx_tuplet": "連符…",
   "ctx_tuplet_off": "連符を解除",
   "ctx_stem_flip": "符幹を反転",
+  "ctx_curve_flip": "向きを反転",
+  "ctx_curve_auto": "向きを自動に",
   "ctx_stem_auto": "符幹を自動に",
   "ctx_tie": "タイ",
   "ctx_slur": "スラー",
