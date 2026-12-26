@@ -586,7 +586,8 @@ pub struct LyricStyle {
     pub gap: f32,
     /// Distance from one verse's baseline to the next.
     pub verse_gap: f32,
-    /// Smallest gap between two syllables of different words.
+    /// Smallest gap between two syllables. Different words also keep at least
+    /// the width of a space.
     pub separation: f32,
     pub broken_word: BrokenWordHyphen,
     /// Where a house fixes the verses: verse `n`'s baseline at index `n - 1`,
@@ -5319,18 +5320,16 @@ fn plan_measure(
                                     part: key.part,
                                     staff: key.staff,
                                 });
-                                // `separation` alone is the room kept between
-                                // different words; a syllable that runs on
-                                // into the next (a hyphen follows it) needs
-                                // that plus the hyphen's own width, or the two
-                                // syllables pack too tight for `emit_lyrics`
-                                // to draw one.
+                                // A syllable that runs on into the next (a
+                                // hyphen follows it) needs `separation` plus
+                                // the hyphen's own width, or the two syllables
+                                // pack too tight for `emit_lyrics` to draw one.
                                 let runs_on =
                                     matches!(lyric.syllabic, Syllabic::Begin | Syllabic::Middle);
-                                let hyphen_room = if runs_on {
-                                    hyphen_width(metrics, options)
+                                let (hyphen_room, gap) = if runs_on {
+                                    (hyphen_width(metrics, options), options.lyrics.separation)
                                 } else {
-                                    0.0
+                                    (0.0, word_gap(metrics, options))
                                 };
                                 merge_extent(
                                     &mut columns,
@@ -5343,7 +5342,7 @@ fn plan_measure(
                                     reach.lead,
                                     0.0,
                                     reach.body + hyphen_room,
-                                    options.lyrics.separation,
+                                    gap,
                                     source,
                                     source,
                                 );
@@ -5718,6 +5717,15 @@ fn hyphen_width(metrics: &Metrics, options: &EngraveOptions) -> f32 {
         * options.lyrics.size
 }
 
+/// The least gap between a syllable and the next word: narrower than a space,
+/// the two would read as one word.
+fn word_gap(metrics: &Metrics, options: &EngraveOptions) -> f32 {
+    let space = metrics
+        .text
+        .width_in(lyric_family(metrics, options), " ", false, false);
+    options.lyrics.separation.max(space * options.lyrics.size)
+}
+
 /// Gap kept between a rolled chord's line, or a `Together` bracket, and the
 /// ink to its right (the chord's accidentals, or its notehead when it has
 /// none).
@@ -5957,16 +5965,21 @@ fn event_extent(
                 // A syllable is usually wider than its notehead, so the column
                 // has to hold the words as well as the music or one syllable
                 // is written over the next.
-                let half_gap = options.lyrics.separation * 0.5;
+                let half = |same_word: bool| match same_word {
+                    true => options.lyrics.separation * 0.5,
+                    false => word_gap(metrics, options) * 0.5,
+                };
                 for lyric in &chord.lyrics {
+                    let before = half(matches!(lyric.syllabic, Syllabic::Middle | Syllabic::End));
+                    let after = half(matches!(lyric.syllabic, Syllabic::Begin | Syllabic::Middle));
                     let reach =
                         lyric_reach(lyric_width(metrics, options, lyric), head, lyric.align);
-                    if reach.lead + half_gap > lead {
-                        lead = reach.lead + half_gap;
+                    if reach.lead + before > lead {
+                        lead = reach.lead + before;
                         lead_is_lyric = true;
                     }
-                    if reach.body + half_gap > body {
-                        body = reach.body + half_gap;
+                    if reach.body + after > body {
+                        body = reach.body + after;
                         body_is_lyric = true;
                     }
                 }
@@ -27230,10 +27243,12 @@ mod tests {
             .map(|mark| hit::bounds(mark, &metrics))
             .collect();
         lyrics.sort_by(|a, b| a.left.partial_cmp(&b.left).unwrap());
+        let space = text.width(" ", false, false) * options.lyrics.size;
+        assert!(space > options.lyrics.separation, "premise");
         for pair in lyrics.windows(2) {
             assert!(
-                pair[1].left - pair[0].right >= options.lyrics.separation - 1e-3,
-                "consecutive syllables should keep at least the verse's separation: \
+                pair[1].left - pair[0].right >= space - 1e-3,
+                "words should keep at least a space between them: \
                  {:?} vs {:?}",
                 pair[0],
                 pair[1]
