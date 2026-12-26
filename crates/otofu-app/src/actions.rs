@@ -120,6 +120,8 @@ pub enum Action {
     Text,
     /// Asks for tempo words and a metronome mark: the page menu's Tempo Mark….
     Tempo,
+    /// The page menu's Lyrics, which opens the field that goes along the notes.
+    Lyrics,
     /// A rehearsal mark from the page menu's Text and Signs submenu, a toggle.
     Rehearsal(RehearsalStyle),
     /// A repeat sign from the same submenu, a toggle.

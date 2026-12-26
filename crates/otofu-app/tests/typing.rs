@@ -1,18 +1,32 @@
 //! The rules of typing over a piece of text, driven through the editor with no
 //! window: what opens it, what a commit sends and what leaves the score alone.
+//! Lyrics typed along the notes are driven through the window, since what
+//! matters there is the field, its keys and the input method.
 
+mod ui_font;
+
+use eframe::egui::{
+    self, ImeEvent, Key, Modifiers, PointerButton, Pos2, Rect as Rect2, Theme, accesskit::Role,
+    vec2,
+};
+use egui_kittest::{Harness, kittest::Queryable};
 use otofu_app::{
+    App,
     actions::Action,
     assets::Fonts,
     doc::Doc,
     editor::{Editor, drawn},
-    i18n::{Locale, Msg, tr},
+    i18n::{Locale, Msg, tr, trf},
     menu::{self, Entry},
+    prefs::Prefs,
+    style,
 };
 use otofu_drawlist::{Point, Rect, TextAlign};
 use otofu_engrave::{Target, layout::MarkRole};
-use otofu_model::{Beats, Command, Direction, DirectionKind, Enclosure, Event, ScoreInfo};
-use otofu_session::NewDocument;
+use otofu_model::{
+    Beats, Chord, Command, Direction, DirectionKind, Enclosure, Event, Id, ScoreInfo, Syllabic,
+};
+use otofu_session::{NewDocument, TypePlace, View};
 
 /// A blank score with the title "Before" over its first system.
 fn titled() -> Option<Editor> {
@@ -287,4 +301,795 @@ fn a_rehearsal_mark_is_retyped_in_place() {
     // One undo puts the old letter back.
     editor.doc_mut().session_mut().undo().expect("undoable");
     assert_eq!(first(&editor).directions()[0].kind, mark("A"));
+}
+
+// Lyrics, in the window.
+
+const WINDOW: egui::Vec2 = vec2(1280.0, 800.0);
+
+/// Bars of four quarters each, with a page break before the bar `second_page`.
+fn quarters(bars: usize, second_page: Option<usize>) -> String {
+    let note = "<note><pitch><step>C</step><octave>5</octave></pitch>\
+                <duration>1</duration><type>quarter</type></note>";
+    let measures: String = (0..bars)
+        .map(|bar| {
+            let attributes = if bar == 0 {
+                "<attributes><divisions>1</divisions>\
+                 <time><beats>4</beats><beat-type>4</beat-type></time>\
+                 <clef><sign>G</sign><line>2</line></clef></attributes>"
+            } else {
+                ""
+            };
+            let print = if second_page == Some(bar) {
+                "<print new-page=\"yes\"/>"
+            } else {
+                ""
+            };
+            format!(
+                "<measure number=\"{}\">{print}{attributes}{}</measure>",
+                bar + 1,
+                note.repeat(4)
+            )
+        })
+        .collect();
+    format!(
+        "<?xml version=\"1.0\"?><score-partwise version=\"3.1\"><part-list>\
+         <score-part id=\"P1\"><part-name>Voice</part-name></score-part></part-list>\
+         <part id=\"P1\">{measures}</part></score-partwise>"
+    )
+}
+
+/// A window over the MusicXML `xml`, or `None` where the fonts have not been
+/// fetched.
+fn window(name: &str, xml: &str) -> Option<Harness<'static, App>> {
+    let fonts = match Fonts::load() {
+        Ok(fonts) if ui_font::ui_font().is_some() => fonts,
+        _ => {
+            eprintln!("skipping: no fonts found; run scripts/fetch-assets.sh");
+            return None;
+        }
+    };
+    let ui_fonts = ui_font::ui_font().expect("checked where the fonts were loaded");
+    Locale::En.set();
+    let path = std::env::temp_dir().join(format!(
+        "otofu-app-lyrics-{}-{name}.musicxml",
+        std::process::id()
+    ));
+    std::fs::write(&path, xml).unwrap();
+    let opened = path.clone();
+    let mut harness = Harness::builder()
+        .with_size(WINDOW)
+        .with_pixels_per_point(2.0)
+        .with_theme(Theme::Light)
+        // Each event is a frame of its own, and a double-click is two clicks
+        // within a third of a second.
+        .with_step_dt(0.05)
+        .with_max_steps(20)
+        .with_context_setup(move |ctx| style::install(ctx, &ui_fonts))
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |_| {
+            let mut app = App::new(fonts, Prefs::default());
+            app.open_path(&opened).unwrap();
+            app
+        });
+    harness.run();
+    std::fs::remove_file(path).unwrap();
+    Some(harness)
+}
+
+/// The first staff's chords, in order.
+fn chords(harness: &Harness<'_, App>) -> Vec<Chord> {
+    harness.state().editor.doc().session().score().parts[0].staves[0]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices[0].events)
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord.clone()),
+            Event::Rest(_) => None,
+        })
+        .collect()
+}
+
+/// Every syllable of a verse: which note has it, its text and its place in the
+/// word.
+fn verse(harness: &Harness<'_, App>, number: u8) -> Vec<(usize, String, Syllabic)> {
+    chords(harness)
+        .iter()
+        .enumerate()
+        .flat_map(|(note, chord)| {
+            chord
+                .lyrics
+                .iter()
+                .filter(|lyric| lyric.number == number)
+                .map(move |lyric| (note, lyric.text.clone(), lyric.syllabic))
+        })
+        .collect()
+}
+
+fn syllables(of: &[(usize, &str, Syllabic)]) -> Vec<(usize, String, Syllabic)> {
+    of.iter()
+        .map(|&(note, text, syllabic)| (note, text.to_owned(), syllabic))
+        .collect()
+}
+
+/// Which note the field stands at, of which verse, and what it holds.
+fn stands(harness: &Harness<'_, App>) -> (usize, u8, String) {
+    let typing = harness.state().editor.typing().expect("typing");
+    let Some(TypePlace::Syllable { chord, verse }) = typing.along.as_ref().map(|along| along.at)
+    else {
+        panic!("not typing lyrics: {typing:?}");
+    };
+    let note = chords(harness)
+        .iter()
+        .position(|each| each.id == chord)
+        .expect("the field stands at a note");
+    (note, verse, typing.text.clone())
+}
+
+fn head(harness: &Harness<'_, App>, note: usize) -> Id {
+    chords(harness)[note].notes[0].id
+}
+
+fn picked(harness: &Harness<'_, App>) -> Vec<Id> {
+    let picks = harness.state().editor.picks();
+    picks.iter().map(|pick| pick.source.id).collect()
+}
+
+fn score_json(harness: &Harness<'_, App>) -> String {
+    serde_json::to_string(harness.state().editor.doc().session().score()).unwrap()
+}
+
+/// How many undo steps lead back to the score `before`.
+fn steps_since(harness: &mut Harness<'_, App>, before: &str) -> usize {
+    let mut steps = 0;
+    while score_json(harness) != before {
+        let session = harness.state_mut().editor.doc_mut().session_mut();
+        session.undo().expect("a step leads back");
+        steps += 1;
+    }
+    steps
+}
+
+/// Where a note's head is drawn, on the screen.
+fn on_note(harness: &Harness<'_, App>, note: usize) -> Pos2 {
+    let id = head(harness, note);
+    let target = everything(&harness.state().editor)
+        .into_iter()
+        .find(|target| target.role == MarkRole::Notehead && target.source.id == id)
+        .expect("the note is drawn on the page shown");
+    screen(harness, centre(&target))
+}
+
+fn screen(harness: &Harness<'_, App>, at: Point) -> Pos2 {
+    let sheet = harness.state().page.sheet().expect("the page was drawn");
+    sheet.min + vec2(at.x, at.y) * harness.state().editor.zoom()
+}
+
+fn button(harness: &Harness<'_, App>, at: Pos2, button: PointerButton, pressed: bool) {
+    harness.event(egui::Event::PointerButton {
+        pos: at,
+        button,
+        pressed,
+        modifiers: Modifiers::NONE,
+    });
+}
+
+fn click(harness: &mut Harness<'_, App>, at: Pos2) {
+    harness.event(egui::Event::PointerMoved(at));
+    button(harness, at, PointerButton::Primary, true);
+    button(harness, at, PointerButton::Primary, false);
+    harness.run();
+}
+
+/// A press and release of a key.
+fn key_events(key: Key, modifiers: Modifiers) -> [egui::Event; 2] {
+    [true, false].map(|pressed| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers,
+    })
+}
+
+/// What one press gives: the key, then the text the system makes of it.
+fn press_events(key: Key, modifiers: Modifiers, text: &str) -> Vec<egui::Event> {
+    let [down, up] = key_events(key, modifiers);
+    vec![down, egui::Event::Text(text.to_owned()), up]
+}
+
+fn press(harness: &mut Harness<'_, App>, key: Key) {
+    press_with(harness, key, Modifiers::NONE);
+}
+
+fn press_with(harness: &mut Harness<'_, App>, key: Key, modifiers: Modifiers) {
+    for event in key_events(key, modifiers) {
+        harness.event(event);
+    }
+    harness.run();
+}
+
+/// Types letter by letter, as a keyboard with no input method does.
+fn type_keys(harness: &mut Harness<'_, App>, text: &str) {
+    for c in text.chars() {
+        harness.event(egui::Event::Text(c.to_string()));
+        harness.run();
+    }
+}
+
+/// All the events in one frame.
+fn at_once(harness: &mut Harness<'_, App>, events: impl IntoIterator<Item = egui::Event>) {
+    harness.input_mut().events.extend(events);
+    harness.step();
+    harness.run();
+}
+
+fn text(of: &str) -> egui::Event {
+    egui::Event::Text(of.to_owned())
+}
+
+fn preedit(of: &str) -> egui::Event {
+    egui::Event::Ime(ImeEvent::Preedit {
+        text: of.to_owned(),
+        active_range_chars: None,
+    })
+}
+
+/// What winit sends when a composition is confirmed, in one frame.
+fn commit(of: &str) -> [egui::Event; 2] {
+    [
+        preedit(""),
+        egui::Event::Ime(ImeEvent::Commit(of.to_owned())),
+    ]
+}
+
+fn perform(harness: &mut Harness<'_, App>, action: Action) {
+    let ctx = harness.ctx.clone();
+    harness.state_mut().perform(&ctx, action);
+    harness.run();
+}
+
+/// Selects a note by a click and opens its lyrics.
+fn lyrics_at(harness: &mut Harness<'_, App>, note: usize) {
+    let at = on_note(harness, note);
+    click(harness, at);
+    perform(harness, Action::Lyrics);
+    focused(harness);
+}
+
+#[track_caller]
+fn focused(harness: &Harness<'_, App>) {
+    assert!(harness.state().editor.typing().is_some(), "typing");
+    assert!(
+        harness.get_by_role(Role::TextInput).is_focused(),
+        "the field takes the keyboard"
+    );
+}
+
+#[test]
+fn lyrics_are_typed_along_the_notes() {
+    let Some(mut harness) = window("along", &quarters(2, None)) else {
+        return;
+    };
+    let before = score_json(&harness);
+
+    let at = on_note(&harness, 0);
+    harness.event(egui::Event::PointerMoved(at));
+    button(&harness, at, PointerButton::Secondary, true);
+    button(&harness, at, PointerButton::Secondary, false);
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::MenuItem, tr(Msg::CtxTextSigns))
+        .hover();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::MenuItem, tr(Msg::CtxLyrics))
+        .click();
+    harness.run();
+    focused(&harness);
+    assert_eq!(stands(&harness), (0, 1, String::new()));
+    assert!(picked(&harness).is_empty());
+    assert_eq!(
+        harness.state().editor.status(),
+        trf(Msg::StatusVerse, &[("number", "1")])
+    );
+
+    type_keys(&mut harness, "Twin-kle star");
+    assert_eq!(stands(&harness), (2, 1, "star".to_owned()));
+    // The syllables left behind are in already.
+    assert_eq!(verse(&harness, 1).len(), 2);
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(
+        verse(&harness, 1),
+        syllables(&[
+            (0, "Twin", Syllabic::Begin),
+            (1, "kle", Syllabic::End),
+            (2, "star", Syllabic::Single),
+        ])
+    );
+    assert_eq!(picked(&harness), [head(&harness, 2)]);
+
+    lyrics_at(&mut harness, 3);
+    for event in [preedit("さ"), preedit("さくら")] {
+        harness.event(event);
+        harness.run();
+    }
+    assert_eq!(verse(&harness, 1).len(), 3, "nothing while composing");
+    at_once(&mut harness, commit("さくら"));
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(
+        verse(&harness, 1)[3..],
+        syllables(&[
+            (3, "さ", Syllabic::Single),
+            (4, "く", Syllabic::Single),
+            (5, "ら", Syllabic::Single),
+        ])
+    );
+    // Three words typed, then さ and く in one batch and ら on leaving.
+    assert_eq!(steps_since(&mut harness, &before), 5);
+}
+
+#[test]
+fn lyrics_typed_in_one_frame_keep_their_order() {
+    let Some(mut harness) = window("order", &quarters(3, None)) else {
+        return;
+    };
+    lyrics_at(&mut harness, 0);
+
+    let tab = key_events(Key::Tab, Modifiers::NONE);
+    at_once(
+        &mut harness,
+        [text("a")].into_iter().chain(tab).chain([text("b")]),
+    );
+    focused(&harness);
+    assert_eq!(stands(&harness), (4, 1, "b".to_owned()));
+    assert_eq!(verse(&harness, 1), syllables(&[(0, "a", Syllabic::Single)]));
+
+    // Shift+Space goes back, and its space is not typed.
+    let mut events = press_events(Key::Space, Modifiers::SHIFT, " ");
+    events.push(text("c"));
+    at_once(&mut harness, events);
+    assert_eq!(stands(&harness), (3, 1, "c".to_owned()));
+
+    // The arrows look at the cursor left by what came before them.
+    let right = key_events(Key::ArrowRight, Modifiers::NONE);
+    at_once(&mut harness, right.into_iter().chain([text("d")]));
+    assert_eq!(stands(&harness), (4, 1, "d".to_owned()));
+    let left = key_events(Key::ArrowLeft, Modifiers::NONE);
+    at_once(&mut harness, [text("e")].into_iter().chain(left));
+    // The cursor was after the "e", so it only moves in the field.
+    assert_eq!(stands(&harness).0, 4);
+
+    let shift_tab = key_events(Key::Tab, Modifiers::SHIFT);
+    at_once(&mut harness, shift_tab);
+    assert_eq!(stands(&harness), (0, 1, "a".to_owned()));
+    focused(&harness);
+}
+
+#[test]
+fn lyrics_keys_put_spaces_and_dashes_inside_and_paste_spreads() {
+    let Some(mut harness) = window("keys", &quarters(2, None)) else {
+        return;
+    };
+    let before = score_json(&harness);
+    lyrics_at(&mut harness, 0);
+
+    type_keys(&mut harness, "1.");
+    // Option+Space and Option+- on a Mac make text of their own.
+    at_once(
+        &mut harness,
+        press_events(Key::Space, Modifiers::ALT, "\u{a0}"),
+    );
+    type_keys(&mut harness, "a");
+    at_once(
+        &mut harness,
+        press_events(Key::Minus, Modifiers::ALT, "\u{2013}"),
+    );
+    // Where the layout has "-" on another key, its text tells.
+    at_once(&mut harness, press_events(Key::Slash, Modifiers::ALT, "-"));
+    // Ctrl+Space makes none.
+    press_with(&mut harness, Key::Space, Modifiers::CTRL);
+    assert_eq!(
+        stands(&harness),
+        (0, 1, "1.\u{a0}a\u{2013}\u{2013}\u{a0}".to_owned())
+    );
+    press(&mut harness, Key::Enter);
+    assert_eq!(steps_since(&mut harness, &before), 1);
+
+    lyrics_at(&mut harness, 0);
+    harness.event(egui::Event::Paste("Twin-\nkle\r\nlit-tle".to_owned()));
+    harness.run();
+    assert_eq!(stands(&harness), (3, 1, "tle".to_owned()));
+    press(&mut harness, Key::Enter);
+    let texts: Vec<String> = verse(&harness, 1).into_iter().map(|s| s.1).collect();
+    assert_eq!(texts, ["Twin", "kle", "lit", "tle"]);
+    // The pasted words in one step, and the last one on leaving.
+    assert_eq!(steps_since(&mut harness, &before), 2);
+
+    // A text that runs out of notes ends the typing on the last one.
+    lyrics_at(&mut harness, 6);
+    harness.event(egui::Event::Paste("a b c d".to_owned()));
+    harness.run();
+    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(picked(&harness), [head(&harness, 7)]);
+    assert_eq!(
+        harness.state().editor.status(),
+        trf(Msg::StatusLeftOver, &[("count", "2")])
+    );
+}
+
+#[test]
+fn lyrics_composition_is_left_alone() {
+    let Some(mut harness) = window("composing", &quarters(2, None)) else {
+        return;
+    };
+    let before = score_json(&harness);
+    lyrics_at(&mut harness, 1);
+    for step in ["に", "にほ", "にほん"] {
+        harness.event(preedit(step));
+        harness.run();
+    }
+
+    // An input method that passes on the keys it used.
+    at_once(&mut harness, press_events(Key::Space, Modifiers::NONE, " "));
+    for key in [
+        Key::Enter,
+        Key::Backspace,
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::ArrowUp,
+        Key::ArrowDown,
+        Key::Tab,
+        Key::Escape,
+    ] {
+        press(&mut harness, key);
+        focused(&harness);
+        assert_eq!(stands(&harness), (1, 1, "にほん".to_owned()), "{key:?}");
+    }
+    assert_eq!(score_json(&harness), before);
+
+    // The cursor was not moved inside the composition, so the next step
+    // replaces it whole.
+    harness.event(preedit("日本"));
+    harness.run();
+    assert_eq!(stands(&harness), (1, 1, "日本".to_owned()));
+    assert_eq!(score_json(&harness), before);
+    at_once(&mut harness, commit("日本"));
+    assert_eq!(stands(&harness), (2, 1, "本".to_owned()));
+    assert_eq!(
+        verse(&harness, 1),
+        syllables(&[(1, "日", Syllabic::Single)])
+    );
+}
+
+#[test]
+fn lyrics_kana_commit_goes_on_without_losing_focus() {
+    let Some(mut harness) = window("kana", &quarters(2, None)) else {
+        return;
+    };
+    lyrics_at(&mut harness, 0);
+    harness.event(preedit("さくら"));
+    harness.run();
+
+    harness.input_mut().events.extend(commit("さくら"));
+    // The frame that cuts the text, and those in which the field has moved.
+    for frame in 0..4 {
+        harness.step();
+        focused(&harness);
+        let ime = harness.output().platform_output.ime;
+        assert!(
+            ime.is_some_and(|ime| !ime.should_interrupt_composition),
+            "the input method stays on in frame {frame}: {ime:?}"
+        );
+    }
+    assert_eq!(stands(&harness), (2, 1, "ら".to_owned()));
+
+    // More without a click: the next kana goes to the next note.
+    at_once(&mut harness, commit("さく"));
+    focused(&harness);
+    assert_eq!(stands(&harness), (4, 1, "く".to_owned()));
+
+    // Backspace at the start pulls the kana back, and it stays whole.
+    press(&mut harness, Key::ArrowLeft);
+    assert_eq!(stands(&harness).0, 4);
+    press(&mut harness, Key::Backspace);
+    assert_eq!(stands(&harness), (3, 1, "さく".to_owned()));
+    press(&mut harness, Key::Enter);
+    let texts: Vec<String> = verse(&harness, 1).into_iter().map(|s| s.1).collect();
+    assert_eq!(texts, ["さ", "く", "ら", "さく"]);
+}
+
+#[test]
+fn lyrics_escape_drops_only_the_last() {
+    let Some(mut harness) = window("escape", &quarters(2, None)) else {
+        return;
+    };
+    let before = score_json(&harness);
+    lyrics_at(&mut harness, 0);
+    type_keys(&mut harness, "ab cd");
+    press(&mut harness, Key::Escape);
+    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(
+        verse(&harness, 1),
+        syllables(&[(0, "ab", Syllabic::Single)])
+    );
+    assert_eq!(picked(&harness), [head(&harness, 1)]);
+    assert_eq!(steps_since(&mut harness, &before), 1);
+}
+
+#[test]
+fn lyrics_click_elsewhere_commits() {
+    let Some(mut harness) = window("elsewhere", &quarters(2, None)) else {
+        return;
+    };
+    lyrics_at(&mut harness, 0);
+    type_keys(&mut harness, "la");
+    let away = screen(&harness, Point::new(4.0, 4.0));
+    click(&mut harness, away);
+    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(
+        verse(&harness, 1),
+        syllables(&[(0, "la", Syllabic::Single)])
+    );
+    assert_eq!(picked(&harness), [head(&harness, 0)]);
+
+    // A click on another note selects it and does not take the field there.
+    lyrics_at(&mut harness, 1);
+    type_keys(&mut harness, "lo");
+    let other = on_note(&harness, 6);
+    click(&mut harness, other);
+    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(verse(&harness, 1).len(), 2);
+    assert_eq!(picked(&harness), [head(&harness, 6)]);
+}
+
+#[test]
+fn lyrics_end_before_a_menu_command() {
+    let Some(mut harness) = window("command", &quarters(2, None)) else {
+        return;
+    };
+    let before = score_json(&harness);
+    lyrics_at(&mut harness, 0);
+    type_keys(&mut harness, "one two");
+    // Ends typing, then takes the last step back.
+    perform(&mut harness, Action::Undo);
+    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(
+        verse(&harness, 1),
+        syllables(&[(0, "one", Syllabic::Single)])
+    );
+    assert_eq!(steps_since(&mut harness, &before), 1);
+
+    // The palette leaves entry mode by a click, which ends typing too.
+    let at = on_note(&harness, 0);
+    click(&mut harness, at);
+    perform(&mut harness, Action::Enter);
+    let at = on_note(&harness, 0);
+    harness.event(egui::Event::PointerMoved(at));
+    button(&harness, at, PointerButton::Secondary, true);
+    button(&harness, at, PointerButton::Secondary, false);
+    harness.run();
+    press(&mut harness, Key::Escape);
+    perform(&mut harness, Action::Lyrics);
+    type_keys(&mut harness, "in");
+    harness
+        .get_by_role_and_label(Role::Button, tr(Msg::ToolSelect))
+        .click();
+    harness.run();
+    assert!(harness.state().editor.typing().is_none());
+    assert!(!harness.state().editor.entering());
+    assert_eq!(
+        verse(&harness, 1),
+        syllables(&[(0, "in", Syllabic::Single)])
+    );
+
+    // With a bar held, typing starts at its first note, and a change of view
+    // ends it.
+    let bar = {
+        let session = harness.state().editor.doc().session();
+        let staff = &session.layout().pages[0].systems[0].staves[0];
+        Point::new(staff.measures[1].right - 1.0, staff.top + 4.0)
+    };
+    let at = screen(&harness, bar);
+    harness.run_steps(10);
+    click(&mut harness, at);
+    assert!(harness.state().editor.holds_bars());
+    perform(&mut harness, Action::Lyrics);
+    assert_eq!(stands(&harness), (4, 1, String::new()));
+    type_keys(&mut harness, "bar");
+    let part = harness.state().editor.doc().session().score().parts[0].id;
+    perform(&mut harness, Action::ShowView(View::Part(part)));
+    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(verse(&harness, 1).len(), 2);
+    perform(&mut harness, Action::ShowView(View::Score));
+
+    // Another file is asked for after the syllable is in, so it counts as
+    // unsaved.
+    lyrics_at(&mut harness, 1);
+    type_keys(&mut harness, "new");
+    perform(&mut harness, Action::Open);
+    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(verse(&harness, 1).len(), 3);
+    assert!(harness.state().asking());
+}
+
+#[test]
+fn lyrics_verse_by_arrow() {
+    let Some(mut harness) = window("verse", &quarters(2, None)) else {
+        return;
+    };
+    lyrics_at(&mut harness, 0);
+    type_keys(&mut harness, "one");
+    press(&mut harness, Key::ArrowDown);
+    focused(&harness);
+    assert_eq!(stands(&harness), (0, 2, String::new()));
+    assert_eq!(
+        harness.state().editor.status(),
+        trf(Msg::StatusVerse, &[("number", "2")])
+    );
+    type_keys(&mut harness, "two");
+    press(&mut harness, Key::ArrowUp);
+    assert_eq!(stands(&harness), (0, 1, "one".to_owned()));
+    assert_eq!(
+        verse(&harness, 2),
+        syllables(&[(0, "two", Syllabic::Single)])
+    );
+    // Selected whole, so typing replaces it.
+    type_keys(&mut harness, "uno");
+    press(&mut harness, Key::Enter);
+    assert_eq!(
+        verse(&harness, 1),
+        syllables(&[(0, "uno", Syllabic::Single)])
+    );
+}
+
+#[test]
+fn lyrics_undo_in_the_field_stays_on_its_note() {
+    let Some(mut harness) = window("undo", &quarters(2, None)) else {
+        return;
+    };
+    lyrics_at(&mut harness, 0);
+    type_keys(&mut harness, "ab c");
+    assert_eq!(stands(&harness), (1, 1, "c".to_owned()));
+    for _ in 0..3 {
+        press_with(&mut harness, Key::Z, Modifiers::COMMAND);
+        focused(&harness);
+        let (note, _, held) = stands(&harness);
+        assert_eq!(note, 1);
+        assert!(held.is_empty() || held == "c", "{held:?}");
+    }
+    assert_eq!(stands(&harness).2, "", "the field's own typing is undone");
+    assert_eq!(
+        verse(&harness, 1),
+        syllables(&[(0, "ab", Syllabic::Single)])
+    );
+}
+
+#[test]
+fn lyrics_double_click_opens_and_goes_on() {
+    let Some(mut harness) = window("double", &quarters(2, None)) else {
+        return;
+    };
+    lyrics_at(&mut harness, 0);
+    type_keys(&mut harness, "Twin-kle star");
+    press(&mut harness, Key::Enter);
+    let before = score_json(&harness);
+    let away = screen(&harness, Point::new(4.0, 4.0));
+    click(&mut harness, away);
+
+    let id = chords(&harness)[1].id;
+    let syllable = everything(&harness.state().editor)
+        .into_iter()
+        .find(|target| target.role == MarkRole::Lyric && target.source.id == id)
+        .expect("the syllable is drawn");
+    let at = screen(&harness, centre(&syllable));
+    // Past the time in which the click before would count towards it.
+    harness.run_steps(10);
+    harness.event(egui::Event::PointerMoved(at));
+    harness.run();
+    for pressed in [true, false, true, false] {
+        button(&harness, at, PointerButton::Primary, pressed);
+    }
+    harness.run();
+    focused(&harness);
+    assert_eq!(stands(&harness), (1, 1, "kle".to_owned()));
+    let editor = &harness.state().editor;
+    assert_eq!(editor.muted(), Some(drawn(syllable.source)));
+
+    // A space over an unchanged syllable only moves on.
+    type_keys(&mut harness, " ");
+    assert_eq!(stands(&harness), (2, 1, "star".to_owned()));
+    assert_eq!(score_json(&harness), before);
+    press(&mut harness, Key::Escape);
+
+    // Edit Text in the page menu opens the same field.
+    harness.run_steps(10);
+    harness.event(egui::Event::PointerMoved(at));
+    button(&harness, at, PointerButton::Secondary, true);
+    button(&harness, at, PointerButton::Secondary, false);
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::MenuItem, tr(Msg::CtxEditText))
+        .click();
+    harness.run();
+    focused(&harness);
+    assert_eq!(stands(&harness), (1, 1, "kle".to_owned()));
+
+    // Spaces that arrive together, as after a slow frame, each move on: the
+    // first does not take the selected syllable out.
+    let spaces: Vec<egui::Event> = (0..2)
+        .flat_map(|_| press_events(Key::Space, Modifiers::NONE, " "))
+        .collect();
+    at_once(&mut harness, spaces);
+    assert_eq!(score_json(&harness), before);
+    assert_eq!(stands(&harness), (3, 1, String::new()));
+}
+
+#[test]
+fn lyrics_field_follows_to_the_next_page() {
+    let Some(mut harness) = window("pages", &quarters(2, Some(1))) else {
+        return;
+    };
+    assert_eq!(harness.state().editor.doc().session().page_count(), 2);
+    lyrics_at(&mut harness, 3);
+    type_keys(&mut harness, "a ");
+    assert_eq!(harness.state().editor.index(), 1);
+    focused(&harness);
+    let field = harness.get_by_role(Role::TextInput).rect();
+    assert!(
+        Rect2::from_min_size(Pos2::ZERO, WINDOW).contains_rect(field),
+        "the field is in view: {field:?}"
+    );
+    type_keys(&mut harness, "b");
+    assert_eq!(stands(&harness), (4, 1, "b".to_owned()));
+
+    press_with(&mut harness, Key::Space, Modifiers::SHIFT);
+    assert_eq!(harness.state().editor.index(), 0);
+    focused(&harness);
+    assert_eq!(stands(&harness), (3, 1, "a".to_owned()));
+}
+
+#[test]
+fn lyrics_while_entering_keep_the_selection() {
+    let Some(mut harness) = window("entering", &quarters(2, None)) else {
+        return;
+    };
+    let at = on_note(&harness, 2);
+    click(&mut harness, at);
+    let held = head(&harness, 2);
+    perform(&mut harness, Action::Enter);
+    // Entering starts with nothing held; a right-click takes what it is on.
+    let at = on_note(&harness, 2);
+    harness.event(egui::Event::PointerMoved(at));
+    button(&harness, at, PointerButton::Secondary, true);
+    button(&harness, at, PointerButton::Secondary, false);
+    harness.run();
+    press(&mut harness, Key::Escape);
+    assert_eq!(picked(&harness), [held]);
+    assert!(harness.state().editor.entering());
+
+    perform(&mut harness, Action::Lyrics);
+    focused(&harness);
+    assert_eq!(picked(&harness), [held]);
+    type_keys(&mut harness, "a b");
+    press(&mut harness, Key::Enter);
+    assert_eq!(picked(&harness), [held]);
+    assert!(harness.state().editor.entering());
+
+    // Escape drops the field's text and does not leave entry mode.
+    perform(&mut harness, Action::Lyrics);
+    press(&mut harness, Key::Escape);
+    assert!(harness.state().editor.typing().is_none());
+    assert!(harness.state().editor.entering());
+
+    // A click that enters a note puts the syllable in first.
+    perform(&mut harness, Action::Lyrics);
+    type_keys(&mut harness, "z");
+    let at = on_note(&harness, 6);
+    click(&mut harness, at);
+    assert!(harness.state().editor.typing().is_none());
+    assert!(verse(&harness, 1).iter().any(|s| s.1 == "z"));
 }

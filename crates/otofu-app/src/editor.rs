@@ -2,10 +2,11 @@
 
 use std::collections::HashSet;
 
-use otofu_drawlist::{DrawItem, FontSpec, Page, Point, Rect, Text, TextAlign};
+use otofu_drawlist::{DrawItem, FontKind, FontSpec, FontStyle, Page, Point, Rect, Text, TextAlign};
 use otofu_engrave::{
     EngraveOptions, Target,
     layout::{MarkRole, Source},
+    paint::TEXT_FONT_FAMILY,
 };
 use otofu_font::TextMetrics;
 use otofu_model::{
@@ -15,8 +16,8 @@ use otofu_model::{
 use otofu_playback::Moment;
 use otofu_session::{
     Bar, BarAt, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, EntryMode, HeldBars,
-    KeyEntry, KeyEvent, MarkChange, Marked, PlaceMarks, Pressed, Reading, RhythmRefusal, StaffText,
-    TempoText, Toward, With,
+    KeyEntry, KeyEvent, Leave as TypeLeave, MarkChange, Marked, PlaceMarks, Pressed, Reading,
+    RhythmRefusal, StaffText, TempoText, Toward, TypeLine, TypePlace, TypeSpot, With,
 };
 
 use crate::{
@@ -119,6 +120,9 @@ enum Status {
         mode: EntryMode,
     },
     Typing(MarkRole),
+    TypingVerse(u8),
+    /// Syllables that had no note left.
+    LeftOver(usize),
     Cleared,
     Retyped(String),
     /// What the engine refused, in its own words.
@@ -229,7 +233,8 @@ pub enum Leave {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Typing {
     /// What in the score the text is, which names it to `wording` and
-    /// `rewording` and the ink to the page.
+    /// `rewording` and the ink to the page. A field along the notes is named by
+    /// `along` instead, and holds its note here.
     pub source: Source,
     pub role: MarkRole,
     /// What the field holds now.
@@ -240,6 +245,28 @@ pub struct Typing {
     pub size: f32,
     pub align: TextAlign,
     pub font: FontSpec,
+    /// Set for a field that goes from note to note.
+    pub along: Option<Along>,
+}
+
+/// Where a field that goes along the notes stands.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Along {
+    pub at: TypePlace,
+    /// The field's text at the last call to the session, or as it set it.
+    pub(crate) was: String,
+    /// The page `at` is drawn on.
+    pub page: usize,
+    /// The note selected when typing ends.
+    owner: Id,
+    /// The syllable's ink, where one is written.
+    ink: Option<Source>,
+    /// Which typing this is, so that the field tells a new one from a move.
+    pub(crate) run: u64,
+    /// Changes with each place and text the field is given.
+    pub(crate) stop: u64,
+    /// Whether the text given is to be selected whole.
+    pub(crate) whole: bool,
 }
 
 /// What the app has to do once the editor has acted.
@@ -326,6 +353,8 @@ pub struct Editor {
     drag_steps: i32,
     /// The text being typed into, if any.
     typing: Option<Typing>,
+    /// Numbers the runs and stops of [`Along`].
+    stops: u64,
     /// Where the last right-click landed, kept while it is over text so that
     /// Edit Text opens what a double-click there would.
     context_text: Option<Point>,
@@ -363,6 +392,7 @@ impl Editor {
             dragged: Vec::new(),
             drag_steps: 0,
             typing: None,
+            stops: 0,
             context_text: None,
         }
     }
@@ -540,6 +570,10 @@ impl Editor {
                 ],
             ),
             Status::Typing(role) => trf(Msg::StatusTyping, &[("role", &status::role_name(*role))]),
+            Status::TypingVerse(number) => {
+                trf(Msg::StatusVerse, &[("number", &number.to_string())])
+            }
+            Status::LeftOver(count) => trf(Msg::StatusLeftOver, &[("count", &count.to_string())]),
             Status::Cleared => tr(Msg::StatusCleared).to_owned(),
             Status::Retyped(text) => trf(Msg::StatusRetyped, &[("text", text)]),
             Status::Failed(message) => message.clone(),
@@ -1034,6 +1068,11 @@ impl Editor {
     /// (Option or Alt) makes this one click use the other entry mode; selecting
     /// ignores it.
     pub fn click(&mut self, point: Point, additive: bool, alternate: bool) {
+        // Before the click enters anything, since an overwrite can take away
+        // the note being typed on.
+        if self.entering && self.along().is_some() {
+            self.commit_text();
+        }
         if self.entering && additive {
             self.add_to_chord(point);
             return;
@@ -1244,12 +1283,12 @@ impl Editor {
         // the selection, so it is settled before the selection's early exits.
         self.context_text = target
             .filter(|target| {
+                let session = self.doc.session();
                 !self.entering
-                    && self
-                        .doc
-                        .session()
-                        .wording(target.source.id, target.source.nth, target.role)
-                        .is_some()
+                    && (session.type_at(target.source, target.role).is_some()
+                        || session
+                            .wording(target.source.id, target.source.nth, target.role)
+                            .is_some())
             })
             .map(|_| point);
         let Some(target) = target else { return };
@@ -1311,7 +1350,8 @@ impl Editor {
     }
 
     /// Opens the text at `point` on the page shown for
-    /// typing, if the point is over text a person wrote. A metronome mark held
+    /// typing, if the point is over text a person wrote. A syllable opens the
+    /// field that goes on to the next note. A metronome mark held
     /// alone asks for its dialog instead. A measure number and
     /// a dynamic are drawn from something other than a string, and a source
     /// alone cannot tell a chord's lyric from its words, so the session is
@@ -1324,6 +1364,10 @@ impl Editor {
         let Some(target) = session.hit(self.index, point, HIT_SLACK / self.zoom) else {
             return;
         };
+        if let Some(at) = session.type_at(target.source, target.role) {
+            self.type_along(at);
+            return;
+        }
         let Some(text) = session.wording(target.source.id, target.source.nth, target.role) else {
             // Drawn from a value and a rate, so there are no words to type over.
             self.tempo_clicked = self.sources() == [target.source]
@@ -1377,6 +1421,7 @@ impl Editor {
             size: run.size,
             align: run.align,
             font,
+            along: None,
         };
         self.status = Status::Typing(typing.role);
         self.typing = Some(typing);
@@ -1396,11 +1441,176 @@ impl Editor {
     /// The ink being typed over, which is not drawn while the field stands
     /// there.
     pub fn muted(&self) -> Option<otofu_drawlist::Source> {
-        self.typing.as_ref().map(|typing| drawn(typing.source))
+        let typing = self.typing.as_ref()?;
+        match &typing.along {
+            Some(along) => along.ink.map(drawn),
+            None => Some(drawn(typing.source)),
+        }
+    }
+
+    fn along(&self) -> Option<&Along> {
+        self.typing.as_ref()?.along.as_ref()
+    }
+
+    /// Whether the page menu's Lyrics applies to the selection.
+    pub fn takes_lyrics(&self) -> bool {
+        self.lyrics_start().is_some()
+    }
+
+    fn lyrics_start(&self) -> Option<TypePlace> {
+        self.doc
+            .session()
+            .type_start(&self.sources(), TypeLine::Lyrics)
+    }
+
+    /// Opens the field that goes along the notes at `at`. Whether it did.
+    fn type_along(&mut self, at: TypePlace) -> bool {
+        self.stops += 1;
+        let opened = self.stand(at, None, self.stops);
+        // While entering, the selection is not typing's to change.
+        if opened && !self.entering {
+            self.picks.clear();
+        }
+        opened
+    }
+
+    /// Stands the field of run `run` at `at`, with `text` in it, or what is
+    /// written there, selected whole. Whether `at` is drawn.
+    fn stand(&mut self, at: TypePlace, text: Option<String>, run: u64) -> bool {
+        let Some(spot) = self.doc.session().type_spot(&at) else {
+            return false;
+        };
+        self.stops += 1;
+        let whole = text.is_none();
+        let text = text.unwrap_or_else(|| spot.text.clone());
+        self.typing = Some(Typing {
+            source: Source::new(spot.owner),
+            role: MarkRole::Lyric,
+            text: text.clone(),
+            // The rest is filled in by `place_field`.
+            rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+            size: spot.size,
+            align: spot.align,
+            font: FontSpec {
+                kind: FontKind::Text,
+                family: TEXT_FONT_FAMILY.to_owned(),
+                style: FontStyle::REGULAR,
+            },
+            along: Some(Along {
+                at,
+                was: text,
+                page: spot.page,
+                owner: spot.owner,
+                ink: spot.ink,
+                run,
+                stop: self.stops,
+                whole,
+            }),
+        });
+        self.place_field(spot);
+        true
+    }
+
+    /// Puts the field where its place is drawn now, and turns to it.
+    fn place_field(&mut self, spot: TypeSpot) {
+        let Some(typing) = &mut self.typing else {
+            return;
+        };
+        let Some(along) = &mut typing.along else {
+            return;
+        };
+        along.page = spot.page;
+        along.owner = spot.owner;
+        along.ink = spot.ink;
+        let TypePlace::Syllable { verse, .. } = along.at else {
+            return;
+        };
+        typing.rect = Rect::new(spot.x, spot.baseline - spot.size, spot.x, spot.baseline);
+        typing.size = spot.size;
+        typing.align = spot.align;
+        typing.font.family = spot.family.unwrap_or_else(|| TEXT_FONT_FAMILY.to_owned());
+        self.status = Status::TypingVerse(verse);
+        self.show(spot.page);
+        self.reveal = Some(Rect::new(
+            spot.x - 2.0 * spot.size,
+            spot.baseline - 2.0 * spot.size,
+            spot.x + 2.0 * spot.size,
+            spot.baseline + spot.size,
+        ));
+    }
+
+    /// Gives the session what the field along the notes holds and how it is
+    /// left, applies what it answers and puts the field where it says.
+    pub fn type_on(&mut self, leave: TypeLeave) {
+        let Some(typing) = &self.typing else { return };
+        let Some(along) = &typing.along else { return };
+        let (at, run, mut owner) = (along.at, along.run, along.owner);
+        let text = typing.text.clone();
+        let session = self.doc.session();
+        // Lyrics are never refused.
+        let Ok(typed) = session.typed(&at, &along.was, &text, leave) else {
+            return;
+        };
+        // A pasted text that ends the typing leaves the last note it reached
+        // selected, not the one it started on.
+        if let (TypeLeave::Stay, None, TypePlace::Syllable { chord, verse }) = (leave, typed.to, at)
+        {
+            let last = typed
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    Command::SetLyrics { chord, .. } => Some(*chord),
+                    _ => None,
+                })
+                .chain([chord])
+                .max_by_key(|&chord| session.moment(chord))
+                .unwrap_or(chord);
+            if let Some(spot) = session.type_spot(&TypePlace::Syllable { chord: last, verse }) {
+                owner = spot.owner;
+            }
+        }
+        // An empty batch would still be a step to undo.
+        if !typed.commands.is_empty() {
+            let Some(changed) = self.remark(Some(typed.commands)) else {
+                self.typing = None;
+                return;
+            };
+            self.redraw |= self.settle(&changed);
+        }
+        let Some(to) = typed.to else {
+            self.end_typing(owner);
+            if typed.left_over > 0 {
+                self.status = Status::LeftOver(typed.left_over);
+            }
+            return;
+        };
+        // Left where it was, the field keeps its cursor and its own undo.
+        if to == at && typed.text.as_deref() == Some(text.as_str()) {
+            if let Some(along) = self.typing.as_mut().and_then(|t| t.along.as_mut()) {
+                along.was = text;
+            }
+        } else if !self.stand(to, typed.text, run) {
+            self.end_typing(owner);
+        }
+    }
+
+    /// Closes the field along the notes and selects `owner`, the note it was
+    /// at, unless a click elsewhere has picked something or notes are being
+    /// entered.
+    fn end_typing(&mut self, owner: Id) {
+        self.typing = None;
+        if !self.entering && self.picks.is_empty() {
+            self.picks = self.owner_pick(owner).into_iter().collect();
+        }
+        self.refresh_status();
     }
 
     /// Puts what was typed into the score, or nothing where it is unchanged.
     pub fn commit_text(&mut self) {
+        if self.along().is_some() {
+            self.type_on(TypeLeave::End);
+            return;
+        }
         let Some(at) = self.typing.take() else { return };
         let session = self.doc.session();
         if session.wording(at.source.id, at.source.nth, at.role) == Some(at.text.as_str()) {
@@ -1440,8 +1650,12 @@ impl Editor {
 
     /// Gives up the edit. Nothing was applied, so the text stands as it was.
     pub fn abandon_text(&mut self) {
-        if self.typing.take().is_some() {
-            self.refresh_status();
+        let Some(typing) = self.typing.take() else {
+            return;
+        };
+        match typing.along {
+            Some(along) => self.end_typing(along.owner),
+            None => self.refresh_status(),
         }
     }
 
@@ -1547,7 +1761,19 @@ impl Editor {
             }
         });
         self.describe();
-        moved || changed.redraw.contains(&self.index)
+        let redraw = moved || changed.redraw.contains(&self.index);
+        // The edit may have moved what a field along the notes stands on.
+        if let Some(along) = self
+            .typing
+            .as_ref()
+            .and_then(|typing| typing.along.as_ref())
+        {
+            match self.doc.session().type_spot(&along.at) {
+                Some(spot) => self.place_field(spot),
+                None => self.typing = None,
+            }
+        }
+        redraw
     }
 
     /// Tells the view how large the workspace is, so that a fit follows the
@@ -1785,6 +2011,12 @@ impl Editor {
                     self.open_text(point);
                 }
                 None
+            }
+            Action::Lyrics => {
+                return match self.lyrics_start() {
+                    Some(at) if self.type_along(at) => Effect::Redraw,
+                    _ => Effect::None,
+                };
             }
             Action::Notehead(head) => {
                 let commands = self.doc.session().reheading(&self.ids(), head);

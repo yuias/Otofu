@@ -456,13 +456,18 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                 (RepeatSign::DsAlFine, Msg::RepeatDsAlFine),
                 (RepeatSign::DsAlCoda, Msg::RepeatDsAlCoda),
             ];
-            let dialogs = [
-                plain(Action::Text, Msg::CtxText),
-                plain(Action::Tempo, Msg::CtxTempo),
-                Entry::Separator,
+            let lyrics = editor
+                .takes_lyrics()
+                .then(|| plain(Action::Lyrics, Msg::CtxLyrics));
+            let words = [
+                Some(plain(Action::Text, Msg::CtxText)),
+                Some(plain(Action::Tempo, Msg::CtxTempo)),
+                lyrics,
+                Some(Entry::Separator),
             ];
-            let entries = dialogs
+            let entries = words
                 .into_iter()
+                .flatten()
                 .chain(styles.into_iter().map(|(style, text)| {
                     let ticked = there.rehearsal == Some(style);
                     choice(Action::Rehearsal(style), text, ticked)

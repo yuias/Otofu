@@ -1404,6 +1404,7 @@ fn signs_from_the_menu_are_ticked() {
         [
             Action::Text,
             Action::Tempo,
+            Action::Lyrics,
             LETTER,
             NUMBER,
             Action::Rehearsal(RehearsalStyle::Measure),
