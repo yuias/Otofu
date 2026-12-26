@@ -15861,3 +15861,356 @@ fn a_squeezed_dynamic_is_slid_off_the_notehead_it_would_land_on() {
         );
     }
 }
+
+/// Ornaments on the notes under slurs: one slur over four ornaments, a slur
+/// below, one slur inside another, and a trill line under a slur.
+fn ornament_slurs_score() -> Score {
+    let ornamented = |step, octave, kind| {
+        let mut chord = Chord::single(
+            Pitch::new(step, 0, octave),
+            Duration::new(NoteValue::Quarter),
+        );
+        chord.ornament = Some(Ornament::new(kind));
+        chord
+    };
+    let measure = |number, chords: Vec<Chord>| {
+        let mut measure = Measure::new(number);
+        let mut voice = Voice::new(1);
+        voice.events = chords.into_iter().map(Event::Chord).collect();
+        measure.voices.push(voice);
+        measure
+    };
+
+    let mut mordent = ornamented(Step::F, 5, OrnamentKind::Mordent);
+    mordent.ornament = Some(Ornament {
+        accidental_above: Some(Accidental::Sharp),
+        ..Ornament::new(OrnamentKind::Mordent)
+    });
+    mordent.fermata = Some(Fermata::default());
+    let mut first = measure(
+        1,
+        vec![
+            ornamented(Step::B, 4, OrnamentKind::Turn),
+            ornamented(Step::D, 5, OrnamentKind::Trill),
+            mordent,
+            ornamented(Step::A, 5, OrnamentKind::Turn),
+        ],
+    );
+    first.attributes.clef = Some(Clef::TREBLE);
+    first.attributes.time = Some(TimeSignature::new(4, 4));
+
+    let below = |step| {
+        let mut chord = ornamented(step, 4, OrnamentKind::Turn);
+        chord.ornament = Some(Ornament {
+            placement: Some(Placement::Below),
+            ..Ornament::new(OrnamentKind::Turn)
+        });
+        chord
+    };
+    let second = measure(
+        2,
+        vec![
+            below(Step::G),
+            below(Step::F),
+            below(Step::E),
+            below(Step::G),
+        ],
+    );
+    let third = measure(
+        3,
+        vec![
+            ornamented(Step::B, 4, OrnamentKind::Mordent),
+            ornamented(Step::C, 5, OrnamentKind::Turn),
+            ornamented(Step::D, 5, OrnamentKind::Turn),
+            ornamented(Step::B, 4, OrnamentKind::Mordent),
+        ],
+    );
+    let mut fourth = measure(
+        4,
+        [Step::G, Step::A, Step::B, Step::C]
+            .into_iter()
+            .map(|step| Chord::single(Pitch::new(step, 0, 4), Duration::new(NoteValue::Quarter)))
+            .collect(),
+    );
+    if let Event::Chord(chord) = &mut fourth.voices[0].events[1] {
+        chord.ornament = Some(Ornament::new(OrnamentKind::Trill));
+    }
+    fourth.right_barline = Barline::Final;
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![first, second, third, fourth])],
+        ..Score::default()
+    };
+    span(&mut score, SpannerKind::Slur, (0, 0, 0, 0), (0, 0, 0, 3));
+    span(&mut score, SpannerKind::Slur, (0, 1, 0, 0), (0, 1, 0, 3));
+    let spanners = &mut score.parts[0].spanners;
+    spanners.last_mut().expect("just added").placement = Some(Placement::Below);
+    span(&mut score, SpannerKind::Slur, (0, 2, 0, 0), (0, 2, 0, 3));
+    span(&mut score, SpannerKind::Slur, (0, 2, 0, 1), (0, 2, 0, 2));
+    span(&mut score, SpannerKind::Slur, (0, 3, 0, 0), (0, 3, 0, 3));
+    span(
+        &mut score,
+        SpannerKind::TrillLine,
+        (0, 3, 0, 1),
+        (0, 3, 0, 2),
+    );
+    score
+}
+
+/// Points along both cubics of every slur on `staff`.
+fn slur_points(staff: &StaffLayout) -> Vec<Point> {
+    let mut points = Vec::new();
+    for mark in &staff.marks {
+        let (MarkRole::Slur, MarkKind::Path(shape)) = (mark.role(), &mark.kind) else {
+            continue;
+        };
+        let mut from = Point::new(0.0, 0.0);
+        for command in &shape.path.commands {
+            match *command {
+                PathCommand::MoveTo(to) => from = to,
+                PathCommand::CubicTo {
+                    control1,
+                    control2,
+                    to,
+                } => {
+                    for step in 0..=400 {
+                        let t = step as f32 / 400.0;
+                        let u = 1.0 - t;
+                        let at = |a: f32, b: f32, c: f32, d: f32| {
+                            u * u * u * a
+                                + 3.0 * u * u * t * b
+                                + 3.0 * u * t * t * c
+                                + t * t * t * d
+                        };
+                        points.push(Point::new(
+                            at(from.x, control1.x, control2.x, to.x),
+                            at(from.y, control1.y, control2.y, to.y),
+                        ));
+                    }
+                    from = to;
+                }
+                _ => {}
+            }
+        }
+    }
+    points
+}
+
+/// Ornaments stand outside the slurs over and under their notes: accidentals,
+/// a fermata, and a trill's line go with them.
+#[test]
+fn ornaments_stand_outside_slurs() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let score = ornament_slurs_score();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+    let points = slur_points(staff);
+
+    // Every slur under an ornament above its note passes under the ornament,
+    // and over it for an ornament below.
+    let clear = |mark: &Mark, above: bool| {
+        let rect = bounds(mark, &metrics);
+        for point in &points {
+            if point.x < rect.left || point.x > rect.right {
+                continue;
+            }
+            assert!(
+                if above {
+                    point.y > rect.bottom
+                } else {
+                    point.y < rect.top
+                },
+                "a slur at y {} is not {} the ornament in {rect:?}",
+                point.y,
+                if above { "under" } else { "over" },
+            );
+        }
+    };
+    for (measure, events, above) in [
+        (0, 0..4, true),
+        (1, 0..4, false),
+        (2, 0..4, true),
+        (3, 1..2, true),
+    ] {
+        for event in events {
+            let chord = chord_at(&score, 0, measure, 0, event);
+            for mark in marks_of(staff, MarkRole::Ornament, chord.id) {
+                clear(mark, above);
+            }
+        }
+    }
+
+    // A fermata stays on top of its ornament and the accidental on it.
+    let mordent = chord_at(&score, 0, 0, 0, 2);
+    let fermata = bounds(mark_of(staff, MarkRole::Fermata, mordent.id), &metrics);
+    for mark in marks_of(staff, MarkRole::Ornament, mordent.id) {
+        assert!(fermata.bottom < bounds(mark, &metrics).top);
+    }
+
+    // The trill's line is level with its `tr`, and both are clear of the slur.
+    let trill = chord_at(&score, 0, 3, 0, 1);
+    let tr = bounds(mark_of(staff, MarkRole::Ornament, trill.id), &metrics);
+    let line = score.parts[0]
+        .spanners
+        .iter()
+        .find(|spanner| spanner.kind == SpannerKind::TrillLine)
+        .expect("the score has a trill line");
+    let wiggles: Vec<&Mark> = layout.pages[0].systems[0].staves[0]
+        .marks
+        .iter()
+        .filter(|mark| mark.source == Some(Source::new(line.id)))
+        .collect();
+    assert!(!wiggles.is_empty());
+    for wiggle in wiggles {
+        clear(wiggle, true);
+        let wiggle = bounds(wiggle, &metrics);
+        let off = (wiggle.top + wiggle.bottom) - (tr.top + tr.bottom);
+        assert!(off.abs() < 0.02, "the line left its tr by {off}");
+    }
+
+    // The slurs take their shape from the notes alone. The system may sit
+    // lower on the page, so heights are taken from the staff.
+    let mut plain = ornament_slurs_score();
+    for event in plain.parts[0].staves[0]
+        .measures
+        .iter_mut()
+        .flat_map(|measure| &mut measure.voices[0].events)
+    {
+        if let Event::Chord(chord) = event {
+            chord.ornament = None;
+            chord.fermata = None;
+        }
+    }
+    let plain = engrave(&plain, &font, &NominalText, &options());
+    let plain = &plain.pages[0].systems[0].staves[0];
+    let unadorned = slur_points(plain);
+    assert_eq!(unadorned.len(), points.len());
+    for (with, without) in points.iter().zip(unadorned) {
+        let moved = (with.y - staff.top) - (without.y - plain.top);
+        assert!(
+            (with.x - without.x).abs() < 0.01 && moved.abs() < 0.01,
+            "a slur changed shape: {with:?} against {without:?}"
+        );
+    }
+}
+
+/// What stands above an ornament moved out past a slur makes room for it, and
+/// for the fermata that went with it.
+#[test]
+fn an_octave_line_clears_an_ornament_moved_past_a_slur() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    // A low note between two high ones: the turn has far to go to get past
+    // the slur.
+    for octave in [7, 6, 6, 7] {
+        let mut chord = Chord::single(
+            Pitch::new(Step::C, 0, octave),
+            Duration::new(NoteValue::Quarter),
+        );
+        chord.stem = StemDirection::Down;
+        voice.events.push(Event::Chord(chord));
+    }
+    if let Event::Chord(chord) = &mut voice.events[1] {
+        chord.ornament = Some(Ornament::new(OrnamentKind::Turn));
+        chord.fermata = Some(Fermata::default());
+    }
+    measure.voices.push(voice);
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    };
+    span(&mut score, SpannerKind::Slur, (0, 0, 0, 0), (0, 0, 0, 3));
+    span(
+        &mut score,
+        SpannerKind::OctaveLine { octaves: 1 },
+        (0, 0, 0, 0),
+        (0, 0, 0, 3),
+    );
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+    let chord = chord_at(&score, 0, 0, 0, 1);
+    let turn = bounds(mark_of(staff, MarkRole::Ornament, chord.id), &metrics);
+    let slur = slur_points(staff);
+    assert!(
+        slur.iter()
+            .all(|point| point.x < turn.left || point.x > turn.right || point.y > turn.bottom),
+        "the turn is not outside the slur"
+    );
+    let fermata = bounds(mark_of(staff, MarkRole::Fermata, chord.id), &metrics);
+    assert!(fermata.bottom < turn.top);
+    let line: Vec<Rect> = staff
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.marks)
+        .chain(&staff.marks)
+        .filter(|mark| mark.role() == MarkRole::OctaveLine)
+        .map(|mark| bounds(mark, &metrics))
+        .filter(|rect| rect.left < turn.right && rect.right > turn.left)
+        .collect();
+    assert!(!line.is_empty());
+    for rect in line {
+        assert!(
+            rect.bottom < fermata.top,
+            "{rect:?} is on the fermata {fermata:?}"
+        );
+    }
+}
+
+/// A slur passing clear over a note leaves no ornament inside it, while one
+/// beginning or ending on the note leaves a clear ornament where it was.
+#[test]
+fn an_ornament_of_an_inner_note_goes_outside_a_slur_passing_well_over_it() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let score = |slurred: bool| {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        let mut voice = Voice::new(1);
+        for (step, octave) in [(Step::C, 6), (Step::C, 4), (Step::C, 4), (Step::C, 6)] {
+            let mut chord = Chord::single(
+                Pitch::new(step, 0, octave),
+                Duration::new(NoteValue::Quarter),
+            );
+            chord.stem = StemDirection::Down;
+            voice.events.push(Event::Chord(chord));
+        }
+        if let Event::Chord(chord) = &mut voice.events[1] {
+            chord.ornament = Some(Ornament::new(OrnamentKind::Turn));
+        }
+        measure.voices.push(voice);
+        let mut score = Score {
+            info: ScoreInfo::default(),
+            parts: vec![part(vec![measure])],
+            ..Score::default()
+        };
+        if slurred {
+            span(&mut score, SpannerKind::Slur, (0, 0, 0, 0), (0, 0, 0, 3));
+        }
+        score.assign_ids();
+        score
+    };
+    let turn = |score: &Score| {
+        let layout = engrave(score, &font, &NominalText, &options());
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let chord = chord_at(score, 0, 0, 0, 1);
+        (
+            bounds(mark_of(staff, MarkRole::Ornament, chord.id), &metrics),
+            slur_points(staff),
+        )
+    };
+    let (alone, _) = turn(&score(false));
+    let (slurred, points) = turn(&score(true));
+    assert!(slurred.bottom < alone.bottom, "the turn did not move");
+    for point in points {
+        assert!(point.x < slurred.left || point.x > slurred.right || point.y > slurred.bottom);
+    }
+}

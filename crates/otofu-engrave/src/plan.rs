@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
-use otofu_drawlist::{FontStyle, PageSize, Path, Point, Rect, TextAlign};
+use otofu_drawlist::{FontStyle, PageSize, Path, PathCommand, Point, Rect, TextAlign};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, Beats, Chord, Clef, ClefShape, Direction,
     DirectionAlign, DirectionKind, Duration, Enclosure, EndingStop, Event, EventAt, Fermata,
@@ -7954,6 +7954,7 @@ fn emit_system(
     // line is cleared rather than passed under, and well before the octave
     // lines, so their `staff_ink` sees the wiggles too.
     let mut trills_by_staff: Vec<Vec<TrillAnchor>> = Vec::with_capacity(staves.len());
+    let mut ornament_sites: Vec<OrnamentSite> = Vec::new();
     let mut system = SystemLayout {
         left,
         right,
@@ -8100,6 +8101,7 @@ fn emit_system(
         tuplet_sides.push(std::mem::take(&mut spans.tuplet_sides));
         octaves_by_staff.push(std::mem::take(&mut spans.octaves));
         trills_by_staff.push(std::mem::take(&mut spans.trills));
+        ornament_sites.append(&mut spans.ornaments);
 
         system.staves.push(staff);
     }
@@ -8142,6 +8144,7 @@ fn emit_system(
     // target staff: before the lyrics, so a lyric row below the staff clears
     // a below-side line rather than passing under it, and well before the
     // octave lines, so their own `staff_ink` sees the wiggles too.
+    let mut trill_runs: Vec<TrillRun> = Vec::new();
     for (staff_index, trills) in trills_by_staff.into_iter().enumerate() {
         let passing_through: Vec<&TrillSpan> = trill_spans
             .iter()
@@ -8154,6 +8157,26 @@ fn emit_system(
         if trills.is_empty() && passing_through.is_empty() {
             continue;
         }
+        for anchor in &trills {
+            match trill_runs
+                .iter_mut()
+                .find(|run| run.spanner == anchor.spanner)
+            {
+                Some(run) => run.tr = run.tr.or(anchor.tr),
+                None => trill_runs.push(TrillRun {
+                    spanner: anchor.spanner,
+                    staff: anchor.staff,
+                    above: anchor.above,
+                    tr: anchor.tr,
+                }),
+            }
+        }
+        trill_runs.extend(passing_through.iter().map(|span| TrillRun {
+            spanner: span.spanner,
+            staff: staff_index,
+            above: span.above,
+            tr: None,
+        }));
         emit_trill_lines(
             &mut system.staves,
             staff_index,
@@ -8178,6 +8201,30 @@ fn emit_system(
     let early_curves = curve_marks(
         &system, metrics, staves, &ties, &glissandi, &slurs, left, right,
     );
+    let mut cross_curves = cross_staff_curve_ids(&ties, &slurs);
+    cross_curves.extend(grace_slurs);
+    let cross = CrossStaff {
+        curves: cross_curves,
+        tuplets: cross_staff_tuplets,
+    };
+    // Now, so that the lyrics, the octave lines and the rows below all measure
+    // these marks where they end up.
+    clear_tuplets(
+        &mut system,
+        metrics,
+        &early_curves,
+        &tuplet_sides,
+        &cross.tuplets,
+    );
+    clear_ornaments_of_curves(
+        &mut system,
+        metrics,
+        &early_curves,
+        &ornament_sites,
+        &trill_runs,
+        &cross.curves,
+    );
+    clear_fermatas_of_curves(&mut system, metrics, &early_curves);
     for (index, (staff, pending)) in system.staves.iter_mut().zip(lyrics_by_staff).enumerate() {
         if pending.anchors.is_empty() && pending.carried.is_empty() {
             continue;
@@ -8265,16 +8312,7 @@ fn emit_system(
     // curves rather than through them: `place_directions` reads every staff's
     // ink once, up front. The boundary needs are taken just before it for the
     // same reason: the staves hold no rows yet, only what the rows must clear.
-    let mut cross_curves = cross_staff_curve_ids(&ties, &slurs);
-    cross_curves.extend(grace_slurs);
-    let cross = CrossStaff {
-        curves: cross_curves,
-        tuplets: cross_staff_tuplets,
-    };
-    let curves = early_curves;
-    clear_tuplets(&mut system, metrics, &curves, &tuplet_sides, &cross.tuplets);
-    clear_fermatas_of_curves(&mut system, metrics, &curves);
-    attach_curves(&mut system, curves);
+    attach_curves(&mut system, early_curves);
     // Words set inside a staff are plain ink of that staff from here on, so the
     // rows, boundary needs and skylines below clear whatever of them rises
     // above the top line.
@@ -11496,6 +11534,14 @@ fn emit_chord(
         .ornament
         .is_some_and(|ornament| ornament.kind.is_delayed())
         .then_some(after_centre);
+    if let Some(ornament) = chord.ornament {
+        curves.spans.ornaments.push(OrnamentSite {
+            chord: chord.id,
+            staff: curves.staff,
+            above: ornament.placement != Some(Placement::Below),
+            delayed: ornament.kind.is_delayed(),
+        });
+    }
 
     let mut ledgers: Vec<i32> = Vec::new();
     for (index, position) in positions.iter().copied().enumerate() {
@@ -13734,6 +13780,29 @@ struct Spans {
     tuplet_sides: Vec<(Id, bool)>,
     octaves: Vec<OctaveAnchor>,
     trills: Vec<TrillAnchor>,
+    ornaments: Vec<OrnamentSite>,
+}
+
+/// A chord's ornament, to be taken past the curves once they are drawn.
+#[derive(Debug, Clone, Copy)]
+struct OrnamentSite {
+    chord: Id,
+    /// The staff the chord is drawn on.
+    staff: usize,
+    above: bool,
+    /// Beside the chord rather than over it, so no fermata is stacked on it.
+    delayed: bool,
+}
+
+/// One trill line's part on a system, which moves as one with its `tr`.
+#[derive(Debug, Clone, Copy)]
+struct TrillRun {
+    spanner: Id,
+    /// The staff whose curves the line has to clear.
+    staff: usize,
+    above: bool,
+    /// The chord whose `tr` the line starts after on this system.
+    tr: Option<Id>,
 }
 
 /// Moves a shifted chord's marks from the home staff's measure they were
@@ -17724,7 +17793,8 @@ fn push_trill_line(
     let half = (below - above) * 0.5;
     // The voices' own ink: what an ornament clears over its own chord, and
     // the beams, accidentals, rests and tuplets a line running on can meet.
-    // Curves are not drawn yet, and an ornament does not clear them either.
+    // Curves are not drawn yet; `clear_ornaments_of_curves` takes the whole
+    // line past them afterwards.
     let clearances = staves[segment.staff]
         .measures
         .iter()
@@ -18974,6 +19044,168 @@ fn clear_fermatas_of_curves(system: &mut SystemLayout, metrics: &Metrics, curves
 
 /// Clearance between a fermata moved off a curve and the curve.
 const FERMATA_CURVE_GAP: f32 = 0.3;
+
+/// Moves each ornament out past the slurs and ties on its side. A slur that
+/// runs on past the note on both sides has the ornament outside it, however
+/// far over the note the slur passes; where a curve begins or ends by the note
+/// the ornament stays unless the curve crosses it. Its accidentals go with it,
+/// as does a fermata stacked on it, and a trill's wavy line stays level with
+/// its `tr`.
+fn clear_ornaments_of_curves(
+    system: &mut SystemLayout,
+    metrics: &Metrics,
+    curves: &[Vec<Mark>],
+    sites: &[OrnamentSite],
+    trills: &[TrillRun],
+    cross_staff: &FxHashSet<Id>,
+) {
+    // (staff, above, what has to clear the curves, chord whose fermata is
+    // stacked on it)
+    let mut groups: Vec<(usize, bool, Vec<Source>, Option<Id>)> = trills
+        .iter()
+        .map(|run| {
+            let mut sources = vec![Source::new(run.spanner)];
+            sources.extend(
+                run.tr
+                    .map(|chord| Source::attached(chord, Attached::Ornament, 0)),
+            );
+            (run.staff, run.above, sources, run.tr)
+        })
+        .collect();
+    for site in sites {
+        if !trills.iter().any(|run| run.tr == Some(site.chord)) {
+            groups.push((
+                site.staff,
+                site.above,
+                vec![Source::attached(site.chord, Attached::Ornament, 0)],
+                (!site.delayed).then_some(site.chord),
+            ));
+        }
+    }
+
+    for (staff, above, sources, stacked) in groups {
+        // Each curve with the stretch it runs over, where it is a slur that an
+        // ornament on this side goes outside of. A slur between staves is only
+        // cleared where it is in the way: it reaches across the gap, far from
+        // the notes it passes.
+        let paths: Vec<(&Path, Option<(f32, f32)>)> = curves[staff]
+            .iter()
+            .filter(|mark| matches!(mark.role(), MarkRole::Slur | MarkRole::Tie))
+            .filter_map(|mark| {
+                let MarkKind::Path(shape) = &mark.kind else {
+                    return None;
+                };
+                let over = match shape.path.commands[..] {
+                    [
+                        PathCommand::MoveTo(from),
+                        PathCommand::CubicTo { control1, to, .. },
+                        ..,
+                    ] if mark.role() == MarkRole::Slur
+                        && (control1.y < from.y) == above
+                        && !mark
+                            .source
+                            .is_some_and(|source| cross_staff.contains(&source.id)) =>
+                    {
+                        Some((from.x + SLUR_END_REACH, to.x - SLUR_END_REACH))
+                    }
+                    _ => None,
+                };
+                Some((&shape.path, over))
+            })
+            .collect();
+        if paths.is_empty() {
+            continue;
+        }
+        let moving = |mark: &Mark| mark.source.is_some_and(|source| sources.contains(&source));
+        let rects: Vec<Rect> = system
+            .staves
+            .iter()
+            .flat_map(|staff| {
+                staff
+                    .measures
+                    .iter()
+                    .flat_map(|measure| &measure.marks)
+                    .chain(&staff.marks)
+            })
+            .filter(|mark| moving(mark))
+            .map(|mark| hit::bounds(mark, metrics))
+            .collect();
+        let tuplets: Vec<Rect> = system.staves[staff]
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .filter(|mark| mark.role() == MarkRole::Tuplet)
+            .map(|mark| hit::bounds(mark, metrics))
+            .collect();
+
+        let mut moved = 0.0f32;
+        // Moving past one thing can land on another; each pass clears at least
+        // one, so there are never more passes than things to clear.
+        for _ in 0..=paths.len() + tuplets.len() {
+            let mut shift = 0.0f32;
+            for rect in &rects {
+                let (top, bottom) = (rect.top + moved, rect.bottom + moved);
+                let centre = (rect.left + rect.right) * 0.5;
+                let curves = paths.iter().filter_map(|&(path, over)| {
+                    let (high, low) = path_extent_between(path, rect.left, rect.right)?;
+                    let outside = over.is_some_and(|(from, to)| from < centre && centre < to);
+                    (outside || high < bottom && low > top).then_some((high, low))
+                });
+                // A tuplet number is only in the way of what a curve has
+                // already moved; one by the notes was never cleared.
+                let numbers = tuplets
+                    .iter()
+                    .filter(|number| {
+                        moved != 0.0 && number.left < rect.right && number.right > rect.left
+                    })
+                    .map(|number| (number.top, number.bottom))
+                    .filter(|&(high, low)| high < bottom && low > top);
+                for (high, low) in curves.chain(numbers) {
+                    shift = if above {
+                        shift.min(high - ORNAMENT_CURVE_GAP - bottom)
+                    } else {
+                        shift.max(low + ORNAMENT_CURVE_GAP - top)
+                    };
+                }
+            }
+            if shift.abs() < 0.01 {
+                break;
+            }
+            moved += shift;
+        }
+        if moved == 0.0 {
+            continue;
+        }
+
+        let fermata = stacked.map(|chord| Source::attached(chord, Attached::Fermata, 0));
+        for mark in system.staves.iter_mut().flat_map(|staff| {
+            staff
+                .measures
+                .iter_mut()
+                .flat_map(|measure| measure.marks.iter_mut())
+                .chain(staff.marks.iter_mut())
+        }) {
+            let follows = moving(mark);
+            let source = mark.source;
+            if let MarkKind::Glyph(glyph) = &mut mark.kind
+                && (follows
+                    || fermata.is_some()
+                        && source == fermata
+                        && glyph.glyph.ends_with("Below") != above)
+            {
+                glyph.position.y += moved;
+            }
+        }
+    }
+}
+
+/// Clearance between an ornament moved off a curve and the curve.
+const ORNAMENT_CURVE_GAP: f32 = 0.3;
+
+/// How near a slur's end an ornament counts as standing on the note the slur
+/// ends at: more than the stem's offset from the middle of the head, less than
+/// the distance to the next note.
+const SLUR_END_REACH: f32 = 1.0;
 
 /// Moves each tuplet that a slur or tie runs through out past the curve, on
 /// the tuplet's own side, as Finale does. The curve keeps the shape it took
