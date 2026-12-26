@@ -11421,3 +11421,160 @@ fn curve_flip_auto_clears() {
         flipped_score
     );
 }
+
+/// A bar of C, then D led into by B and a slashed A, then E and F.
+fn graced_bar() -> Score {
+    let mut d = graced(quarter_at(Step::D), &[Step::B, Step::A]);
+    if let Event::Chord(chord) = &mut d {
+        chord.graces[1].slash = true;
+    }
+    scored(vec![vec![
+        quarter_at(Step::C),
+        d,
+        quarter_at(Step::E),
+        quarter_at(Step::F),
+    ]])
+}
+
+/// Writes `event` over what stands `onset` into the first bar, and checks that
+/// ids stay unique and that undo restores the score exactly.
+fn overwritten(session: &mut Session, onset: Beats, event: Event) -> Entry {
+    let before = session.score().clone();
+    let caret = Caret {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        onset,
+    };
+    let entry = session
+        .entry_at(caret, None, event, EntryMode::Overwrite)
+        .expect("the bar takes it");
+    let unique = |score: &Score| {
+        let ids: Vec<Id> = score.ids().collect();
+        ids.len() == ids.iter().collect::<BTreeSet<_>>().len()
+    };
+
+    session.apply(entry.commands.clone()).expect("a good batch");
+    assert!(unique(session.score()), "an id is used twice");
+    let after = session.score().clone();
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+    session.redo().expect("redoable");
+    assert_restored(session.score(), &after);
+    entry
+}
+
+/// The graces anywhere in the first bar.
+fn graces_left(session: &Session) -> usize {
+    voice_events(session, 0, 0)
+        .iter()
+        .map(|event| match event {
+            Event::Chord(chord) => chord.graces.len(),
+            Event::Rest(_) => 0,
+        })
+        .sum()
+}
+
+#[test]
+fn overwrite_graces_stay_at_the_same_start() {
+    for value in [NoteValue::Eighth, NoteValue::Quarter, NoteValue::Half] {
+        let score = graced_bar();
+        let had = graces_at(&score, 0, 0, 1).to_vec();
+        let mut session = opened(score, font_or_skip!());
+        let g = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(value));
+
+        let entry = overwritten(&mut session, beats(1, 4), Event::Chord(g));
+
+        let Event::Chord(chord) = &voice_events(&session, 0, 0)[1] else {
+            panic!("the entered chord stands second")
+        };
+        assert_eq!(chord.duration, Duration::new(value));
+        assert_eq!(chord.graces, had, "{value:?}");
+        for (kept, old) in chord.graces.iter().zip(&had) {
+            assert_ne!(kept.id, old.id);
+            assert_ne!(kept.notes[0].id, old.notes[0].id);
+        }
+        assert_eq!(
+            entry.entered,
+            [chord.notes[0].id],
+            "only the note written is entered"
+        );
+    }
+}
+
+#[test]
+fn overwrite_graces_go_with_a_note_covered_later() {
+    let font = font_or_skip!();
+    let mut session = opened(graced_bar(), font);
+    let half = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Half));
+
+    overwritten(&mut session, Beats::default(), Event::Chord(half));
+
+    assert_eq!(graces_left(&session), 0);
+}
+
+#[test]
+fn overwrite_graces_are_not_given_to_a_rest() {
+    let font = font_or_skip!();
+    let mut session = opened(graced_bar(), font);
+
+    overwritten(&mut session, beats(1, 4), rest_of(NoteValue::Quarter));
+
+    assert!(matches!(voice_events(&session, 0, 0)[1], Event::Rest(_)));
+    assert_eq!(graces_left(&session), 0);
+}
+
+#[test]
+fn overwrite_graces_in_a_tuplet() {
+    let font = font_or_skip!();
+    let mut score = triplet_score();
+    let d = &mut score.parts[0].staves[0].measures[0].voices[0].events[1];
+    *d = graced(d.clone(), &[Step::B]);
+    score.assign_ids();
+    let had = graces_at(&score, 0, 0, 1).to_vec();
+    let mut session = opened(score, font);
+    let g = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Eighth));
+
+    overwritten(&mut session, beats(1, 12), Event::Chord(g));
+
+    let Event::Chord(chord) = &voice_events(&session, 0, 0)[1] else {
+        panic!("the entered chord stands second")
+    };
+    assert_eq!(chord.notes[0].pitch(), Some(Pitch::new(Step::G, 0, 4)));
+    assert_eq!(chord.duration, in_triplet(NoteValue::Eighth, 0));
+    assert_eq!(chord.graces, had);
+}
+
+#[test]
+fn overwrite_graces_stay_where_they_stood_under_an_octave_line() {
+    // Over the whole bar, up to the note written over, and over that note alone.
+    for (from, to) in [(0, 3), (0, 1), (1, 1)] {
+        let mut score = graced_bar();
+        let line = Spanner::new(
+            SpannerKind::OctaveLine { octaves: 1 },
+            event_id(&score, 0, 0, from),
+            event_id(&score, 0, 0, to),
+        );
+        score.parts[0].spanners.push(line);
+        score.assign_ids();
+        let had = graces_at(&score, 0, 0, 1).to_vec();
+        let mut session = opened(score, font_or_skip!());
+        let g = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Quarter));
+
+        overwritten(&mut session, beats(1, 4), Event::Chord(g));
+
+        // The pitches stay, and so does the line over them.
+        let score = session.score();
+        assert_eq!(graces_at(score, 0, 0, 1), had, "{from}..{to}");
+        let lines: Vec<(Id, Id)> = score.parts[0]
+            .spanners
+            .iter()
+            .map(|line| (line.from, line.to))
+            .collect();
+        assert_eq!(
+            lines,
+            [(event_id(score, 0, 0, from), event_id(score, 0, 0, to))],
+            "{from}..{to}"
+        );
+    }
+}

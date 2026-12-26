@@ -4693,13 +4693,25 @@ impl Session {
             .map(Event::Rest)
             .collect();
 
-        // A fermata belongs to the onset it sits on: only the event that
-        // began exactly where the entered event begins hands its fermata on;
-        // one cut short before or after it carries none.
+        // A fermata belongs to the onset it sits on, and grace notes lead into
+        // it: only the event that began exactly where the entered event begins
+        // hands them on; one cut short before or after it hands on neither.
         let mut acc = run.from;
         for replaced in &events[run.first..run.last] {
             if acc == onset {
                 *event.fermata_mut() = replaced.fermata();
+                if let (Event::Chord(entered), Event::Chord(was)) = (&mut event, replaced)
+                    && entered.graces.is_empty()
+                {
+                    entered.graces.clone_from(&was.graces);
+                    // New ids, since these go in while the old ones are there.
+                    for grace in &mut entered.graces {
+                        grace.id = mint.id();
+                        for note in &mut grace.notes {
+                            note.id = mint.id();
+                        }
+                    }
+                }
                 break;
             }
             acc += replaced.whole_notes(time);

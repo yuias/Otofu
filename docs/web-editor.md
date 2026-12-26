@@ -551,6 +551,9 @@ same staff later by its length:
 **Overwrite** replaces what the note covers, so the bar keeps its length; the
 rest of a note it cuts short becomes rests. A note that would run past the end
 of the bar, or that starts before a tuplet and runs into it, is not entered.
+A note written over one that starts at the same moment keeps its grace notes.
+The graces of a note covered from an earlier start go with it, and a rest keeps
+none.
 
 **Inside a tuplet** the entered note or rest takes the tuplet's ratio, and the
 tuplet keeps its length, so nothing outside it moves. A click on a rest goes to
