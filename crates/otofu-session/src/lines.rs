@@ -231,7 +231,7 @@ pub(super) fn has_octave_lines(part: &Part) -> bool {
 }
 
 /// `placement` moved by `by` octaves. A drum has none to move.
-fn octaves_on(placement: NotePlacement, by: i8) -> NotePlacement {
+pub(super) fn octaves_on(placement: NotePlacement, by: i8) -> NotePlacement {
     match placement {
         NotePlacement::Pitched(pitch) => NotePlacement::Pitched(Pitch {
             // Saturating, since a copy's text can say anything.

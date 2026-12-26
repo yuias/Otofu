@@ -17,10 +17,10 @@ use otofu_model::{
 };
 use otofu_session::{
     BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, ChordMark,
-    Entry, GraceRefusal, GripEnd, Held, KeyedEntry, Leave, LineGrip, LineKind, LineMove, LineStop,
-    MarkChange, Marked, NewDocument, PartView, PlaceMarks, Pressed, Reading, RehearsalStyle,
-    RepeatSign, RhythmRefusal, Session, StaffText, TempoText, TextKind, TypeLine, TypePlace,
-    TypeRefusal, Typed, View,
+    Entry, GraceRefusal, Graced, GripEnd, Held, KeyedEntry, Leave, LineGrip, LineKind, LineMove,
+    LineStop, MarkChange, Marked, NewDocument, PartView, PlaceMarks, Pressed, Reading,
+    RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText, TempoText, TextKind, TypeLine,
+    TypePlace, TypeRefusal, Typed, View,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -743,6 +743,34 @@ fn what_a_key_did_crosses_as_serde_writes_it() {
         concat!(
             r#"{"Entered":{"changed":{"pages":2,"redraw":[1],"added":[0]},"#,
             r#""entered":[0],"onset":[3,8],"heard":[0]}}"#
+        )
+    );
+}
+
+#[test]
+fn what_alt_g_did_crosses_as_serde_writes_it() {
+    let json = |graced: &Graced| serde_json::to_string(graced).expect("writable");
+    assert_eq!(json(&Graced::Waiting), r#""Waiting""#);
+    assert_eq!(json(&Graced::Dropped), r#""Dropped""#);
+    assert_eq!(
+        json(&Graced::Refused(GraceRefusal::NoNote)),
+        r#"{"Refused":"NoNote"}"#
+    );
+    let entry = KeyedEntry {
+        changed: Changed {
+            pages: 1,
+            redraw: vec![0],
+            added: Vec::new(),
+        },
+        entered: vec![Id::UNASSIGNED],
+        onset: Beats::new(1, 4),
+        heard: Vec::new(),
+    };
+    assert_eq!(
+        json(&Graced::Entered(entry)),
+        concat!(
+            r#"{"Entered":{"changed":{"pages":1,"redraw":[0],"added":[]},"#,
+            r#""entered":[0],"onset":[1,4],"heard":[]}}"#
         )
     );
 }

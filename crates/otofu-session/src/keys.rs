@@ -1,9 +1,18 @@
-//! Entry from a keyboard, which has no point on the page to aim with.
+//! Entry from a keyboard, which has no point on the page to aim with, and the
+//! note that waits to be a grace of the next one entered.
 
-use crate::{BarRange, Changed, EntryMode, Mint, Session, Toward, insert, is_tuplet_member};
+use crate::curves::{following, places};
+use crate::grace::{as_run, restroked};
+use crate::lines::{Displacement, octaves_on};
+use crate::{
+    BarRange, Changed, Entry, EntryMode, GraceRefusal, Mint, Record, Session, Toward, insert,
+    is_tuplet_member, spot_at,
+};
+use otofu_drawlist::Point;
+use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos;
 use otofu_model::{
-    Beats, Chord, ClefShape, Command, Duration, EditError, Event, EventAt, Id, Key, Located,
+    Beats, Chord, ClefShape, Command, Duration, EditError, Event, EventAt, Grace, Id, Key, Located,
     Measure, Note, NotePlacement, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Step,
     TimeSignature, Voice,
     percussion::{DRUM_KEYS, drum},
@@ -83,6 +92,27 @@ pub enum Pressed {
     Entered(KeyedEntry),
 }
 
+/// What [`KeyEntry::grace`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum Graced {
+    /// The note just entered now waits for the note it leads to.
+    Waiting,
+    /// It no longer waits.
+    Dropped,
+    Refused(GraceRefusal),
+    /// Already applied, as a key's entry is.
+    Entered(KeyedEntry),
+}
+
+/// Where the note that joins the waiting ones comes from.
+#[derive(Clone, Copy)]
+enum Struck {
+    /// A key, which names a pitch.
+    Key(u8),
+    /// A click at this staff position, which names a place on the page.
+    Click(i32),
+}
+
 /// A note a key has entered or added to a chord, or a rest, already applied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct KeyedEntry {
@@ -119,11 +149,18 @@ pub struct KeyEntry {
     trail: Vec<Vec<Id>>,
     /// The keys of the last entered chord that are still down.
     held: BTreeSet<u8>,
+    /// The events whose notes wait to be graces of the next one entered. They
+    /// wait only while they are the latest entry.
+    waiting: Option<Vec<Id>>,
+    /// The revision the latest entry left the document at, and how many undo
+    /// records it and the keys joining it made.
+    made: Option<(u64, usize)>,
 }
 
 impl KeyEntry {
     /// Entry mode was switched on with this selection, `page` shown.
     pub fn start(&mut self, session: &Session, ids: &[Id], bars: Option<&BarRange>, page: usize) {
+        self.waiting = None;
         let taken = bars.and_then(|range| session.bars_taken(range));
         // Selected bars are a place of their own, even where they hold just
         // what was entered last.
@@ -179,6 +216,7 @@ impl KeyEntry {
     /// of several tied pieces must not put the next key between them.
     pub fn entered(&mut self, session: &Session, ids: &[Id]) {
         self.held.clear();
+        self.waiting = None;
         // Ordered by position, which is score order for tied pieces.
         let mut places: BTreeSet<EventAt> = BTreeSet::new();
         let mut reached: Vec<EventAt> = ids
@@ -209,6 +247,7 @@ impl KeyEntry {
             .filter_map(|at| session.score.event(at))
             .map(Event::id)
             .collect();
+        self.made = (!events.is_empty()).then(|| (session.revision(), 1));
         if !events.is_empty() {
             self.trail.push(events);
         }
@@ -223,6 +262,7 @@ impl KeyEntry {
         voice: Option<u8>,
     ) -> Option<Id> {
         self.held.clear();
+        self.waiting = None;
         let caret = self.caret(session, voice);
         let anchor = match selected {
             Some(id) => id,
@@ -272,6 +312,12 @@ impl KeyEntry {
 
     /// Where the next key goes in `voice`, or `None` before [`KeyEntry::start`].
     pub fn caret(&self, session: &Session, voice: Option<u8>) -> Option<Caret> {
+        // The note a waiting one leads to takes its place.
+        if let Some(waiting) = self.waiting(session)
+            && session.in_voice(waiting[0].0, voice)
+        {
+            return session.caret_at(waiting[0].0);
+        }
         let mut caret = self.raw(session)?;
         let measures = &session.score.parts[caret.part].staves[caret.staff].measures;
         let mut time = session
@@ -330,17 +376,24 @@ impl KeyEntry {
         if let Some((start, pieces)) = self.open_chord(session) {
             return self.join(session, start, &pieces, key);
         }
-        // Resolved, not the raw end of the last entry: overwriting at the end
-        // of a bar that has a next one would push that bar's music.
-        let Some(caret) = self.caret(session, with.voice) else {
-            return Ok(Pressed::Ignored);
+        let waiting = self
+            .waiting(session)
+            .filter(|waiting| session.in_voice(waiting[0].0, with.voice));
+        let entry = if let Some(waiting) = waiting {
+            session.joined(&waiting, Struck::Key(key), with)
+        } else {
+            // Resolved, not the raw end of the last entry: overwriting at the
+            // end of a bar that has a next one would push that bar's music.
+            let Some(caret) = self.caret(session, with.voice) else {
+                return Ok(Pressed::Ignored);
+            };
+            session.keyed_note(caret, key).and_then(|note| {
+                // The pitch is a placeholder for the note that replaces it.
+                let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(with.value));
+                chord.notes = vec![note];
+                session.entry_at(caret, with.voice, Event::Chord(chord), with.mode)
+            })
         };
-        let entry = session.keyed_note(caret, key).and_then(|note| {
-            // The pitch is a placeholder for the note that replaces it.
-            let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(with.value));
-            chord.notes = vec![note];
-            session.entry_at(caret, with.voice, Event::Chord(chord), with.mode)
-        });
         let Some(entry) = entry else {
             return Ok(Pressed::Refused);
         };
@@ -358,6 +411,8 @@ impl KeyEntry {
 
     /// Enters a rest of `with.value` at the caret and moves past it.
     pub fn rest(&mut self, session: &mut Session, with: With) -> Result<Pressed, EditError> {
+        // The rest goes in after a waiting note, not in its place.
+        self.waiting = None;
         let Some(caret) = self.caret(session, with.voice) else {
             return Ok(Pressed::Ignored);
         };
@@ -376,20 +431,230 @@ impl KeyEntry {
         }))
     }
 
-    /// Forgets which keys are held: mode left, sources changed.
-    pub fn release_all(&mut self) {
-        self.held.clear();
+    /// Alt+G. `entering` says whether a note may wait: the one just entered,
+    /// with no note after it, becomes a grace of the next one entered there.
+    pub fn grace(
+        &mut self,
+        session: &mut Session,
+        ids: &[Id],
+        entering: bool,
+    ) -> Result<Graced, EditError> {
+        let chords: BTreeSet<Id> = session.held(ids).chords.into_iter().collect();
+        let just_entered = entering
+            && !chords.is_empty()
+            && self
+                .trail
+                .last()
+                .is_some_and(|last| last.iter().copied().collect::<BTreeSet<_>>() == chords);
+        let mut instead = None;
+        if just_entered && let Some(entered) = self.last_entry(session) {
+            if self.waiting(session).is_some() {
+                self.waiting = None;
+                return Ok(Graced::Dropped);
+            }
+            let next = entered
+                .last()
+                .and_then(|&(at, _)| following(&session.score, at));
+            match next.and_then(|at| session.score.event(at)) {
+                Some(Event::Chord(main)) => {
+                    let main = main.id;
+                    instead = self.taken_back(session, &entered, main);
+                }
+                _ => {
+                    self.waiting = self.trail.last().cloned();
+                    self.held.clear();
+                    return Ok(Graced::Waiting);
+                }
+            }
+        }
+        let entry = match instead.map_or_else(|| session.grace_toggle(ids), Ok) {
+            Ok(entry) => entry,
+            Err(refusal) => return Ok(Graced::Refused(refusal)),
+        };
+        let changed = session.apply(entry.commands)?;
+        self.entered(session, &entry.entered);
+        Ok(Graced::Entered(KeyedEntry {
+            changed,
+            entered: entry.entered,
+            onset: entry.onset,
+            heard: Vec::new(),
+        }))
     }
 
-    /// The chord a further key would join, as its tied pieces and the place it
-    /// starts at: the last entry, while a key of it is held and all of it
-    /// still stands. An undo takes it away and a redo brings it back.
-    fn open_chord(&self, session: &Session) -> Option<(Caret, Vec<Chord>)> {
-        if self.held.is_empty() {
+    /// The latest entry taken back and its note made a grace of `main`, so
+    /// that the rest of the music is as it was before the note went in. `None`
+    /// where undoing what was done last would not take the note out again.
+    fn taken_back(
+        &self,
+        session: &mut Session,
+        entered: &[(EventAt, Chord)],
+        main: Id,
+    ) -> Option<Entry> {
+        let (revision, records) = self.made?;
+        if revision != session.revision() {
             return None;
         }
-        let pieces = self
-            .trail
+        let mut commands = Vec::new();
+        for record in session.undo.iter().rev().take(records) {
+            let Record::Score(inverses) = record else {
+                return None;
+            };
+            commands.extend(inverses.iter().cloned());
+        }
+        let now = places(&session.score);
+        // How far octave lines displace each entered chord.
+        let shifts = entered
+            .iter()
+            .map(|&(at, _)| session.shift_at(at))
+            .collect::<Option<Vec<_>>>()?;
+
+        let (then, notes, onset) = session
+            .planned(&commands, |back| {
+                let found = places(&back.score);
+                let at = *found.get(&main)?;
+                let Some(Event::Chord(target)) = back.score.event(at) else {
+                    return None;
+                };
+                // A Shift-click or a turned grace, say, is undone with the
+                // note still there.
+                let stays = entered.iter().any(|(_, chord)| {
+                    found.contains_key(&chord.id)
+                        || chord.notes.iter().any(|note| found.contains_key(&note.id))
+                });
+                if stays {
+                    return None;
+                }
+
+                // Waiting notes that the entry took as its graces are back at
+                // full size, to be silenced and made graces again.
+                let waited: BTreeSet<EventAt> = entered
+                    .iter()
+                    .flat_map(|(_, chord)| &chord.graces)
+                    .flat_map(|grace| &grace.notes)
+                    .filter_map(|note| {
+                        let at = *found.get(&note.id)?;
+                        let Some(Event::Chord(chord)) = back.score.event(at) else {
+                            return None;
+                        };
+                        chord
+                            .notes
+                            .iter()
+                            .any(|held| held.id == note.id)
+                            .then_some(at)
+                    })
+                    .collect();
+                let ids: Vec<Id> = waited
+                    .iter()
+                    .filter_map(|&at| back.score.event(at))
+                    .map(Event::id)
+                    .collect();
+                let mut then = if ids.is_empty() {
+                    Vec::new()
+                } else {
+                    back.rest_toggle(&ids)?
+                };
+                let mut mint = Mint(back.score.unminted());
+                for command in &mut then {
+                    if let Command::InsertEvent { event, .. } = command {
+                        mint.adopt(event);
+                    }
+                }
+
+                let mut chords = Vec::new();
+                for &at in &waited {
+                    if let Some(Event::Chord(chord)) = back.score.event(at) {
+                        chords.push((chord.clone(), back.shift_at(at)?));
+                    }
+                }
+                for (&(place, ref chord), &shift) in entered.iter().zip(&shifts) {
+                    let mut chord = chord.clone();
+                    // A note written over hands its graces on, and is back
+                    // with them.
+                    let handed = back.score.parts[place.part].staves[place.staff]
+                        .measures
+                        .get(place.measure)
+                        .into_iter()
+                        .flat_map(|measure| &measure.voices)
+                        .flat_map(|voice| &voice.events)
+                        .any(|event| {
+                            matches!(event, Event::Chord(covered)
+                                if !now.contains_key(&covered.id) && covered.graces == chord.graces)
+                        });
+                    if !waited.is_empty() || handed {
+                        chord.graces.clear();
+                    }
+                    chords.push((chord, shift));
+                }
+
+                let mut silent = back.score.clone();
+                silent.apply_all(then.clone()).ok()?;
+                let onset = back.onset_of(at)?;
+                let there = Displacement::of(&silent, at.part, at.staff).at((at.measure, onset));
+                let mut run = Vec::new();
+                for (chord, shift) in &chords {
+                    let from = run.len();
+                    run.extend(as_run([chord], target.staff_shift, &mut mint));
+                    displace(&mut run[from..], there - shift);
+                }
+                run.extend_from_slice(&target.graces);
+                restroked(&mut run);
+                then.push(Command::SetGraces {
+                    chord: main,
+                    graces: run,
+                });
+                let signs = back.missing_signs(at.part, at.staff, &then).ok()?;
+                then.extend(signs);
+                let notes = chords
+                    .iter()
+                    .flat_map(|(chord, _)| &chord.notes)
+                    .map(|note| note.id)
+                    .collect();
+                Some((then, notes, onset))
+            })
+            .ok()??;
+        commands.extend(then);
+        Some(Entry {
+            onset,
+            commands,
+            entered: notes,
+        })
+    }
+
+    /// [`Session::placing`], except that a note going in at the start or the
+    /// end of a waiting one takes its place, with that one as its grace.
+    pub fn placing(
+        &self,
+        session: &mut Session,
+        page: usize,
+        point: Point,
+        with: With,
+        rest: bool,
+    ) -> Option<Entry> {
+        let entry = session.placing(page, point, with.value, with.voice, with.mode, rest);
+        let Some(waiting) = self
+            .waiting(session)
+            .filter(|waiting| !rest && session.in_voice(waiting[0].0, with.voice))
+        else {
+            return entry;
+        };
+        let spot = session.spot(page, point)?;
+        let start = session.caret_at(waiting[0].0)?;
+        let &(last, ref chord) = waiting.last()?;
+        let time = session.in_force(last.part, last.staff, last.measure)?.time;
+        let end = session.onset_of(last)? + chord.duration.whole_notes(&time);
+        let there = (spot.measure, entry.as_ref()?.onset);
+        let beside = (spot.part, spot.staff) == (start.part, start.staff)
+            && (there == (start.measure, start.onset) || there == (last.measure, end));
+        if !beside {
+            return entry;
+        }
+        session.joined(&waiting, Struck::Click(spot.position), with)
+    }
+
+    /// The chords of the latest entry, while all of it still stands. An undo
+    /// takes it away and a redo brings it back.
+    fn last_entry(&self, session: &Session) -> Option<Vec<(EventAt, Chord)>> {
+        self.trail
             .last()?
             .iter()
             .map(|&id| {
@@ -399,14 +664,31 @@ impl KeyEntry {
                     Event::Rest(_) => None,
                 }
             })
-            .collect::<Option<Vec<_>>>()?;
-        let at = pieces.first()?.0;
-        let start = Caret {
-            part: at.part,
-            staff: at.staff,
-            measure: at.measure,
-            onset: session.onset_of(at)?,
-        };
+            .collect()
+    }
+
+    /// The chords that wait to be graces of the next note.
+    fn waiting(&self, session: &Session) -> Option<Vec<(EventAt, Chord)>> {
+        let waiting = self.waiting.as_ref()?;
+        if self.trail.last() != Some(waiting) {
+            return None;
+        }
+        self.last_entry(session)
+    }
+
+    /// Forgets which keys are held: mode left, sources changed.
+    pub fn release_all(&mut self) {
+        self.held.clear();
+    }
+
+    /// The chord a further key would join, as its tied pieces and the place it
+    /// starts at: the last entry, while a key of it is held.
+    fn open_chord(&self, session: &Session) -> Option<(Caret, Vec<Chord>)> {
+        if self.held.is_empty() {
+            return None;
+        }
+        let pieces = self.last_entry(session)?;
+        let start = session.caret_at(pieces.first()?.0)?;
         Some((start, pieces.into_iter().map(|(_, chord)| chord).collect()))
     }
 
@@ -442,7 +724,11 @@ impl KeyEntry {
             entered,
             added,
         } = session.chord_addition(start.part, start.staff, pieces, &note)?;
+        let made = self
+            .made
+            .filter(|&(revision, _)| revision == session.revision());
         let changed = session.apply(commands)?;
+        self.made = made.map(|(_, records)| (session.revision(), records + 1));
         self.held.insert(key);
         Ok(Pressed::Entered(KeyedEntry {
             changed,
@@ -486,6 +772,14 @@ impl KeyEntry {
                 _ => None,
             }
         })
+    }
+}
+
+/// Moves the notes of `graces` by `by` octaves, which keeps them in place on
+/// the page where the displacement of an octave line changes by as much.
+fn displace(graces: &mut [Grace], by: i8) {
+    for note in graces.iter_mut().flat_map(|grace| &mut grace.notes) {
+        note.placement = octaves_on(note.placement, by);
     }
 }
 
@@ -607,6 +901,94 @@ pub(crate) fn voice_of(voices: &[Voice], number: Option<u8>) -> Option<&Voice> {
 }
 
 impl Session {
+    fn caret_at(&self, at: EventAt) -> Option<Caret> {
+        Some(Caret {
+            part: at.part,
+            staff: at.staff,
+            measure: at.measure,
+            onset: self.onset_of(at)?,
+        })
+    }
+
+    /// Whether what is entered in `voice` goes into the voice of `at`.
+    fn in_voice(&self, at: EventAt, voice: Option<u8>) -> bool {
+        let voices = &self.score.parts[at.part].staves[at.staff].measures[at.measure].voices;
+        voice_of(voices, voice).is_some_and(|held| held.number == voices[at.voice].number)
+    }
+
+    /// How many octaves octave lines displace what stands at `at`.
+    fn shift_at(&self, at: EventAt) -> Option<i8> {
+        let onset = self.onset_of(at)?;
+        Some(Displacement::of(&self.score, at.part, at.staff).at((at.measure, onset)))
+    }
+
+    /// The entry of a note with the `waiting` ones as its graces, at their
+    /// start. Their time goes silent first, so that nothing moves. `None`
+    /// where the note cannot go there.
+    fn joined(
+        &mut self,
+        waiting: &[(EventAt, Chord)],
+        struck: Struck,
+        with: With,
+    ) -> Option<Entry> {
+        let at = waiting.first()?.0;
+        let start = self.caret_at(at)?;
+        let voice =
+            self.score.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice].number;
+        let shifts = waiting
+            .iter()
+            .map(|&(at, _)| self.shift_at(at))
+            .collect::<Option<Vec<_>>>()?;
+        let ids: Vec<Id> = waiting.iter().map(|(_, chord)| chord.id).collect();
+        let mut commands = self.rest_toggle(&ids)?;
+        let mut mint = Mint(self.score.unminted());
+        for command in &mut commands {
+            if let Command::InsertEvent { event, .. } = command {
+                mint.adopt(event);
+            }
+        }
+
+        let entry = self
+            .planned(&commands, |silent| {
+                let spot = spot_at(start);
+                let note = match struck {
+                    Struck::Key(key) => silent.keyed_note(start, key)?,
+                    Struck::Click(position) => {
+                        Note::placed(silent.placement_at(Spot { position, ..spot })?)
+                    }
+                };
+                // `shift` is the displacement where the note comes to stand.
+                let entry = |note: Note, shift: i8| {
+                    // The entry names the graces along with all it puts in.
+                    let mut unnamed = Mint(std::iter::repeat(Id::UNASSIGNED));
+                    let mut run = Vec::new();
+                    for ((_, chord), had) in waiting.iter().zip(&shifts) {
+                        let from = run.len();
+                        run.extend(as_run([chord], 0, &mut unnamed));
+                        displace(&mut run[from..], shift - had);
+                    }
+                    restroked(&mut run);
+                    let mut chord =
+                        Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(with.value));
+                    chord.notes = vec![note];
+                    chord.graces = run;
+                    silent.entry_at(start, Some(voice), Event::Chord(chord), with.mode)
+                };
+                let tried = entry(note.clone(), 0)?;
+                let shift = silent.shift_of_entered(spot, &tried).unwrap_or(0);
+                let mut note = note;
+                if let Struck::Click(_) = struck {
+                    let clicked = Displacement::of(&silent.score, at.part, at.staff)
+                        .at((start.measure, start.onset));
+                    note.placement = octaves_on(note.placement, shift - clicked);
+                }
+                entry(note, shift)
+            })
+            .ok()??;
+        commands.extend(entry.commands);
+        Some(Entry { commands, ..entry })
+    }
+
     /// The note a key enters at the caret, or `None` where it has none: no drum
     /// on a percussion staff, or outside the range a pitch is written in.
     fn keyed_note(&self, caret: Caret, key: u8) -> Option<Note> {

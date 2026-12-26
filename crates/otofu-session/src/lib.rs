@@ -62,7 +62,7 @@ pub use bars::{BarEdit, BarRefusal};
 pub use change::{BarChange, BarMarks};
 use curves::places;
 pub use grace::GraceRefusal;
-pub use keys::{Caret, CaretLine, KeyEntry, KeyEvent, KeyedEntry, Pressed, With};
+pub use keys::{Caret, CaretLine, Graced, KeyEntry, KeyEvent, KeyedEntry, Pressed, With};
 use keys::{notes_of, sign_context, voice_of};
 use lines::Displacement;
 pub use lines::{GripEnd, LineGrip, LineKind, LineMove, LineStop};

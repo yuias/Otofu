@@ -1,8 +1,9 @@
 //! Entry from a keyboard: what its messages say, and where the next key goes.
 
 use otofu_document::Document;
-use otofu_drawlist::Point;
+use otofu_drawlist::{Point, Rect};
 use otofu_engrave::EngraveOptions;
+use otofu_engrave::layout::{MarkRole, Source};
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_font::{NominalText, SmuflFont};
@@ -12,10 +13,10 @@ use otofu_model::{
     Staff, Step, TimeSignature, Transpose, TupletRatio, Voice,
 };
 use otofu_session::{
-    BarAt, BarRange, Caret, EntryMode, KeyEntry, KeyEvent, KeyedEntry, NewDocument, Pressed,
-    Session, Toward, View, With,
+    BarAt, BarRange, Caret, Entry, EntryMode, GraceRefusal, Graced, KeyEntry, KeyEvent, KeyedEntry,
+    LineKind, NewDocument, Pressed, Session, Toward, View, With,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -2164,4 +2165,1011 @@ fn rest_at_the_caret_stays_as_entered_before_the_next_entry() {
             Duration::new(NoteValue::Quarter),
         ]
     );
+}
+
+// A note that becomes a grace of the next one.
+
+const C: u8 = 60;
+const D: u8 = 62;
+const E: u8 = 64;
+const G: u8 = 67;
+
+const MODES: [EntryMode; 2] = [EntryMode::Insert, EntryMode::Overwrite];
+
+fn quarters(mode: EntryMode) -> With {
+    with(NoteValue::Quarter, mode)
+}
+
+fn overwriting() -> With {
+    quarters(EntryMode::Overwrite)
+}
+
+/// The score as saved, with the curves and lines in one order: an undo adds
+/// those it puts back at the end of the list.
+fn saved(session: &Session) -> String {
+    let mut score = session.score().clone();
+    for part in &mut score.parts {
+        part.spanners.sort_by_key(|spanner| spanner.id);
+    }
+    serde_json::to_string(&score).expect("a score is plain data")
+}
+
+/// The saved score with every grace taken out.
+fn without_graces(session: &Session) -> Score {
+    let mut score = session.score().clone();
+    for part in &mut score.parts {
+        for staff in &mut part.staves {
+            for voice in staff.measures.iter_mut().flat_map(|held| &mut held.voices) {
+                for event in &mut voice.events {
+                    if let Event::Chord(chord) = event {
+                        chord.graces.clear();
+                    }
+                }
+            }
+        }
+    }
+    score
+}
+
+fn assert_ids_unique(session: &Session) {
+    let ids: Vec<Id> = session.score().ids().collect();
+    let unique: BTreeSet<Id> = ids.iter().copied().collect();
+    assert_eq!(ids.len(), unique.len(), "an id names two things");
+}
+
+/// Undoes the last step to `before` and redoes it, the ids unique throughout.
+fn one_step(session: &mut Session, before: &str) {
+    let after = saved(session);
+    assert_ids_unique(session);
+    session.undo().expect("one step to undo");
+    assert_eq!(saved(session), before);
+    assert_ids_unique(session);
+    session.redo().expect("a step to redo");
+    assert_eq!(saved(session), after);
+    assert_ids_unique(session);
+}
+
+fn alt_g(session: &mut Session, keys: &mut KeyEntry, ids: &[Id]) -> Graced {
+    keys.grace(session, ids, true).expect("a good batch")
+}
+
+/// [`alt_g`] that has to make a note wait, which edits nothing.
+fn wait(session: &mut Session, keys: &mut KeyEntry, ids: &[Id]) {
+    let (before, revision) = (saved(session), session.revision());
+    assert_eq!(alt_g(session, keys, ids), Graced::Waiting);
+    assert_eq!(saved(session), before);
+    assert_eq!(session.revision(), revision);
+}
+
+/// Taps `key` and answers what it selects.
+fn tapped(session: &mut Session, keys: &mut KeyEntry, key: u8, with: With) -> Vec<Id> {
+    entered(tap(session, keys, key, with)).entered
+}
+
+fn chord(session: &Session, measure: usize, index: usize) -> &Chord {
+    match &events(session, 0, measure)[index] {
+        Event::Chord(chord) => chord,
+        Event::Rest(_) => panic!("event {index} of bar {measure} is a rest"),
+    }
+}
+
+/// The graces of a chord: the pitches, value and stroke of each.
+fn run(chord: &Chord) -> Vec<(Vec<Option<Pitch>>, NoteValue, bool)> {
+    chord
+        .graces
+        .iter()
+        .map(|grace| {
+            let pitches = grace.notes.iter().map(Note::pitch).collect();
+            (pitches, grace.value, grace.slash)
+        })
+        .collect()
+}
+
+fn slashed(step: Step) -> (Vec<Option<Pitch>>, NoteValue, bool) {
+    (vec![natural(step, 4)], NoteValue::Eighth, true)
+}
+
+fn beamed(step: Step, octave: i8) -> (Vec<Option<Pitch>>, NoteValue, bool) {
+    (vec![natural(step, octave)], NoteValue::Eighth, false)
+}
+
+/// Each event of a bar: its first pitch, or none for a rest, and its value.
+fn shape(session: &Session, measure: usize) -> Vec<(Option<Pitch>, Duration)> {
+    events(session, 0, measure)
+        .iter()
+        .map(|event| match event {
+            Event::Chord(chord) => (chord.notes[0].pitch(), chord.duration),
+            Event::Rest(rest) => (None, rest.duration),
+        })
+        .collect()
+}
+
+fn pitched(step: Step, value: NoteValue) -> (Option<Pitch>, Duration) {
+    (natural(step, 4), Duration::new(value))
+}
+
+fn silent(value: NoteValue) -> (Option<Pitch>, Duration) {
+    (None, Duration::new(value))
+}
+
+fn written(steps: &[Step]) -> Vec<Event> {
+    steps
+        .iter()
+        .map(|&step| note(step, NoteValue::Quarter))
+        .collect()
+}
+
+/// The middle of what is drawn for `id`.
+fn point_of(session: &Session, id: Id) -> Point {
+    let (_, rect) = session.drawn_at(id).expect("drawn");
+    Point::new(
+        (rect.left + rect.right) / 2.0,
+        (rect.top + rect.bottom) / 2.0,
+    )
+}
+
+/// How far below the top of its staff the head of `id` is drawn.
+fn height(session: &Session, keys: &KeyEntry, id: Id) -> f32 {
+    let caret = keys.caret(session, None).expect("a caret");
+    let staff = session.caret_line(&caret).expect("drawn").top;
+    let everywhere = Rect::new(0.0, 0.0, 1000.0, 1000.0);
+    let head = session
+        .within(0, everywhere)
+        .into_iter()
+        .find(|target| target.source.id == id && target.role == MarkRole::Notehead)
+        .expect("the head is drawn");
+    (head.rect.top + head.rect.bottom) / 2.0 - staff
+}
+
+/// Clicks as a front end in entry mode does, and answers what went in.
+fn click(session: &mut Session, keys: &mut KeyEntry, point: Point, with: With) -> Entry {
+    let entry = keys
+        .placing(session, 0, point, with, false)
+        .expect("the click is taken");
+    session.apply(entry.commands.clone()).expect("a good batch");
+    keys.entered(session, &entry.entered);
+    entry
+}
+
+#[test]
+fn waiting_note_becomes_a_grace_of_the_next_key() {
+    let font = font_or_skip!();
+    let mut score = treble(1);
+    let mut bar = vec![rest_of(NoteValue::Quarter), rest_of(NoteValue::Quarter)];
+    bar.extend(written(&[Step::G, Step::A]));
+    write(&mut score, 0, 0, bar);
+
+    for mode in MODES {
+        let mut session = opened(score.clone(), font_or_skip!());
+        let mut keys = started(&session);
+        let c = tapped(&mut session, &mut keys, C, quarters(mode));
+        wait(&mut session, &mut keys, &c);
+
+        let before = saved(&session);
+        let d = entered(tap(&mut session, &mut keys, D, quarters(mode)));
+
+        assert_eq!(d.onset, zero(), "{mode:?}");
+        assert_eq!(
+            shape(&session, 0),
+            [
+                pitched(Step::D, NoteValue::Quarter),
+                silent(NoteValue::Quarter),
+                pitched(Step::G, NoteValue::Quarter),
+                pitched(Step::A, NoteValue::Quarter),
+            ],
+            "{mode:?}"
+        );
+        assert_eq!(run(chord(&session, 0, 0)), [slashed(Step::C)]);
+        assert_eq!(chord(&session, 0, 0).graces[0].notes[0].id, c[0]);
+        assert_eq!(keys.caret(&session, None), at(0, beats(1, 4)));
+        one_step(&mut session, &before);
+    }
+
+    // An empty bar.
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    wait(&mut session, &mut keys, &c);
+    let d = entered(tap(&mut session, &mut keys, D, overwriting()));
+    assert_eq!(d.onset, zero());
+    assert_eq!(d.heard, d.entered);
+    assert_eq!(
+        shape(&session, 0),
+        [
+            pitched(Step::D, NoteValue::Quarter),
+            silent(NoteValue::Quarter),
+            silent(NoteValue::Half),
+        ]
+    );
+    assert_eq!(run(chord(&session, 0, 0)), [slashed(Step::C)]);
+}
+
+#[test]
+fn waiting_notes_make_a_run() {
+    for mode in MODES {
+        let mut session = opened(treble(1), font_or_skip!());
+        let mut keys = started(&session);
+        let c = tapped(&mut session, &mut keys, C, quarters(mode));
+        wait(&mut session, &mut keys, &c);
+        let d = tapped(&mut session, &mut keys, D, quarters(mode));
+        wait(&mut session, &mut keys, &d);
+        assert_eq!(run(chord(&session, 0, 0)), [slashed(Step::C)]);
+        let before = saved(&session);
+
+        tapped(&mut session, &mut keys, E, quarters(mode));
+
+        assert_eq!(shape(&session, 0)[0], pitched(Step::E, NoteValue::Quarter));
+        assert_eq!(
+            run(chord(&session, 0, 0)),
+            [beamed(Step::C, 4), beamed(Step::D, 4)],
+            "{mode:?}"
+        );
+        one_step(&mut session, &before);
+    }
+}
+
+#[test]
+fn waiting_chord_of_held_keys() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    hold(&mut session, &mut keys, C);
+    let both = entered(hold(&mut session, &mut keys, E)).entered;
+    wait(&mut session, &mut keys, &both);
+    let before = saved(&session);
+
+    // C and E are still down: the next key starts the main note all the same.
+    let d = entered(hold(&mut session, &mut keys, D));
+    assert_eq!(d.entered.len(), 1);
+    one_step(&mut session, &before);
+    hold(&mut session, &mut keys, F);
+
+    assert_eq!(
+        chords(&session, 0)[0],
+        [natural(Step::D, 4), natural(Step::F, 4)]
+    );
+    assert_eq!(
+        run(chord(&session, 0, 0)),
+        [(
+            vec![natural(Step::C, 4), natural(Step::E, 4)],
+            NoteValue::Eighth,
+            true
+        )]
+    );
+    assert_ids_unique(&session);
+}
+
+#[test]
+fn waiting_on_the_last_beat_stays_in_its_bar() {
+    for mode in MODES {
+        let mut session = opened(treble(2), font_or_skip!());
+        let mut keys = started(&session);
+        for key in [C, D, E] {
+            tap(&mut session, &mut keys, key, quarters(mode));
+        }
+        let f = tapped(&mut session, &mut keys, F, quarters(mode));
+        wait(&mut session, &mut keys, &f);
+        let before = saved(&session);
+
+        let g = entered(tap(&mut session, &mut keys, G, quarters(mode)));
+
+        assert_eq!(g.onset, beats(3, 4), "{mode:?}");
+        assert_eq!(shape(&session, 0)[3], pitched(Step::G, NoteValue::Quarter));
+        assert_eq!(run(chord(&session, 0, 3)), [slashed(Step::F)]);
+        assert_eq!(session.score().parts[0].staves[0].measures.len(), 2);
+        assert_eq!(events(&session, 0, 1).len(), 1, "the next bar is as it was");
+        one_step(&mut session, &before);
+    }
+}
+
+#[test]
+fn waiting_puts_the_caret_at_its_start() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    tap(&mut session, &mut keys, C, overwriting());
+    let d = tapped(&mut session, &mut keys, D, overwriting());
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 2)));
+
+    wait(&mut session, &mut keys, &d);
+
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 4)));
+    assert_eq!(keys.caret(&session, Some(1)), at(0, beats(1, 4)));
+    // Another voice goes on as usual.
+    assert_eq!(keys.caret(&session, Some(2)), at(0, beats(1, 2)));
+}
+
+#[test]
+fn waiting_ends_when_asked_again() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+
+    // While selecting nothing waits.
+    assert_eq!(
+        keys.grace(&mut session, &c, false),
+        Ok(Graced::Refused(GraceRefusal::NoNote))
+    );
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 4)));
+
+    wait(&mut session, &mut keys, &c);
+    assert_eq!(alt_g(&mut session, &mut keys, &c), Graced::Dropped);
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 4)));
+    tap(&mut session, &mut keys, D, overwriting());
+    assert_eq!(
+        shape(&session, 0)[..2],
+        [
+            pitched(Step::C, NoteValue::Quarter),
+            pitched(Step::D, NoteValue::Quarter),
+        ]
+    );
+    assert!(chord(&session, 0, 1).graces.is_empty());
+
+    // C is no longer the last entry.
+    assert_eq!(
+        alt_g(&mut session, &mut keys, &[]),
+        Graced::Refused(GraceRefusal::NoPlace)
+    );
+}
+
+#[test]
+fn waiting_ends_with_a_rest_and_an_arrow() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    wait(&mut session, &mut keys, &c);
+
+    keys.rest(&mut session, overwriting())
+        .expect("a good batch");
+    assert_eq!(
+        shape(&session, 0)[..2],
+        [
+            pitched(Step::C, NoteValue::Quarter),
+            silent(NoteValue::Quarter),
+        ],
+        "the rest goes in after it"
+    );
+    let d = tapped(&mut session, &mut keys, D, overwriting());
+    assert!(chord(&session, 0, 2).graces.is_empty());
+
+    wait(&mut session, &mut keys, &d);
+    keys.step(&session, Some(d[0]), Toward::Next, None);
+    tap(&mut session, &mut keys, E, overwriting());
+    assert_eq!(shape(&session, 0)[3], pitched(Step::E, NoteValue::Quarter));
+    assert!(chord(&session, 0, 3).graces.is_empty());
+
+    // Switching entry on again ends it too.
+    let mut session = opened(treble(1), font_or_skip!());
+    let mut keys = started(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    wait(&mut session, &mut keys, &c);
+    keys.start(&session, &c, None, 0);
+    tap(&mut session, &mut keys, D, overwriting());
+    assert!(chord(&session, 0, 0).graces.is_empty());
+    assert_eq!(shape(&session, 0)[1], pitched(Step::D, NoteValue::Quarter));
+}
+
+#[test]
+fn waiting_outlives_a_change_of_pitch() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    wait(&mut session, &mut keys, &c);
+
+    let up = session.moving(&c, 1).expect("a note moves");
+    session.apply(up).expect("a good batch");
+    let shorter = session
+        .revaluing(&c, NoteValue::Sixteenth)
+        .expect("a new value");
+    session.apply(shorter).expect("a good batch");
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+    tap(&mut session, &mut keys, E, overwriting());
+
+    assert_eq!(
+        run(chord(&session, 0, 0)),
+        [(vec![natural(Step::D, 4)], NoteValue::Sixteenth, true)]
+    );
+    assert_eq!(shape(&session, 0)[0], pitched(Step::E, NoteValue::Quarter));
+    assert_ids_unique(&session);
+}
+
+#[test]
+fn waiting_is_joined_by_a_click_beside_it_only() {
+    for mode in MODES {
+        let mut score = treble(1);
+        let mut bar = vec![
+            rest_of(NoteValue::Quarter),
+            rest_of(NoteValue::Quarter),
+            rest_of(NoteValue::Quarter),
+        ];
+        bar.extend(written(&[Step::A]));
+        write(&mut score, 0, 0, bar);
+        let mut session = opened(score, font_or_skip!());
+        let mut keys = started(&session);
+        let c = tapped(&mut session, &mut keys, C, quarters(mode));
+        wait(&mut session, &mut keys, &c);
+
+        let head = point_of(&session, c[0]);
+        let line = |session: &Session, index: usize| {
+            let x = point_of(session, events(session, 0, 0)[index].id()).x;
+            Point::new(x, head.y)
+        };
+        let (beside, away) = (line(&session, 1), line(&session, 2));
+        let ordinary = |session: &Session, point, rest| {
+            session.placing(0, point, NoteValue::Quarter, None, mode, rest)
+        };
+        assert_eq!(
+            ordinary(&session, beside, false).expect("taken").onset,
+            beats(1, 4)
+        );
+
+        assert_eq!(
+            keys.placing(&mut session, 0, away, quarters(mode), false),
+            ordinary(&session, away, false),
+            "{mode:?}: further off"
+        );
+        assert_eq!(
+            keys.placing(&mut session, 0, beside, quarters(mode), true),
+            ordinary(&session, beside, true),
+            "{mode:?}: a rest"
+        );
+        let second = With {
+            voice: Some(2),
+            ..quarters(mode)
+        };
+        assert_eq!(
+            keys.placing(&mut session, 0, beside, second, false),
+            session.placing(0, beside, NoteValue::Quarter, Some(2), mode, false),
+            "{mode:?}: another voice"
+        );
+
+        for point in [head, beside] {
+            let before = saved(&session);
+            // A step of the staff above the waiting note.
+            let above = Point::new(point.x, head.y - 0.5);
+            let entry = click(&mut session, &mut keys, above, quarters(mode));
+
+            assert_eq!(entry.onset, zero(), "{mode:?}");
+            assert_eq!(
+                shape(&session, 0),
+                [
+                    pitched(Step::D, NoteValue::Quarter),
+                    silent(NoteValue::Quarter),
+                    silent(NoteValue::Quarter),
+                    pitched(Step::A, NoteValue::Quarter),
+                ],
+                "{mode:?}"
+            );
+            assert_eq!(run(chord(&session, 0, 0)), [slashed(Step::C)]);
+            one_step(&mut session, &before);
+
+            // Back to the waiting note, which the undo leaves to be entered
+            // afresh.
+            session.undo().expect("the click");
+            session.undo().expect("the note");
+            keys = started(&session);
+            let again = tapped(&mut session, &mut keys, C, quarters(mode));
+            wait(&mut session, &mut keys, &again);
+        }
+    }
+}
+
+#[test]
+fn waiting_in_another_voice_stays_a_note() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    wait(&mut session, &mut keys, &c);
+
+    let second = With {
+        voice: Some(2),
+        ..overwriting()
+    };
+    let d = entered(tap(&mut session, &mut keys, D, second));
+
+    assert_eq!(d.onset, beats(1, 4));
+    assert_eq!(shape(&session, 0)[0], pitched(Step::C, NoteValue::Quarter));
+    assert!(chord(&session, 0, 0).graces.is_empty());
+    tap(&mut session, &mut keys, E, overwriting());
+    assert!(chord(&session, 0, 0).graces.is_empty());
+}
+
+#[test]
+fn waiting_survives_a_refused_key() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(2), font);
+    let mut keys = started(&session);
+    for key in [C, D, E] {
+        tap(&mut session, &mut keys, key, overwriting());
+    }
+    let f = tapped(&mut session, &mut keys, F, overwriting());
+    wait(&mut session, &mut keys, &f);
+    let (before, revision) = (saved(&session), session.revision());
+
+    let half = with(NoteValue::Half, EntryMode::Overwrite);
+    assert_eq!(tap(&mut session, &mut keys, G, half), Pressed::Refused);
+    assert_eq!(saved(&session), before);
+    assert_eq!(session.revision(), revision);
+    assert_eq!(keys.caret(&session, None), at(0, beats(3, 4)));
+
+    tap(&mut session, &mut keys, G, overwriting());
+    assert_eq!(run(chord(&session, 0, 3)), [slashed(Step::F)]);
+}
+
+#[test]
+fn waiting_makes_one_undo_step() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    wait(&mut session, &mut keys, &c);
+
+    // Without the note there is nothing to wait, until it is back.
+    session.undo().expect("the note");
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+    session.redo().expect("the note");
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+
+    let before = saved(&session);
+    tap(&mut session, &mut keys, D, overwriting());
+    one_step(&mut session, &before);
+
+    // Undoing the main note brings the full-size one back, no longer waiting.
+    session.undo().expect("the main note");
+    assert_eq!(saved(&session), before);
+    assert_ne!(keys.caret(&session, None), at(0, zero()));
+    session.undo().expect("the waiting note");
+    assert!(!session.can_undo());
+}
+
+#[test]
+fn waiting_in_a_triplet() {
+    let triplet = Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2));
+    let mut bar: Vec<Event> = (0..3)
+        .map(|index| {
+            let mut rest = Rest::new(triplet);
+            rest.tuplet_start = index == 0;
+            rest.tuplet_stop = index == 2;
+            Event::Rest(rest)
+        })
+        .collect();
+    bar.extend([rest_of(NoteValue::Quarter), rest_of(NoteValue::Half)]);
+    let mut score = treble(1);
+    write(&mut score, 0, 0, bar);
+
+    for mode in MODES {
+        let mut session = opened(score.clone(), font_or_skip!());
+        let mut keys = started(&session);
+        let eighth = with(NoteValue::Eighth, mode);
+        let c = tapped(&mut session, &mut keys, C, eighth);
+        wait(&mut session, &mut keys, &c);
+        let before = saved(&session);
+
+        tap(&mut session, &mut keys, D, eighth);
+
+        assert_eq!(
+            shape(&session, 0)[..3],
+            [
+                (natural(Step::D, 4), triplet),
+                (None, triplet),
+                (None, triplet),
+            ],
+            "{mode:?}"
+        );
+        assert!(chord(&session, 0, 0).tuplet_start);
+        assert_eq!(run(chord(&session, 0, 0)), [slashed(Step::C)]);
+        assert_eq!(events(&session, 0, 0).len(), 5);
+        one_step(&mut session, &before);
+    }
+}
+
+/// Draws an 8va over the notes `ids`, which leaves them where they stand.
+fn octave_line(session: &mut Session, ids: &[Id]) {
+    let held: Vec<Source> = ids.iter().copied().map(Source::new).collect();
+    let line = session
+        .line_toggle(&held, LineKind::OctaveUp)
+        .expect("a line can go there");
+    session.apply(line).expect("a good batch");
+}
+
+#[test]
+fn waiting_under_an_octave_line_stays_where_it_stood() {
+    let font = font_or_skip!();
+    // A line over the waiting note alone goes with it.
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    octave_line(&mut session, &c);
+    assert_eq!(chord(&session, 0, 0).notes[0].pitch(), natural(Step::C, 5));
+    let stood = height(&session, &keys, c[0]);
+    wait(&mut session, &mut keys, &c);
+    let before = saved(&session);
+
+    tap(&mut session, &mut keys, D, overwriting());
+
+    assert!(session.score().parts[0].spanners.is_empty());
+    assert_eq!(run(chord(&session, 0, 0)), [slashed(Step::C)]);
+    assert!((height(&session, &keys, c[0]) - stood).abs() < 0.01);
+    one_step(&mut session, &before);
+
+    // By a click too, and the note clicked stands where it was clicked.
+    session.undo().expect("the key");
+    keys = started(&session);
+    // The line is still over C, which now has to be the last entry again.
+    keys.entered(&session, &c);
+    wait(&mut session, &mut keys, &c);
+    let head = point_of(&session, c[0]);
+    let entry = click(&mut session, &mut keys, head, overwriting());
+    assert_eq!(run(chord(&session, 0, 0)), [slashed(Step::C)]);
+    assert!((height(&session, &keys, c[0]) - stood).abs() < 0.01);
+    assert!((height(&session, &keys, entry.entered[0]) - stood).abs() < 0.6);
+    assert_eq!(chord(&session, 0, 0).notes[0].pitch(), natural(Step::C, 4));
+
+    // A line that goes on under the main note changes nothing.
+    let mut score = treble(1);
+    let mut bar = written(&[Step::E]);
+    bar.extend([rest_of(NoteValue::Quarter), rest_of(NoteValue::Quarter)]);
+    bar.extend(written(&[Step::G]));
+    write(&mut score, 0, 0, bar);
+    let mut session = opened(score, font_or_skip!());
+    let (e, g) = (picked(&session, 0, 0, 0), picked(&session, 0, 0, 3));
+    octave_line(&mut session, &[e, g]);
+    let mut keys = started(&session);
+    keys.step(&session, Some(e), Toward::Next, None);
+    let under = shape(&session, 0)[0].0;
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    let pitch = chord(&session, 0, 1).notes[0].pitch();
+    wait(&mut session, &mut keys, &c);
+    let before = saved(&session);
+
+    tap(&mut session, &mut keys, D, overwriting());
+
+    assert_eq!(run(chord(&session, 0, 1))[0].0, [pitch]);
+    assert_eq!(shape(&session, 0)[0].0, under);
+    assert_eq!(session.score().parts[0].spanners.len(), 1);
+    one_step(&mut session, &before);
+}
+
+#[test]
+fn instead_of_an_entry_in_a_full_bar_the_melody_is_as_it_was() {
+    let font = font_or_skip!();
+    let mut score = treble(2);
+    write(
+        &mut score,
+        0,
+        0,
+        written(&[Step::C, Step::D, Step::E, Step::F]),
+    );
+    write(
+        &mut score,
+        0,
+        1,
+        written(&[Step::G, Step::A, Step::B, Step::C]),
+    );
+    let mut session = opened(score, font);
+    let mut keys = KeyEntry::default();
+    let e = picked(&session, 0, 0, 2);
+    let original = session.score().clone();
+    let point = point_of(&session, e);
+    let at_e = Point::new(point.x, point.y - 0.5);
+
+    let x = click(&mut session, &mut keys, at_e, quarters(EntryMode::Insert));
+    assert_eq!(x.onset, beats(1, 2));
+    assert_eq!(session.score().parts[0].staves[0].measures.len(), 3);
+    let clicked = saved(&session);
+
+    let graced = alt_g(&mut session, &mut keys, &x.entered);
+
+    let Graced::Entered(graced) = graced else {
+        panic!("{graced:?}");
+    };
+    assert_eq!(graced.entered, x.entered);
+    assert_eq!(graced.onset, beats(1, 2));
+    assert!(graced.heard.is_empty());
+    assert_eq!(session.score().parts[0].staves[0].measures.len(), 2);
+    assert_eq!(without_graces(&session), original);
+    assert_eq!(run(chord(&session, 0, 2)).len(), 1);
+    assert_eq!(chord(&session, 0, 2).graces[0].notes[0].id, x.entered[0]);
+    assert!(chord(&session, 0, 2).graces[0].slash);
+    assert_eq!(keys.caret(&session, None), at(0, beats(3, 4)));
+    one_step(&mut session, &clicked);
+}
+
+#[test]
+fn instead_of_an_entry_in_a_rest_before_a_note() {
+    let mut score = treble(1);
+    write(
+        &mut score,
+        0,
+        0,
+        vec![
+            note(Step::C, NoteValue::Quarter),
+            rest_of(NoteValue::Quarter),
+            note(Step::E, NoteValue::Half),
+        ],
+    );
+    for mode in MODES {
+        let mut session = opened(score.clone(), font_or_skip!());
+        let mut keys = started(&session);
+        let c = picked(&session, 0, 0, 0);
+        keys.step(&session, Some(c), Toward::Next, None);
+        let original = session.score().clone();
+        let d = tapped(&mut session, &mut keys, D, quarters(mode));
+        let typed = saved(&session);
+
+        assert!(matches!(
+            alt_g(&mut session, &mut keys, &d),
+            Graced::Entered(_)
+        ));
+
+        assert_eq!(without_graces(&session), original, "{mode:?}");
+        assert_eq!(run(chord(&session, 0, 2)), [slashed(Step::D)]);
+        one_step(&mut session, &typed);
+    }
+}
+
+#[test]
+fn instead_of_an_overwritten_note_it_comes_back() {
+    let mut score = treble(1);
+    let mut bar = written(&[Step::C, Step::D, Step::E, Step::F]);
+    if let Event::Chord(chord) = &mut bar[1] {
+        chord.graces = vec![Grace::single(Pitch::new(Step::B, 0, 4), NoteValue::Eighth)];
+    }
+    write(&mut score, 0, 0, bar);
+
+    for (value, main) in [(NoteValue::Quarter, 2), (NoteValue::Half, 3)] {
+        let mut session = opened(score.clone(), font_or_skip!());
+        let mut keys = started(&session);
+        let c = picked(&session, 0, 0, 0);
+        keys.step(&session, Some(c), Toward::Next, None);
+        let original = session.score().clone();
+        let g = tapped(
+            &mut session,
+            &mut keys,
+            G,
+            with(value, EntryMode::Overwrite),
+        );
+        assert_eq!(chord(&session, 0, 1).graces.len(), 1, "handed on");
+        let typed = saved(&session);
+
+        assert!(matches!(
+            alt_g(&mut session, &mut keys, &g),
+            Graced::Entered(_)
+        ));
+
+        assert_eq!(shape(&session, 0).len(), 4);
+        assert_eq!(run(chord(&session, 0, 1)).len(), 1, "its own again");
+        assert_eq!(run(chord(&session, 0, main)), [slashed(Step::G)]);
+        let mut plain = without_graces(&session);
+        plain.parts[0].staves[0].measures[0].voices[0].events[1] =
+            original.parts[0].staves[0].measures[0].voices[0].events[1].clone();
+        assert_eq!(plain, original);
+        one_step(&mut session, &typed);
+    }
+}
+
+#[test]
+fn instead_of_a_chord_of_held_keys() {
+    let font = font_or_skip!();
+    let mut score = treble(1);
+    let mut bar = vec![rest_of(NoteValue::Quarter)];
+    bar.extend([note(Step::A, NoteValue::Quarter), rest_of(NoteValue::Half)]);
+    write(&mut score, 0, 0, bar);
+    let mut session = opened(score, font);
+    let mut keys = started(&session);
+    let original = session.score().clone();
+    hold(&mut session, &mut keys, C);
+    hold(&mut session, &mut keys, E);
+    let all = entered(hold(&mut session, &mut keys, G)).entered;
+    let held = saved(&session);
+
+    assert!(matches!(
+        alt_g(&mut session, &mut keys, &all),
+        Graced::Entered(_)
+    ));
+
+    assert_eq!(without_graces(&session), original);
+    let graces = &chord(&session, 0, 1).graces;
+    assert_eq!(graces.len(), 1);
+    assert_eq!(
+        graces[0].notes.iter().map(|n| n.id).collect::<Vec<_>>(),
+        all
+    );
+    one_step(&mut session, &held);
+}
+
+#[test]
+fn instead_of_an_entry_that_took_in_a_waiting_note() {
+    let font = font_or_skip!();
+    let mut score = treble(1);
+    let mut bar = vec![rest_of(NoteValue::Quarter), rest_of(NoteValue::Quarter)];
+    bar.push(note(Step::A, NoteValue::Half));
+    write(&mut score, 0, 0, bar);
+    let mut session = opened(score, font);
+    let mut keys = started(&session);
+    let original = session.score().clone();
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    wait(&mut session, &mut keys, &c);
+    let half = with(NoteValue::Half, EntryMode::Overwrite);
+    let d = tapped(&mut session, &mut keys, D, half);
+    let typed = saved(&session);
+
+    assert!(matches!(
+        alt_g(&mut session, &mut keys, &d),
+        Graced::Entered(_)
+    ));
+
+    assert_eq!(without_graces(&session), original);
+    assert_eq!(
+        run(chord(&session, 0, 2)),
+        [beamed(Step::C, 4), beamed(Step::D, 4)]
+    );
+    one_step(&mut session, &typed);
+}
+
+#[test]
+fn instead_of_an_entry_with_graces_they_go_with_it() {
+    let font = font_or_skip!();
+    let mut score = treble(1);
+    let mut bar = vec![rest_of(NoteValue::Quarter)];
+    bar.extend([note(Step::A, NoteValue::Quarter), rest_of(NoteValue::Half)]);
+    write(&mut score, 0, 0, bar);
+    let mut session = opened(score, font);
+    let mut keys = started(&session);
+    // As a paste does: a chord with a grace of its own.
+    let mut pasted = Chord::single(Pitch::new(Step::D, 0, 4), Duration::new(NoteValue::Quarter));
+    pasted.graces = vec![Grace::single(Pitch::new(Step::B, 0, 4), NoteValue::Eighth)];
+    let entry = session
+        .entry_at(
+            at(0, zero()).expect("a place"),
+            None,
+            Event::Chord(pasted),
+            EntryMode::Overwrite,
+        )
+        .expect("taken");
+    session.apply(entry.commands).expect("a good batch");
+    keys.entered(&session, &entry.entered);
+
+    assert!(matches!(
+        alt_g(&mut session, &mut keys, &entry.entered),
+        Graced::Entered(_)
+    ));
+
+    assert_eq!(
+        run(chord(&session, 0, 1)),
+        [beamed(Step::B, 4), beamed(Step::D, 4)]
+    );
+    assert_ids_unique(&session);
+}
+
+#[test]
+fn instead_after_another_edit_is_as_delete() {
+    let mut score = treble(1);
+    write(
+        &mut score,
+        0,
+        0,
+        written(&[Step::C, Step::D, Step::E, Step::F]),
+    );
+
+    // A pitch changed, and a note added to the chord by Shift-click.
+    for by_shift_click in [false, true] {
+        let mut session = opened(score.clone(), font_or_skip!());
+        let mut keys = KeyEntry::default();
+        let point = point_of(&session, picked(&session, 0, 0, 2));
+        let at_e = Point::new(point.x, point.y - 0.5);
+        let x = click(&mut session, &mut keys, at_e, quarters(EntryMode::Insert));
+        let held = if by_shift_click {
+            let above = Point::new(point_of(&session, x.entered[0]).x, point.y - 2.0);
+            let added = session.chording(0, above, None).expect("a third note");
+            session.apply(added.commands).expect("a good batch");
+            keys.entered(&session, &added.entered);
+            added.entered
+        } else {
+            let up = session.moving(&x.entered, 1).expect("a note moves");
+            session.apply(up).expect("a good batch");
+            x.entered.clone()
+        };
+        let edited = saved(&session);
+        let as_delete = session.grace_toggle(&held).expect("taken").commands;
+
+        assert!(matches!(
+            alt_g(&mut session, &mut keys, &held),
+            Graced::Entered(_)
+        ));
+
+        let after = saved(&session);
+        assert_eq!(
+            session.score().parts[0].staves[0].measures.len(),
+            2,
+            "the bar the push added stays"
+        );
+        one_step(&mut session, &edited);
+        session.undo().expect("the gesture");
+        session.apply(as_delete).expect("a good batch");
+        assert_eq!(saved(&session), after);
+    }
+}
+
+#[test]
+fn instead_makes_one_undo_step() {
+    let font = font_or_skip!();
+    let mut score = treble(1);
+    write(
+        &mut score,
+        0,
+        0,
+        written(&[Step::C, Step::D, Step::E, Step::F]),
+    );
+    let mut session = opened(score, font);
+    let mut keys = KeyEntry::default();
+    let original = saved(&session);
+    let point = point_of(&session, picked(&session, 0, 0, 2));
+    let at_e = Point::new(point.x, point.y - 0.5);
+    let x = click(&mut session, &mut keys, at_e, quarters(EntryMode::Insert));
+    let clicked = saved(&session);
+    alt_g(&mut session, &mut keys, &x.entered);
+    let graced = saved(&session);
+
+    // The first undo gives the note back at full size, the second takes it out.
+    session.undo().expect("the grace");
+    assert_eq!(saved(&session), clicked);
+    session.undo().expect("the note");
+    assert_eq!(saved(&session), original);
+    session.redo().expect("the note");
+    session.redo().expect("the grace");
+    assert_eq!(saved(&session), graced);
+    assert_ids_unique(&session);
+}
+
+#[test]
+fn instead_under_an_octave_line_stays_where_it_stood() {
+    let font = font_or_skip!();
+    // The main note is under a line that the entered one is not.
+    let mut score = treble(1);
+    let mut bar = vec![rest_of(NoteValue::Quarter)];
+    bar.extend([note(Step::A, NoteValue::Quarter), rest_of(NoteValue::Half)]);
+    write(&mut score, 0, 0, bar);
+    let mut session = opened(score, font);
+    let a = picked(&session, 0, 0, 1);
+    octave_line(&mut session, &[a]);
+    let mut keys = started(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    let stood = height(&session, &keys, c[0]);
+    let typed = saved(&session);
+
+    alt_g(&mut session, &mut keys, &c);
+
+    assert_eq!(run(chord(&session, 0, 1))[0].0, [natural(Step::C, 5)]);
+    assert!((height(&session, &keys, c[0]) - stood).abs() < 0.01);
+    one_step(&mut session, &typed);
+
+    // The entered note is under a line that the main one is not: it wrote over
+    // the last note of one.
+    let mut score = treble(1);
+    write(
+        &mut score,
+        0,
+        0,
+        written(&[Step::C, Step::D, Step::E, Step::F]),
+    );
+    let mut session = opened(score, font_or_skip!());
+    let (c, d) = (picked(&session, 0, 0, 0), picked(&session, 0, 0, 1));
+    octave_line(&mut session, &[c, d]);
+    let mut keys = started(&session);
+    keys.step(&session, Some(c), Toward::Next, None);
+    let g = tapped(&mut session, &mut keys, G, overwriting());
+    assert_eq!(chord(&session, 0, 1).notes[0].pitch(), natural(Step::G, 4));
+    let stood = height(&session, &keys, g[0]);
+    let typed = saved(&session);
+
+    alt_g(&mut session, &mut keys, &g);
+
+    assert_eq!(run(chord(&session, 0, 2))[0].0, [natural(Step::G, 3)]);
+    assert!((height(&session, &keys, g[0]) - stood).abs() < 0.01);
+    one_step(&mut session, &typed);
 }
