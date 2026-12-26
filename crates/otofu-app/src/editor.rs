@@ -16,7 +16,7 @@ use otofu_playback::Moment;
 use otofu_session::{
     Bar, BarAt, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, EntryMode, HeldBars,
     KeyEntry, KeyEvent, MarkChange, Marked, PlaceMarks, Pressed, Reading, RhythmRefusal, StaffText,
-    Toward, With,
+    TempoText, Toward, With,
 };
 
 use crate::{
@@ -267,6 +267,8 @@ pub enum Effect {
     Tuplet,
     /// Show the Text dialog for what is held.
     Text,
+    /// Show the Tempo Mark dialog for what is held.
+    Tempo,
     /// Pick a file and write the PDF.
     ExportPdf,
     ExportMusicXml,
@@ -310,6 +312,8 @@ pub struct Editor {
     keys: KeyEntry,
     /// Set when a click edited the page shown, for the window to draw it again.
     redraw: bool,
+    /// A double-click on a metronome mark has yet to open its dialog.
+    tempo_clicked: bool,
     /// The notes that the last gesture, or the keys since, are to be heard
     /// as, until the window asks for them.
     heard: Vec<Id>,
@@ -353,6 +357,7 @@ impl Editor {
             rests: false,
             keys: KeyEntry::default(),
             redraw: false,
+            tempo_clicked: false,
             heard: Vec::new(),
             grabbed: None,
             dragged: Vec::new(),
@@ -952,6 +957,20 @@ impl Editor {
         Some((sources, held.text))
     }
 
+    /// What the Tempo Mark dialog is to act on and the tempo it opens with;
+    /// `None` where the menu does not offer it.
+    pub fn tempo_asked(&self) -> Option<(Vec<Source>, TempoText)> {
+        let sources = self.sources();
+        let held = self.doc.session().place_marks(&sources)?;
+        Some((sources, held.tempo))
+    }
+
+    /// Whether a double-click asked for the Tempo Mark dialog since this was
+    /// last asked.
+    pub fn take_tempo_clicked(&mut self) -> bool {
+        std::mem::take(&mut self.tempo_clicked)
+    }
+
     /// Makes the change a dialog of marks asks for, to what it was opened on.
     pub fn set_mark(&mut self, sources: &[Source], change: &MarkChange) {
         let commands = self.doc.session().mark_set(sources, change);
@@ -1292,7 +1311,8 @@ impl Editor {
     }
 
     /// Opens the text at `point` on the page shown for
-    /// typing, if the point is over text a person wrote. A measure number and
+    /// typing, if the point is over text a person wrote. A metronome mark held
+    /// alone asks for its dialog instead. A measure number and
     /// a dynamic are drawn from something other than a string, and a source
     /// alone cannot tell a chord's lyric from its words, so the session is
     /// asked what the mark says.
@@ -1305,6 +1325,9 @@ impl Editor {
             return;
         };
         let Some(text) = session.wording(target.source.id, target.source.nth, target.role) else {
+            // Drawn from a value and a rate, so there are no words to type over.
+            self.tempo_clicked = self.sources() == [target.source]
+                && self.place_marks().is_some_and(|there| there.metronome);
             return;
         };
         let Some(page) = self.page() else { return };
@@ -1816,6 +1839,7 @@ impl Editor {
             }
             Action::TupletOther if self.tuplet_asked().is_some() => return Effect::Tuplet,
             Action::Text if self.place_marks().is_some() => return Effect::Text,
+            Action::Tempo if self.place_marks().is_some() => return Effect::Tempo,
             // The bars stay selected, as places rather than what filled them.
             Action::Delete | Action::Rest if self.bars().is_some() => {
                 let (session, ids) = (self.doc.session(), self.ids());

@@ -14,6 +14,7 @@
   import ToolPalette from './components/ToolPalette.svelte';
   import TopBar, { type Fit } from './components/TopBar.svelte';
   import TimeSignatureDialog from './components/TimeSignatureDialog.svelte';
+  import TempoDialog from './components/TempoDialog.svelte';
   import TextDialog from './components/TextDialog.svelte';
   import TupletDialog from './components/TupletDialog.svelte';
   import TrackMappingDialog from './components/TrackMappingDialog.svelte';
@@ -97,6 +98,7 @@
     type ScoreInfo,
     type StaffMapping,
     type StaffText,
+    type TempoText,
     type TimeSignature,
     type View,
   } from './lib/commands';
@@ -450,6 +452,9 @@
   let textOpen = $state(false);
   /// What `TextDialog` was opened on: the selection, and the words held there.
   let textAsked: { sources: string; held: StaffText } | null = $state(null);
+  let tempoOpen = $state(false);
+  /// The same, for `TempoDialog`.
+  let tempoAsked: { sources: string; held: TempoText } | null = $state(null);
   let layoutOpen = $state(false);
   /// The settings `LayoutDialog` opens with, read fresh from the engine each
   /// time it is asked to open, the same as `editingInfo`.
@@ -1154,7 +1159,12 @@
     if (!answer) return;
     const hit: Hit = JSON.parse(answer);
     const text = engine.wording(hit.source.id, hit.source.nth, hit.role);
-    if (text === undefined) return;
+    if (text === undefined) {
+      // A metronome mark is drawn from a value and a rate, so there are no
+      // words to type over.
+      if (placeMarks?.metronome && picks[0].key === key(hit.source)) openTempo();
+      return;
+    }
 
     // Measured off the ink itself rather than worked out again, so the editor
     // sits exactly where the letters were and in the same face.
@@ -1920,7 +1930,7 @@
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || timeOpen || tupletOpen || textOpen || typing) return false;
+    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || timeOpen || tupletOpen || textOpen || tempoOpen || typing) return false;
     if (!engine) return false;
     // The window hears every key, including the ones meant for the controls:
     // a field and an open menu take all of them. A selection can make a text
@@ -2243,8 +2253,8 @@
     remark(engine?.dynamicSet(sources(), chosen === 'none' ? undefined : chosen));
   }
 
-  /// Puts words on the selection, or a rehearsal mark or a repeat sign on the
-  /// bar selected, or takes that off.
+  /// Puts words or a tempo mark on the selection, or a rehearsal mark or a
+  /// repeat sign on the bar selected, or takes that off.
   function setMark(change: MarkChange) {
     remark(engine?.markSet(sources(), JSON.stringify(change)));
   }
@@ -2261,6 +2271,19 @@
     // A file that finished loading behind the dialog holds other notes, or none.
     if (textAsked?.sources !== sources()) return;
     setMark({ Text: text });
+  }
+
+  /// Opens the Tempo Mark dialog on what is selected.
+  function openTempo() {
+    if (!placeMarks) return;
+    tempoAsked = { sources: sources(), held: placeMarks.tempo };
+    tempoOpen = true;
+  }
+
+  /// What the Tempo Mark dialog sends on OK.
+  function applyTempo(tempo: TempoText) {
+    if (tempoAsked?.sources !== sources()) return;
+    setMark({ Tempo: tempo });
   }
 
   /// The same, for the notehead every selected note takes.
@@ -2625,6 +2648,7 @@
                       </ContextMenu.SubTrigger>
                       <ContextMenu.SubContent class="menu">
                         {@render menuItem(m.ctx_text(), openText)}
+                        {@render menuItem(m.ctx_tempo(), openTempo)}
                         <ContextMenu.Separator class="menu-separator" />
                         {#each rehearsalChoices as [style, label] (style)}
                           {@render menuToggle(label, () => setMark({ Rehearsal: style }), placeMarks.rehearsal === style)}
@@ -2760,6 +2784,7 @@
   <TimeSignatureDialog bind:open={timeOpen} time={timeAsked?.time ?? null} onapply={applyTime} />
   <TupletDialog bind:open={tupletOpen} onapply={applyTuplet} />
   <TextDialog bind:open={textOpen} held={textAsked?.held ?? null} onapply={applyText} />
+  <TempoDialog bind:open={tempoOpen} held={tempoAsked?.held ?? null} onapply={applyTempo} />
   {#if recovering}
     <RecoveryDialog
       bind:open={recoverOpen}

@@ -174,6 +174,7 @@
   "ctx_diminuendo": "ディミヌエンド",
   "ctx_text_signs": "文字と記号",
   "ctx_text": "文字…",
+  "ctx_tempo": "テンポ記号…",
   "ctx_rehearsal_letter": "練習番号 (文字)",
   "ctx_rehearsal_number": "練習番号 (数字)",
   "ctx_rehearsal_measure": "練習番号 (小節番号)",
@@ -447,5 +448,9 @@
   "text_title": "文字",
   "text_expressive": "発想標語",
   "text_technique": "奏法指示",
-  "text_alteration": "速度変化"
+  "text_alteration": "速度変化",
+  "tempo_title": "テンポ記号",
+  "tempo_beat": "音符の種類",
+  "tempo_rate": "1分間の拍数",
+  "tempo_parentheses": "かっこ"
 }

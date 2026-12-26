@@ -1,5 +1,5 @@
-//! The New Score, File Info, Page Layout, Time Signature, Tuplet, Text and
-//! Export PDF dialogs, driven through the window.
+//! The New Score, File Info, Page Layout, Time Signature, Tuplet, Text, Tempo
+//! Mark and Export PDF dialogs, driven through the window.
 
 mod reference;
 mod ui_font;
@@ -31,8 +31,9 @@ use otofu_app::{
 use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_model::{
-    Chord, Command, DirectionKind, Duration, Event as Music, Instrument, MeasureAttributes,
-    NoteValue, Pitch, Placement, Step, TimeSignature, TimeSymbol, TupletRatio,
+    Beats, Chord, Command, Direction, DirectionAlign, DirectionKind, Duration, Event as Music,
+    Instrument, MeasureAttributes, NoteValue, Pitch, Placement, Step, TimeSignature, TimeSymbol,
+    TupletRatio,
 };
 use otofu_session::{KeyEvent, NewDocument};
 use reference::HarnessExt;
@@ -1284,6 +1285,408 @@ fn text_dialog_looks_right() {
         open(&mut harness, Action::Text);
         field(&harness, tr(Msg::TextTitle)).type_text("dolce");
         harness.run();
+        settle(&mut harness);
+        harness.snapshot_or_create(name);
+        results.extend(harness.take_snapshot_results());
+    }
+}
+
+/// What stands on the events of the first bar's first voice.
+fn marks(harness: &Harness<'_, App>) -> Vec<Direction> {
+    let score = harness.state().editor.doc().session().score();
+    score.parts[0].staves[0].measures[0].voices[0]
+        .events
+        .iter()
+        .flat_map(Music::directions)
+        .cloned()
+        .collect()
+}
+
+fn kinds(harness: &Harness<'_, App>) -> Vec<DirectionKind> {
+    marks(harness).into_iter().map(|mark| mark.kind).collect()
+}
+
+fn allegro() -> DirectionKind {
+    DirectionKind::Words {
+        text: "Allegro".to_owned(),
+        italic: false,
+        bold: true,
+        size: None,
+    }
+}
+
+fn metronome(beat: NoteValue, dots: u8, per_minute: &str) -> DirectionKind {
+    DirectionKind::Metronome {
+        beat,
+        dots,
+        per_minute: per_minute.to_owned(),
+        parentheses: false,
+    }
+}
+
+/// The dialog's words, note value, rate and checkbox.
+fn tempo_shown(harness: &Harness<'_, App>) -> (String, String, String, bool) {
+    let beat = harness.get_by_role_and_label(Role::ComboBox, tr(Msg::TempoBeat));
+    (
+        field(harness, tr(Msg::TextTitle)).value().unwrap(),
+        beat.value().unwrap(),
+        field(harness, tr(Msg::TempoRate)).value().unwrap(),
+        is_on(harness, Role::CheckBox, tr(Msg::TempoParentheses)),
+    )
+}
+
+fn shown(text: &str, beat: &str, rate: &str) -> (String, String, String, bool) {
+    (text.to_owned(), beat.to_owned(), rate.to_owned(), false)
+}
+
+fn ok(harness: &mut Harness<'_, App>) {
+    harness.get_by_label(tr(Msg::TimeOk)).click();
+    harness.run();
+    assert!(!harness.state().dialog_open());
+}
+
+/// Puts "Allegro", a quarter and 120 on the note just entered, leaves entry
+/// and lets everything go.
+fn set_allegro(harness: &mut Harness<'_, App>) {
+    strike_eighth(harness);
+    open(harness, Action::Tempo);
+    type_into(harness, tr(Msg::TextTitle), "Allegro");
+    type_into(harness, tr(Msg::TempoRate), "120");
+    ok(harness);
+    harness.state_mut().editor.perform(Action::Select);
+    harness.run();
+}
+
+#[test]
+fn tempo_ok_is_one_undo() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    // Nothing is selected, so there is nowhere for a tempo to go.
+    open(&mut harness, Action::Tempo);
+    assert!(!harness.state().dialog_open());
+
+    // Right after entry: the note entered is still selected.
+    strike_eighth(&mut harness);
+    let before = score_json(&harness);
+    let held = harness.state().editor.picks()[0].source;
+    for answer in ["cancel", "escape", "enter"] {
+        open(&mut harness, Action::Tempo);
+        assert!(field(&harness, tr(Msg::TextTitle)).is_focused());
+        // What was typed and cancelled does not come back.
+        assert_eq!(tempo_shown(&harness), shown("", "Quarter note", ""));
+        match answer {
+            "cancel" => {
+                type_into(&mut harness, tr(Msg::TempoRate), "120");
+                harness.get_by_label(tr(Msg::TimeCancel)).click();
+            }
+            "escape" => {
+                type_into(&mut harness, tr(Msg::TextTitle), "Allegro");
+                harness.key_press(Key::Escape);
+            }
+            _ => harness.key_press(Key::Enter),
+        }
+        harness.run();
+        assert!(!harness.state().dialog_open(), "{answer}");
+        assert_eq!(score_json(&harness), before, "{answer}");
+    }
+
+    open(&mut harness, Action::Tempo);
+    field(&harness, tr(Msg::TextTitle)).type_text("Allegro");
+    harness.run();
+    type_into(&mut harness, tr(Msg::TempoRate), "120");
+    // Enter submits from the rate field too.
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    assert_eq!(
+        kinds(&harness),
+        [allegro(), metronome(NoteValue::Quarter, 0, "120")]
+    );
+    // Neither is aligned, so the engraver sets them side by side.
+    assert!(marks(&harness).iter().all(|mark| mark.align.is_none()));
+    assert_eq!(harness.state().editor.picks()[0].source, held);
+    harness.state_mut().editor.perform(Action::Undo);
+    assert_eq!(score_json(&harness), before);
+
+    // The rate is free text, and the parentheses are a box to tick.
+    open(&mut harness, Action::Tempo);
+    type_into(&mut harness, tr(Msg::TempoRate), "c. 120");
+    harness
+        .get_by_role_and_label(Role::CheckBox, tr(Msg::TempoParentheses))
+        .click();
+    harness.run();
+    ok(&mut harness);
+    assert_eq!(
+        kinds(&harness),
+        [DirectionKind::Metronome {
+            beat: NoteValue::Quarter,
+            dots: 0,
+            per_minute: "c. 120".to_owned(),
+            parentheses: true,
+        }]
+    );
+    harness.state_mut().editor.perform(Action::Undo);
+    assert_eq!(score_json(&harness), before);
+}
+
+#[test]
+fn tempo_enter_while_composing_does_not_submit() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    strike_eighth(&mut harness);
+    open(&mut harness, Action::Tempo);
+    harness.event(Event::Ime(ImeEvent::Preedit {
+        text: "はやく".to_owned(),
+        active_range_chars: None,
+    }));
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(harness.state().dialog_open());
+
+    harness.event(Event::Ime(ImeEvent::Commit("速く".to_owned())));
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    let [DirectionKind::Words { text, .. }] = &kinds(&harness)[..] else {
+        panic!("words alone: {:?}", kinds(&harness));
+    };
+    assert_eq!(text, "速く");
+}
+
+#[test]
+fn tempo_starts_from_the_metre() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    for (time, beat) in [
+        ((4, 4), "Quarter note"),
+        ((2, 2), "Half note"),
+        ((6, 8), "dotted Quarter note"),
+    ] {
+        open_with_metre(&mut harness, TimeSignature::new(time.0, time.1));
+        hold_bars(&mut harness, 0, 0);
+        open(&mut harness, Action::Tempo);
+        assert_eq!(tempo_shown(&harness), shown("", beat, ""), "{time:?}");
+        harness.get_by_label(tr(Msg::TimeCancel)).click();
+        harness.run();
+    }
+
+    open(&mut harness, Action::Tempo);
+    type_into(&mut harness, tr(Msg::TempoRate), "120");
+    ok(&mut harness);
+    assert_eq!(kinds(&harness), [metronome(NoteValue::Quarter, 1, "120")]);
+    // Alone, so that it is not set after words put on the same note.
+    assert_eq!(marks(&harness)[0].align, Some(DirectionAlign::Left));
+}
+
+/// The metronome mark's ink, or the words to its left: the one of the marks
+/// drawn that is furthest right or left.
+fn drawn_mark(harness: &Harness<'_, App>, rightmost: bool) -> egui::Pos2 {
+    let editor = &harness.state().editor;
+    let page = editor.page().unwrap();
+    let whole = Rect::new(
+        0.0,
+        0.0,
+        page.size.width_mm / page.staff_space_mm,
+        page.size.height_mm / page.staff_space_mm,
+    );
+    let mut marks: Vec<_> = editor
+        .doc()
+        .session()
+        .within(0, whole)
+        .into_iter()
+        .filter(|target| target.role == MarkRole::Direction)
+        .map(|target| target.rect)
+        .collect();
+    marks.sort_by(|a, b| a.left.total_cmp(&b.left));
+    let mark = if rightmost {
+        marks.last()
+    } else {
+        marks.first()
+    };
+    let mark = mark.expect("a mark is drawn");
+    let sheet = harness.state().page.sheet().expect("the page was drawn");
+    sheet.min
+        + vec2(
+            (mark.left + mark.right) / 2.0,
+            (mark.top + mark.bottom) / 2.0,
+        ) * editor.zoom()
+}
+
+fn double_click(harness: &mut Harness<'_, App>, at: egui::Pos2) {
+    harness.event(Event::PointerMoved(at));
+    harness.run();
+    for pressed in [true, false, true, false] {
+        harness.event(Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    harness.run();
+}
+
+#[test]
+fn tempo_opens_from_a_double_click_on_the_mark() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    // Each queued event is a frame of a quarter second, so two releases are
+    // further apart than a double-click allows. Not by so much that one
+    // double-click runs into the next.
+    harness
+        .ctx
+        .options_mut(|options| options.input_options.max_double_click_delay = 0.6);
+    set_allegro(&mut harness);
+    let before = score_json(&harness);
+
+    let at = drawn_mark(&harness, true);
+    double_click(&mut harness, at);
+    assert!(harness.state().dialog_open());
+    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(
+        tempo_shown(&harness),
+        shown("Allegro", "Quarter note", "120")
+    );
+    // Untouched, OK is no step: one undo takes back what was set before.
+    ok(&mut harness);
+    assert_eq!(score_json(&harness), before);
+
+    double_click(&mut harness, at);
+    type_into(&mut harness, tr(Msg::TempoRate), "132");
+    ok(&mut harness);
+    assert_eq!(
+        kinds(&harness),
+        [allegro(), metronome(NoteValue::Quarter, 0, "132")]
+    );
+    harness.state_mut().editor.perform(Action::Undo);
+    assert_eq!(score_json(&harness), before);
+    harness.run();
+
+    // Edit Text is for words typed on the page, which a metronome mark is not.
+    let page = harness.state().page.sheet().unwrap().min;
+    let on_page = ((drawn_mark(&harness, true) - page) / harness.state().editor.zoom()).to_pos2();
+    harness
+        .state_mut()
+        .editor
+        .context(Point::new(on_page.x, on_page.y));
+    assert!(!harness.state().editor.can_edit_text());
+
+    // The words beside it are retyped where they stand.
+    let words = drawn_mark(&harness, false);
+    double_click(&mut harness, words);
+    assert!(!harness.state().dialog_open());
+    assert_eq!(harness.state().editor.typing().unwrap().text, "Allegro");
+    harness.key_press(Key::Escape);
+    harness.run();
+
+    // While entering, a double-click enters notes.
+    harness.state_mut().editor.perform(Action::Enter);
+    harness.run();
+    let at = drawn_mark(&harness, true);
+    double_click(&mut harness, at);
+    assert!(!harness.state().dialog_open());
+}
+
+#[test]
+fn tempo_emptied_takes_it_off() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    set_allegro(&mut harness);
+    let both = score_json(&harness);
+
+    for (words, rate, left) in [
+        ("", "120", vec![metronome(NoteValue::Quarter, 0, "120")]),
+        ("Allegro", "", vec![allegro()]),
+        ("  ", "", vec![]),
+    ] {
+        click_one(&mut harness, MarkRole::Notehead);
+        open(&mut harness, Action::Tempo);
+        assert_eq!(
+            tempo_shown(&harness),
+            shown("Allegro", "Quarter note", "120")
+        );
+        type_into(&mut harness, tr(Msg::TextTitle), words);
+        type_into(&mut harness, tr(Msg::TempoRate), rate);
+        ok(&mut harness);
+        assert_eq!(kinds(&harness), left);
+        harness.state_mut().editor.perform(Action::Undo);
+        assert_eq!(score_json(&harness), both);
+        harness.run();
+    }
+}
+
+#[test]
+fn tempo_keeps_a_value_not_listed() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    strike_eighth(&mut harness);
+    let score = harness.state().editor.doc().session().score();
+    let Music::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        panic!("a note was entered");
+    };
+    let command = Command::SetDirections {
+        event: chord.id,
+        directions: vec![Direction {
+            kind: metronome(NoteValue::ThirtySecond, 2, "400"),
+            placement: None,
+            source_height: None,
+            offset: Beats::default(),
+            shift: 0,
+            align: Some(DirectionAlign::Left),
+        }],
+    };
+    let doc = harness.state_mut().editor.doc_mut();
+    doc.session_mut().apply(vec![command]).unwrap();
+    let before = score_json(&harness);
+    let revision = harness.state().editor.doc().session().revision();
+
+    let value = "double-dotted Thirty-second note";
+    open(&mut harness, Action::Tempo);
+    assert_eq!(tempo_shown(&harness), shown("", value, "400"));
+    // Another value can be chosen, and the first one again.
+    for choice in ["Half note", value] {
+        harness
+            .get_by_role_and_label(Role::ComboBox, tr(Msg::TempoBeat))
+            .click();
+        harness.run();
+        let listed: Vec<String> = harness
+            .get_all_by_role(Role::MenuItem)
+            .map(|row| row.accesskit_node().label().unwrap_or_default())
+            .collect();
+        assert_eq!(listed.len(), 9);
+        assert_eq!(listed[0], value);
+        harness
+            .get_by_role_and_label(Role::MenuItem, choice)
+            .click();
+        harness.run();
+        assert_eq!(tempo_shown(&harness).1, choice);
+    }
+    ok(&mut harness);
+    // The value it came with is kept, so there is no step.
+    assert_eq!(harness.state().editor.doc().session().revision(), revision);
+    assert_eq!(score_json(&harness), before);
+
+    open(&mut harness, Action::Tempo);
+    type_into(&mut harness, tr(Msg::TempoRate), "410");
+    ok(&mut harness);
+    assert_eq!(
+        kinds(&harness),
+        [metronome(NoteValue::ThirtySecond, 2, "410")]
+    );
+}
+
+#[test]
+fn tempo_looks_right() {
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in [(Theme::Light, "tempo_light"), (Theme::Dark, "tempo_dark")] {
+        let mut harness = harness(theme, &fonts);
+        strike_eighth(&mut harness);
+        open(&mut harness, Action::Tempo);
+        field(&harness, tr(Msg::TextTitle)).type_text("Allegro");
+        type_into(&mut harness, tr(Msg::TempoRate), "120");
         settle(&mut harness);
         harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());

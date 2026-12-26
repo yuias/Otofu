@@ -14,6 +14,7 @@ pub mod dialogs {
     pub mod preferences;
     #[cfg(feature = "midi")]
     pub mod quantisation;
+    pub mod tempo;
     pub mod text;
     pub mod time_signature;
     #[cfg(feature = "midi")]
@@ -49,7 +50,7 @@ use assets::Fonts;
 use dialogs::{
     file_info, layout, new_score,
     notice::{self, Answer, Notice},
-    pdf_export, preferences, text, time_signature, tuplet,
+    pdf_export, preferences, tempo, text, time_signature, tuplet,
 };
 use doc::{Doc, Opening};
 use editor::{Editor, Effect, Leave};
@@ -102,6 +103,8 @@ enum Form {
     Tuplet(tuplet::Wanted),
     /// The page menu's Text…, for what was selected when it opened.
     Text(text::Wanted),
+    /// The page menu's Tempo Mark…, or a double-click on a metronome mark.
+    Tempo(tempo::Wanted),
     Preferences(preferences::Wanted),
     /// File › Export › PDF…: the options of the job, before the save panel.
     PdfExport(pdf_export::Wanted),
@@ -727,6 +730,12 @@ impl App {
                     ctx.request_repaint();
                 }
             }
+            Effect::Tempo => {
+                if let Some((sources, held)) = self.editor.tempo_asked() {
+                    self.form = Some(Form::Tempo(tempo::Wanted::new(sources, held)));
+                    ctx.request_repaint();
+                }
+            }
             Effect::Leave(leave) => self.job = Some(Job::Leave(leave)),
             Effect::Unsaved(leave) => self.ask = Some(Ask::Unsaved(leave)),
             Effect::Save { as_new } => self.job = Some(Job::Save { as_new, then: None }),
@@ -929,6 +938,11 @@ impl eframe::App for App {
             let ctx = ui.ctx().clone();
             self.perform(&ctx, action);
         }
+        // A double-click on a metronome mark asks for its dialog.
+        if self.editor.take_tempo_clicked() {
+            let ctx = ui.ctx().clone();
+            self.perform(&ctx, Action::Tempo);
+        }
         // A click that entered a note edited the page after it was drawn.
         if self.editor.take_redraw() {
             self.page.invalidate();
@@ -1018,6 +1032,18 @@ impl eframe::App for App {
                 Some(text::Outcome::Apply(change)) => {
                     self.editor
                         .set_mark(&wanted.sources, &MarkChange::Text(change));
+                    if self.editor.take_redraw() {
+                        self.page.invalidate();
+                    }
+                    true
+                }
+            },
+            Some(Form::Tempo(wanted)) => match tempo::show(&ctx, wanted) {
+                None => false,
+                Some(tempo::Outcome::Cancel) => true,
+                Some(tempo::Outcome::Apply(change)) => {
+                    self.editor
+                        .set_mark(&wanted.sources, &MarkChange::Tempo(change));
                     if self.editor.take_redraw() {
                         self.page.invalidate();
                     }

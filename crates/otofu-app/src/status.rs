@@ -59,7 +59,7 @@ pub(crate) fn fraction(beats: otofu_model::Beats) -> String {
 }
 
 /// A duration as a reader would say it.
-fn duration_name(duration: Duration) -> String {
+pub(crate) fn duration_name(duration: Duration) -> String {
     match duration {
         Duration::Measure => tr(Msg::DurationMeasure).to_owned(),
         Duration::Exact(beats) => trf(Msg::DurationExact, &[("fraction", &fraction(beats))]),

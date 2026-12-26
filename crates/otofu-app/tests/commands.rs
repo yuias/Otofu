@@ -1403,6 +1403,7 @@ fn signs_from_the_menu_are_ticked() {
         actions,
         [
             Action::Text,
+            Action::Tempo,
             LETTER,
             NUMBER,
             Action::Rehearsal(RehearsalStyle::Measure),

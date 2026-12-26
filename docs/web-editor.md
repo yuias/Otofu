@@ -178,6 +178,16 @@ it empty takes them off; otherwise it opens empty and adds what is typed. OK is
 one step to undo, and Cancel or blank words with nothing to take off leave no
 step.
 
+Tempo Mark… asks for words ("Allegro"), a note value, a rate and whether the
+rate stands in parentheses, and puts bold words, a metronome mark, or both side
+by side over the top staff drawn there, at the first note or rest selected. The
+rate is free text, such as "c. 120", and without one there is no metronome
+mark. The note value starts from the metre, a dotted quarter in 6/8. Where a
+tempo already stands, the dialog opens with it and changes it, and emptying
+either half takes that half off. OK is one step to undo, and Cancel or an
+unchanged tempo leaves none. A double-click on a metronome mark opens the same
+dialog, but not while entering.
+
 A click selects staff text, a metronome mark, a rehearsal mark, a segno or a
 coda as it does a dynamic, and Delete takes it off. What it stood on is then
 selected, so a second Delete removes that. Words beside a metronome mark are a
@@ -451,7 +461,8 @@ none.
 Double-clicking written text (title, credit, lyric, part name, staff text,
 rehearsal mark) opens it for typing in place, in the font it is drawn in. The
 engine says whether there is editable text at the point; measure numbers,
-dynamics and metronome marks are not editable text.
+dynamics and metronome marks are not editable text. A double-click on a
+metronome mark opens the Tempo Mark dialog instead.
 
 - Enter or clicking elsewhere commits; Escape cancels.
 - Emptying a title or a name removes it. Staff text or a rehearsal mark left

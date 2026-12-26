@@ -461,18 +461,33 @@ export type TextKind = 'Expressive' | 'Technique' | 'TempoAlteration';
 
 export type StaffText = { text: string; kind: TextKind };
 
+/// Without `text` there are no words, and without `per_minute` no metronome
+/// mark.
+export type TempoText = {
+  text: string;
+  beat: NoteValue;
+  dots: number;
+  per_minute: string;
+  parentheses: boolean;
+};
+
 /// What `Otofu.markSet` is asked to put on or take off.
 export type MarkChange =
   | { Text: StaffText }
+  | { Tempo: TempoText }
   | { Rehearsal: RehearsalStyle }
   | { Repeat: RepeatSign };
 
-/// What the page menu ticks under Text and Signs and what its dialog opens
+/// What the page menu ticks under Text and Signs and what its dialogs open
 /// with, as `Otofu.placeMarks` answers.
 export type PlaceMarks = {
   text: StaffText;
+  tempo: TempoText;
   rehearsal: RehearsalStyle | null;
   repeats: RepeatSign[];
+  /// The one thing held is a metronome mark, which a double-click opens in
+  /// the dialog.
+  metronome: boolean;
 };
 
 /// What an edit did: how many pages there now are, which of them to draw

@@ -118,6 +118,8 @@ pub enum Action {
     Fermata,
     /// Asks for words on a staff: the page menu's Text….
     Text,
+    /// Asks for tempo words and a metronome mark: the page menu's Tempo Mark….
+    Tempo,
     /// A rehearsal mark from the page menu's Text and Signs submenu, a toggle.
     Rehearsal(RehearsalStyle),
     /// A repeat sign from the same submenu, a toggle.

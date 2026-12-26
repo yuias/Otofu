@@ -456,7 +456,12 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                 (RepeatSign::DsAlFine, Msg::RepeatDsAlFine),
                 (RepeatSign::DsAlCoda, Msg::RepeatDsAlCoda),
             ];
-            let entries = [plain(Action::Text, Msg::CtxText), Entry::Separator]
+            let dialogs = [
+                plain(Action::Text, Msg::CtxText),
+                plain(Action::Tempo, Msg::CtxTempo),
+                Entry::Separator,
+            ];
+            let entries = dialogs
                 .into_iter()
                 .chain(styles.into_iter().map(|(style, text)| {
                     let ticked = there.rehearsal == Some(style);
