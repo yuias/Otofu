@@ -46,13 +46,20 @@
   function guardComposing(event: KeyboardEvent) {
     if (event.key === 'Enter' && event.isComposing) event.preventDefault();
   }
+
+  // A chosen kind has the focus, and a radio button swallows Enter.
+  function submitFromKind(event: KeyboardEvent & { currentTarget: HTMLFormElement }) {
+    if (event.key !== 'Enter' || !(event.target as Element).matches('[role=radio]')) return;
+    event.preventDefault();
+    event.currentTarget.requestSubmit();
+  }
 </script>
 
 <Dialog.Root bind:open>
   <Dialog.Portal>
     <Dialog.Overlay class="scrim" />
     <Dialog.Content class="sheet-dialog" onCloseAutoFocus={focusPage}>
-      <form onsubmit={submit}>
+      <form onsubmit={submit} onkeydowncapture={submitFromKind}>
         <Dialog.Title class="title">{m.text_title()}</Dialog.Title>
 
         <div class="section">
