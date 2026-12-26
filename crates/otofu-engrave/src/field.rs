@@ -2,10 +2,14 @@
 
 use std::collections::BTreeMap;
 
+use crate::hit::bounds;
 use crate::layout::{MarkKind, MarkRole, Source, StaffLayout};
 use crate::metrics::Metrics;
-use crate::plan::{EngraveOptions, lyric_family, mark_extent};
+use crate::plan::{DIRECTION_GAP, EngraveOptions, HARMONY_SIZE, lyric_family, mark_extent};
 use crate::staffpos::STAFF_LINES;
+
+/// How wide a chord name is taken to be before it is typed.
+const USUAL_WIDTH: f32 = 4.0;
 
 /// The row a typed text stands on.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,5 +84,61 @@ pub fn verse_line(
         baseline,
         size: style.size,
         family: lyric_family(metrics, options).map(str::to_owned),
+    }
+}
+
+/// The row of chord names over `staff`: where the system has it, else where the
+/// engraver is expected to put it for a first name. Over the top staff of a
+/// system that is clear of all its ink; `own` is given for the others, where a
+/// name starting there clears only what is under it.
+pub fn chord_name_line(staff: &StaffLayout, own: Option<f32>, metrics: &Metrics) -> FieldLine {
+    let baseline = staff
+        .marks
+        .iter()
+        .filter_map(|mark| match &mark.kind {
+            // Names a source put below the staff are on another row.
+            MarkKind::Text(text)
+                if text.role == MarkRole::ChordSymbol && text.position.y < staff.top =>
+            {
+                Some(text.position.y)
+            }
+            _ => None,
+        })
+        // The lowest text is a root's: the rest of a name is raised.
+        .reduce(f32::max)
+        .unwrap_or_else(|| {
+            staff
+                .measures
+                .iter()
+                .flat_map(|measure| &measure.marks)
+                .chain(&staff.marks)
+                // The engraver sets the names before these: the rows of
+                // directions are pushed out to make room for them.
+                .filter(|mark| {
+                    !matches!(
+                        mark.role(),
+                        MarkRole::Barline
+                            | MarkRole::MeasureNumber
+                            | MarkRole::Ending
+                            | MarkRole::Direction
+                            | MarkRole::Hairpin
+                            | MarkRole::Pedal
+                            | MarkRole::ChordSymbol
+                    )
+                })
+                .filter(|mark| {
+                    own.is_none_or(|left| {
+                        let ink = bounds(mark, metrics);
+                        ink.right > left && ink.left < left + USUAL_WIDTH
+                    })
+                })
+                .map(|mark| mark_extent(mark, metrics).0)
+                .fold(staff.top, f32::min)
+                - DIRECTION_GAP
+        });
+    FieldLine {
+        baseline,
+        size: HARMONY_SIZE,
+        family: None,
     }
 }

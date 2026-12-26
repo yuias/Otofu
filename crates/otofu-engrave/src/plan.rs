@@ -851,7 +851,7 @@ const SLUR_STUB: f32 = 2.5;
 /// Measured from the row's baseline, and text hangs entirely above it: the
 /// descenders of a row below a staff are not counted, so the letters stand
 /// about 0.6 off the ink beside them.
-const DIRECTION_GAP: f32 = 1.2;
+pub(crate) const DIRECTION_GAP: f32 = 1.2;
 
 /// Space between the ink beside a row and a dynamic, a hairpin or a pedal mark
 /// on it.
@@ -893,7 +893,7 @@ const REHEARSAL_PAD: f32 = 0.4;
 
 /// The chord name's root size, a cap height in staff spaces: the size of the
 /// words, as chord names usually are set beside tempo marks.
-const HARMONY_SIZE: f32 = WORDS_SIZE;
+pub(crate) const HARMONY_SIZE: f32 = WORDS_SIZE;
 /// The text size a chord-symbol glyph drawn at scale 1 matches. Finale's chord
 /// names were once set at this size, and a glyph is scaled against it so that
 /// it keeps its proportion to the letters beside it.

@@ -876,6 +876,11 @@ fn typed_two_spaces_at_once_are_two_spaces() {
     assert_eq!(pasted.place().0, chord(&fast, 0, 3).id);
     assert_eq!(typed.place().0, chord(&slow, 0, 3).id);
     undo_all(&mut fast, 1, &before);
+
+    // Over a syllable that is selected they move on twice as well.
+    let mut field = Field::start(&fast, 0, 2);
+    field.send(&mut fast, "  ", Leave::Stay);
+    assert_eq!(json(&fast), before);
 }
 
 #[test]
@@ -1316,7 +1321,7 @@ fn typed_at_a_place_that_is_gone_ends() {
             verse: 1,
         },
         TypePlace::ChordName {
-            measure: session.score().parts[0].staves[0].measures[0].id,
+            measure: Id::UNASSIGNED,
             onset: Beats::from_integer(0),
         },
     ] {

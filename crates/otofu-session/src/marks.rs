@@ -187,7 +187,7 @@ fn style_for(kind: TextKind, sung: bool) -> (bool, Option<Placement>) {
     }
 }
 
-fn plain_mark(kind: DirectionKind) -> Direction {
+pub(super) fn plain_mark(kind: DirectionKind) -> Direction {
     Direction {
         kind,
         placement: None,
@@ -339,11 +339,11 @@ pub(super) fn set_directions(rewritten: Rewritten) -> impl Iterator<Item = Comma
 
 /// An event of a bar and where it sounds.
 #[derive(Clone, Copy)]
-struct Sounding<'a> {
+pub(super) struct Sounding<'a> {
     voice: u8,
-    onset: Beats,
+    pub(super) onset: Beats,
     end: Beats,
-    event: &'a Event,
+    pub(super) event: &'a Event,
 }
 
 /// Where a mark over the staff goes.
@@ -398,7 +398,7 @@ impl<'a> ScoreBar<'a> {
 
 /// The first of the events that starts at `moment`, else the one sounding
 /// there, else the last to start before; lowest voice first.
-fn host<'a, 'b>(events: &'a [Sounding<'b>], moment: Beats) -> Option<&'a Sounding<'b>> {
+pub(super) fn host<'a, 'b>(events: &'a [Sounding<'b>], moment: Beats) -> Option<&'a Sounding<'b>> {
     events
         .iter()
         .min_by_key(|sounding| host_rank(sounding.onset, sounding.end, sounding.voice, moment))
@@ -406,7 +406,7 @@ fn host<'a, 'b>(events: &'a [Sounding<'b>], moment: Beats) -> Option<&'a Soundin
 
 /// Every direction standing at `moment`, in any voice, with its event and its
 /// place there.
-fn standing_at<'s, 'a>(
+pub(super) fn standing_at<'s, 'a>(
     events: &'s [Sounding<'a>],
     moment: Beats,
 ) -> impl Iterator<Item = (&'a Event, usize)> + use<'s, 'a> {
@@ -1055,7 +1055,7 @@ impl Session {
     }
 
     /// The events of one bar of a staff, and the metre they are read under.
-    fn sounding(
+    pub(super) fn sounding(
         &self,
         part: usize,
         staff: usize,

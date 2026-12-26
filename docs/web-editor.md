@@ -226,6 +226,9 @@ way when a syllable goes with its note, because the note is deleted, made a rest
 or written over. Removing or pasting bars leaves the hyphens at the edges as
 they were.
 
+A click on any part of a chord name selects it, and Delete takes it off. The
+note or rest it hung on is then selected.
+
 A grace note selects its whole grace group; a digit sets the group's value, and
 grace notes take no dot.
 

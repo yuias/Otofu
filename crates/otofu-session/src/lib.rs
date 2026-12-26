@@ -1917,6 +1917,7 @@ impl Session {
                                     | DirectionKind::Coda
                                     | DirectionKind::HairpinStart { .. }
                                     | DirectionKind::HairpinStop { .. }
+                                    | DirectionKind::Harmony(_)
                             ))
                     })
                     .map(|(_, direction)| direction.clone())
@@ -1937,6 +1938,7 @@ impl Session {
                                     | DirectionKind::Rehearsal { .. }
                                     | DirectionKind::Segno
                                     | DirectionKind::Coda
+                                    | DirectionKind::Harmony(_)
                             )
                     });
                     unowned = usize::from(!written);

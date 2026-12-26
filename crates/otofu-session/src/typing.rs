@@ -1,20 +1,23 @@
-//! Lyrics typed along the notes, and what writing or taking out a syllable
-//! does to those beside it.
+//! Lyrics and chord names typed along the notes, and what writing or taking
+//! out a syllable does to those beside it.
 
 use super::curves::{following, places, preceding};
-use super::{Session, highest};
+use super::hairpins::Rewritten;
+use super::marks::{Sounding, host, plain_mark, set_directions, standing_at};
+use super::{BarAt, BarRange, Session, highest};
 use otofu_drawlist::TextAlign;
 use otofu_engrave::layout::{Attached, MarkKind, MarkRole, Source};
 use otofu_engrave::metrics::Metrics;
-use otofu_engrave::{bounds, verse_line};
+use otofu_engrave::place;
+use otofu_engrave::{bounds, chord_name_line, verse_line};
 use otofu_model::{
-    Beats, Chord, Command, Event, EventAt, Id, Located, Lyric, LyricAlign, Measure, SpannerKind,
-    Syllabic,
+    Beats, Chord, Command, Direction, DirectionKind, Event, EventAt, Harmony, Id, Located, Lyric,
+    LyricAlign, Measure, SpannerKind, Syllabic, TimeSignature,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TypeLine {
@@ -89,6 +92,16 @@ pub enum TypeRefusal {
     NotAChordName,
 }
 
+/// What ends typing.
+fn ended(commands: Vec<Command>, left_over: usize) -> Typed {
+    Typed {
+        commands,
+        to: None,
+        text: None,
+        left_over,
+    }
+}
+
 /// A text to paste into a lyrics field: each run of spaces, line ends, hyphens
 /// and underscores becomes one hyphen where it starts with one, else one space.
 pub fn lyric_paste(text: &str) -> String {
@@ -132,6 +145,9 @@ impl Stop {
     }
 }
 
+/// A place for a chord name on a staff: a bar and a moment in it.
+type Moment = (usize, Beats);
+
 /// The notes a tie leads from and to.
 type Ties = HashSet<(Id, Id)>;
 
@@ -140,13 +156,13 @@ type Ties = HashSet<(Id, Id)>;
 pub(super) type LyricLists = BTreeMap<Id, Vec<Lyric>>;
 
 impl Session {
-    /// Where typing starts with `held` selected, or `None` where no chord is
-    /// held. Chord names are not typed yet.
+    /// Where typing starts with `held` selected, or `None` where nothing held
+    /// takes the line: lyrics want a chord, chord names a chord or a rest.
     pub fn type_start(&self, held: &[Source], line: TypeLine) -> Option<TypePlace> {
-        if line == TypeLine::ChordNames {
-            return None;
-        }
         let places = places(&self.score);
+        if line == TypeLine::ChordNames {
+            return self.chord_start(held, &places);
+        }
         let order = |at: EventAt| {
             let measures = &self.score.parts[at.part].staves[at.staff].measures;
             let number = measures[at.measure].voices[at.voice].number;
@@ -198,6 +214,15 @@ impl Session {
 
     /// The place of the text a double-click lands on.
     pub fn type_at(&self, source: Source, role: MarkRole) -> Option<TypePlace> {
+        if role == MarkRole::ChordSymbol {
+            let (at, moment) = self.named(source)?;
+            let bar = BarAt {
+                part: at.part,
+                staff: at.staff,
+                measure: at.measure,
+            };
+            return Some(self.chord_place(bar, moment));
+        }
         let (Attached::Lyric, index) = source.attachment()? else {
             return None;
         };
@@ -213,8 +238,9 @@ impl Session {
     /// Where the field stands on the pages as they are now. `None` where the
     /// place is not drawn.
     pub fn type_spot(&self, at: &TypePlace) -> Option<TypeSpot> {
-        let TypePlace::Syllable { chord, verse } = *at else {
-            return None;
+        let (chord, verse) = match *at {
+            TypePlace::Syllable { chord, verse } => (chord, verse),
+            TypePlace::ChordName { measure, onset } => return self.chord_spot(measure, onset),
         };
         let Some(Located::Chord(place)) = self.score.locate(chord) else {
             return None;
@@ -343,14 +369,11 @@ impl Session {
         text: &str,
         leave: Leave,
     ) -> Result<Typed, TypeRefusal> {
-        let ended = |commands, left_over| Typed {
-            commands,
-            to: None,
-            text: None,
-            left_over,
-        };
-        let TypePlace::Syllable { chord, verse } = *at else {
-            return Ok(ended(Vec::new(), 0));
+        let (chord, verse) = match *at {
+            TypePlace::Syllable { chord, verse } => (chord, verse),
+            TypePlace::ChordName { measure, onset } => {
+                return self.typed_name(measure, onset, was, text, leave);
+            }
         };
         let Some(Located::Chord(place)) = self.score.locate(chord) else {
             return Ok(ended(Vec::new(), 0));
@@ -410,13 +433,8 @@ impl Session {
             });
         }
 
-        // A separator typed over the selected text goes after it.
-        let mut chars = text.chars();
-        let text: Cow<str> = match (chars.next(), chars.next()) {
-            (Some(c), None) if is_separator(c) && !was.is_empty() => format!("{was}{c}").into(),
-            _ => text.into(),
-        };
-        let (pieces, last) = cut(was, &text);
+        let text = after_selected(TypeLine::Lyrics, was, text);
+        let (pieces, last) = cut(TypeLine::Lyrics, was, &text);
 
         let mut at_stop = Some(here);
         for (nth, &(piece, after)) in pieces.iter().enumerate() {
@@ -484,6 +502,358 @@ impl Session {
             text: None,
             left_over: 0,
         })
+    }
+
+    /// The earliest held chord or rest, the top staff's where several start
+    /// together; else the earliest held chord name.
+    fn chord_start(&self, held: &[Source], places: &HashMap<Id, EventAt>) -> Option<TypePlace> {
+        let mut names: Vec<(EventAt, Beats)> = Vec::new();
+        let mut ids = Vec::new();
+        for &source in held {
+            match self.named(source) {
+                Some(name) => names.push(name),
+                None => ids.push(source.id),
+            }
+        }
+        let holds = self.held(&ids);
+        let mut events: Vec<EventAt> = holds
+            .chords
+            .iter()
+            .chain(&holds.rests)
+            .filter_map(|id| places.get(id).copied())
+            .collect();
+        let mut drawn = HashMap::new();
+        events.retain(|at| {
+            drawn
+                .entry((at.part, at.staff))
+                .or_insert_with(|| self.drawn_bars(at.part, at.staff))
+                .contains(&at.measure)
+        });
+        // Onsets are worked out in the first held bar alone.
+        let first = events.iter().map(|at| at.measure).min();
+        let earliest = events
+            .into_iter()
+            .filter(|at| Some(at.measure) == first)
+            .filter_map(|at| Some((at, self.onset_of(at)?)))
+            .min_by_key(|&(at, onset)| (onset, at.part, at.staff));
+        let (at, moment) = earliest.or_else(|| {
+            names
+                .into_iter()
+                .min_by_key(|&(at, moment)| (at.measure, moment, at.part, at.staff))
+        })?;
+        let bar = BarAt {
+            part: at.part,
+            staff: at.staff,
+            measure: at.measure,
+        };
+        Some(self.chord_place(bar, moment))
+    }
+
+    /// The event holding the chord name `source` names, and the moment the
+    /// name stands at.
+    fn named(&self, source: Source) -> Option<(EventAt, Beats)> {
+        let (Attached::Direction, index) = source.attachment()? else {
+            return None;
+        };
+        let (Located::Chord(at) | Located::Rest(at)) = self.score.locate(source.id)? else {
+            return None;
+        };
+        let direction = self.score.event(at)?.directions().get(index)?;
+        matches!(direction.kind, DirectionKind::Harmony(_))
+            .then_some((at, self.onset_of(at)? + direction.offset))
+    }
+
+    fn chord_place(&self, bar: BarAt, onset: Beats) -> TypePlace {
+        TypePlace::ChordName {
+            measure: self.score.parts[bar.part].staves[bar.staff].measures[bar.measure].id,
+            onset,
+        }
+    }
+
+    fn chord_spot(&self, measure: Id, onset: Beats) -> Option<TypeSpot> {
+        let Some(Located::Measure {
+            part,
+            staff,
+            measure,
+        }) = self.score.locate(measure)
+        else {
+            return None;
+        };
+        let mut drawn = self
+            .covered(&BarRange::one(BarAt {
+                part,
+                staff,
+                measure,
+            }))
+            .into_iter();
+        let (Some(found), None) = (drawn.next(), drawn.next()) else {
+            return None;
+        };
+        // A later bar of a gathered rest has no place of its own.
+        if found.measure.index != measure {
+            return None;
+        }
+        let (events, _) = self.sounding(part, staff, measure)?;
+        let owner = match host(&events, onset)?.event {
+            Event::Chord(chord) => highest(chord).id,
+            Event::Rest(rest) => rest.id,
+        };
+        let there = name_at(&events, onset);
+        let source =
+            there.map(|(event, index, _)| Source::attached(event.id(), Attached::Direction, index));
+        // The first text of a name is its root's, at the name's left edge.
+        let root = found.staff.marks.iter().find_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.role == MarkRole::ChordSymbol && mark.source == source => {
+                Some(text)
+            }
+            _ => None,
+        });
+        let (x, baseline, size, family, ink) = match root {
+            Some(text) => (
+                text.position.x,
+                text.position.y,
+                text.size,
+                text.family.clone(),
+                source,
+            ),
+            None => {
+                let metrics = Metrics::new(&self.font, self.text.as_ref());
+                // A gathered rest stretches its columns over all its bars.
+                let length = found.measure.length * Beats::from_integer(found.span.len() as i64);
+                let x = place::x_at(found.measure, onset, length);
+                let on_top = self.layout.pages[found.page]
+                    .systems
+                    .iter()
+                    .filter_map(|system| system.staves.first())
+                    .any(|top| std::ptr::eq(top, found.staff));
+                let own = (!on_top).then_some(x);
+                let line = chord_name_line(found.staff, own, &metrics);
+                (x, line.baseline, line.size, line.family, None)
+            }
+        };
+        Some(TypeSpot {
+            page: found.page,
+            x,
+            baseline,
+            size,
+            align: TextAlign::Start,
+            family,
+            text: there.map_or_else(String::new, |(_, _, name)| name.typed()),
+            ink,
+            owner,
+        })
+    }
+
+    /// [`Session::typed`] for the chord name at `onset` of the bar `measure`.
+    fn typed_name(
+        &self,
+        measure: Id,
+        onset: Beats,
+        was: &str,
+        text: &str,
+        leave: Leave,
+    ) -> Result<Typed, TypeRefusal> {
+        let Some(Located::Measure {
+            part,
+            staff,
+            measure: bar,
+        }) = self.score.locate(measure)
+        else {
+            return Ok(ended(Vec::new(), 0));
+        };
+        let bar_at = |measure| BarAt {
+            part,
+            staff,
+            measure,
+        };
+        // A chord name has no verse, and none is taken back to the place before.
+        if matches!(leave, Leave::Join | Leave::VerseDown | Leave::VerseUp) {
+            return Ok(Typed {
+                commands: Vec::new(),
+                to: Some(TypePlace::ChordName { measure, onset }),
+                text: Some(text.to_owned()),
+                left_over: 0,
+            });
+        }
+
+        let text = after_selected(TypeLine::ChordNames, was, text);
+        let written = self
+            .sounding(part, staff, bar)
+            .and_then(|(events, _)| name_at(&events, onset).map(|(_, _, name)| name.typed()));
+        // Only a name already written may hold spaces that stay, as an imported
+        // "C(add 9)" does. Any other in the field stands behind a refused piece
+        // and still has to cut once that is put right.
+        let kept = match written {
+            Some(name) if name.contains(is_space) => was,
+            _ => "",
+        };
+        let (pieces, last) = cut(TypeLine::ChordNames, kept, &text);
+
+        let stops = self.chord_stops(part, staff);
+        let next = |from: Moment| stops.iter().copied().find(|&stop| stop > from);
+        let mut rewritten = Rewritten::new();
+        // What went before a refused piece is applied, and the field stays at
+        // that piece with the text from it on.
+        let refused = |rewritten: Rewritten, (measure, onset): Moment, piece: &str| Typed {
+            commands: set_directions(rewritten).collect(),
+            to: Some(self.chord_place(bar_at(measure), onset)),
+            text: Some(text[piece.as_ptr().addr() - text.as_ptr().addr()..].to_owned()),
+            left_over: 0,
+        };
+
+        let mut at_stop = Some((bar, onset));
+        for (nth, &(piece, _)) in pieces.iter().enumerate() {
+            let Some((measure, moment)) = at_stop else {
+                let unused = pieces[nth..].iter().map(|&(piece, _)| piece).chain([last]);
+                let left_over = unused.filter(|piece| !piece.is_empty()).count();
+                return Ok(ended(set_directions(rewritten).collect(), left_over));
+            };
+            // An empty piece further on is a Space typed over what is there.
+            if (nth == 0 || !piece.is_empty())
+                && let Err(refusal) = self.put_name(&mut rewritten, bar_at(measure), moment, piece)
+            {
+                return if nth == 0 {
+                    Err(refusal)
+                } else {
+                    Ok(refused(rewritten, (measure, moment), piece))
+                };
+            }
+            at_stop = next((measure, moment));
+        }
+        let Some(stop) = at_stop else {
+            let left_over = usize::from(!last.is_empty());
+            return Ok(ended(set_directions(rewritten).collect(), left_over));
+        };
+
+        // After a cut that ends the text the field shows what is written.
+        let shows_written = !pieces.is_empty() && last.is_empty();
+        if leave == Leave::Stay {
+            return Ok(Typed {
+                commands: set_directions(rewritten).collect(),
+                to: Some(self.chord_place(bar_at(stop.0), stop.1)),
+                text: (!shows_written).then(|| last.to_owned()),
+                left_over: 0,
+            });
+        }
+        if !shows_written
+            && let Err(refusal) = self.put_name(&mut rewritten, bar_at(stop.0), stop.1, last)
+        {
+            return if pieces.is_empty() {
+                Err(refusal)
+            } else {
+                Ok(refused(rewritten, stop, last))
+            };
+        }
+        let found = match leave {
+            Leave::End => return Ok(ended(set_directions(rewritten).collect(), 0)),
+            Leave::Next => next(stop),
+            Leave::Previous => stops.iter().copied().rfind(|&to| to < stop),
+            Leave::NextBar => stops.iter().copied().find(|to| to.0 > stop.0),
+            Leave::PreviousBar => stops
+                .iter()
+                .rfind(|to| to.0 < stop.0)
+                .and_then(|last| stops.iter().copied().find(|to| to.0 == last.0)),
+            _ => None,
+        };
+        // Where there is nowhere to go, the field stays.
+        let (measure, onset) = found.unwrap_or(stop);
+        Ok(Typed {
+            commands: set_directions(rewritten).collect(),
+            to: Some(self.chord_place(bar_at(measure), onset)),
+            text: None,
+            left_over: 0,
+        })
+    }
+
+    /// Writes `text` as the chord name at `moment` of a bar. A blank one takes
+    /// the name there off.
+    fn put_name(
+        &self,
+        rewritten: &mut Rewritten,
+        bar: BarAt,
+        moment: Beats,
+        text: &str,
+    ) -> Result<(), TypeRefusal> {
+        let Some((events, _)) = self.sounding(bar.part, bar.staff, bar.measure) else {
+            return Ok(());
+        };
+        let there = name_at(&events, moment);
+        if text.trim().is_empty() {
+            if let Some((event, index, _)) = there {
+                self.slots(rewritten, event.id())[index] = None;
+            }
+            return Ok(());
+        }
+        // Told by the text, since an imported name may hold more than it says.
+        if there.is_some_and(|(_, _, name)| name.typed() == text) {
+            return Ok(());
+        }
+        let harmony = Harmony::parse(text).ok_or(TypeRefusal::NotAChordName)?;
+        match there {
+            Some((event, index, name)) => {
+                if *name != harmony
+                    && let Some(direction) = &mut self.slots(rewritten, event.id())[index]
+                {
+                    direction.kind = DirectionKind::Harmony(harmony);
+                }
+            }
+            None => {
+                if let Some(found) = host(&events, moment) {
+                    let offset = moment - found.onset;
+                    // Last in the list, so that no words are parted from the
+                    // metronome mark or the line that follows them.
+                    self.slots(rewritten, found.event.id())
+                        .push(Some(Direction {
+                            offset,
+                            ..plain_mark(DirectionKind::Harmony(harmony))
+                        }));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Where chord names are typed on a staff: where an event of any voice
+    /// starts, each beat of the metre, and where a name stands.
+    fn chord_stops(&self, part: usize, staff: usize) -> Vec<Moment> {
+        let drawn = self.drawn_bars(part, staff);
+        let mut time = TimeSignature::new(4, 4);
+        let mut stops = Vec::new();
+        let measures = &self.score.parts[part].staves[staff].measures;
+        for (bar, measure) in measures.iter().enumerate() {
+            if let Some(stated) = &measure.attributes.time {
+                time = stated.clone();
+            }
+            // A bar without an event has nothing to hang a name on.
+            if !drawn.contains(&bar) || measure.voices.iter().all(|voice| voice.events.is_empty()) {
+                continue;
+            }
+            let mut moments = BTreeSet::new();
+            for voice in &measure.voices {
+                let mut onset = Beats::default();
+                for event in &voice.events {
+                    moments.insert(onset);
+                    moments.extend(
+                        event
+                            .directions()
+                            .iter()
+                            .filter(|held| matches!(held.kind, DirectionKind::Harmony(_)))
+                            .map(|held| onset + held.offset),
+                    );
+                    onset += event.whole_notes(&time);
+                }
+            }
+            if time != TimeSignature::Free {
+                let length = measure.length(&time);
+                let beat = time.beat_length();
+                moments.extend(
+                    std::iter::successors(Some(Beats::default()), |&at| Some(at + beat))
+                        .take_while(|&at| at < length),
+                );
+            }
+            stops.extend(moments.into_iter().map(|moment| (bar, moment)));
+        }
+        stops
     }
 
     /// Writes `text` as the syllable of `verse` on `chord`, as it is left with
@@ -911,6 +1281,15 @@ impl Session {
     }
 }
 
+/// The first chord name standing at `moment` in any voice, with its event and
+/// its place in that event's list.
+fn name_at<'a>(events: &[Sounding<'a>], moment: Beats) -> Option<(&'a Event, usize, &'a Harmony)> {
+    standing_at(events, moment).find_map(|(event, index)| match &event.directions()[index].kind {
+        DirectionKind::Harmony(harmony) => Some((event, index, harmony)),
+        _ => None,
+    })
+}
+
 /// By number, since a voice's place in the list differs from bar to bar.
 fn voice_events(measure: &Measure, number: u8) -> &[Event] {
     measure
@@ -934,8 +1313,30 @@ fn is_hyphen(c: char) -> bool {
 
 /// The full-width space counts, since that is what the Space key gives with a
 /// Japanese input method on.
+fn is_space(c: char) -> bool {
+    matches!(c, ' ' | '\u{3000}')
+}
+
 fn is_separator(c: char) -> bool {
-    matches!(c, ' ' | '\u{3000}') || is_hyphen(c)
+    is_space(c) || is_hyphen(c)
+}
+
+/// Whether `c` cuts a text of `line`: a hyphen is part of a chord name.
+fn cuts(line: TypeLine, c: char) -> bool {
+    match line {
+        TypeLine::Lyrics => is_separator(c),
+        TypeLine::ChordNames => is_space(c),
+    }
+}
+
+/// The field's text, with separators typed over the selected `was` put after
+/// it. Several can come at once where a front end is slow.
+fn after_selected<'a>(line: TypeLine, was: &str, text: &'a str) -> Cow<'a, str> {
+    if !was.is_empty() && !text.is_empty() && text.chars().all(|c| cuts(line, c)) {
+        format!("{was}{text}").into()
+    } else {
+        text.into()
+    }
 }
 
 /// Whether a Japanese text is cut between `before` and `c`: before each kana
@@ -966,7 +1367,7 @@ fn japanese_break(before: char, c: char) -> bool {
 
 /// The pieces of the field's text that are done with, each with what ends it,
 /// and the one the field goes on with.
-fn cut<'a>(was: &str, text: &'a str) -> (Vec<(&'a str, Break)>, &'a str) {
+fn cut<'a>(line: TypeLine, was: &str, text: &'a str) -> (Vec<(&'a str, Break)>, &'a str) {
     // Separators that were there already stay: an imported syllable may hold
     // some, and editing elsewhere in it must not take it apart.
     let head: usize = was
@@ -989,7 +1390,7 @@ fn cut<'a>(was: &str, text: &'a str) -> (Vec<(&'a str, Break)>, &'a str) {
     let mut start = 0;
     let mut before = None;
     for (at, c) in text.char_indices() {
-        if is_separator(c) && at >= head && at < text.len() - tail {
+        if cuts(line, c) && at >= head && at < text.len() - tail {
             let after = if is_hyphen(c) {
                 Break::Hyphen
             } else {
@@ -997,7 +1398,11 @@ fn cut<'a>(was: &str, text: &'a str) -> (Vec<(&'a str, Break)>, &'a str) {
             };
             pieces.push((&text[start..at], after));
             start = at + c.len_utf8();
-        } else if at > start && at >= whole && before.is_some_and(|b| japanese_break(b, c)) {
+        } else if line == TypeLine::Lyrics
+            && at > start
+            && at >= whole
+            && before.is_some_and(|b| japanese_break(b, c))
+        {
             pieces.push((&text[start..at], Break::Space));
             start = at;
         }

@@ -60,7 +60,7 @@ pub mod spacing;
 pub mod staffpos;
 pub mod tuplet;
 
-pub use field::{FieldLine, verse_line};
+pub use field::{FieldLine, chord_name_line, verse_line};
 pub use hit::{Target, at, bounds, targets};
 pub use layout::{
     Attached, Layout, Mark, MarkKind, MarkRole, Marks, MeasureLayout, PageLayout, PathMark, Source,
