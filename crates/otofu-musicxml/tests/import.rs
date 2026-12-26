@@ -370,6 +370,22 @@ fn reads_the_side_a_tie_was_given() {
     );
 }
 
+/// The middle note of a chain closes one tie and opens the next, and the side
+/// its `<tied>` states is the next one's.
+#[test]
+fn a_tie_given_no_side_does_not_take_the_next_one_s() {
+    let source = include_str!("fixtures/tie_placement.musicxml");
+    let score = parse(&source.replace(r#" orientation="over""#, ""));
+
+    assert_eq!(
+        curves(&score.parts[0]),
+        vec![
+            (SpannerKind::Tie, None, (0, 0), (0, 1)),
+            (SpannerKind::Tie, Some(Placement::Below), (0, 1), (0, 2)),
+        ]
+    );
+}
+
 #[test]
 fn reads_articulations_in_the_order_they_were_written() {
     let score = parse(include_str!("fixtures/articulations.musicxml"));

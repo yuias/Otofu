@@ -148,7 +148,9 @@ fn pair(ends: &[SpannerEnd]) -> Vec<(usize, usize, Option<Placement>)> {
             let stack = open.entry(key).or_default();
             if let Some(position) = closing_start(stack, ends, end) {
                 let start = stack.remove(position);
-                joined.push((start, index, ends[start].placement.or(end.placement)));
+                // The side on an end that opens a curve too is that curve's.
+                let closing = end.placement.filter(|_| !end.starts);
+                joined.push((start, index, ends[start].placement.or(closing)));
             }
         }
         if end.starts {
