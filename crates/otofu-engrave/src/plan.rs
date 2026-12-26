@@ -1018,10 +1018,23 @@ const INK_CLEARANCE: f32 = 1.0;
 /// gap between the ink of two systems is 0.31, so a smaller value never pushes
 /// systems apart where it left them.
 const SYSTEM_CLEARANCE: f32 = 0.3;
-/// Space kept between a page's topmost ink and the paper edge, in staff
-/// spaces. Text ink is measured to its cap height, so letters with ascenders
-/// reach a little higher than the measured top.
+/// Least space kept between a page's topmost ink and the paper edge, in staff
+/// spaces, however narrow the margin. Text ink is measured to its cap height,
+/// so letters with ascenders reach a little higher than the measured top.
 const PAPER_EDGE_GAP: f32 = 0.5;
+
+/// The strip along the paper's edge that printers commonly leave blank, in
+/// millimetres.
+const UNPRINTED_EDGE_MM: f32 = 4.5;
+
+/// Space kept between a page's topmost ink and the paper edge, in staff spaces,
+/// where the top margin is `top` of them. Marks may stand in the margin, but
+/// not where a printer cuts them off. A source that sets its music that close
+/// to the edge itself keeps half its margin.
+fn edge_gap(options: &EngraveOptions, top: f32) -> f32 {
+    let share = (UNPRINTED_EDGE_MM / options.page.margins.top).min(1.0 - MARGIN_SHARE);
+    PAPER_EDGE_GAP.max(top * share)
+}
 
 /// Least space left between the words sung under a staff and the ink of the
 /// staff below. Finale's staff distances are fixed, so this is a tolerance: its
@@ -2133,7 +2146,7 @@ fn engrave_pass(
     let first_ink = extents.first().map_or(0.0, |e| e.0);
     let heading_height = heading
         .height_above(first_ink, options)
-        .max(-first_ink - top + PAPER_EDGE_GAP);
+        .max(-first_ink - top + edge_gap(options, top));
     let first_page_height = bottom - top - heading_height;
     let frame_of_system = |index: usize| match breaks.get(index) {
         Some(range) => frame_at(plans[range.start].index),
@@ -2741,10 +2754,9 @@ fn pack_pages(
 
 /// How far below the top margin a page after the first sets its first staff
 /// line: what the source states, and at least what keeps the system's topmost
-/// ink (`top_ink`, negative above the staff) on the paper, [`PAPER_EDGE_GAP`]
-/// inside its edge. `top` is the top margin. The margin itself may be crossed
-/// by ink; the paper edge may not,
-/// since a tall row of directions over the first staff would be cut off. The
+/// ink (`top_ink`, negative above the staff) [`edge_gap`] inside the paper's
+/// edge. `top` is the top margin, which ink may cross only so far, since a tall
+/// row of directions over the first staff would be cut off. The
 /// first page applies the same ink term to its heading height and ignores
 /// the source's top distance.
 fn page_lead(options: &EngraveOptions, top: f32, top_ink: f32) -> f32 {
@@ -2752,7 +2764,7 @@ fn page_lead(options: &EngraveOptions, top: f32, top_ink: f32) -> f32 {
         .system
         .top_gap
         .unwrap_or(0.0)
-        .max(-top_ink - top + PAPER_EDGE_GAP)
+        .max(-top_ink - top + edge_gap(options, top))
         .max(0.0)
 }
 
@@ -24801,6 +24813,9 @@ mod tests {
             2.0 + PAPER_EDGE_GAP,
             "ink to the gap inside the paper edge"
         );
+        // A 20 mm margin of 10 spaces: 4.5 mm of it is left blank.
+        assert_eq!(page_lead(&options, 10.0, -7.0), 0.0);
+        assert!((page_lead(&options, 10.0, -9.0) - 1.25).abs() < 1e-3);
         options.system.top_gap = Some(7.0);
         assert_eq!(page_lead(&options, 1.0, -3.0), 7.0);
         assert_eq!(page_lead(&options, 1.0, -9.0), 8.0 + PAPER_EDGE_GAP);
