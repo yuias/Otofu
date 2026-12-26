@@ -1,4 +1,5 @@
-//! Octave lines put over the held notes, turned and taken off.
+//! Octave lines put over the held notes, turned and taken off, and lines kept
+//! over their notes through other edits.
 
 use otofu_document::Document;
 use otofu_drawlist::Point;
@@ -6,11 +7,12 @@ use otofu_engrave::EngraveOptions;
 use otofu_engrave::layout::{MarkKind, MarkRole, Source};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Blank, Chord, Clef, Command, Duration, Event, GlissandoLine, Grace, Id, Note, NotePlacement,
-    NoteValue, Pitch, Score, Spanner, SpannerKind, Step, Transpose, Voice,
+    Beats, Blank, Chord, Clef, Command, Duration, Event, GlissandoLine, Grace, Id, Note,
+    NotePlacement, NoteValue, Pitch, Score, Spanner, SpannerKind, Step, TimeSignature, Transpose,
+    Voice,
 };
-use otofu_session::{LineKind, Session, View};
-use std::collections::HashSet;
+use otofu_session::{EntryMode, LineKind, Session, View};
+use std::collections::{HashMap, HashSet};
 
 macro_rules! font_or_skip {
     () => {
@@ -673,4 +675,362 @@ fn octave_line_from_one_voice_to_another_comes_back_from_musicxml() {
     let xml = otofu_musicxml::write_score(session.score(), &Default::default());
     let back = otofu_musicxml::parse_score(&xml).expect("what was written reads");
     assert_eq!(drawn(&opened(back, font_or_skip!())), drawn(&session));
+}
+
+/// Bar 1 has C to F from the fifth octave, bar 2 G to the C above.
+fn run() -> Score {
+    scored(vec![
+        quarters([Step::C, Step::D, Step::E, Step::F]),
+        vec![
+            quarter(Step::G, 5),
+            quarter(Step::A, 5),
+            quarter(Step::B, 5),
+            quarter(Step::C, 6),
+        ],
+    ])
+}
+
+/// How far below the top line of its staff each notehead is drawn.
+fn heads(session: &Session) -> HashMap<Id, f32> {
+    let mut heads = HashMap::new();
+    for page in &session.layout().pages {
+        for system in &page.systems {
+            for staff in &system.staves {
+                let measured = staff.measures.iter().flat_map(|measure| &measure.marks);
+                for mark in staff.marks.iter().chain(measured) {
+                    if let (Some(source), MarkKind::Glyph(glyph)) = (mark.source, &mark.kind)
+                        && glyph.role == MarkRole::Notehead
+                    {
+                        heads.insert(source.id, glyph.position.y - staff.top);
+                    }
+                }
+            }
+        }
+    }
+    heads
+}
+
+/// The notes still in the score are drawn at the height `before` has for them.
+fn assert_unmoved(session: &Session, before: &HashMap<Id, f32>) {
+    for (id, height) in heads(session) {
+        if let Some(was) = before.get(&id) {
+            assert!(
+                (was - height).abs() < 0.01,
+                "{id:?} went from {was} to {height}"
+            );
+        }
+    }
+}
+
+/// A click `across` from the head of `note`, `height` below the top line.
+fn beside(session: &Session, note: Id, across: f32, height: f32) -> Point {
+    session
+        .layout()
+        .pages
+        .iter()
+        .flat_map(|page| &page.systems)
+        .flat_map(|system| &system.staves)
+        .find_map(|staff| {
+            let measured = staff.measures.iter().flat_map(|measure| &measure.marks);
+            staff.marks.iter().chain(measured).find_map(|mark| {
+                if mark.source?.id != note {
+                    return None;
+                }
+                let MarkKind::Glyph(glyph) = &mark.kind else {
+                    return None;
+                };
+                (glyph.role == MarkRole::Notehead)
+                    .then(|| Point::new(glyph.position.x + across, staff.top + height))
+            })
+        })
+        .expect("the head is drawn")
+}
+
+/// Applies a click that enters `value`, and answers the notes it entered.
+fn click(session: &mut Session, point: Point, value: NoteValue, mode: EntryMode) -> Vec<Id> {
+    let entry = session
+        .placing(0, point, value, None, mode, false)
+        .expect("something to enter");
+    session.apply(entry.commands).expect("the batch applies");
+    entry.entered
+}
+
+fn delete(session: &mut Session, notes: &[Id]) {
+    let commands = session.deletion(notes).expect("something to delete");
+    session.apply(commands).expect("the batch applies");
+}
+
+fn rest_toggle(session: &mut Session, notes: &[Id]) -> Vec<Id> {
+    let commands = session.rest_toggle(notes).expect("something to toggle");
+    session.apply(commands).expect("the batch applies").added
+}
+
+/// The chord a note is in.
+fn chord_holding(session: &Session, note: Id) -> Id {
+    session
+        .score()
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .flat_map(|staff| &staff.measures)
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .find_map(|event| match event {
+            Event::Chord(chord) => chord
+                .notes
+                .iter()
+                .any(|held| held.id == note)
+                .then_some(chord.id),
+            Event::Rest(_) => None,
+        })
+        .expect("the note is in a chord")
+}
+
+/// The ids of the notes of `places`, each a bar and an event of the first voice.
+fn notes_at<const N: usize>(score: &Score, places: [(usize, usize); N]) -> [Id; N] {
+    places.map(|(bar, event)| note(score, 0, bar, 0, event))
+}
+
+/// An 8va over each pair of notes, on a score opened fresh.
+fn under(score: Score, spans: &[(Id, Id)], font: SmuflFont) -> Session {
+    let mut session = opened(score, font);
+    for &(from, to) in spans {
+        toggle(&mut session, &held([from, to]), LineKind::OctaveUp);
+    }
+    session
+}
+
+/// The lines of the first part as the notes their end chords hold.
+fn spans(session: &Session) -> Vec<(Id, Id)> {
+    let first_note = |chord: Id| {
+        session.score().parts[0]
+            .staves
+            .iter()
+            .flat_map(|staff| &staff.measures)
+            .flat_map(|measure| &measure.voices)
+            .flat_map(|voice| &voice.events)
+            .find_map(|event| match event {
+                Event::Chord(held) if held.id == chord => Some(held.notes[0].id),
+                _ => None,
+            })
+            .expect("a line ends on a chord")
+    };
+    lines(session, 0)
+        .into_iter()
+        .map(|(_, from, to)| (first_note(from), first_note(to)))
+        .collect()
+}
+
+#[test]
+fn follow_a_deleted_end() {
+    let score = run();
+    let [c, d, e, f] = notes_at(&score, [(0, 0), (0, 1), (0, 2), (0, 3)]);
+    let [g, a, b, high] = notes_at(&score, [(1, 0), (1, 1), (1, 2), (1, 3)]);
+    // The lines there are, the notes deleted, and the lines left.
+    type Case = (Vec<(Id, Id)>, Vec<Id>, Vec<(Id, Id)>);
+    let cases: [Case; 6] = [
+        (vec![(c, e)], vec![e], vec![(c, d)]),
+        (vec![(c, e)], vec![c], vec![(d, e)]),
+        (vec![(c, e)], vec![c, e], vec![(d, d)]),
+        // A whole bar.
+        (vec![(e, b)], vec![g, a, b, high], vec![(e, f)]),
+        (vec![(e, b)], vec![e, f], vec![(g, b)]),
+        // Two side by side, each keeping its own.
+        (vec![(c, d), (e, f)], vec![d, e], vec![(c, c), (f, f)]),
+    ];
+    for (had, deleted, left) in cases {
+        let mut session = under(score.clone(), &had, font_or_skip!());
+        let before = heads(&session);
+        delete(&mut session, &deleted);
+        assert_eq!(spans(&session), left, "{deleted:?} of {had:?}");
+        assert_unmoved(&session, &before);
+    }
+}
+
+#[test]
+fn follow_a_deleted_end_with_a_tie() {
+    let mut score = run();
+    let [c, d, e] = notes_at(&score, [(0, 0), (0, 1), (0, 2)]);
+    score.parts[0].staves[0].measures[0].voices[0].events[2] = quarter(Step::D, 5);
+    score.assign_ids();
+    let tied = note(&score, 0, 0, 0, 2);
+    assert_ne!(tied, e);
+    tie(&mut score, d, tied);
+    for (deleted, left) in [(tied, (c, d)), (d, (c, tied))] {
+        let mut session = under(score.clone(), &[(c, d)], font_or_skip!());
+        assert_eq!(spans(&session), [(c, tied)]);
+        let before = heads(&session);
+        delete(&mut session, &[deleted]);
+        assert_eq!(spans(&session), [left]);
+        assert_unmoved(&session, &before);
+    }
+}
+
+#[test]
+fn follow_a_trill_line_in_its_own_voice() {
+    let font = font_or_skip!();
+    let mut score = run();
+    score.parts[0].staves[0].measures[0].voices.push(Voice {
+        number: 2,
+        events: [Step::C, Step::D, Step::E, Step::F]
+            .map(|step| quarter(step, 4))
+            .into(),
+    });
+    score.assign_ids();
+    let [c, d, e] = notes_at(&score, [(0, 0), (0, 1), (0, 2)]);
+    let ends = [0, 2].map(|event| chord_of(&score, 0, 0, 0, event).id);
+    score.parts[0].spanners = vec![Spanner::new(SpannerKind::TrillLine, ends[0], ends[1])];
+    score.assign_ids();
+    let mut session = opened(score, font);
+    let line = session.score().parts[0].spanners[0];
+
+    delete(&mut session, &[e]);
+    let left = [c, d].map(|note| chord_holding(&session, note));
+    assert_eq!(
+        session.score().parts[0].spanners,
+        [Spanner {
+            from: left[0],
+            to: left[1],
+            ..line
+        }]
+    );
+    assert_eq!(session.score().parts[0].spanners[0].id, line.id);
+
+    // The other voice's chords at those moments are none of its own.
+    delete(&mut session, &[c, d]);
+    assert!(session.score().parts[0].spanners.is_empty());
+}
+
+#[test]
+fn follow_an_overwritten_start() {
+    let score = run();
+    let [d, f] = notes_at(&score, [(0, 1), (0, 3)]);
+    // On the head, and left of it where the click still rounds to its start
+    // though no line covers the moment before it.
+    for across in [0.3, -0.6] {
+        let mut session = under(score.clone(), &[(d, f)], font_or_skip!());
+        let before = heads(&session);
+        let point = beside(&session, d, across, 1.0);
+        let spot = session.spot(0, point).expect("on the staff");
+        assert_eq!(spot.before == Beats::new(0, 1), across < 0.0);
+
+        let entered = click(&mut session, point, NoteValue::Half, EntryMode::Overwrite);
+        assert_eq!(spans(&session), [(entered[0], f)], "{across}");
+        assert!(
+            (heads(&session)[&entered[0]] - 1.0).abs() < 0.01,
+            "{across}"
+        );
+        assert_unmoved(&session, &before);
+    }
+}
+
+#[test]
+fn follow_an_end_made_a_rest() {
+    let score = run();
+    let [d, e, f] = notes_at(&score, [(0, 1), (0, 2), (0, 3)]);
+    let mut session = under(score, &[(d, f)], font_or_skip!());
+    let before = heads(&session);
+    let line = session.score().parts[0].spanners[0].id;
+
+    let added = rest_toggle(&mut session, &[f]);
+    assert_eq!(spans(&session), [(d, e)]);
+    // The line is the one there was, so nothing new to select.
+    assert!(!added.contains(&line));
+    assert_eq!(session.score().parts[0].spanners[0].id, line);
+    assert_unmoved(&session, &before);
+
+    rest_toggle(&mut session, &[d]);
+    assert_eq!(spans(&session), [(e, e)]);
+    assert_unmoved(&session, &before);
+}
+
+#[test]
+fn follow_to_nothing_left() {
+    let score = run();
+    let [c, d, e, f] = notes_at(&score, [(0, 0), (0, 1), (0, 2), (0, 3)]);
+    let was = octaves(&score, 0);
+    let mut session = under(score.clone(), &[(c, f)], font_or_skip!());
+    delete(&mut session, &[c]);
+    assert_eq!(spans(&session), [(d, f)]);
+    delete(&mut session, &[f]);
+    assert_eq!(spans(&session), [(d, e)]);
+    delete(&mut session, &[d, e]);
+    assert!(session.score().parts[0].spanners.is_empty());
+    assert_eq!(octaves(session.score(), 0), was[4..]);
+
+    let mut session = under(score, &[(c, c)], font_or_skip!());
+    rest_toggle(&mut session, &[c]);
+    assert!(session.score().parts[0].spanners.is_empty());
+}
+
+#[test]
+fn follow_does_not_take_in_a_note_that_slid_up() {
+    let mut score = run();
+    score.parts[0].staves[0].measures[0].attributes.time = Some(TimeSignature::Free);
+    let [c, d, e] = notes_at(&score, [(0, 0), (0, 1), (0, 2)]);
+    let mut session = under(score, &[(c, d)], font_or_skip!());
+    let before = heads(&session);
+    let was = session.score().parts[0].staves[0].measures[0].voices[0].events[2].clone();
+
+    delete(&mut session, &[d]);
+    // Nothing fills a bar in free time, so E now starts where D did.
+    let events = &session.score().parts[0].staves[0].measures[0].voices[0].events;
+    assert_eq!(events[1], was);
+    assert_eq!(spans(&session), [(c, c)]);
+    assert!(heads(&session).contains_key(&e));
+    assert_unmoved(&session, &before);
+}
+
+#[test]
+fn follow_a_note_inserted_at_the_start() {
+    let free = |mut score: Score| {
+        score.parts[0].staves[0].measures[0].attributes.time = Some(TimeSignature::Free);
+        score
+    };
+    // A quarter pushes the end over the barline, an eighth splits it there,
+    // and in free time nothing is pushed out of the bar.
+    let cases = [
+        (run(), NoteValue::Quarter),
+        (run(), NoteValue::Eighth),
+        (free(run()), NoteValue::Quarter),
+    ];
+    for (score, value) in cases {
+        let [d, f] = notes_at(&score, [(0, 1), (0, 3)]);
+        for across in [0.3, -0.6] {
+            let mut session = under(score.clone(), &[(d, f)], font_or_skip!());
+            let before = heads(&session);
+            let point = beside(&session, d, across, 1.0);
+            let entered = click(&mut session, point, value, EntryMode::Insert);
+            let (from, _) = spans(&session)[0];
+            assert_eq!(from, entered[0], "{value:?} {across}");
+            assert!(
+                (heads(&session)[&entered[0]] - 1.0).abs() < 0.01,
+                "{value:?} {across}"
+            );
+            assert_unmoved(&session, &before);
+        }
+    }
+}
+
+#[test]
+fn follow_undo_restores_the_line() {
+    let score = run();
+    let [c, d, e] = notes_at(&score, [(0, 0), (0, 1), (0, 2)]);
+    let mut session = opened(score, font_or_skip!());
+    let slur = session.slur_toggle(&[c, d]).expect("a slur");
+    session.apply(slur).expect("the batch applies");
+    toggle(&mut session, &held([c, e]), LineKind::OctaveUp);
+
+    for edit in [delete as fn(&mut Session, &[Id]), |session, notes| {
+        rest_toggle(session, notes);
+    }] {
+        let was = saved(&session);
+        edit(&mut session, &[e]);
+        let edited = saved(&session);
+        session.undo().expect("undoable");
+        assert_eq!(saved(&session), was);
+        session.redo().expect("redoable");
+        assert_eq!(saved(&session), edited);
+        session.undo().expect("undoable");
+    }
 }

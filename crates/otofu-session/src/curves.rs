@@ -364,8 +364,9 @@ impl Session {
             })
     }
 
-    /// `commands`, and what the syllables and the ties they leave behind need:
-    /// the hyphens beside a syllable that goes with its chord are put right, a
+    /// `commands`, and what the syllables, lines and ties they leave behind
+    /// need: the hyphens beside a syllable that goes with its chord are put
+    /// right, a line that loses an end note keeps the rest of its notes, a
     /// tie they pull apart from the note it led to comes off, and the notes of a
     /// bar whose ties changed gain or lose the signs that the change makes
     /// needed or not.
@@ -374,6 +375,7 @@ impl Session {
     /// for [`Session::apply`] to report.
     pub(super) fn mended(&self, mut commands: Vec<Command>) -> Vec<Command> {
         commands.extend(self.mended_hyphens(&commands));
+        commands.extend(self.followed_lines(&commands));
         let ties: Vec<_> = self
             .score
             .parts

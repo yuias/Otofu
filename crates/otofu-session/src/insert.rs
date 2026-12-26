@@ -361,6 +361,15 @@ impl Session {
         let number = landing.at.number;
 
         let length = event.whole_notes(&landing.time);
+        // A chord put in right before the first chord of an octave line was
+        // given its pitch under the line, so the line starts on it.
+        let chord = matches!(event, Event::Chord(_)).then(|| event.id());
+        let restarted = |spanner: &Spanner, at_onset: &BTreeSet<Id>| {
+            let line = matches!(spanner.kind, SpannerKind::OctaveLine { .. });
+            chord
+                .filter(|_| line && at_onset.contains(&spanner.from))
+                .map(|from| Spanner { from, ..*spanner })
+        };
 
         // Where the rewritten stretch starts: at the rest the onset is in,
         // or at the onset itself on a note.
@@ -536,6 +545,18 @@ impl Session {
                     .filter(|spanner| jumps(spanner, &after, index == landing.events.len()))
                     .map(|spanner| Command::RemoveSpanner { id: spanner.id }),
             );
+            let lines: Vec<Spanner> = self
+                .score
+                .parts
+                .iter()
+                .flat_map(|part| &part.spanners)
+                .filter_map(|spanner| restarted(spanner, &after))
+                .collect();
+            commands.extend(
+                lines
+                    .iter()
+                    .map(|line| Command::RemoveSpanner { id: line.id }),
+            );
             commands.extend(placed.into_iter().rev().map(|held| {
                 Command::InsertEvent {
                     voice: landing.at,
@@ -545,6 +566,11 @@ impl Session {
                     event: held,
                 }
             }));
+            commands.extend(
+                lines
+                    .into_iter()
+                    .map(|spanner| Command::AddSpanner { spanner }),
+            );
             return Some(Entry {
                 onset,
                 commands,
@@ -1093,6 +1119,7 @@ impl Session {
                         }
                         SpannerKind::Slur => {}
                     }
+                    let spanner = restarted(&spanner, &at_onset).unwrap_or(spanner);
                     Command::AddSpanner { spanner }
                 }),
         );

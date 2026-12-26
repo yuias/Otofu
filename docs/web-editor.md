@@ -162,6 +162,10 @@ Delete takes off a selected octave line, trill line or glissando too. Taking off
 an octave line moves no note on the page: the notes that were under it change
 pitch instead, and sound as they are written.
 
+An octave line or trill line stays when a note it ends on is deleted, written
+over or made a rest: it runs over the notes that are left, and a note entered in
+place of one joins it. It goes when none is left.
+
 The context menu's Dynamic puts a dynamic on the first selected note of each
 part, again on the top staff, in place of one already there; None takes the
 dynamics off everything selected. With only a dynamic selected, it changes that
@@ -469,7 +473,8 @@ same staff later by its length:
   every staff, holding whole-bar rests, and the music runs into them. A final
   barline moves to the new last bar.
 - Slurs, lyrics, clef changes and the directions of a staff travel with the
-  note they belong to. Chord names stay on their beat, and marks for the whole
+  note they belong to. A note entered right before the first note of an octave
+  line starts the line. Chord names stay on their beat, and marks for the whole
   score at their place in the bar, on whatever now stands there. Those marks are
   rehearsal marks, metronome marks, segno, coda, tempo words (bold and upright,
   or right before their metronome mark) and tempo alterations such as "rit."

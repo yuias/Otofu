@@ -1,11 +1,11 @@
-//! Lines over a run of notes, and what an octave line does to the pitches
-//! under it.
+//! Lines over a run of notes, what an octave line does to the pitches under
+//! it, and what keeps a line over its notes.
 
 use crate::Session;
 use otofu_engrave::layout::Source;
 use otofu_model::{
-    Beats, Chord, Command, Event, Id, NotePlacement, Pitch, Score, Spanner, SpannerKind, Staff,
-    TimeSignature,
+    Beats, Chord, Command, Event, Id, NotePlacement, Part, Pitch, Score, Spanner, SpannerKind,
+    Staff, TimeSignature,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -92,6 +92,70 @@ fn moments(chords: &[Timed]) -> HashMap<Id, Moment> {
         .iter()
         .map(|timed| (timed.chord.id, timed.moment))
         .collect()
+}
+
+/// The chords a line from `from` to `to` ends on: both in one voice where a
+/// voice has a chord at each, since MusicXML looks for the end in the voice of
+/// the start, and among those the ones `rank` puts first.
+fn end_chords<R: Ord>(
+    chords: &[Timed],
+    from: Moment,
+    to: Moment,
+    rank: impl Fn(&Timed) -> R,
+) -> Option<(Id, Id)> {
+    let at = |moment: Moment| chords.iter().filter(move |timed| timed.moment == moment);
+    let first = at(from).min_by_key(|start| {
+        let alone = !at(to).any(|end| end.voice == start.voice);
+        (alone, rank(start))
+    })?;
+    let last = at(to).min_by_key(|end| (end.voice != first.voice, rank(end)))?;
+    Some((first.chord.id, last.chord.id))
+}
+
+/// `line` over what a batch has left of the notes it covered in `before`: the
+/// chords it covered that still stand, and those the batch put in between its
+/// two old moments. `None` where neither is left, and where both its ends
+/// stand, since it was then taken off on purpose.
+fn followed(before: &Part, after: &Part, line: Spanner) -> Option<Spanner> {
+    before
+        .staves
+        .iter()
+        .zip(&after.staves)
+        .find_map(|(was, is)| {
+            let had = timed(was);
+            let was = moments(&had);
+            let (&from, &to) = (was.get(&line.from)?, was.get(&line.to)?);
+            let mut chords = timed(is);
+            let stands = |id: Id| chords.iter().any(|timed| timed.chord.id == id);
+            if stands(line.from) && stands(line.to) {
+                return None;
+            }
+
+            // A trill line runs over the chords of its own voice only.
+            let voices: Vec<u8> = had
+                .iter()
+                .filter(|timed| [line.from, line.to].contains(&timed.chord.id))
+                .map(|timed| timed.voice)
+                .collect();
+            let span = from.min(to)..=from.max(to);
+            // A chord that was there goes by where it was, so that one which only
+            // slid up into the span is not taken in.
+            chords.retain(|timed| {
+                (line.kind != SpannerKind::TrillLine || voices.contains(&timed.voice))
+                    && span.contains(was.get(&timed.chord.id).unwrap_or(&timed.moment))
+            });
+            let from = chords.iter().map(|timed| timed.moment).min()?;
+            let to = chords.iter().map(|timed| timed.moment).max()?;
+            let (first, last) = end_chords(&chords, from, to, |timed| {
+                let own = [line.from, line.to].contains(&timed.chord.id);
+                (!own, timed.voice)
+            })?;
+            Some(Spanner {
+                from: first,
+                to: last,
+                ..line
+            })
+        })
 }
 
 /// What an octave line displaces: every chord from `from` to `to`, in any
@@ -351,19 +415,11 @@ impl Session {
                     }
                 }
 
-                // Both ends in one voice where a voice has a chord at each, even
-                // one not held, since either covers the same notes: MusicXML
-                // looks for the end in the voice of the start.
-                let at = |moment: Moment| chords.iter().filter(move |timed| timed.moment == moment);
-                let rank = |timed: &Timed| (!held.contains(&timed.chord.id), timed.voice);
-                let Some(first) = at(from).min_by_key(|start| {
-                    let alone = !at(to).any(|end| end.voice == start.voice);
-                    (alone, rank(start))
+                // Even a chord not held may be an end, since either of two at a
+                // moment covers the same notes.
+                let Some((first, last)) = end_chords(&chords, from, to, |timed| {
+                    (!held.contains(&timed.chord.id), timed.voice)
                 }) else {
-                    continue;
-                };
-                let Some(last) = at(to).min_by_key(|end| (end.voice != first.voice, rank(end)))
-                else {
                     continue;
                 };
 
@@ -380,11 +436,7 @@ impl Session {
                 let there = reaching(|reach, from, to| (reach.from, reach.to) == (from, to));
                 let clear = reaching(|reach, from, to| reach.to < from || to < reach.from);
                 // The kind is the one asked for, set where the line is drawn.
-                let line = Spanner::new(
-                    SpannerKind::OctaveLine { octaves: 0 },
-                    first.chord.id,
-                    last.chord.id,
-                );
+                let line = Spanner::new(SpannerKind::OctaveLine { octaves: 0 }, first, last);
                 aims.push(Aim {
                     part,
                     staff,
@@ -466,6 +518,51 @@ impl Session {
                     !aims.is_empty() && aims.iter().all(|aim| aim.has(octaves))
                 })
             })
+            .collect()
+    }
+
+    /// What puts back the octave and trill lines that `commands` take off with
+    /// an end that leaves the score, over what is left of their notes. No pitch
+    /// changes, since the line covered what now stands under it.
+    pub(super) fn followed_lines(&self, commands: &[Command]) -> Vec<Command> {
+        let mut taken: HashSet<Id> = commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::RemoveSpanner { id } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        // Insert takes a line off and puts it back itself.
+        for command in commands {
+            if let Command::AddSpanner { spanner } = command {
+                taken.remove(&spanner.id);
+            }
+        }
+        let lines: Vec<(usize, Spanner)> = self
+            .score
+            .parts
+            .iter()
+            .enumerate()
+            .flat_map(|(part, held)| held.spanners.iter().map(move |line| (part, *line)))
+            .filter(|(_, line)| {
+                matches!(
+                    line.kind,
+                    SpannerKind::OctaveLine { .. } | SpannerKind::TrillLine
+                ) && taken.contains(&line.id)
+            })
+            .collect();
+        if lines.is_empty() {
+            return Vec::new();
+        }
+        let mut after = self.score.clone();
+        // A batch the score refuses is left for `apply` to report.
+        if after.apply_all(commands.to_vec()).is_err() {
+            return Vec::new();
+        }
+        lines
+            .into_iter()
+            .filter_map(|(part, line)| followed(&self.score.parts[part], &after.parts[part], line))
+            .map(|spanner| Command::AddSpanner { spanner })
             .collect()
     }
 

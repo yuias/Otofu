@@ -4117,14 +4117,29 @@ impl Session {
         rest: bool,
     ) -> Option<Entry> {
         let spot = self.spot(page, point)?;
-        let event = if rest {
-            Event::Rest(Rest::new(Duration::new(value)))
-        } else {
+        if rest {
+            let rest = Event::Rest(Rest::new(Duration::new(value)));
+            return self.entry(spot, voice, rest, mode);
+        }
+        let entry = |placement| {
             let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(value));
-            chord.notes = vec![Note::placed(self.placement_at(spot)?)];
-            Event::Chord(chord)
+            chord.notes = vec![Note::placed(placement)];
+            self.entry(spot, voice, Event::Chord(chord), mode)
         };
-        self.entry(spot, voice, event, mode)
+        let placement = self.placement_at(spot)?;
+        let entered = entry(placement)?;
+        // The point is rounded to a start, which may be under an octave line
+        // where the point itself is not, or the other way about. The note
+        // stands where it was clicked by the lines over that start.
+        let lines = Displacement::of(&self.score, spot.part, spot.staff);
+        let by = lines.at((spot.measure, entered.onset)) - lines.at((spot.measure, spot.before));
+        match placement {
+            NotePlacement::Pitched(pitch) if by != 0 => entry(NotePlacement::Pitched(Pitch {
+                octave: pitch.octave + by,
+                ..pitch
+            })),
+            _ => Some(entered),
+        }
     }
 
     /// The page an id is drawn on and the union of its hit boxes there, for a
@@ -4818,6 +4833,14 @@ impl Session {
     /// inserted event is followed by the notes it holds, since entering a
     /// chord is one command and what a caller selects afterwards is the notes.
     fn brought_about(&self, inverses: &[Command]) -> Vec<Id> {
+        // A spanner taken off and put back was there before.
+        let restored: HashSet<Id> = inverses
+            .iter()
+            .filter_map(|inverse| match inverse {
+                Command::AddSpanner { spanner } => Some(spanner.id),
+                _ => None,
+            })
+            .collect();
         let mut added = Vec::new();
         for inverse in inverses {
             match inverse {
@@ -4836,6 +4859,7 @@ impl Session {
                         added.extend(chord.notes.iter().map(|note| note.id));
                     }
                 }
+                Command::RemoveSpanner { id } if restored.contains(id) => {}
                 Command::RemoveNote { id } | Command::RemoveSpanner { id } => added.push(*id),
                 _ => {}
             }

@@ -2442,7 +2442,7 @@ fn a_tied_note_and_a_slurred_chord_take_their_curve_with_them() {
 }
 
 #[test]
-fn deleting_a_trill_line_end_removes_the_line() {
+fn deleting_a_trill_line_end_shortens_the_line() {
     let font = font_or_skip!();
     let mut score = scored(vec![vec![
         quarter_at(Step::C),
@@ -2466,9 +2466,12 @@ fn deleting_a_trill_line_end_removes_the_line() {
         .apply(commands)
         .expect("the batch applies with its line");
 
-    assert!(
-        session.score().parts[0].spanners.is_empty(),
-        "the line went with the chord it ended on"
+    let spanners = &session.score().parts[0].spanners;
+    assert_eq!(spanners.len(), 1);
+    assert_eq!(
+        (spanners[0].from, spanners[0].to),
+        (line_from, event_id(session.score(), 0, 0, 2)),
+        "the line ends on the last chord it has left"
     );
 
     session.undo().expect("undoable");
