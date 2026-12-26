@@ -620,6 +620,35 @@ fn reach(spanner: &Spanner, moments: &HashMap<Id, Moment>) -> Option<Reach> {
     })
 }
 
+/// `line` cut back to the chords it covers outside `winner`: those before it
+/// or those after it, and where there are both, the side with more chords, the
+/// earlier where equal, since one line cannot be two. `None` where none is
+/// left.
+fn cut_back(
+    line: Spanner,
+    winner: &Spanner,
+    chords: &[Timed],
+    moments: &HashMap<Id, Moment>,
+) -> Option<Spanner> {
+    let (own, over) = (reach(&line, moments)?, reach(winner, moments)?);
+    let covered = chords
+        .iter()
+        .map(|timed| timed.moment)
+        .filter(|moment| (own.from..=own.to).contains(moment));
+    let before: Vec<Moment> = covered.clone().filter(|&at| at < over.from).collect();
+    let after: Vec<Moment> = covered.filter(|&at| at > over.to).collect();
+    let left = if after.len() > before.len() {
+        after
+    } else {
+        before
+    };
+    let (from, to) = (*left.iter().min()?, *left.iter().max()?);
+    let (from, to) = end_chords(chords, from, to, |timed| {
+        (![line.from, line.to].contains(&timed.chord.id), timed.voice)
+    })?;
+    Some(Spanner { from, to, ..line })
+}
+
 /// How many octaves each moment of a staff is displaced by its octave lines,
 /// read as the engraver reads them.
 pub(super) struct Displacement(Vec<Reach>);
@@ -819,8 +848,9 @@ impl Session {
     /// were copied, so that they stand as they did there.
     ///
     /// Where that would part two tied notes, the line goes on over the tie, as
-    /// one drawn there would. A line that the batch brings over another
-    /// replaces it, as a new one does.
+    /// one drawn there would. Where the batch brings two lines over the same
+    /// notes, one stays as it is and the other is cut back to what it covers
+    /// outside it, since a note is read under one line.
     pub(super) fn held_in_place(
         &self,
         after: &Score,
@@ -895,16 +925,18 @@ impl Session {
                 }
 
                 let mut lines = there.clone();
-                let mut grown: HashSet<Id> = HashSet::new();
+                // The lines grown over a tie here, the latest last.
+                let mut grown: Vec<Id> = Vec::new();
                 loop {
                     // Of the lines the batch brought together, the one grown
                     // here wins, then the one it puts in, then the later.
-                    let mut ranked: Vec<usize> = (0..lines.len()).collect();
-                    ranked.sort_by_key(|&index| {
-                        let line = &lines[index];
+                    let mut ranked: Vec<(usize, Spanner)> =
+                        lines.iter().copied().enumerate().collect();
+                    ranked.sort_by_key(|&(index, line)| {
                         let new = !was.spanners.iter().any(|held| held.id == line.id);
-                        let from = reach(line, &by_chord).map(|reach| reach.from);
-                        Reverse((grown.contains(&line.id), new, from, index))
+                        let from = reach(&line, &by_chord).map(|reach| reach.from);
+                        let grown = grown.iter().position(|&id| id == line.id);
+                        Reverse((grown, new, from, index))
                     });
                     let meet = |one: &Spanner, other: &Spanner, at: &HashMap<Id, Moment>| match (
                         reach(one, at),
@@ -920,18 +952,23 @@ impl Session {
                             (Some(one), Some(other)) if meet(one, other, &had_chords)
                         )
                     };
-                    let mut winners: Vec<usize> = Vec::new();
-                    for index in ranked {
-                        let beaten = winners.iter().any(|&winner| {
-                            meet(&lines[index], &lines[winner], &by_chord)
-                                && !met_before(&lines[index], &lines[winner])
+                    // Each is cut back by those ranked above it, which stay.
+                    let mut cut: Vec<(usize, Spanner)> = Vec::new();
+                    for (index, line) in ranked {
+                        let left = cut.iter().try_fold(line, |line, (_, winner)| {
+                            if meet(&line, winner, &by_chord) && !met_before(&line, winner) {
+                                cut_back(line, winner, &chords, &by_chord)
+                            } else {
+                                Some(line)
+                            }
                         });
-                        if !beaten {
-                            winners.push(index);
-                        }
+                        cut.extend(left.map(|line| (index, line)));
                     }
-                    winners.sort_unstable();
-                    lines = winners.into_iter().map(|index| lines[index]).collect();
+                    // A changed line goes to the end of the list, where adding
+                    // it again puts it.
+                    let mut listed = cut.clone();
+                    listed.sort_by_key(|(index, line)| (!there.contains(line), *index));
+                    lines = listed.into_iter().map(|(_, line)| line).collect();
 
                     let shifts = Displacement::over(&lines, &by_chord);
                     let placed = |id: Id| {
@@ -965,7 +1002,8 @@ impl Session {
                         break;
                     };
                     let ends = [at[&ties[parted].from], at[&ties[parted].to]];
-                    let wider = lines.iter().enumerate().find_map(|(index, line)| {
+                    // The line that wins is the one to grow.
+                    let wider = cut.iter().find_map(|(_, line)| {
                         let reach = reach(line, &by_chord)?;
                         let covers = |moment| (reach.from..=reach.to).contains(&moment);
                         if covers(ends[0]) == covers(ends[1]) {
@@ -976,13 +1014,13 @@ impl Session {
                         let (from, to) = end_chords(&chords, from, to, |timed| {
                             (![line.from, line.to].contains(&timed.chord.id), timed.voice)
                         })?;
-                        Some((index, Spanner { from, to, ..*line }))
+                        Some(Spanner { from, to, ..*line })
                     });
                     match wider {
-                        // To the end of the list, where adding it again puts it.
-                        Some((index, line)) => {
-                            grown.insert(line.id);
-                            lines.remove(index);
+                        Some(line) => {
+                            grown.retain(|&id| id != line.id);
+                            grown.push(line.id);
+                            lines.retain(|held| held.id != line.id);
                             lines.push(line);
                         }
                         // The two were drawn apart before, as a file may have

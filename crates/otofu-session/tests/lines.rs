@@ -2909,7 +2909,7 @@ fn unmoved_pasted_notes_stand_as_they_did_where_copied() {
 }
 
 #[test]
-fn unmoved_pasted_line_replaces_the_one_it_overlaps() {
+fn unmoved_pasted_line_cuts_back_the_one_it_overlaps() {
     let score = four_bars();
     let [c, third, last] = notes_at(&score, [(0, 0), (2, 0), (3, 0)]);
     // One over bars 1 to 3, and one over bar 4, which is pasted over bar 2.
@@ -2917,8 +2917,16 @@ fn unmoved_pasted_line_replaces_the_one_it_overlaps() {
     let was = heights(&session, 0);
     let pasted = heights(&session, 3);
     paste(&mut session, 3, 3, 1);
-    // The line over bar 4, and the one now pasted over bar 2.
-    assert_eq!(lines(&session, 0).len(), 2);
+    // What is left of the long line in bar 1, the one pasted over bar 2, and
+    // the one over bar 4.
+    assert_eq!(
+        stretches(&session),
+        [
+            (1, (0, 0), (0, 3)),
+            (1, (1, 0), (1, 0)),
+            (1, (3, 0), (3, 0))
+        ]
+    );
     assert_eq!(heights(&session, 0), was);
     assert_eq!(heights(&session, 1), pasted);
 }
@@ -2995,6 +3003,280 @@ fn unmoved_by_a_metre_change() {
     assert_eq!(heads[&rest_of_it.notes[0].id], heads[&first.notes[0].id]);
 }
 
+/// A bar, and a moment in it.
+type Moment = (usize, Beats);
+
+/// Where each chord of the first staff starts.
+fn starts(session: &Session) -> HashMap<Id, Moment> {
+    let mut starts = HashMap::new();
+    let mut time = TimeSignature::new(4, 4);
+    let measures = &session.score().parts[0].staves[0].measures;
+    for (bar, measure) in measures.iter().enumerate() {
+        if let Some(stated) = &measure.attributes.time {
+            time = stated.clone();
+        }
+        for voice in &measure.voices {
+            let mut onset = Beats::default();
+            for event in &voice.events {
+                if let Event::Chord(chord) = event {
+                    starts.insert(chord.id, (bar, onset));
+                }
+                onset += event.whole_notes(&time);
+            }
+        }
+    }
+    starts
+}
+
+/// An octave line as its count and where its two ends start, each a bar and a
+/// quarter of it.
+type Stretch = (i8, (usize, i64), (usize, i64));
+
+/// The octave lines of the first staff, earliest first.
+fn stretches(session: &Session) -> Vec<Stretch> {
+    let starts = starts(session);
+    let at = |chord: Id| {
+        let (bar, onset) = starts[&chord];
+        (bar, (onset * Beats::from_integer(4)).to_integer())
+    };
+    let mut stretches: Vec<Stretch> = lines(session, 0)
+        .into_iter()
+        .map(|(octaves, from, to)| (octaves, at(from), at(to)))
+        .collect();
+    stretches.sort_by_key(|&(_, from, to)| (from, to));
+    stretches
+}
+
+/// The id of the octave line of `octaves` octaves.
+fn line_of(session: &Session, octaves: i8) -> Id {
+    session.score().parts[0]
+        .spanners
+        .iter()
+        .find(|line| line.kind == SpannerKind::OctaveLine { octaves })
+        .expect("such a line")
+        .id
+}
+
+/// Inserts `value` into `voice` before the note `before`.
+fn insert(session: &mut Session, voice: u8, before: Id, value: NoteValue) {
+    let point = beside(session, before, 0.0, 1.0);
+    let entry = session
+        .placing(0, point, value, Some(voice), EntryMode::Insert, false)
+        .expect("something to enter");
+    session.apply(entry.commands).expect("the batch applies");
+}
+
+/// `bars` in the first voice, and C to F of the fourth octave in a second one
+/// in the first of them.
+fn over_low_voice(bars: Vec<Vec<Event>>) -> Score {
+    let mut score = scored(bars);
+    score.parts[0].staves[0].measures[0].voices.push(Voice {
+        number: 2,
+        events: [Step::C, Step::D, Step::E, Step::F]
+            .map(|step| quarter(step, 4))
+            .into(),
+    });
+    score.assign_ids();
+    score
+}
+
+/// Draws each line of `drawn` over the two notes named with it.
+fn with_lines(score: Score, drawn: &[(LineKind, Id, Id)], font: SmuflFont) -> Session {
+    let mut session = opened(score, font);
+    for &(kind, from, to) in drawn {
+        toggle(&mut session, &held([from, to]), kind);
+    }
+    session
+}
+
+#[test]
+fn brought_together_by_insert_the_longer_part_is_left() {
+    let score = over_low_voice(
+        run().parts[0].staves[0]
+            .measures
+            .iter()
+            .map(|measure| measure.voices[0].events.clone())
+            .collect(),
+    );
+    let [e, last] = notes_at(&score, [(0, 2), (1, 3)]);
+    let [first, low] = [0, 1].map(|event| note(&score, 0, 0, 1, event));
+    let mut session = with_lines(
+        score,
+        &[
+            (LineKind::OctaveUp, e, last),
+            (LineKind::OctaveDown, low, low),
+        ],
+        font_or_skip!(),
+    );
+    let long = line_of(&session, 1);
+    let short = line_of(&session, -1);
+    let before = heads(&session);
+    let was = saved_in_any_order(&session);
+
+    // The one-note line goes to the fourth beat, inside the long one.
+    insert(&mut session, 2, first, NoteValue::Half);
+    assert_eq!(
+        stretches(&session),
+        [(-1, (0, 3), (0, 3)), (1, (1, 0), (1, 3))]
+    );
+    assert_eq!(line_of(&session, 1), long);
+    assert_eq!(line_of(&session, -1), short);
+    assert_unmoved(&session, &before);
+    // Under no line now, so it sounds as written.
+    assert_eq!(octave_of(&session, e), 5);
+    assert_eq!(octave_of(&session, last), 7);
+
+    session.undo().expect("one step");
+    assert_eq!(saved_in_any_order(&session), was);
+}
+
+#[test]
+fn brought_together_the_earlier_line_is_cut_before_the_later() {
+    let score = over_low_voice(vec![quarters([Step::C, Step::D, Step::E, Step::F])]);
+    let f = note(&score, 0, 0, 0, 3);
+    let [first, low, next] = [0, 1, 2].map(|event| note(&score, 0, 0, 1, event));
+    // A line of the low voice is pushed over the start of the later one, or
+    // onto the whole of it.
+    for (to, value, left) in [
+        (
+            next,
+            NoteValue::Quarter,
+            vec![(-1, (0, 2), (0, 2)), (1, (0, 3), (0, 3))],
+        ),
+        (low, NoteValue::Half, vec![(-1, (0, 3), (0, 3))]),
+    ] {
+        let drawn = [(LineKind::OctaveDown, low, to), (LineKind::OctaveUp, f, f)];
+        let mut session = with_lines(score.clone(), &drawn, font_or_skip!());
+        let before = heads(&session);
+        let was = saved_in_any_order(&session);
+
+        insert(&mut session, 2, first, value);
+        assert_eq!(stretches(&session), left);
+        assert_unmoved(&session, &before);
+
+        session.undo().expect("one step");
+        assert_eq!(saved_in_any_order(&session), was);
+    }
+}
+
+#[test]
+fn brought_together_the_cut_keeps_one_pitch_over_a_tie() {
+    // A one-note line of the low voice is pushed to the fourth beat, inside
+    // the long one, which is cut back to the second bar. Each case has its
+    // count, the ties by the first of their two notes, and the lines left.
+    let cases = [
+        // At the cut, and the line pushed in goes on over it.
+        (
+            LineKind::OctaveDown,
+            vec![3],
+            [(-1, (0, 3), (1, 0)), (1, (1, 1), (1, 3))],
+        ),
+        // On both sides of it.
+        (
+            LineKind::OctaveDown,
+            vec![2, 3],
+            [(-1, (0, 2), (1, 0)), (1, (1, 1), (1, 3))],
+        ),
+        // As many octaves on both sides, so the tie may cross the cut.
+        (
+            LineKind::OctaveUp,
+            vec![3],
+            [(1, (0, 3), (0, 3)), (1, (1, 0), (1, 3))],
+        ),
+    ];
+    for (kind, tied, left) in cases {
+        let mut steps = [Step::C, Step::D, Step::F, Step::G].repeat(2);
+        for &at in &tied {
+            steps[at] = Step::E;
+            steps[at + 1] = Step::E;
+        }
+        let bars = steps
+            .chunks(4)
+            .map(|bar| bar.iter().map(|&step| quarter(step, 5)).collect());
+        let mut score = over_low_voice(bars.collect());
+        let flat: [Id; 8] = std::array::from_fn(|at| note(&score, 0, at / 4, 0, at % 4));
+        for &at in &tied {
+            tie(&mut score, flat[at], flat[at + 1]);
+        }
+        let [first, low] = [0, 1].map(|event| note(&score, 0, 0, 1, event));
+        let mut session = with_lines(
+            score,
+            &[(LineKind::OctaveUp, flat[2], flat[7]), (kind, low, low)],
+            font_or_skip!(),
+        );
+        let before = heads(&session);
+        let was = saved_in_any_order(&session);
+
+        insert(&mut session, 2, first, NoteValue::Half);
+        assert_eq!(stretches(&session), left, "{kind:?} {tied:?}");
+        assert_unmoved(&session, &before);
+        assert_ties_join_one_pitch(&session);
+        let ties = session.score().parts[0]
+            .spanners
+            .iter()
+            .filter(|line| line.kind == SpannerKind::Tie)
+            .count();
+        assert_eq!(ties, tied.len());
+
+        session.undo().expect("one step");
+        assert_eq!(saved_in_any_order(&session), was);
+    }
+}
+
+#[test]
+fn brought_together_by_paste_the_old_line_is_cut() {
+    let score = scored(vec![quarters([Step::C, Step::D, Step::E, Step::F]); 4]);
+    let [first, last, from, to] = notes_at(&score, [(0, 0), (2, 3), (3, 1), (3, 2)]);
+    // Over the start of the long line, its end and its middle, where the two
+    // parts are as long and the earlier one is left.
+    let cases = [
+        (0, [(-1, (0, 1), (0, 2)), (1, (0, 3), (2, 3))]),
+        (2, [(1, (0, 0), (2, 0)), (-1, (2, 1), (2, 2))]),
+        (1, [(1, (0, 0), (1, 0)), (-1, (1, 1), (1, 2))]),
+    ];
+    for (over, left) in cases {
+        let drawn = [
+            (LineKind::OctaveUp, first, last),
+            (LineKind::OctaveDown, from, to),
+        ];
+        let mut session = with_lines(score.clone(), &drawn, font_or_skip!());
+        let long = line_of(&session, 1);
+        let source = heights(&session, 3);
+        let before = heads(&session);
+        let was = saved_in_any_order(&session);
+
+        paste(&mut session, 3, 3, over);
+        // The pasted line, and the one it was copied from.
+        let mut expected = left.to_vec();
+        expected.push((-1, (3, 1), (3, 2)));
+        assert_eq!(stretches(&session), expected, "over bar {over}");
+        assert_eq!(line_of(&session, 1), long);
+        assert_unmoved(&session, &before);
+        assert_eq!(heights(&session, over), source);
+
+        session.undo().expect("one step");
+        assert_eq!(saved_in_any_order(&session), was);
+    }
+}
+
+#[test]
+fn brought_together_no_line_a_file_had_overlapping_is_cut() {
+    let mut score = scored(vec![quarters([Step::C, Step::D, Step::E, Step::F]); 2]);
+    let chords = [0, 1, 2, 3].map(|event| chord_of(&score, 0, 0, 0, event).id);
+    for (octaves, from, to) in [(1, 0, 2), (-1, 1, 3)] {
+        let kind = SpannerKind::OctaveLine { octaves };
+        score.parts[0]
+            .spanners
+            .push(Spanner::new(kind, chords[from], chords[to]));
+    }
+    score.assign_ids();
+    let other = note(&score, 0, 1, 0, 0);
+    let mut session = opened(score, font_or_skip!());
+    let was = lines(&session, 0);
+    delete(&mut session, &[other]);
+    assert_eq!(lines(&session, 0), was);
+}
+
 /// A small linear congruential generator, for edits that are the same on every
 /// run.
 struct Lcg(u64);
@@ -3032,12 +3314,28 @@ fn saved_in_any_order(session: &Session) -> String {
     serde_json::to_string(&score).expect("a score")
 }
 
-/// Deletions, rests, entries in both modes and undo on two voices with ties
-/// under one or two octave lines: no note that was there and is not entered
-/// moves on the page, no tie joins two pitches, and undo is exact.
+/// A bar, and a moment in it.
+/// Where each octave line of the first staff starts and ends.
+fn covers(session: &Session) -> HashMap<Id, (Moment, Moment)> {
+    let starts = starts(session);
+    session.score().parts[0]
+        .spanners
+        .iter()
+        .filter(|line| matches!(line.kind, SpannerKind::OctaveLine { .. }))
+        .map(|line| (line.id, (starts[&line.from], starts[&line.to])))
+        .collect()
+}
+
+/// Deletions, rests, entries in both modes, pasted bars and undo on two voices
+/// with ties under one or two octave lines: no note that was there and is not
+/// entered moves on the page, no tie joins two pitches, no two lines come to
+/// overlap, and undo is exact.
 #[test]
 fn unmoved_under_random_edits() {
-    for seed in 1..=12 {
+    // Edits after which a line no longer reaches a chord it ended on, though
+    // the chord is still there.
+    let mut cut = 0;
+    for seed in 1..=24 {
         let mut random = Lcg(seed);
         let mut score = scored(vec![quarters([Step::C, Step::D, Step::E, Step::F]); 3]);
         for measure in &mut score.parts[0].staves[0].measures {
@@ -3075,9 +3373,23 @@ fn unmoved_under_random_edits() {
             let before = heads(&session);
             let was = saved_in_any_order(&session);
             let mut entered = Vec::new();
-            let commands = match random.below(5) {
+            let lines_before: Vec<(Id, Id, Id)> = session.score().parts[0]
+                .spanners
+                .iter()
+                .filter(|line| matches!(line.kind, SpannerKind::OctaveLine { .. }))
+                .map(|line| (line.id, line.from, line.to))
+                .collect();
+            let commands = match random.below(6) {
                 0 => session.deletion(&[picked]),
                 1 => session.rest_toggle(&[picked]),
+                5 => {
+                    let bars = session.score().measure_count();
+                    let [from, over] = [0; 2].map(|_| random.below(bars));
+                    session
+                        .copy_bars(&bar(from))
+                        .and_then(|text| session.paste_bars(&bar(over), &text).ok())
+                        .map(|edit| edit.commands)
+                }
                 choice => {
                     let mode = if choice == 2 {
                         EntryMode::Overwrite
@@ -3116,6 +3428,24 @@ fn unmoved_under_random_edits() {
                 }
             }
             assert_ties_join_one_pitch(&session);
+            let now = covers(&session);
+            let mut stretches: Vec<_> = now.values().collect();
+            stretches.sort();
+            assert!(
+                stretches.windows(2).all(|pair| pair[0].1 < pair[1].0),
+                "seed {seed} step {step}: {stretches:?}"
+            );
+            let starts = starts(&session);
+            cut += lines_before
+                .iter()
+                .filter(|(id, from, to)| {
+                    now.get(id).is_some_and(|&(first, last)| {
+                        [from, to]
+                            .into_iter()
+                            .any(|end| starts.get(end).is_some_and(|&at| at < first || last < at))
+                    })
+                })
+                .count();
 
             if random.below(4) == 0 {
                 session.undo().expect("undoable");
@@ -3124,4 +3454,5 @@ fn unmoved_under_random_edits() {
             }
         }
     }
+    assert!(cut > 0, "no line was cut back");
 }

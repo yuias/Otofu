@@ -188,8 +188,15 @@ under the line or out from under it moves none of them on the page: their
 pitches change, in the same undo step. So do the pitches of pasted notes, which
 stand as they did in the bars they were copied from, and a clicked note stands
 where it was clicked. Where this would part two tied notes, the line goes on
-over the tie. An octave line that an edit brings over another replaces it, as a
-new one does: a pasted line wins, and otherwise the one that starts later.
+over the tie.
+
+Where an edit brings two octave lines over the same notes, one stays as it is and
+the other is cut back to the notes it covers outside it: those before it or after
+it, or where the first lies inside the other, the longer of the two parts, the
+earlier where they are equal. A line with no notes left goes. The one that stays
+is the pasted one, and otherwise the one that starts later; one that has to go on
+over a tie comes before both. Two lines that a file had overlapping are left as
+they are.
 
 The ends of a hairpin, slur, octave line, trill line or pedal can be dragged,
 while selecting and while entering alike. A slur or trill line goes to the chords
