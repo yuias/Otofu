@@ -7,8 +7,10 @@
 //! is what lets the native side update items in place.
 
 use otofu_formats::Format;
-use otofu_model::{Articulation, Barline, Clef, Key, NoteheadShape};
-use otofu_session::{BarChange, RehearsalStyle, RepeatSign, TypeLine};
+use otofu_model::{
+    Arpeggio, Articulation, Barline, Clef, Key, NoteheadShape, OrnamentKind, RollDirection,
+};
+use otofu_session::{BarChange, ChordMark, RehearsalStyle, RepeatSign, TypeLine};
 
 use crate::{
     actions::{self, Action, Binding},
@@ -367,7 +369,7 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
 
     let marked = editor.marked();
     let mut kinds = Vec::new();
-    if notes {
+    if notes || editor.holds_ornaments_only() {
         kinds.push(plain(Action::Sharp, Msg::CtxSharp));
         kinds.push(plain(Action::Flat, Msg::CtxFlat));
         kinds.push(plain(Action::Natural, Msg::CtxNatural));
@@ -495,21 +497,63 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                 (Articulation::UpBow, Msg::ArticulationUpBow),
                 (Articulation::DownBow, Msg::ArticulationDownBow),
             ];
+            let toggle = |action, text, checked| {
+                Entry::Item(Item {
+                    checked: Some(checked),
+                    ..item(action, text)
+                })
+            };
+            let chord_mark = |(mark, text)| {
+                let ticked = marked.chord_marks.contains(&mark);
+                toggle(Action::ChordMark(mark), text, ticked)
+            };
+            let caesura = (ChordMark::Caesura, Msg::ArticulationCaesura);
             kinds.push(Entry::Submenu(Menu {
                 kind: Kind::Plain(Msg::CtxArticulation),
                 entries: articulations
                     .into_iter()
                     .map(|(mark, text)| {
-                        Entry::Item(Item {
-                            checked: Some(marked.articulations.contains(&mark)),
-                            ..item(Action::Articulation(mark), text)
-                        })
+                        let ticked = marked.articulations.contains(&mark);
+                        toggle(Action::Articulation(mark), text, ticked)
                     })
+                    .chain([
+                        Entry::Separator,
+                        toggle(Action::Breath, Msg::CtxBreath, marked.breath),
+                        chord_mark(caesura),
+                    ])
                     .collect(),
             }));
-            kinds.push(Entry::Item(Item {
-                checked: Some(marked.breath),
-                ..item(Action::Breath, Msg::CtxBreath)
+
+            let ornaments = [
+                (OrnamentKind::Trill, Msg::OrnamentTrill),
+                (OrnamentKind::InvertedMordent, Msg::OrnamentShortTrill),
+                (OrnamentKind::Mordent, Msg::OrnamentMordent),
+                (OrnamentKind::Turn, Msg::OrnamentTurn),
+                (OrnamentKind::InvertedTurn, Msg::OrnamentInvertedTurn),
+                (OrnamentKind::DelayedTurn, Msg::OrnamentDelayedTurn),
+            ]
+            .map(|(kind, text)| (ChordMark::Ornament(kind), text));
+            let rolled = |direction| Arpeggio::Rolled { direction };
+            let arpeggios = [
+                (rolled(None), Msg::ArpeggioPlain),
+                (rolled(Some(RollDirection::Up)), Msg::ArpeggioUp),
+                (rolled(Some(RollDirection::Down)), Msg::ArpeggioDown),
+                (Arpeggio::Together, Msg::ArpeggioTogether),
+            ]
+            .map(|(arpeggio, text)| (ChordMark::Arpeggio(arpeggio), text));
+            let tremolos = [(1, Msg::Tremolo1), (2, Msg::Tremolo2), (3, Msg::Tremolo3)]
+                .map(|(strokes, text)| (ChordMark::Tremolo(strokes), text));
+
+            let mut entries: Vec<Entry> = ornaments.into_iter().map(chord_mark).collect();
+            if marked.arpeggio {
+                entries.push(Entry::Separator);
+                entries.extend(arpeggios.into_iter().map(chord_mark));
+            }
+            entries.push(Entry::Separator);
+            entries.extend(tremolos.into_iter().map(chord_mark));
+            kinds.push(Entry::Submenu(Menu {
+                kind: Kind::Plain(Msg::CtxOrnaments),
+                entries,
             }));
         }
         // A rest can be a cue too, and hold a fermata.

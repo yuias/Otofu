@@ -1702,6 +1702,16 @@ impl Editor {
         }
     }
 
+    /// Whether only ornaments are held, which the accidental keys then put
+    /// their sign over.
+    pub fn holds_ornaments_only(&self) -> bool {
+        // The session answers for no other selection, whichever the sign.
+        let session = self.doc.session();
+        session
+            .ornament_sign(&self.sources(), Accidental::Sharp)
+            .is_some()
+    }
+
     /// What the page menu ticks for the selection.
     pub fn marked(&self) -> Marked {
         self.doc.session().marked(&self.ids())
@@ -1968,13 +1978,17 @@ impl Editor {
                     _ => Accidental::Natural,
                 };
                 let session = self.doc.session();
-                let notes = session.held(&self.ids()).notes;
-                let commands = session.accidental_toggle(&self.ids(), accidental);
-                let changed = self.carry_out(commands);
-                if changed.is_some() && self.bars().is_none() {
-                    self.hear(notes);
+                if let Some(commands) = session.ornament_sign(&self.sources(), accidental) {
+                    self.remark(Some(commands))
+                } else {
+                    let notes = session.held(&self.ids()).notes;
+                    let commands = session.accidental_toggle(&self.ids(), accidental);
+                    let changed = self.carry_out(commands);
+                    if changed.is_some() && self.bars().is_none() {
+                        self.hear(notes);
+                    }
+                    changed
                 }
-                changed
             }
             Action::Tie => {
                 let commands = self.doc.session().tie_toggle(&self.ids());
@@ -2008,6 +2022,10 @@ impl Editor {
             }
             Action::Articulation(mark) => {
                 let commands = self.doc.session().articulation_toggle(&self.ids(), mark);
+                self.remark(commands)
+            }
+            Action::ChordMark(mark) => {
+                let commands = self.doc.session().chord_mark_toggle(&self.ids(), mark);
                 self.remark(commands)
             }
             Action::Fermata => {

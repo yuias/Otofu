@@ -75,6 +75,7 @@
     type Clef,
     type BarRange,
     type Changed,
+    type ChordMark,
     type Command,
     type EngraveOptions,
     type Entry,
@@ -548,8 +549,14 @@
       tuplet: false,
       fingering: null,
       dynamic: null,
+      chord_marks: [],
+      arpeggio: false,
     };
   });
+  /// Whether only ornaments are picked, which the accidental keys then put
+  /// their sign over. The engine answers for no other selection, whichever
+  /// the sign.
+  const onlyOrnaments = $derived.by(() => engine?.ornamentSign(sources(), 'Sharp') !== undefined);
   /// What the page menu ticks under Text and Signs; null where it is not
   /// offered.
   const placeMarks: PlaceMarks | null = $derived.by(() => {
@@ -643,6 +650,28 @@
     ['UpBow', m.articulation_up_bow()],
     ['DownBow', m.articulation_down_bow()],
   ]);
+  const caesura: ChordMark = 'Caesura';
+  const ornamentChoices: [ChordMark, string][] = $derived([
+    [{ Ornament: 'Trill' }, m.ornament_trill()],
+    [{ Ornament: 'InvertedMordent' }, m.ornament_short_trill()],
+    [{ Ornament: 'Mordent' }, m.ornament_mordent()],
+    [{ Ornament: 'Turn' }, m.ornament_turn()],
+    [{ Ornament: 'InvertedTurn' }, m.ornament_inverted_turn()],
+    [{ Ornament: 'DelayedTurn' }, m.ornament_delayed_turn()],
+  ]);
+  const arpeggioChoices: [ChordMark, string][] = $derived([
+    [{ Arpeggio: { Rolled: { direction: null } } }, m.arpeggio_plain()],
+    [{ Arpeggio: { Rolled: { direction: 'Up' } } }, m.arpeggio_up()],
+    [{ Arpeggio: { Rolled: { direction: 'Down' } } }, m.arpeggio_down()],
+    [{ Arpeggio: 'Together' }, m.arpeggio_together()],
+  ]);
+  const tremoloChoices: [ChordMark, string][] = $derived([
+    [{ Tremolo: 1 }, m.tremolo_1()],
+    [{ Tremolo: 2 }, m.tremolo_2()],
+    [{ Tremolo: 3 }, m.tremolo_3()],
+  ]);
+  /// The marks to tick, as JSON: most are objects, which compare by content.
+  const tickedMarks = $derived(new Set(marked.chord_marks.map((mark) => JSON.stringify(mark))));
   const rehearsalChoices: [RehearsalStyle, string][] = $derived([
     ['Letter', m.ctx_rehearsal_letter()],
     ['Number', m.ctx_rehearsal_number()],
@@ -2490,6 +2519,13 @@
       return;
     }
 
+    const sign = ACCIDENTALS[action];
+    if (sign !== undefined && (notes.length > 0 || onlyOrnaments)) {
+      event.preventDefault();
+      accidental(sign);
+      return;
+    }
+
     if (notes.length === 0) return;
     if (action === 'up' || action === 'down') {
       event.preventDefault();
@@ -2504,20 +2540,17 @@
     if (action === 'head') {
       event.preventDefault();
       shape();
-      return;
     }
-    const sign = ACCIDENTALS[action];
-    if (sign === undefined) return;
-    event.preventDefault();
-    accidental(sign);
   }
 
   /// What each accidental key or palette button sets, or takes off where
   /// every selected note already carries it — Finale's own toggle, so a
   /// misplaced sharp comes off with the key that put it there rather than a
-  /// separate one.
+  /// separate one. With only ornaments picked, the sign goes over them.
   function accidental(sign: Accidental) {
-    carryOut(engine?.accidentalToggle(pickedIds, sign));
+    const over = engine?.ornamentSign(sources(), sign);
+    if (over) remark(over);
+    else carryOut(engine?.accidentalToggle(pickedIds, sign));
   }
 
   /// What each accidental action sets, before the engine decides whether that
@@ -2720,6 +2753,10 @@
     remark(engine?.articulationToggle(pickedIds, mark));
   }
 
+  function chordMark(mark: ChordMark) {
+    remark(engine?.chordMarkToggle(pickedIds, JSON.stringify(mark)));
+  }
+
   function fermata() {
     remark(engine?.fermataToggle(pickedIds));
   }
@@ -2803,6 +2840,12 @@
       {#if checked}<Icon name="check" size={14} />{/if}
     {/snippet}
   </ContextMenu.CheckboxItem>
+{/snippet}
+
+{#snippet chordMarkToggles(choices: [ChordMark, string][])}
+  {#each choices as [mark, label] (label)}
+    {@render menuToggle(label, () => chordMark(mark), tickedMarks.has(JSON.stringify(mark)))}
+  {/each}
 {/snippet}
 
 {#snippet menuChoices<Value extends string | number>(
@@ -2990,7 +3033,7 @@
                   {#if topGroup && (midGroup || contextTextHit)}
                     <ContextMenu.Separator class="menu-separator" />
                   {/if}
-                  {#if notes.length > 0}
+                  {#if notes.length > 0 || onlyOrnaments}
                     {@render menuItem(m.ctx_sharp(), () => accidental('Sharp'), keysFor('sharp'))}
                     {@render menuItem(m.ctx_flat(), () => accidental('Flat'), keysFor('flat'))}
                     {@render menuItem(m.ctx_natural(), () => accidental('Natural'), keysFor('natural'))}
@@ -3104,9 +3147,26 @@
                         {#each articulationChoices as [mark, label] (mark)}
                           {@render menuToggle(label, () => articulate(mark), marked.articulations.includes(mark))}
                         {/each}
+                        <ContextMenu.Separator class="menu-separator" />
+                        {@render menuToggle(m.ctx_breath(), breath, marked.breath)}
+                        {@render chordMarkToggles([[caesura, m.articulation_caesura()]])}
                       </ContextMenu.SubContent>
                     </ContextMenu.Sub>
-                    {@render menuToggle(m.ctx_breath(), breath, marked.breath)}
+                    <ContextMenu.Sub>
+                      <ContextMenu.SubTrigger class="menu-item">
+                        <span>{m.ctx_ornaments()}</span>
+                        <Icon name="right" size={14} />
+                      </ContextMenu.SubTrigger>
+                      <ContextMenu.SubContent class="menu">
+                        {@render chordMarkToggles(ornamentChoices)}
+                        {#if marked.arpeggio}
+                          <ContextMenu.Separator class="menu-separator" />
+                          {@render chordMarkToggles(arpeggioChoices)}
+                        {/if}
+                        <ContextMenu.Separator class="menu-separator" />
+                        {@render chordMarkToggles(tremoloChoices)}
+                      </ContextMenu.SubContent>
+                    </ContextMenu.Sub>
                   {/if}
                   <!-- A rest can be a cue too, and hold a fermata. -->
                   {#if chords.length > 0 || holding.rests.length > 0}

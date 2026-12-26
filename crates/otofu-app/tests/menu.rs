@@ -384,9 +384,16 @@ fn the_page_menu_offers_marks_for_what_is_held() {
                 .collect::<Vec<_>>()
         })
     };
+    // Breath Mark stands in Articulation, Cue Note beside it.
     let toggles = |editor: &Editor| {
         context(editor)
             .into_iter()
+            .flat_map(|entry| match entry {
+                Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxArticulation)) => {
+                    menu.entries
+                }
+                entry => vec![entry],
+            })
             .filter_map(|entry| match entry {
                 Entry::Item(item) if matches!(item.action, Action::Breath | Action::Cue) => {
                     Some((item.action, item.checked))
@@ -453,7 +460,8 @@ fn the_page_menu_offers_marks_for_what_is_held() {
             }
             _ => None,
         })?;
-        assert_eq!(menu.entries.len(), 7);
+        // Seven articulations, a rule, Breath Mark and Caesura.
+        assert_eq!(menu.entries.len(), 10);
         Some(
             menu.entries
                 .iter()

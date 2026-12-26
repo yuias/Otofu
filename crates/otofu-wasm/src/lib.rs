@@ -39,8 +39,8 @@ use otofu_model::{
     Accidental, Articulation, Clef, Command, Hairpin, Id, NoteValue, NoteheadShape, TupletRatio,
 };
 use otofu_session::{
-    BarChange, BarRange, EntryMode, KeyEntry, KeyEvent, MarkChange, NewDocument, Pressed, Session,
-    TypePlace, View, With,
+    BarChange, BarRange, ChordMark, EntryMode, KeyEntry, KeyEvent, MarkChange, NewDocument,
+    Pressed, Session, TypePlace, View, With,
 };
 use serde::{
     Serialize,
@@ -978,6 +978,39 @@ impl Otofu {
         let mark: Articulation = read_name(mark)?;
         self.session
             .articulation_toggle(&ids, mark)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What putting `mark`, a `ChordMark` of the session as JSON such as
+    /// `{"Tremolo":1}`, on every held chord that can have it takes, as one
+    /// batch for `apply`, or taking it off where all have it.
+    ///
+    /// Answers nothing where nothing would change.
+    #[wasm_bindgen(js_name = chordMarkToggle)]
+    pub fn chord_mark_toggle(&self, ids: &str, mark: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        let mark: ChordMark = serde_json::from_str(mark).map_err(refused)?;
+        self.session
+            .chord_mark_toggle(&ids, mark)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What putting `sign`, as a bare name such as `"Flat"`, over every picked
+    /// ornament takes, as one batch for `apply`, or taking it off where all
+    /// have it. `picks` is a JSON array of `{id, nth}`.
+    ///
+    /// Answers nothing where anything but ornaments is picked, or nothing
+    /// would change.
+    #[wasm_bindgen(js_name = ornamentSign)]
+    pub fn ornament_sign(&self, picks: &str, sign: &str) -> Result<Option<String>, JsError> {
+        let picks: Vec<Source> = serde_json::from_str(picks).map_err(refused)?;
+        let sign: Accidental = read_name(sign)?;
+        self.session
+            .ornament_sign(&picks, sign)
             .as_ref()
             .map(written)
             .transpose()

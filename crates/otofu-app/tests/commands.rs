@@ -16,11 +16,13 @@ use otofu_engrave::{
     layout::{Attached, MarkRole, Source},
 };
 use otofu_model::{
-    Accidental, Articulation, Beats, Command, DirectionKind, Duration, Enclosure,
-    Event as Sounding, Fingering, Grace, Hairpin, Id, NotePlacement, NoteValue, Pitch, SpannerKind,
-    StemDirection, Step, TimeSignature,
+    Accidental, Arpeggio, Articulation, Beats, Command, DirectionKind, Duration, Enclosure,
+    Event as Sounding, Fingering, Grace, Hairpin, Id, NotePlacement, NoteValue, OrnamentKind,
+    Pitch, RollDirection, SpannerKind, StemDirection, Step, TimeSignature,
 };
-use otofu_session::{EntryMode, KeyEvent, NewDocument, Reading, RehearsalStyle, RepeatSign};
+use otofu_session::{
+    ChordMark, EntryMode, KeyEvent, NewDocument, Reading, RehearsalStyle, RepeatSign,
+};
 
 /// A blank score with a quarter note entered into each of its first measures.
 struct Setup {
@@ -1324,9 +1326,11 @@ fn triplet_is_not_offered_for_bars() {
 
 /// The page menu's Text and Signs, as what each item does and whether it is
 /// ticked; `None` where it is not offered.
-fn signs_menu(editor: &Editor) -> Option<Vec<(Action, bool)>> {
+/// The items of one of the page menu's submenus with their ticks; `None` where
+/// it is not offered.
+fn submenu(editor: &Editor, title: Msg) -> Option<Vec<(Action, bool)>> {
     context(editor).into_iter().find_map(|entry| match entry {
-        Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxTextSigns)) => Some(
+        Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(text) if text == title) => Some(
             menu.entries
                 .into_iter()
                 .filter_map(|entry| match entry {
@@ -1337,6 +1341,10 @@ fn signs_menu(editor: &Editor) -> Option<Vec<(Action, bool)>> {
         ),
         _ => None,
     })
+}
+
+fn signs_menu(editor: &Editor) -> Option<Vec<(Action, bool)>> {
+    submenu(editor, Msg::CtxTextSigns)
 }
 
 fn ticked(editor: &Editor) -> Vec<Action> {
@@ -1597,4 +1605,265 @@ fn signs_taken_off_are_let_go() {
         assert!(directions(&editor).is_empty());
         assert!(editor.picks().is_empty(), "got {:?}", editor.picks());
     }
+}
+
+/// Adds a note `down` staff spaces below the top line to the chord entered into
+/// the first measure.
+fn add_to_chord(editor: &mut Editor, down: f32) {
+    let session = editor.doc().session();
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[0];
+    let point = Point::new(bar.left + (bar.right - bar.left) * 0.3, staff.top + down);
+    let entry = session
+        .chording(0, point, None)
+        .expect("a chord stands there");
+    let changed = editor
+        .doc_mut()
+        .session_mut()
+        .apply(entry.commands)
+        .expect("the chord takes the note");
+    editor.settle(&changed);
+}
+
+/// What the page menu ticks in its Articulation and Ornaments and Tremolos.
+fn marks_ticked(editor: &Editor) -> Vec<Action> {
+    [Msg::CtxArticulation, Msg::CtxOrnaments]
+        .into_iter()
+        .flat_map(|title| submenu(editor, title).expect("a chord is held"))
+        .filter_map(|(action, ticked)| ticked.then_some(action))
+        .collect()
+}
+
+const CAESURA: Action = Action::ChordMark(ChordMark::Caesura);
+const TRILL: Action = Action::ChordMark(ChordMark::Ornament(OrnamentKind::Trill));
+const TURN: Action = Action::ChordMark(ChordMark::Ornament(OrnamentKind::Turn));
+const ROLL_UP: Action = Action::ChordMark(ChordMark::Arpeggio(Arpeggio::Rolled {
+    direction: Some(RollDirection::Up),
+}));
+const TREMOLO: Action = Action::ChordMark(ChordMark::Tremolo(2));
+
+#[test]
+fn chord_marks_from_the_menu_are_ticked() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    add_to_chord(&mut editor, 1.0);
+    select(&mut editor, notes[0], false);
+    let bare = saved(&editor);
+    assert!(marks_ticked(&editor).is_empty());
+    let held = editor.picks()[0].source;
+
+    for mark in [CAESURA, TURN, ROLL_UP, TREMOLO] {
+        let before = saved(&editor);
+        assert_eq!(editor.perform(mark), Effect::Redraw, "{mark:?}");
+        assert!(marks_ticked(&editor).contains(&mark), "{mark:?}");
+        // Chosen again it is taken off, and each choice is one undo step.
+        assert_eq!(editor.perform(mark), Effect::Redraw, "{mark:?}");
+        assert_eq!(saved(&editor), before, "{mark:?}");
+        editor.perform(Action::Undo);
+        assert!(marks_ticked(&editor).contains(&mark), "{mark:?}");
+    }
+    assert_eq!(marks_ticked(&editor), [CAESURA, TURN, ROLL_UP, TREMOLO]);
+    assert_eq!(editor.picks().len(), 1);
+    assert_eq!(editor.picks()[0].source, held, "the note stays selected");
+
+    // Another ornament takes the turn's place, and a breath mark the caesura's.
+    editor.perform(TRILL);
+    editor.perform(Action::Breath);
+    assert_eq!(
+        marks_ticked(&editor),
+        [Action::Breath, TRILL, ROLL_UP, TREMOLO]
+    );
+
+    // Two replacements and four marks.
+    for _ in 0..6 {
+        editor.perform(Action::Undo);
+    }
+    assert_eq!(saved(&editor), bare);
+}
+
+#[test]
+fn chord_marks_offer_arpeggios_for_chords_only() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    // Each item of a submenu, with `None` for a rule.
+    let rows = |editor: &Editor, title: Msg| {
+        context(editor).into_iter().find_map(|entry| match entry {
+            Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(text) if text == title) => {
+                Some(
+                    menu.entries
+                        .into_iter()
+                        .map(|entry| match entry {
+                            Entry::Item(item) => Some(item.text),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            }
+            _ => None,
+        })
+    };
+    let ornaments = [
+        Msg::OrnamentTrill,
+        Msg::OrnamentShortTrill,
+        Msg::OrnamentMordent,
+        Msg::OrnamentTurn,
+        Msg::OrnamentInvertedTurn,
+        Msg::OrnamentDelayedTurn,
+    ]
+    .map(Some);
+    let arpeggios = [
+        Msg::ArpeggioPlain,
+        Msg::ArpeggioUp,
+        Msg::ArpeggioDown,
+        Msg::ArpeggioTogether,
+    ]
+    .map(Some);
+    let tremolos = [Msg::Tremolo1, Msg::Tremolo2, Msg::Tremolo3].map(Some);
+
+    select(&mut editor, notes[0], false);
+    assert_eq!(
+        rows(&editor, Msg::CtxOrnaments),
+        Some([&ornaments[..], &[None], &tremolos].concat())
+    );
+    let articulation = rows(&editor, Msg::CtxArticulation).expect("a note is held");
+    assert_eq!(
+        articulation[articulation.len() - 3..],
+        [None, Some(Msg::CtxBreath), Some(Msg::ArticulationCaesura)]
+    );
+    // Breath Mark has no row of its own, and the two submenus stand together
+    // before Fermata.
+    let titles: Vec<Msg> = context(&editor)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Submenu(menu) => match menu.kind {
+                Kind::Plain(text) => Some(text),
+                _ => None,
+            },
+            Entry::Item(item) => Some(item.text),
+            _ => None,
+        })
+        .skip_while(|&text| text != Msg::CtxArticulation)
+        .take(3)
+        .collect();
+    assert_eq!(
+        titles,
+        [Msg::CtxArticulation, Msg::CtxOrnaments, Msg::CtxFermata]
+    );
+
+    add_to_chord(&mut editor, 1.0);
+    select(&mut editor, notes[0], false);
+    assert_eq!(
+        rows(&editor, Msg::CtxOrnaments),
+        Some([&ornaments[..], &[None], &arpeggios, &[None], &tremolos].concat())
+    );
+
+    editor.perform(Action::Rest);
+    assert!(!editor.held().rests.is_empty(), "the rest stays held");
+    assert_eq!(rows(&editor, Msg::CtxOrnaments), None);
+}
+
+#[test]
+fn chord_marks_take_a_sign_from_its_key() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    let note = notes[0];
+    select(&mut editor, note, false);
+    let chord = chord_of(&editor, note);
+    let pitch = placement(&editor, note);
+    editor.perform(TRILL);
+    let trilled = saved(&editor);
+
+    let page = editor.page().unwrap();
+    let whole = Rect::new(
+        0.0,
+        0.0,
+        page.size.width_mm / page.staff_space_mm,
+        page.size.height_mm / page.staff_space_mm,
+    );
+    let ornament = editor
+        .doc()
+        .session()
+        .within(0, whole)
+        .into_iter()
+        .find(|target| {
+            target.source.id == chord
+                && matches!(target.source.attachment(), Some((Attached::Ornament, _)))
+        })
+        .expect("the trill is drawn");
+    editor.sweep(ornament.rect, false);
+    let [pick] = editor.picks() else {
+        panic!("the trill alone, got {:?}", editor.picks());
+    };
+    let pick = pick.source;
+
+    let offered: Vec<Action> = context(&editor)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Item(item) => Some(item.action),
+            _ => None,
+        })
+        .collect();
+    for action in [Action::Sharp, Action::Flat, Action::Natural] {
+        assert!(offered.contains(&action), "{action:?} in {offered:?}");
+    }
+
+    let above = |editor: &Editor| {
+        editor
+            .doc()
+            .session()
+            .score()
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .flat_map(|staff| &staff.measures)
+            .flat_map(|measure| &measure.voices)
+            .flat_map(|voice| &voice.events)
+            .find_map(|event| match event {
+                Sounding::Chord(held) if held.id == chord => held.ornament,
+                _ => None,
+            })
+            .expect("the chord keeps its trill")
+            .accidental_above
+    };
+    let by_key = |editor: &mut Editor, key| {
+        let event = Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let [action] = pressed(&[event], false, false)[..] else {
+            panic!("{key:?} names one action");
+        };
+        assert_eq!(editor.perform(action), Effect::Redraw, "{key:?}");
+    };
+    for (key, sign) in [
+        (Key::Minus, Some(Accidental::Flat)),
+        (Key::Equals, Some(Accidental::Sharp)),
+        (Key::N, Some(Accidental::Natural)),
+        (Key::N, None),
+    ] {
+        by_key(&mut editor, key);
+        assert_eq!(above(&editor), sign, "{key:?}");
+        assert_eq!(editor.picks().len(), 1, "{key:?}");
+        assert_eq!(editor.picks()[0].source, pick, "the trill stays selected");
+        assert_eq!(placement(&editor, note), pitch);
+        assert_eq!(accidental(&editor, note), None);
+    }
+    for _ in 0..4 {
+        editor.perform(Action::Undo);
+    }
+    assert_eq!(saved(&editor), trilled);
+
+    // With the note held too, the key is the note's.
+    select(&mut editor, note, false);
+    editor.sweep(ornament.rect, true);
+    assert_eq!(editor.picks().len(), 2, "got {:?}", editor.picks());
+    by_key(&mut editor, Key::Minus);
+    assert_eq!(accidental(&editor, note), Some(Accidental::Flat));
+    assert_eq!(above(&editor), None);
 }

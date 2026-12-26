@@ -130,7 +130,9 @@ every held note already prints it, the key takes it off and the note reads again
 as an earlier sign in the bar or else the key signature says. Tied notes change
 as one, and only the first prints a sign. Other notes keep their pitch, and gain
 or lose a sign where that changes whether one is needed. An unpitched note takes
-the sign alone.
+the sign alone. With only ornaments selected, the same keys put that sign over
+each ornament, or take it off where all have it, and the notes are left as they
+are; the context menu then offers Sharp, Flat and Natural too.
 
 `t` ties the selected notes and `s` slurs them; the same key again takes the
 curve off, and where only some are there it adds the rest. With two or more
@@ -156,7 +158,16 @@ part, again on the top staff, in place of one already there; None takes the
 dynamics off everything selected. With only a dynamic selected, it changes that
 one. Articulation and Fermata put their mark on every selected chord, and a
 fermata on rests too, or take it off where all have it. Staccato and
-staccatissimo, accent and marcato, and up-bow and down-bow replace each other.
+staccatissimo, accent and marcato, up-bow and down-bow, and breath mark and
+caesura, both under Articulation, replace each other.
+
+Ornaments and Tremolos works the same way: a trill, short trill, mordent or turn
+over each selected chord, an arpeggio before it, or a tremolo of one to three
+strokes on its stem. A chord holds one of each of the three, so another choice
+replaces the one there, and a new kind of ornament keeps the sign over it. The
+four arpeggios are offered where a selected chord has two notes or more, and go
+on those chords alone. A chord of a two-note tremolo takes no tremolo of its
+own.
 
 The context menu's Text and Signs puts a rehearsal mark or a repeat sign on a
 bar: the bar of the first note or rest selected, or the first of the selected

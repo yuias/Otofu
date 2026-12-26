@@ -253,11 +253,21 @@ export type Held = {
   curves: number[];
 };
 
+/// A mark on a chord as `Otofu.chordMarkToggle` takes it. `direction` is null
+/// for a roll without an arrow.
+export type ChordMark =
+  | 'Caesura'
+  | { Ornament: 'Trill' | 'InvertedMordent' | 'Mordent' | 'Turn' | 'InvertedTurn' | 'DelayedTurn' }
+  | { Arpeggio: { Rolled: { direction: 'Up' | 'Down' | null } } | 'Together' }
+  | { Tremolo: number };
+
 /// What the page menu ticks for a selection, as `Otofu.marked` answers:
 /// whether every held chord has a breath mark, the marks every held chord has,
 /// whether every held chord and rest has a fermata or is a cue, whether every
 /// held chord with a written value has two dots (every such rest, with no chord
 /// held), the first held note's fingering as written ("3", "12"), and the dynamic a choice would replace. A breath mark or caesura among the marks is an object, not a name.
+/// `chord_marks` are those every held chord that can have them has, and
+/// `arpeggio` says that some held chord has notes enough for one.
 export type Marked = {
   breath: boolean;
   articulations: (string | object)[];
@@ -267,6 +277,8 @@ export type Marked = {
   tuplet: boolean;
   fingering: string | null;
   dynamic: string | null;
+  chord_marks: ChordMark[];
+  arpeggio: boolean;
 };
 
 /// What Delete takes off when the selection holds marks, as `Otofu.erasure`
