@@ -17408,7 +17408,7 @@ fn octave_sign_glyph(octaves: i8) -> &'static str {
         (1, true) => "ottavaAlta",
         (1, false) => "ottavaBassaVb",
         (2, true) => "quindicesimaAlta",
-        (2, false) => "quindicesimaBassa",
+        (2, false) => "quindicesimaBassaMb",
         (3, true) => "ventiduesimaAlta",
         (3, false) => "ventiduesimaBassa",
         _ => unreachable!("magnitude was just clamped to 1..=3"),
