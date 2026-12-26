@@ -6917,6 +6917,148 @@ fn tie_extents(layout: &Layout) -> Vec<(Point, Point)> {
     found
 }
 
+/// Every tie of a layout: the system it is drawn on, its spanner, and whether
+/// it arches below its notes.
+fn tie_arches(layout: &Layout) -> Vec<(usize, Id, bool)> {
+    layout
+        .pages
+        .iter()
+        .flat_map(|page| &page.systems)
+        .enumerate()
+        .flat_map(|(system, drawn)| {
+            drawn.marks().filter_map(move |mark| {
+                let MarkKind::Path(path) = &mark.kind else {
+                    return None;
+                };
+                if path.role != MarkRole::Tie {
+                    return None;
+                }
+                let [
+                    PathCommand::MoveTo(from),
+                    PathCommand::CubicTo { control1, .. },
+                    ..,
+                ] = path.path.commands.as_slice()
+                else {
+                    return None;
+                };
+                Some((system, mark.source?.id, control1.y > from.y))
+            })
+        })
+        .collect()
+}
+
+/// One chord under stems pointing down and its repeat, tied note for note.
+fn tied_chords_score() -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    for _ in 0..2 {
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Half));
+        chord.notes.push(Note::new(Pitch::new(Step::E, 0, 5)));
+        voice.events.push(Event::Chord(chord));
+    }
+    measure.voices.push(voice);
+    let mut score = Score {
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    };
+    score.assign_ids();
+    for index in 0..2 {
+        let from = chord_at(&score, 0, 0, 0, 0).notes[index].id;
+        let to = chord_at(&score, 0, 0, 0, 1).notes[index].id;
+        score.parts[0]
+            .spanners
+            .push(Spanner::new(SpannerKind::Tie, from, to));
+    }
+    score.assign_ids();
+    score
+}
+
+/// The side a score gives a tie wins over the stem's, one tie at a time: the
+/// ties of one chord may part.
+#[test]
+fn a_tie_takes_the_side_it_is_given() {
+    let font = font_or_skip!();
+    let mut score = tied_chords_score();
+    let ids: Vec<Id> = score.parts[0].spanners.iter().map(|tie| tie.id).collect();
+    let sides = |score: &Score| {
+        let layout = engrave(score, &font, &NominalText, &options());
+        let mut arches = tie_arches(&layout);
+        arches.sort_by_key(|&(_, id, _)| ids.iter().position(|&tie| tie == id));
+        arches
+            .iter()
+            .map(|&(_, _, below)| below)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(sides(&score), [false, false], "the stems point down");
+    score.parts[0].spanners[0].placement = Some(Placement::Below);
+    assert_eq!(sides(&score), [true, false]);
+    score.parts[0].spanners[1].placement = Some(Placement::Below);
+    assert_eq!(sides(&score), [true, true]);
+    score.parts[0].spanners[0].placement = Some(Placement::Above);
+    assert_eq!(sides(&score), [false, true]);
+}
+
+/// Each of the two stubs a system break leaves of a tie takes the given side.
+#[test]
+fn a_tie_over_a_break_keeps_its_side_on_both_systems() {
+    let font = font_or_skip!();
+    let mut score = narrow_measure_score(2);
+    let measures = &mut score.parts[0].staves[0].measures;
+    for measure in measures.iter_mut() {
+        measure.voices[0].events = vec![
+            note(Step::D, 5, NoteValue::Half),
+            note(Step::D, 5, NoteValue::Half),
+        ];
+    }
+    measures[1].source_break = Some(SourceBreak::System);
+    span(&mut score, SpannerKind::Tie, (0, 0, 0, 1), (0, 1, 0, 0));
+    let mut opts = options();
+    opts.system.breaks = SystemBreaks::AsSource;
+    let sides = |score: &Score| {
+        let layout = engrave(score, &font, &NominalText, &opts);
+        tie_arches(&layout)
+            .iter()
+            .map(|&(system, _, below)| (system, below))
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(sides(&score), [(0, false), (1, false)]);
+    score.parts[0].spanners[0].placement = Some(Placement::Below);
+    assert_eq!(sides(&score), [(0, true), (1, true)]);
+}
+
+/// Between two staves the gap settles only a tie left to the engraver, whatever
+/// its stems say.
+#[test]
+fn a_tie_between_staves_bends_into_the_gap_unless_it_is_given_a_side() {
+    let font = font_or_skip!();
+    let mut score = cross_staff_tie_score();
+    // Raised an octave, the upper note's stem points down and asks for a curve
+    // above, where the gap asks for one below.
+    for staff in &mut score.parts[0].staves {
+        for event in &mut staff.measures[0].voices[0].events {
+            if let Event::Chord(chord) = event {
+                chord.notes[0].placement = NotePlacement::Pitched(Pitch::new(Step::C, 0, 5));
+            }
+        }
+    }
+    let below = |score: &Score| {
+        let layout = engrave(score, &font, &NominalText, &options());
+        tie_arches(&layout)
+            .iter()
+            .map(|&(_, _, below)| below)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(below(&score), [true]);
+    score.parts[0].spanners[0].placement = Some(Placement::Above);
+    assert_eq!(below(&score), [false]);
+}
+
 /// A tie between two staves of one part is one curve, not a stub on each staff.
 ///
 /// Ends used to be paired within a staff, so neither end of this tie ever saw

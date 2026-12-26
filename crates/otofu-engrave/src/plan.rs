@@ -11516,14 +11516,15 @@ fn emit_chord(
             scale,
             rotation: 0,
         });
-        for (spanner, _, starts) in curves.ends.touching(note.id, SpannerKind::Tie) {
+        for (spanner, placement, starts) in curves.ends.touching(note.id, SpannerKind::Tie) {
             curves.spans.ties.push(TieAnchor {
                 spanner,
                 staff: curves.staff,
                 left: head_x,
                 right: head_x + head_width,
                 y,
-                below: curve_below,
+                below: placement.map_or(curve_below, |side| side == Placement::Below),
+                placement,
                 starts,
                 stops: !starts,
             });
@@ -12277,6 +12278,8 @@ struct TieAnchor {
     y: f32,
     /// Which side of the notehead the curve arches towards.
     below: bool,
+    /// The side the score gives the tie, where it gives one.
+    placement: Option<Placement>,
     starts: bool,
     stops: bool,
 }
@@ -13825,7 +13828,13 @@ fn emit_ties(
                 (
                     Point::new(anchor.right + gap, anchor.y),
                     Point::new(candidate.left - gap, candidate.y),
-                    curve_towards_gap(anchor.staff, candidate.staff).unwrap_or(anchor.below),
+                    // As for a slur, the gap settles only a tie that was
+                    // given no side.
+                    match anchor.placement {
+                        Some(_) => None,
+                        None => curve_towards_gap(anchor.staff, candidate.staff),
+                    }
+                    .unwrap_or(anchor.below),
                 )
             }
             None => (
