@@ -100,10 +100,14 @@ fn wedges(staff: &Staff) -> (Vec<Wedge>, Vec<(u8, End)>) {
 /// The directions of the events being rewritten. One taken off is left as
 /// `None`, so that the indices of the others stay what the wedges name, and
 /// each event gets one `SetDirections`.
-type Rewritten = BTreeMap<Id, Vec<Option<Direction>>>;
+pub(super) type Rewritten = BTreeMap<Id, Vec<Option<Direction>>>;
 
 impl Session {
-    fn slots<'a>(&self, rewritten: &'a mut Rewritten, event: Id) -> &'a mut Vec<Option<Direction>> {
+    pub(super) fn slots<'a>(
+        &self,
+        rewritten: &'a mut Rewritten,
+        event: Id,
+    ) -> &'a mut Vec<Option<Direction>> {
         rewritten.entry(event).or_insert_with(|| {
             self.event_of(event)
                 .into_iter()

@@ -1,0 +1,924 @@
+//! Rehearsal marks and repeat signs, put on and taken off.
+
+use otofu_document::Document;
+use otofu_drawlist::Rect;
+use otofu_engrave::EngraveOptions;
+use otofu_engrave::layout::{Attached, MarkRole, Source};
+use otofu_font::{NominalText, SmuflFont};
+use otofu_model::{
+    Beats, Chord, Command, Direction, DirectionAlign, DirectionKind, Duration, Enclosure, Event,
+    Grace, Id, Located, Measure, NoteValue, Part, Pitch, Rest, Score, Staff, Step, TimeSignature,
+    Voice,
+};
+use otofu_session::{BarAt, BarRange, MarkChange, RehearsalStyle, RepeatSign, Session, View};
+use std::collections::HashSet;
+
+fn font() -> Option<SmuflFont> {
+    let assets = otofu_font::assets_dir()?;
+    Some(SmuflFont::load_bravura(&assets).expect("assets are there but unreadable"))
+}
+
+macro_rules! font_or_skip {
+    () => {
+        match font() {
+            Some(font) => font,
+            None => {
+                eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+                return;
+            }
+        }
+    };
+}
+
+const SIGNS: [RepeatSign; 8] = [
+    RepeatSign::Segno,
+    RepeatSign::Coda,
+    RepeatSign::ToCoda,
+    RepeatSign::Fine,
+    RepeatSign::DcAlFine,
+    RepeatSign::DcAlCoda,
+    RepeatSign::DsAlFine,
+    RepeatSign::DsAlCoda,
+];
+
+fn note(value: NoteValue) -> Event {
+    Event::Chord(Chord::single(
+        Pitch::new(Step::C, 0, 5),
+        Duration::new(value),
+    ))
+}
+
+fn quarters() -> Vec<Event> {
+    (0..4).map(|_| note(NoteValue::Quarter)).collect()
+}
+
+fn whole() -> Vec<Event> {
+    vec![note(NoteValue::Whole)]
+}
+
+fn silent() -> Vec<Event> {
+    vec![Event::Rest(Rest::new(Duration::new(NoteValue::Whole)))]
+}
+
+/// A score of one staff to a part, each given as the events of voice 1 of its
+/// bars, in four-four.
+fn scored(parts: Vec<Vec<Vec<Event>>>) -> Score {
+    let parts = parts
+        .into_iter()
+        .enumerate()
+        .map(|(number, bars)| {
+            let measures = bars
+                .into_iter()
+                .enumerate()
+                .map(|(index, events)| {
+                    let mut measure = Measure {
+                        number: index as u32 + 1,
+                        voices: vec![Voice { number: 1, events }],
+                        ..Measure::default()
+                    };
+                    if index == 0 {
+                        measure.attributes.time = Some(TimeSignature::new(4, 4));
+                    }
+                    measure
+                })
+                .collect();
+            Part {
+                source_id: format!("P{}", number + 1),
+                staves: vec![Staff::new(measures)],
+                ..Part::default()
+            }
+        })
+        .collect();
+    let mut score = Score {
+        parts,
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// One part of `count` bars of quarters.
+fn plain(count: usize) -> Score {
+    scored(vec![(0..count).map(|_| quarters()).collect()])
+}
+
+fn put(score: &mut Score, part: usize, bar: usize, event: usize, direction: Direction) {
+    score.parts[part].staves[0].measures[bar].voices[0].events[event]
+        .directions_mut()
+        .push(direction);
+}
+
+fn direction(kind: DirectionKind) -> Direction {
+    Direction {
+        kind,
+        placement: None,
+        source_height: None,
+        offset: Beats::default(),
+        shift: 0,
+        align: None,
+    }
+}
+
+fn enclosed(text: &str, enclosure: Enclosure) -> Direction {
+    direction(DirectionKind::Rehearsal {
+        text: text.to_owned(),
+        enclosure,
+    })
+}
+
+fn letter(text: &str) -> Direction {
+    enclosed(text, Enclosure::Rectangle)
+}
+
+fn words(text: &str, bold: bool) -> Direction {
+    direction(DirectionKind::Words {
+        text: text.to_owned(),
+        italic: false,
+        bold,
+        size: None,
+    })
+}
+
+fn opened(score: Score, font: SmuflFont) -> Session {
+    Session::open(
+        Document::new(score, EngraveOptions::default()),
+        font,
+        Box::new(NominalText),
+    )
+}
+
+fn event(session: &Session, part: usize, bar: usize, index: usize) -> Id {
+    session.score().parts[part].staves[0].measures[bar].voices[0].events[index].id()
+}
+
+fn held(session: &Session, part: usize, bar: usize, index: usize) -> [Source; 1] {
+    [Source::new(event(session, part, bar, index))]
+}
+
+fn mark(id: Id, index: usize) -> Source {
+    Source::attached(id, Attached::Direction, index)
+}
+
+fn directions(session: &Session, part: usize, bar: usize, index: usize) -> &[Direction] {
+    session.score().parts[part].staves[0].measures[bar].voices[0].events[index].directions()
+}
+
+/// Every rehearsal mark of a part, as its bar and text.
+fn letters(session: &Session, part: usize) -> Vec<(usize, String)> {
+    session.score().parts[part].staves[0]
+        .measures
+        .iter()
+        .enumerate()
+        .flat_map(|(bar, measure)| {
+            measure.voices[0]
+                .events
+                .iter()
+                .flat_map(Event::directions)
+                .filter_map(move |direction| match &direction.kind {
+                    DirectionKind::Rehearsal { text, .. } => Some((bar, text.clone())),
+                    _ => None,
+                })
+        })
+        .collect()
+}
+
+fn run(marks: &[(usize, &str)]) -> Vec<(usize, String)> {
+    marks
+        .iter()
+        .map(|&(bar, text)| (bar, text.to_owned()))
+        .collect()
+}
+
+fn saved(session: &Session) -> String {
+    serde_json::to_string(session.score()).expect("a score is writable")
+}
+
+/// Applies `commands`, having seen that they rewrite no list twice and that one
+/// undo restores the score exactly.
+fn applied(session: &mut Session, commands: Vec<Command>) {
+    let mut events = HashSet::new();
+    for command in &commands {
+        if let Command::SetDirections { event, .. } = command {
+            assert!(events.insert(*event), "one list is rewritten twice");
+        }
+    }
+    let before = saved(session);
+    session.apply(commands).expect("the batch applies");
+    let after = saved(session);
+    session.undo().expect("there is something to undo");
+    assert_eq!(saved(session), before);
+    session.redo().expect("there is something to redo");
+    assert_eq!(saved(session), after);
+}
+
+fn set(session: &mut Session, held: &[Source], change: MarkChange) {
+    let commands = session.mark_set(held, &change).expect("something changes");
+    applied(session, commands);
+}
+
+fn sign(session: &mut Session, held: &[Source], sign: RepeatSign) {
+    set(session, held, MarkChange::Repeat(sign));
+}
+
+fn rehearse(session: &mut Session, bar: usize, style: RehearsalStyle) {
+    let at = held(session, 0, bar, 0);
+    set(session, &at, MarkChange::Rehearsal(style));
+}
+
+fn erase(session: &mut Session, picks: &[Source]) -> Vec<Id> {
+    let picks: Vec<_> = picks
+        .iter()
+        .map(|&source| (source, MarkRole::Direction))
+        .collect();
+    let erasure = session.erasure(&picks).expect("marks are erasable");
+    applied(session, erasure.commands);
+    erasure.owners
+}
+
+fn ink(session: &Session, source: Source) -> Vec<Rect> {
+    (0..session.page_count())
+        .flat_map(|page| session.within(page, Rect::new(-1e4, -1e4, 1e4, 1e4)))
+        .filter(|target| target.source == source)
+        .map(|target| target.rect)
+        .collect()
+}
+
+fn ticked(session: &Session, held: &[Source]) -> Vec<RepeatSign> {
+    session.place_marks(held).expect("offered").repeats
+}
+
+#[test]
+fn sign_goes_on_the_top_staff_from_a_lower_part() {
+    let score = scored(vec![
+        vec![quarters(), quarters()],
+        vec![quarters(), quarters()],
+    ]);
+    let mut session = opened(score, font_or_skip!());
+    let lower = held(&session, 1, 1, 2);
+
+    sign(&mut session, &lower, RepeatSign::Segno);
+    assert_eq!(
+        directions(&session, 0, 1, 0),
+        [direction(DirectionKind::Segno)]
+    );
+    sign(&mut session, &lower, RepeatSign::Coda);
+    assert_eq!(
+        directions(&session, 0, 1, 0)[1],
+        direction(DirectionKind::Coda)
+    );
+    sign(&mut session, &lower, RepeatSign::ToCoda);
+    assert_eq!(
+        directions(&session, 0, 1, 3),
+        [Direction {
+            offset: Beats::new(1, 4),
+            align: Some(DirectionAlign::Right),
+            ..words("To Coda", true)
+        }]
+    );
+    assert!(
+        session.score().parts[1].staves[0].measures[1].voices[0]
+            .events
+            .iter()
+            .all(|event| event.directions().is_empty())
+    );
+    assert_eq!(
+        ticked(&session, &lower),
+        [RepeatSign::Segno, RepeatSign::Coda, RepeatSign::ToCoda]
+    );
+}
+
+#[test]
+fn sign_hangs_on_a_note_that_began_earlier() {
+    let score = scored(vec![vec![whole()], vec![quarters()]]);
+    let mut session = opened(score, font_or_skip!());
+    let lower = held(&session, 1, 0, 2);
+
+    sign(&mut session, &lower, RepeatSign::DcAlFine);
+    assert_eq!(
+        directions(&session, 0, 0, 0)[0].offset,
+        Beats::from_integer(1)
+    );
+
+    // Of two voices whose last notes start together, the first voice's.
+    let halves = || vec![note(NoteValue::Half), note(NoteValue::Half)];
+    let mut score = scored(vec![vec![halves()]]);
+    score.parts[0].staves[0].measures[0].voices.insert(
+        0,
+        Voice {
+            number: 2,
+            events: halves(),
+        },
+    );
+    score.assign_ids();
+    let mut session = opened(score, font_or_skip!());
+    let voices = &session.score().parts[0].staves[0].measures[0].voices;
+    let (second, first) = (voices[0].events[1].id(), voices[1].events[1].id());
+    sign(&mut session, &[Source::new(second)], RepeatSign::Fine);
+    let score = session.score();
+    let Some(Located::Chord(at)) = score.locate(first) else {
+        panic!("the note is there");
+    };
+    let hung = score.event(at).expect("located").directions();
+    assert_eq!(hung.len(), 1);
+    assert_eq!(hung[0].offset, Beats::new(1, 2));
+}
+
+#[test]
+fn sign_from_selected_bars_takes_the_first() {
+    let mut session = opened(plain(4), font_or_skip!());
+    let range = BarRange {
+        from: BarAt {
+            part: 0,
+            staff: 0,
+            measure: 2,
+        },
+        to: BarAt {
+            part: 0,
+            staff: 0,
+            measure: 1,
+        },
+        stack: false,
+    };
+    let selected: Vec<Source> = session
+        .bars_held(&range)
+        .expect("drawn")
+        .ids
+        .into_iter()
+        .rev()
+        .map(Source::new)
+        .collect();
+
+    sign(&mut session, &selected, RepeatSign::Coda);
+    assert_eq!(
+        directions(&session, 0, 1, 0),
+        [direction(DirectionKind::Coda)]
+    );
+}
+
+#[test]
+fn sign_comes_off_again() {
+    let mut session = opened(plain(2), font_or_skip!());
+    let at = held(&session, 0, 1, 1);
+    let empty = saved(&session);
+    for chosen in SIGNS {
+        sign(&mut session, &at, chosen);
+        assert_eq!(ticked(&session, &at), [chosen]);
+        sign(&mut session, &at, chosen);
+        assert!(ticked(&session, &at).is_empty());
+        assert_eq!(saved(&session), empty, "{chosen:?}");
+    }
+
+    // Imported ones are found wherever they stand in the bar, in any case;
+    // words that are not bold are not the sign.
+    let mut score = plain(1);
+    put(&mut score, 0, 0, 1, direction(DirectionKind::Segno));
+    put(&mut score, 0, 0, 2, words("d.c. AL FINE", true));
+    put(&mut score, 0, 0, 3, words("Fine", false));
+    let mut session = opened(score, font_or_skip!());
+    let at = held(&session, 0, 0, 0);
+    assert_eq!(
+        ticked(&session, &at),
+        [RepeatSign::Segno, RepeatSign::DcAlFine]
+    );
+    sign(&mut session, &at, RepeatSign::Segno);
+    sign(&mut session, &at, RepeatSign::DcAlFine);
+    assert!(directions(&session, 0, 0, 1).is_empty());
+    assert!(directions(&session, 0, 0, 2).is_empty());
+    assert_eq!(directions(&session, 0, 0, 3), [words("Fine", false)]);
+}
+
+#[test]
+fn sign_held_alone_is_its_own_place() {
+    let mut score = scored(vec![vec![quarters()], vec![quarters()]]);
+    put(&mut score, 1, 0, 2, direction(DirectionKind::Segno));
+    let metronome = DirectionKind::Metronome {
+        beat: NoteValue::Quarter,
+        dots: 0,
+        per_minute: "120".into(),
+        parentheses: false,
+    };
+    put(&mut score, 1, 0, 1, direction(metronome));
+    put(
+        &mut score,
+        1,
+        0,
+        3,
+        Direction {
+            offset: Beats::new(-1, 8),
+            ..letter("A")
+        },
+    );
+    let mut session = opened(score, font_or_skip!());
+    let segno = [mark(event(&session, 1, 0, 2), 0)];
+    let tempo = [mark(event(&session, 1, 0, 1), 0)];
+    let rehearsal = [mark(event(&session, 1, 0, 3), 0)];
+
+    assert!(session.place_marks(&tempo).expect("offered").metronome);
+    let both = [tempo[0], segno[0]];
+    assert!(!session.place_marks(&both).expect("offered").metronome);
+
+    sign(&mut session, &segno, RepeatSign::Segno);
+    assert!(directions(&session, 1, 0, 2).is_empty());
+    assert!(directions(&session, 0, 0, 0).is_empty());
+
+    assert_eq!(
+        session.place_marks(&rehearsal).expect("offered").rehearsal,
+        Some(RehearsalStyle::Letter)
+    );
+    set(
+        &mut session,
+        &rehearsal,
+        MarkChange::Rehearsal(RehearsalStyle::Letter),
+    );
+    assert!(directions(&session, 1, 0, 3).is_empty());
+    assert!(directions(&session, 0, 0, 0).is_empty());
+}
+
+#[test]
+fn sign_of_another_kind_ignores_the_mark_held() {
+    let mut score = scored(vec![vec![quarters()], vec![quarters()]]);
+    put(&mut score, 1, 0, 2, letter("A"));
+    let mut session = opened(score, font_or_skip!());
+    let held_letter = [mark(event(&session, 1, 0, 2), 0)];
+
+    // The words end the bar on the top staff, and are ticked from there.
+    sign(&mut session, &held_letter, RepeatSign::Fine);
+    assert_eq!(
+        directions(&session, 0, 0, 3),
+        [Direction {
+            offset: Beats::new(1, 4),
+            align: Some(DirectionAlign::Right),
+            ..words("Fine", true)
+        }]
+    );
+    assert_eq!(directions(&session, 1, 0, 2), [letter("A")]);
+    assert_eq!(ticked(&session, &held_letter), [RepeatSign::Fine]);
+
+    // And a letter goes to the start of the bar, whatever sign is held.
+    let fine = [mark(event(&session, 0, 0, 3), 0)];
+    assert_eq!(session.place_marks(&fine).expect("offered").rehearsal, None);
+    set(
+        &mut session,
+        &fine,
+        MarkChange::Rehearsal(RehearsalStyle::Letter),
+    );
+    assert_eq!(directions(&session, 0, 0, 0), [letter("A")]);
+}
+
+#[test]
+fn sign_beside_a_held_sign_goes_to_its_own_end_of_the_bar() {
+    let mut session = opened(plain(1), font_or_skip!());
+    let first = held(&session, 0, 0, 0);
+    sign(&mut session, &first, RepeatSign::Segno);
+    let segno = [mark(event(&session, 0, 0, 0), 0)];
+    sign(&mut session, &segno, RepeatSign::Fine);
+    assert_eq!(directions(&session, 0, 0, 0).len(), 1);
+    assert_eq!(directions(&session, 0, 0, 3).len(), 1);
+    assert_eq!(
+        ticked(&session, &segno),
+        [RepeatSign::Segno, RepeatSign::Fine]
+    );
+}
+
+#[test]
+fn sign_words_end_at_the_barline() {
+    let mut session = opened(plain(3), font_or_skip!());
+    for (bar, chosen) in [(1, RepeatSign::DsAlCoda), (2, RepeatSign::Fine)] {
+        let at = held(&session, 0, bar, 0);
+        sign(&mut session, &at, chosen);
+        let drawn = session.bars_in(
+            0,
+            &BarRange::one(BarAt {
+                part: 0,
+                staff: 0,
+                measure: bar,
+            }),
+        )[0];
+        let rects = ink(&session, mark(event(&session, 0, bar, 3), 0));
+        let right = rects.iter().map(|rect| rect.right).fold(f32::MIN, f32::max);
+        // At the end of a system the engraver keeps a little clear of the line.
+        assert!(
+            (drawn.right - 0.5..=drawn.right + 0.01).contains(&right),
+            "{chosen:?} ends at {right}, the bar at {}",
+            drawn.right
+        );
+    }
+}
+
+#[test]
+fn sign_in_a_part_view_is_drawn() {
+    let score = scored(vec![vec![quarters()], vec![quarters()]]);
+    let mut session = opened(score, font_or_skip!());
+    let part = session.score().parts[1].id;
+    session.set_view(View::Part(part)).expect("a part");
+
+    let at = held(&session, 1, 0, 2);
+    sign(&mut session, &at, RepeatSign::Segno);
+    assert_eq!(
+        directions(&session, 1, 0, 0),
+        [direction(DirectionKind::Segno)]
+    );
+    assert!(!ink(&session, mark(event(&session, 1, 0, 0), 0)).is_empty());
+}
+
+#[test]
+fn sign_on_a_gathered_rest() {
+    let score = scored(vec![
+        (0..4).map(|_| quarters()).collect(),
+        (0..4).map(|_| silent()).collect(),
+    ]);
+    let mut session = opened(score, font_or_skip!());
+    let part = session.score().parts[1].id;
+    session.set_view(View::Part(part)).expect("a part");
+    let range = BarRange::one(BarAt {
+        part: 1,
+        staff: 0,
+        measure: 0,
+    });
+    let gathered = session.bars_held(&range).expect("drawn").ids;
+    assert_eq!(gathered.len(), 4, "the four bars are one rest");
+
+    // What selecting the rest holds, and what a click on it names.
+    let all: Vec<Source> = gathered.iter().copied().map(Source::new).collect();
+    sign(&mut session, &all, RepeatSign::Segno);
+    let first = held(&session, 1, 0, 0);
+    sign(&mut session, &first, RepeatSign::Fine);
+    assert_eq!(directions(&session, 1, 0, 0).len(), 2);
+    assert!((1..4).all(|bar| directions(&session, 1, bar, 0).is_empty()));
+}
+
+#[test]
+fn sign_skips_a_hidden_top_staff() {
+    let mut score = scored(vec![vec![silent()], vec![quarters()]]);
+    score.parts[0].staves[0].measures[0].hidden_in_source = true;
+    let mut session = opened(score, font_or_skip!());
+
+    let at = held(&session, 1, 0, 1);
+    sign(&mut session, &at, RepeatSign::Segno);
+    assert!(directions(&session, 0, 0, 0).is_empty());
+    assert_eq!(
+        directions(&session, 1, 0, 0),
+        [direction(DirectionKind::Segno)]
+    );
+}
+
+#[test]
+fn sign_needs_more_than_a_grace() {
+    let mut score = plain(1);
+    if let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0] {
+        chord.graces = vec![Grace::single(Pitch::new(Step::D, 0, 5), NoteValue::Eighth)];
+    }
+    score.assign_ids();
+    let session = opened(score, font_or_skip!());
+    let Event::Chord(chord) = &session.score().parts[0].staves[0].measures[0].voices[0].events[0]
+    else {
+        panic!("a chord");
+    };
+    let grace = [Source::new(chord.graces[0].notes[0].id)];
+
+    let change = MarkChange::Repeat(RepeatSign::Segno);
+    for held in [&grace[..], &[]] {
+        assert_eq!(session.place_marks(held), None);
+        assert_eq!(session.mark_set(held, &change), None);
+    }
+    // A note names its chord.
+    assert!(
+        session
+            .place_marks(&[Source::new(chord.notes[0].id)])
+            .is_some()
+    );
+}
+
+#[test]
+fn rehearsal_goes_to_the_start_of_the_bar() {
+    let score = scored(vec![
+        vec![quarters(), quarters()],
+        vec![quarters(), quarters()],
+    ]);
+    let mut session = opened(score, font_or_skip!());
+    let lower = held(&session, 1, 1, 2);
+
+    set(
+        &mut session,
+        &lower,
+        MarkChange::Rehearsal(RehearsalStyle::Letter),
+    );
+    assert_eq!(directions(&session, 0, 1, 0), [letter("A")]);
+    assert_eq!(
+        session.place_marks(&lower).expect("offered").rehearsal,
+        Some(RehearsalStyle::Letter)
+    );
+}
+
+#[test]
+fn rehearsal_stands_by_moment_in_any_voice() {
+    // Hung on the second note, back at the start of the bar.
+    let mut score = plain(1);
+    put(
+        &mut score,
+        0,
+        0,
+        1,
+        Direction {
+            offset: Beats::new(-1, 4),
+            ..letter("A")
+        },
+    );
+    let hung = score;
+    // And on a second voice.
+    let mut score = plain(1);
+    let mut events = whole();
+    events[0].directions_mut().push(letter("A"));
+    score.parts[0].staves[0].measures[0]
+        .voices
+        .push(Voice { number: 2, events });
+    score.assign_ids();
+
+    for score in [hung, score] {
+        let mut session = opened(score, font_or_skip!());
+        let at = held(&session, 0, 0, 0);
+        assert_eq!(
+            session.place_marks(&at).expect("offered").rehearsal,
+            Some(RehearsalStyle::Letter)
+        );
+        rehearse(&mut session, 0, RehearsalStyle::Letter);
+        assert!(
+            session.score().parts[0].staves[0].measures[0]
+                .voices
+                .iter()
+                .flat_map(|voice| &voice.events)
+                .all(|event| event.directions().is_empty())
+        );
+    }
+}
+
+#[test]
+fn rehearsal_counts_each_style_apart() {
+    use RehearsalStyle::{Letter, Measure, Number};
+    let mut session = opened(plain(10), font_or_skip!());
+    for (bar, style) in [
+        (0, Letter),
+        (4, Number),
+        (5, Letter),
+        (6, Number),
+        (7, Measure),
+        (8, Letter),
+        (9, Number),
+    ] {
+        rehearse(&mut session, bar, style);
+        let at = held(&session, 0, bar, 0);
+        assert_eq!(
+            session.place_marks(&at).expect("offered").rehearsal,
+            Some(style)
+        );
+    }
+    assert_eq!(
+        letters(&session, 0),
+        run(&[
+            (0, "A"),
+            (4, "1"),
+            (5, "B"),
+            (6, "2"),
+            (7, "8"),
+            (8, "C"),
+            (9, "3")
+        ])
+    );
+    assert_eq!(
+        directions(&session, 0, 4, 0),
+        [enclosed("1", Enclosure::Circle)]
+    );
+    assert_eq!(directions(&session, 0, 7, 0), [letter("8")]);
+}
+
+#[test]
+fn rehearsal_after_z_doubles() {
+    let mut score = plain(3);
+    put(&mut score, 0, 0, 0, letter("Z"));
+    let mut session = opened(score, font_or_skip!());
+    rehearse(&mut session, 1, RehearsalStyle::Letter);
+    rehearse(&mut session, 2, RehearsalStyle::Letter);
+    assert_eq!(letters(&session, 0), run(&[(0, "Z"), (1, "AA"), (2, "BB")]));
+
+    let mut score = plain(3);
+    put(&mut score, 0, 0, 0, letter("Y"));
+    put(&mut score, 0, 2, 0, letter("Z"));
+    let mut session = opened(score, font_or_skip!());
+    rehearse(&mut session, 1, RehearsalStyle::Letter);
+    assert_eq!(letters(&session, 0), run(&[(0, "Y"), (1, "Z"), (2, "AA")]));
+}
+
+#[test]
+fn rehearsal_takes_over_the_enclosure() {
+    let mut score = plain(5);
+    put(&mut score, 0, 0, 0, enclosed("A", Enclosure::Circle));
+    put(&mut score, 0, 1, 0, enclosed("7", Enclosure::None));
+    let mut session = opened(score, font_or_skip!());
+    rehearse(&mut session, 3, RehearsalStyle::Letter);
+    rehearse(&mut session, 4, RehearsalStyle::Number);
+    assert_eq!(
+        directions(&session, 0, 3, 0),
+        [enclosed("B", Enclosure::Circle)]
+    );
+    assert_eq!(
+        directions(&session, 0, 4, 0),
+        [enclosed("8", Enclosure::None)]
+    );
+}
+
+#[test]
+fn rehearsal_put_between_moves_the_later_on() {
+    let mut score = scored(vec![
+        (0..5).map(|_| quarters()).collect(),
+        (0..5).map(|_| quarters()).collect(),
+    ]);
+    for (bar, text) in [(0, "A"), (2, "B"), (3, "C"), (4, "D")] {
+        put(&mut score, 0, bar, 0, letter(text));
+    }
+    // Another staff's copy of B, at another moment of the bar.
+    put(&mut score, 1, 2, 1, letter("B"));
+    let mut session = opened(score, font_or_skip!());
+
+    rehearse(&mut session, 1, RehearsalStyle::Letter);
+    assert_eq!(
+        letters(&session, 0),
+        run(&[(0, "A"), (1, "B"), (2, "C"), (3, "D"), (4, "E")])
+    );
+    assert_eq!(letters(&session, 1), run(&[(2, "C")]));
+}
+
+/// Five letters, C on a lower staff too, and a dynamic beside D.
+fn lettered() -> Score {
+    let mut score = scored(vec![
+        (0..5).map(|_| quarters()).collect(),
+        (0..5).map(|_| quarters()).collect(),
+    ]);
+    put(
+        &mut score,
+        0,
+        3,
+        0,
+        direction(DirectionKind::Dynamic("f".into())),
+    );
+    for (bar, text) in ["A", "B", "C", "D", "E"].into_iter().enumerate() {
+        put(&mut score, 0, bar, 0, letter(text));
+    }
+    put(&mut score, 1, 2, 0, letter("C"));
+    score
+}
+
+#[test]
+fn rehearsal_taken_off_moves_the_later_back() {
+    let mut session = opened(lettered(), font_or_skip!());
+    let moved = run(&[(0, "A"), (2, "B"), (3, "C"), (4, "D")]);
+
+    // Choosing the item again.
+    rehearse(&mut session, 1, RehearsalStyle::Letter);
+    assert_eq!(letters(&session, 0), moved);
+    assert_eq!(letters(&session, 1), run(&[(2, "B")]));
+    session.undo().expect("undoable");
+
+    // Delete, which selects what the mark stood on alone.
+    let b = event(&session, 0, 1, 0);
+    let owners = erase(&mut session, &[mark(b, 0)]);
+    assert_eq!(letters(&session, 0), moved);
+    assert_eq!(letters(&session, 1), run(&[(2, "B")]));
+    assert_eq!(owners.len(), 1);
+    session.undo().expect("undoable");
+
+    // One copy takes the other with it.
+    let below = event(&session, 1, 2, 0);
+    erase(&mut session, &[mark(below, 0)]);
+    assert_eq!(
+        letters(&session, 0),
+        run(&[(0, "A"), (1, "B"), (3, "C"), (4, "D")])
+    );
+    assert!(letters(&session, 1).is_empty());
+    session.undo().expect("undoable");
+
+    // Two letters at once, with a dynamic beside a letter that moves back.
+    let [b, c, d] = [1, 2, 3].map(|bar| event(&session, 0, bar, 0));
+    let owners = erase(&mut session, &[mark(c, 0), mark(d, 0), mark(b, 0)]);
+    assert_eq!(letters(&session, 0), run(&[(0, "A"), (3, "B"), (4, "C")]));
+    assert!(letters(&session, 1).is_empty());
+    assert_eq!(directions(&session, 0, 3, 0), [letter("B")]);
+    assert_eq!(owners.len(), 3);
+}
+
+#[test]
+fn rehearsal_emptied_moves_the_later_back() {
+    let mut session = opened(lettered(), font_or_skip!());
+    let empty = |session: &mut Session, part, bar| {
+        let id = event(session, part, bar, 0);
+        let nth = mark(id, 0).nth;
+        let commands = session
+            .rewording(id, nth, MarkRole::Direction, "  ")
+            .expect("a mark is retyped");
+        applied(session, commands);
+    };
+
+    empty(&mut session, 0, 1);
+    assert_eq!(
+        letters(&session, 0),
+        run(&[(0, "A"), (2, "B"), (3, "C"), (4, "D")])
+    );
+    assert_eq!(letters(&session, 1), run(&[(2, "B")]));
+    session.undo().expect("undoable");
+
+    // One copy takes the other with it.
+    empty(&mut session, 1, 2);
+    assert_eq!(
+        letters(&session, 0),
+        run(&[(0, "A"), (1, "B"), (3, "C"), (4, "D")])
+    );
+    assert!(letters(&session, 1).is_empty());
+}
+
+#[test]
+fn rehearsal_numbers_in_a_row_from_the_first_bar() {
+    use RehearsalStyle::Number;
+    let mut session = opened(plain(3), font_or_skip!());
+    for bar in 0..3 {
+        rehearse(&mut session, bar, Number);
+        let at = held(&session, 0, bar, 0);
+        assert_eq!(
+            session.place_marks(&at).expect("offered").rehearsal,
+            Some(Number)
+        );
+    }
+    assert_eq!(letters(&session, 0), run(&[(0, "1"), (1, "2"), (2, "3")]));
+
+    // One put between moves the later on, and taking it off moves it back.
+    rehearse(&mut session, 1, Number);
+    assert_eq!(letters(&session, 0), run(&[(0, "1"), (2, "2")]));
+    let between = saved(&session);
+    rehearse(&mut session, 1, Number);
+    assert_eq!(letters(&session, 0), run(&[(0, "1"), (1, "2"), (2, "3")]));
+    rehearse(&mut session, 1, Number);
+    assert_eq!(saved(&session), between);
+}
+
+#[test]
+fn rehearsal_typed_by_hand_ends_the_run() {
+    let mut score = plain(5);
+    for (bar, text) in [(0, "A"), (2, "B"), (3, "Q"), (4, "C")] {
+        put(&mut score, 0, bar, 0, letter(text));
+    }
+    let mut session = opened(score, font_or_skip!());
+    rehearse(&mut session, 1, RehearsalStyle::Letter);
+    assert_eq!(
+        letters(&session, 0),
+        run(&[(0, "A"), (1, "B"), (2, "C"), (3, "Q"), (4, "C")])
+    );
+    session.undo().expect("undoable");
+
+    rehearse(&mut session, 0, RehearsalStyle::Letter);
+    assert_eq!(letters(&session, 0), run(&[(2, "A"), (3, "Q"), (4, "C")]));
+}
+
+#[test]
+fn rehearsal_of_another_style_is_replaced() {
+    let mut score = plain(6);
+    for (bar, text) in [(0, "A"), (1, "B"), (2, "C")] {
+        put(&mut score, 0, bar, 0, letter(text));
+    }
+    put(&mut score, 0, 4, 0, enclosed("1", Enclosure::Circle));
+    put(&mut score, 0, 5, 0, letter("Intro"));
+    let mut session = opened(score, font_or_skip!());
+
+    // The letters after it move back and the numbers after it move on.
+    rehearse(&mut session, 1, RehearsalStyle::Number);
+    assert_eq!(
+        letters(&session, 0),
+        run(&[(0, "A"), (1, "1"), (2, "B"), (4, "2"), (5, "Intro")])
+    );
+    assert_eq!(
+        directions(&session, 0, 1, 0),
+        [enclosed("1", Enclosure::Circle)]
+    );
+
+    rehearse(&mut session, 5, RehearsalStyle::Letter);
+    assert_eq!(directions(&session, 0, 5, 0), [letter("C")]);
+}
+
+#[test]
+fn rehearsal_read_as_another_style_still_comes_off() {
+    let mut score = plain(4);
+    put(&mut score, 0, 0, 0, letter("1"));
+    put(&mut score, 0, 3, 0, letter("2"));
+    let mut session = opened(score, font_or_skip!());
+    let before = saved(&session);
+
+    // Uncircled as the others are, "2" in bar 2 reads as that bar's number.
+    rehearse(&mut session, 1, RehearsalStyle::Number);
+    assert_eq!(letters(&session, 0), run(&[(0, "1"), (1, "2"), (3, "3")]));
+    rehearse(&mut session, 1, RehearsalStyle::Number);
+    assert_eq!(saved(&session), before);
+
+    // And "1" in bar 1 as a number.
+    let mut session = opened(plain(1), font_or_skip!());
+    let empty = saved(&session);
+    rehearse(&mut session, 0, RehearsalStyle::Measure);
+    rehearse(&mut session, 0, RehearsalStyle::Measure);
+    assert_eq!(saved(&session), empty);
+}

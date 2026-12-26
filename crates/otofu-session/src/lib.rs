@@ -50,6 +50,7 @@ mod curves;
 mod hairpins;
 mod insert;
 mod keys;
+mod marks;
 mod rebar;
 mod tuplet;
 
@@ -58,6 +59,9 @@ pub use change::{BarChange, BarMarks};
 use curves::places;
 pub use keys::{Caret, CaretLine, KeyEntry, KeyEvent, KeyedEntry, Pressed, With};
 use keys::{notes_of, sign_context, voice_of};
+pub use marks::{
+    MarkChange, PlaceMarks, RehearsalStyle, RepeatSign, StaffText, TempoText, TextKind,
+};
 
 /// A drawn bar of a [`BarRange`], and the score's measures it stands for:
 /// several for a gathered rest.
@@ -1405,7 +1409,8 @@ impl Session {
     ///
     /// Empty text clears a credit or a name, which stops it being drawn at all.
     /// Blank words or rehearsal mark take the direction off, since kept they
-    /// would be a mark nobody can see or click. A lyric keeps empty text: a
+    /// would be a mark nobody can see or click. A rehearsal mark goes as
+    /// [`Session::erasure`] takes it off. A lyric keeps empty text: a
     /// blank syllable is a real thing to have typed.
     pub fn rewording(&self, id: Id, nth: u16, role: MarkRole, text: &str) -> Option<Vec<Command>> {
         let blank = |text: &str| (!text.is_empty()).then(|| text.to_owned());
@@ -1449,8 +1454,15 @@ impl Session {
                 Command::SetLyrics { chord: id, lyrics }
             }
             Written::Said(_) => {
-                let mut directions = self.event_of(id)?.directions().to_vec();
                 let at = listed(id, nth, Attached::Direction)?;
+                if text.trim().is_empty() {
+                    // Nothing is rewritten for a mark that is no rehearsal mark.
+                    let rehearsals = self.rehearsals_erased(&HashSet::from([(id, at)]));
+                    if !rehearsals.is_empty() {
+                        return Some(marks::set_directions(rehearsals).collect());
+                    }
+                }
+                let mut directions = self.event_of(id)?.directions().to_vec();
                 if text.trim().is_empty() {
                     directions.remove(at);
                 } else {
@@ -1757,6 +1769,9 @@ impl Session {
     /// a second would name indices the first one moved. One batch, so one undo
     /// restores everything.
     ///
+    /// A rehearsal mark goes from every staff that holds it, and the letters or
+    /// numbers after it move back.
+    ///
     /// A tie, a slur or a hairpin has no owner to select next: it hangs on
     /// two, and neither is the obvious one.
     pub fn erasure(&self, picks: &[(Source, MarkRole)]) -> Option<Erasure> {
@@ -1838,6 +1853,12 @@ impl Session {
                 .insert(end.index);
         }
 
+        let picked: HashSet<(Id, usize)> = taken
+            .iter()
+            .flat_map(|(id, wanted)| wanted.directions.iter().map(|&index| (*id, index)))
+            .collect();
+        let mut rehearsals = self.rehearsals_erased(&picked);
+
         let mut owners: Vec<Id> = Vec::new();
         for (id, wanted) in &taken {
             let before = commands.len();
@@ -1856,10 +1877,16 @@ impl Session {
                     });
                 }
             } else if let Some(event) = self.event_of(*id) {
+                // One list for the event, with what the rehearsal marks did.
+                let rehearsed = rehearsals.remove(id);
                 let directions: Vec<Direction> = event
                     .directions()
                     .iter()
                     .enumerate()
+                    .filter_map(|(index, direction)| match &rehearsed {
+                        Some(slots) => Some((index, slots[index].as_ref()?)),
+                        None => Some((index, direction)),
+                    })
                     .filter(|(index, direction)| {
                         !(wanted.directions.contains(index)
                             && matches!(
@@ -1876,7 +1903,7 @@ impl Session {
                     })
                     .map(|(_, direction)| direction.clone())
                     .collect();
-                if directions.len() != event.directions().len() {
+                if directions != event.directions() {
                     let written = event.directions().iter().enumerate().any(|(index, held)| {
                         wanted.directions.contains(&index)
                             && matches!(
@@ -1975,6 +2002,9 @@ impl Session {
                 }
             }
         }
+
+        // What is left changes events nothing was picked on.
+        commands.extend(marks::set_directions(rehearsals));
 
         Some(Erasure {
             commands: self.mended(commands),

@@ -7,6 +7,7 @@
 use otofu_document::Document;
 use otofu_drawlist::Page;
 use otofu_engrave::hit::Target;
+use otofu_engrave::layout::Source;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
@@ -16,7 +17,8 @@ use otofu_model::{
 };
 use otofu_session::{
     BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, Entry, Held,
-    KeyedEntry, Marked, NewDocument, PartView, Pressed, Reading, RhythmRefusal, Session, View,
+    KeyedEntry, MarkChange, Marked, NewDocument, PartView, PlaceMarks, Pressed, Reading,
+    RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText, TempoText, TextKind, View,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -660,4 +662,69 @@ fn other_text_is_no_clip() {
         let answer = serde_json::to_string(&session.paste_bars(&target, text)).expect("writable");
         assert_eq!(answer, r#"{"Err":"NotBars"}"#, "for {text:?}");
     }
+}
+
+#[test]
+fn a_mark_change_and_place_marks_cross() {
+    let changes = [
+        (
+            MarkChange::Text(StaffText {
+                text: "dolce".into(),
+                kind: TextKind::Expressive,
+            }),
+            r#"{"Text":{"text":"dolce","kind":"Expressive"}}"#,
+        ),
+        (
+            MarkChange::Tempo(TempoText {
+                text: "Allegro".into(),
+                beat: NoteValue::Quarter,
+                dots: 1,
+                per_minute: "c. 120".into(),
+                parentheses: true,
+            }),
+            r#"{"Tempo":{"text":"Allegro","beat":"Quarter","dots":1,"per_minute":"c. 120","parentheses":true}}"#,
+        ),
+        (
+            MarkChange::Rehearsal(RehearsalStyle::Measure),
+            r#"{"Rehearsal":"Measure"}"#,
+        ),
+        (
+            MarkChange::Repeat(RepeatSign::DsAlCoda),
+            r#"{"Repeat":"DsAlCoda"}"#,
+        ),
+    ];
+    for (change, json) in changes {
+        assert_eq!(serde_json::to_string(&change).expect("writable"), json);
+        assert_eq!(
+            serde_json::from_str::<MarkChange>(json).expect("and readable"),
+            change
+        );
+    }
+
+    // What the shell does: the picks arrive as JSON and the answer goes back
+    // as it.
+    let mut session = opened(whole_note_bars(2), font_or_skip!());
+    let id = session.score().parts[0].staves[0].measures[1].voices[0].events[0].id();
+    let held: Vec<Source> = serde_json::from_str(&format!(r#"[{{"id":{},"nth":0}}]"#, id.number()))
+        .expect("picks read");
+    let commands = session
+        .mark_set(&held, &MarkChange::Repeat(RepeatSign::Segno))
+        .expect("a sign goes on");
+    let saved = |session: &Session| serde_json::to_string(session.score()).expect("writable");
+    let before = saved(&session);
+    session.apply(commands).expect("the batch applies");
+    session.undo().expect("there is something to undo");
+    assert_eq!(saved(&session), before);
+    session.redo().expect("there is something to redo");
+
+    let place = session.place_marks(&held).expect("offered");
+    let json = serde_json::to_string(&place).expect("writable");
+    assert_eq!(
+        json,
+        r#"{"text":{"text":"","kind":"Expressive"},"tempo":{"text":"","beat":"Quarter","dots":0,"per_minute":"","parentheses":false},"rehearsal":null,"repeats":["Segno"],"metronome":false}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<PlaceMarks>(&json).expect("and readable"),
+        place
+    );
 }
