@@ -7390,32 +7390,6 @@ fn erasure_takes_off_ties_and_slurs() {
     assert_restored(session.score(), &before);
 }
 
-#[test]
-fn erasure_has_nothing_to_do_for_lyrics() {
-    let font = font_or_skip!();
-    let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
-    chord.lyrics = vec![Lyric {
-        number: 1,
-        text: "sing".into(),
-        syllabic: Syllabic::Single,
-        extend: false,
-        align: LyricAlign::Center,
-    }];
-    let score = scored(vec![vec![Event::Chord(chord)]]);
-    let chord = event_id(&score, 0, 0, 0);
-    let session = opened(score, font);
-
-    let lyric = picks_with(&session, chord, MarkRole::Lyric);
-    assert!(!lyric.is_empty(), "the lyric is drawn");
-    assert_eq!(
-        session.erasure(&lyric),
-        Some(Erasure {
-            commands: Vec::new(),
-            owners: Vec::new(),
-        })
-    );
-}
-
 fn chord_at(session: &Session, index: usize) -> &Chord {
     match &voice_events(session, 0, 0)[index] {
         Event::Chord(chord) => chord,

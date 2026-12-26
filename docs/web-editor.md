@@ -217,6 +217,12 @@ loses its words stays at its note. A rehearsal mark is taken
 off every staff that holds it in its bar, and the letters or numbers that
 followed it in order move back.
 
+A click on a syllable, its hyphen or its line selects it, and Delete takes it
+off; the other syllables stay where they are. A hyphen remains across the gap
+only where there was one on both sides: "Twin-kle-y" without "kle" is
+"Twin-y", and "Twin-kle star" without "kle" is "Twin star". The note is then
+selected, so a second Delete removes that.
+
 A grace note selects its whole grace group; a digit sets the group's value, and
 grace notes take no dot.
 

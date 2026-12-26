@@ -1515,7 +1515,7 @@
   ///
   /// A selection of marks alone takes them off and selects what they were
   /// written on, so that a second Delete removes that; one the engine cannot
-  /// take off (a lyric) does nothing and stays selected. A tie, a slur or a
+  /// take off (an octave line) does nothing and stays selected. A tie, a slur or a
   /// hairpin leaves nothing selected.
   ///
   /// Otherwise the selection is cleared afterwards rather than moved onto

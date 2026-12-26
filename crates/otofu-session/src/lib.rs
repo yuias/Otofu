@@ -53,6 +53,7 @@ mod keys;
 mod marks;
 mod rebar;
 mod tuplet;
+mod typing;
 
 pub use bars::{BarEdit, BarRefusal};
 pub use change::{BarChange, BarMarks};
@@ -1763,7 +1764,7 @@ impl Session {
     /// `None` where any pick names the thing itself — a notehead, a rest, an
     /// accidental, a dot, a stem, a flag, a beam or a ledger line — and the
     /// caller runs [`Session::deletion`] instead. Anything else is a mark: a
-    /// pick of one this cannot take off (an octave line, a lyric) answers
+    /// pick of one this cannot take off (an octave line) answers
     /// `Some` with no commands, so that pressing Delete over it does not
     /// delete the note it hangs on.
     ///
@@ -1773,6 +1774,9 @@ impl Session {
     ///
     /// A rehearsal mark goes from every staff that holds it, and the letters or
     /// numbers after it move back.
+    ///
+    /// A syllable leaves the others where they are, and the hyphens beside it
+    /// are put right.
     ///
     /// A tie, a slur or a hairpin has no owner to select next: it hangs on
     /// two, and neither is the obvious one.
@@ -1786,6 +1790,7 @@ impl Session {
             arpeggio: bool,
             tremolo: bool,
             fingering: bool,
+            syllables: BTreeSet<usize>,
         }
 
         if picks.iter().any(|(_, role)| {
@@ -1843,7 +1848,9 @@ impl Session {
                 Attached::Arpeggio => wanted.arpeggio = true,
                 Attached::Tremolo => wanted.tremolo = true,
                 Attached::Fingering => wanted.fingering = true,
-                Attached::Lyric => {}
+                Attached::Lyric => {
+                    wanted.syllables.insert(index);
+                }
             }
         }
 
@@ -1860,6 +1867,14 @@ impl Session {
             .flat_map(|(id, wanted)| wanted.directions.iter().map(|&index| (*id, index)))
             .collect();
         let mut rehearsals = self.rehearsals_erased(&picked);
+
+        let mut lyric_lists = typing::LyricLists::new();
+        for (id, wanted) in &taken {
+            // From the end, so that the places still to go stay good.
+            for &index in wanted.syllables.iter().rev() {
+                self.remove_syllable(&mut lyric_lists, *id, index);
+            }
+        }
 
         let mut owners: Vec<Id> = Vec::new();
         for (id, wanted) in &taken {
@@ -1933,6 +1948,12 @@ impl Session {
                 match event {
                     Event::Chord(chord) => {
                         owner_ids = chord.notes.iter().map(|note| note.id).collect();
+                        if !wanted.syllables.is_empty()
+                            && let Some(lyrics) = lyric_lists.remove(id)
+                            && lyrics != chord.lyrics
+                        {
+                            commands.push(Command::SetLyrics { chord: *id, lyrics });
+                        }
                         let articulations: Vec<_> = chord
                             .articulations
                             .iter()
@@ -2012,6 +2033,7 @@ impl Session {
 
         // What is left changes events nothing was picked on.
         commands.extend(marks::set_directions(rehearsals));
+        commands.extend(self.set_lyrics(lyric_lists));
 
         Some(Erasure {
             commands: self.mended(commands),
@@ -3599,6 +3621,17 @@ impl Session {
                     if kind == Attached::Fermata && *event == source.id =>
                 {
                     fermata.is_some()
+                }
+                // By verse, since removing a syllable beside this one changes
+                // how it is hyphenated.
+                Command::SetLyrics { chord, lyrics }
+                    if kind == Attached::Lyric && *chord == source.id =>
+                {
+                    let Event::Chord(had) = event else {
+                        return true;
+                    };
+                    lyrics.get(at).map(|lyric| lyric.number)
+                        == had.lyrics.get(at).map(|lyric| lyric.number)
                 }
                 _ => true,
             })
