@@ -1,6 +1,6 @@
 //! What a window shows of its document: which page, and at what zoom.
 
-use std::collections::HashSet;
+use std::{cell::RefCell, collections::HashSet};
 
 use otofu_drawlist::{DrawItem, FontKind, FontSpec, FontStyle, Page, Point, Rect, Text, TextAlign};
 use otofu_engrave::{
@@ -16,8 +16,9 @@ use otofu_model::{
 use otofu_playback::Moment;
 use otofu_session::{
     Bar, BarAt, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, EntryMode, HeldBars,
-    KeyEntry, KeyEvent, Leave as TypeLeave, MarkChange, Marked, PlaceMarks, Pressed, Reading,
-    RhythmRefusal, StaffText, TempoText, TextKind, Toward, TypeLine, TypePlace, TypeSpot, With,
+    KeyEntry, KeyEvent, Leave as TypeLeave, LineKind, MarkChange, Marked, PlaceMarks, Pressed,
+    Reading, RhythmRefusal, StaffText, TempoText, TextKind, Toward, TypeLine, TypePlace, TypeSpot,
+    With,
 };
 
 use crate::{
@@ -374,7 +375,14 @@ pub struct Editor {
     /// Where the last right-click landed, kept while it is over text so that
     /// Edit Text opens what a double-click there would.
     context_text: Option<Point>,
+    /// [`Editor::line_rows`], with the selection it was asked about. The menu
+    /// is built on every frame it is open, and working these out over a large
+    /// selection takes longer than a frame.
+    line_rows: RefCell<Option<LineRows>>,
 }
+
+/// A selection, and the lines the menu offers for it with their ticks.
+type LineRows = (Vec<Source>, Vec<(LineKind, bool)>);
 
 impl Editor {
     /// Shows the first page, fitted to the width.
@@ -410,6 +418,7 @@ impl Editor {
             typing: None,
             stops: 0,
             context_text: None,
+            line_rows: RefCell::new(None),
         }
     }
 
@@ -1721,6 +1730,35 @@ impl Editor {
             .is_some()
     }
 
+    /// The lines that choosing would do something about for the selection,
+    /// each with whether it would be taken off.
+    pub fn line_rows(&self) -> Vec<(LineKind, bool)> {
+        const KINDS: [LineKind; 7] = [
+            LineKind::OctaveUp,
+            LineKind::OctaveDown,
+            LineKind::TwoOctavesUp,
+            LineKind::TwoOctavesDown,
+            LineKind::Trill,
+            LineKind::Pedal,
+            LineKind::PedalLine,
+        ];
+        let sources = self.sources();
+        if let Some((asked, rows)) = &*self.line_rows.borrow()
+            && *asked == sources
+        {
+            return rows.clone();
+        }
+        let session = self.doc.session();
+        let ticked = session.line_marks(&sources);
+        let rows: Vec<(LineKind, bool)> = KINDS
+            .into_iter()
+            .filter(|&kind| session.line_toggle(&sources, kind).is_some())
+            .map(|kind| (kind, ticked.contains(&kind)))
+            .collect();
+        self.line_rows.replace(Some((sources, rows.clone())));
+        rows
+    }
+
     /// What the page menu ticks for the selection.
     pub fn marked(&self) -> Marked {
         self.doc.session().marked(&self.ids())
@@ -1788,6 +1826,7 @@ impl Editor {
     /// Brings the view up to date with an edit. Returns whether the page shown
     /// has to be drawn again.
     pub fn settle(&mut self, changed: &Changed) -> bool {
+        self.line_rows.replace(None);
         let last = changed.pages.saturating_sub(1);
         let moved = self.index > last;
         if moved {
@@ -2013,6 +2052,10 @@ impl Editor {
                     _ => Hairpin::Diminuendo,
                 };
                 let commands = self.doc.session().hairpin_toggle(&self.sources(), shape);
+                self.remark(commands)
+            }
+            Action::Line(kind) => {
+                let commands = self.doc.session().line_toggle(&self.sources(), kind);
                 self.remark(commands)
             }
             Action::Dynamic(text) => {

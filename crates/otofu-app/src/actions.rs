@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, sync::LazyLock};
 
 use eframe::egui;
 use otofu_model::{Articulation, Clef, NoteValue, NoteheadShape};
-use otofu_session::{BarChange, ChordMark, RehearsalStyle, RepeatSign, View};
+use otofu_session::{BarChange, ChordMark, LineKind, RehearsalStyle, RepeatSign, View};
 use serde::Deserialize;
 
 use crate::{editor::Fit, prefs::Paper};
@@ -118,6 +118,8 @@ pub enum Action {
     Articulation(Articulation),
     /// A caesura, ornament, arpeggio or tremolo from the page menu, a toggle.
     ChordMark(ChordMark),
+    /// An octave line, trill line or pedal from the page menu, a toggle.
+    Line(LineKind),
     /// The page menu's Fermata, a toggle.
     Fermata,
     /// Asks for words on a staff: the page menu's Text….

@@ -3713,7 +3713,14 @@ impl Session {
     pub fn still_picked(&self, picks: &[Source], commands: &[Command]) -> Vec<Source> {
         let same_mark = |source: Source| {
             let Some((kind, at)) = source.attachment() else {
-                return true;
+                // A line taken off is gone, where a changed one comes back
+                // under its id.
+                let last = commands.iter().rev().find_map(|command| match command {
+                    Command::RemoveSpanner { id } if *id == source.id => Some(true),
+                    Command::AddSpanner { spanner } if spanner.id == source.id => Some(false),
+                    _ => None,
+                });
+                return last != Some(true);
             };
             let Some(event) = self.event_of(source.id) else {
                 return true;

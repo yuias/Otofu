@@ -158,6 +158,20 @@ top staff selected, and it replaces those it overlaps in its voice. With only th
 hairpin selected, the other key turns it round, the same key takes it off, and so
 does Delete.
 
+The context menu's Lines has Crescendo and Diminuendo, and draws the other lines
+over the selected notes; choosing one that is ticked takes it off. 8va, 8vb,
+15ma and 15mb put an octave line on each selected staff, from the first selected
+note to the last and on over ties. The notes stay where they stand on the page
+and their pitches move, so under an 8va they sound an octave higher than before;
+choosing another of the four turns the line. Trill with Line puts `tr` and a
+wavy line over the selected notes of each voice, and takes both off again. Pedal
+Signs and Pedal Line put a pedal under the lowest staff of each selected part,
+from the first selected note or rest to the end of the last, and each turns a
+pedal already there into its own form. A new line replaces those of its kind
+that it overlaps. Rests alone take a pedal but no other line, and grace notes
+alone take none. With only an octave line or a pedal selected, Lines turns it
+into another of its kind or takes it off.
+
 Delete takes off a selected octave line, trill line, glissando or pedal too; a
 pedal goes whole from any part of it. Taking off an octave line moves no note on
 the page: the notes that were under it change pitch instead, and sound as they

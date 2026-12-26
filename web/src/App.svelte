@@ -85,6 +85,7 @@
     type FormatInfo,
     type Held,
     type Leave,
+    type LineKind,
     type MarkChange,
     type Marked,
     type PlaceMarks,
@@ -536,7 +537,9 @@
   // ask the engine again. `settle` assigns `picks` after every edit.
   const holding: Held = $derived.by(() => {
     const answer = engine?.held(JSON.stringify(ids));
-    return answer ? JSON.parse(answer) : { notes: [], chords: [], graces: [], rests: [], curves: [] };
+    return answer
+      ? JSON.parse(answer)
+      : { notes: [], chords: [], graces: [], rests: [], curves: [], lines: [] };
   });
   // Read like `holding`, for the same reason.
   const marked: Marked = $derived.by(() => {
@@ -590,7 +593,9 @@
   // the same kinds `hints` offers the keys for. A grace takes no rest, so it
   // is left out of the second.
   const canDelete = $derived(
-    [notes, chords, graces, holding.rests, holding.curves].some((each) => each.length > 0),
+    [notes, chords, graces, holding.rests, holding.curves, holding.lines].some(
+      (each) => each.length > 0,
+    ),
   );
   const canRestToggle = $derived(
     notes.length > 0 || chords.length > 0 || holding.rests.length > 0,
@@ -675,6 +680,37 @@
     [{ Tremolo: 2 }, m.tremolo_2()],
     [{ Tremolo: 3 }, m.tremolo_3()],
   ]);
+  // By the groups the Lines submenu draws.
+  const lineChoices: [LineKind, string][][] = $derived([
+    [
+      ['OctaveUp', m.line_8va()],
+      ['OctaveDown', m.line_8vb()],
+      ['TwoOctavesUp', m.line_15ma()],
+      ['TwoOctavesDown', m.line_15mb()],
+    ],
+    [['Trill', m.line_trill()]],
+    [
+      ['Pedal', m.line_pedal()],
+      ['PedalLine', m.line_pedal_line()],
+    ],
+  ]);
+  /// The lines that choosing would do something about for the selection, each
+  /// with whether it would be taken off. Read only inside the open page menu,
+  /// which is what makes it asked then: over a large selection the engine takes
+  /// longer than a click may. Names `ids` as `barMarks` does.
+  const lineRows: [LineKind, string, boolean][][] = $derived.by(() => {
+    void ids;
+    if (!engine) return [];
+    const picked = sources();
+    const ticked: LineKind[] = JSON.parse(engine.lineMarks(picked));
+    return lineChoices
+      .map((group) =>
+        group
+          .filter(([kind]) => engine?.lineToggle(picked, kind) !== undefined)
+          .map(([kind, label]): [LineKind, string, boolean] => [kind, label, ticked.includes(kind)]),
+      )
+      .filter((group) => group.length > 0);
+  });
   /// The marks to tick, as JSON: most are objects, which compare by content.
   const tickedMarks = $derived(new Set(marked.chord_marks.map((mark) => JSON.stringify(mark))));
   const rehearsalChoices: [RehearsalStyle, string][] = $derived([
@@ -751,10 +787,10 @@
     // A rest carries no reading of its own, so it falls through every check
     // above; everything else that falls through the same way — a barline, a
     // staff line — is not a selection a deletion or a toggle touches, so the
-    // keys are offered only where a rest is actually among what is held. A tie
-    // or a slur can only be deleted.
+    // keys are offered only where a rest is actually among what is held. A tie,
+    // a slur or a line can only be deleted.
     if (holding.rests.length > 0) return [dot, nav, del, rest];
-    if (holding.curves.length > 0) return [del];
+    if (holding.curves.length > 0 || holding.lines.length > 0) return [del];
     return [];
   });
 
@@ -1924,8 +1960,8 @@
   ///
   /// A selection of marks alone takes them off and selects what they were
   /// written on, so that a second Delete removes that; one the engine cannot
-  /// take off (an octave line) does nothing and stays selected. A tie, a slur or a
-  /// hairpin leaves nothing selected.
+  /// take off does nothing and stays selected. A tie, a slur or a line leaves
+  /// nothing selected.
   ///
   /// Otherwise the selection is cleared afterwards rather than moved onto
   /// whatever the batch put back in its place. `settle`, called through `edit`, does get
@@ -2768,6 +2804,11 @@
     remark(engine?.articulationToggle(pickedIds, mark));
   }
 
+  /// Draws the line over the selection, or turns or takes off the one there.
+  function toggleLine(kind: LineKind) {
+    remark(engine?.lineToggle(sources(), kind));
+  }
+
   function chordMark(mark: ChordMark) {
     remark(engine?.chordMarkToggle(pickedIds, JSON.stringify(mark)));
   }
@@ -2972,8 +3013,6 @@
       <main bind:this={workspace}>
         <div class="sheet" role="presentation" onpointerdown={pressed}>
           {#if page}
-            {@const topGroup = canDelete || canRestToggle}
-            {@const midGroup = notes.length > 0 || chords.length > 0 || holding.rests.length > 0 || clefHere !== null}
             <ContextMenu.Root>
               <ContextMenu.Trigger>
                 <PageView
@@ -3003,6 +3042,12 @@
               </ContextMenu.Trigger>
               <ContextMenu.Portal>
                 <ContextMenu.Content class="menu" onCloseAutoFocus={focusPage}>
+                  <!-- Here rather than outside the menu, so that `lineRows` is
+                       asked only while it is open. -->
+                  {@const hasHairpins = chords.length > 0 || holding.rests.length > 0}
+                  {@const hasLines = hasHairpins || lineRows.length > 0}
+                  {@const topGroup = canDelete || canRestToggle}
+                  {@const midGroup = notes.length > 0 || hasLines || clefHere !== null}
                   {#if heldBars}
                     {@render menuItem(m.ctx_cut(), () => void copyBars(true), keysFor('cut'))}
                     {@render menuItem(m.ctx_copy(), () => void copyBars(false), keysFor('copy'))}
@@ -3124,8 +3169,29 @@
                         {@render menuItem(m.dynamic_other(), () => openText(null, 'Dynamic'))}
                       </ContextMenu.SubContent>
                     </ContextMenu.Sub>
-                    {@render menuItem(m.ctx_crescendo(), () => hairpin('Crescendo'), keysFor('crescendo'))}
-                    {@render menuItem(m.ctx_diminuendo(), () => hairpin('Diminuendo'), keysFor('diminuendo'))}
+                  {/if}
+                  <!-- Outside the block above: a line held alone has no notes. -->
+                  {#if hasLines}
+                    <ContextMenu.Sub>
+                      <ContextMenu.SubTrigger class="menu-item">
+                        <span>{m.ctx_lines()}</span>
+                        <Icon name="right" size={14} />
+                      </ContextMenu.SubTrigger>
+                      <ContextMenu.SubContent class="menu">
+                        {#if hasHairpins}
+                          {@render menuItem(m.ctx_crescendo(), () => hairpin('Crescendo'), keysFor('crescendo'))}
+                          {@render menuItem(m.ctx_diminuendo(), () => hairpin('Diminuendo'), keysFor('diminuendo'))}
+                        {/if}
+                        {#each lineRows as group, at (group[0][0])}
+                          {#if hasHairpins || at > 0}
+                            <ContextMenu.Separator class="menu-separator" />
+                          {/if}
+                          {#each group as [kind, label, ticked] (kind)}
+                            {@render menuToggle(label, () => toggleLine(kind), ticked)}
+                          {/each}
+                        {/each}
+                      </ContextMenu.SubContent>
+                    </ContextMenu.Sub>
                   {/if}
                   {#if placeMarks}
                     <ContextMenu.Sub>

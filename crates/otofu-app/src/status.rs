@@ -223,7 +223,7 @@ pub fn hints(held: &Held, entering: Option<bool>, mode: EntryMode, mac: bool) ->
         ]
     } else if !held.rests.is_empty() {
         vec![dot, navigate, delete, rest]
-    } else if !held.curves.is_empty() {
+    } else if !held.curves.is_empty() || !held.lines.is_empty() {
         vec![delete]
     } else {
         Vec::new()

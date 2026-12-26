@@ -10,7 +10,7 @@ use otofu_formats::Format;
 use otofu_model::{
     Arpeggio, Articulation, Barline, Clef, Key, NoteheadShape, OrnamentKind, RollDirection,
 };
-use otofu_session::{BarChange, ChordMark, RehearsalStyle, RepeatSign, TypeLine};
+use otofu_session::{BarChange, ChordMark, LineKind, RehearsalStyle, RepeatSign, TypeLine};
 
 use crate::{
     actions::{self, Action, Binding},
@@ -267,6 +267,58 @@ fn clefs(current: Option<Clef>, action: fn(Clef) -> Action) -> Entry {
     })
 }
 
+/// The Lines submenu: hairpins where notes or rests are held, and each other
+/// line that choosing would do something about. `None` where there is none.
+fn lines(editor: &Editor, hairpins: bool) -> Option<Entry> {
+    let offered = editor.line_rows();
+    let rows = |choices: &[(LineKind, Msg)]| -> Vec<Entry> {
+        choices
+            .iter()
+            .filter_map(|&(kind, text)| {
+                let &(_, ticked) = offered.iter().find(|(offered, _)| *offered == kind)?;
+                Some(Entry::Item(Item {
+                    checked: Some(ticked),
+                    ..item(Action::Line(kind), text)
+                }))
+            })
+            .collect()
+    };
+    let hairpins = if hairpins {
+        vec![
+            Entry::Item(item(Action::Crescendo, Msg::CtxCrescendo)),
+            Entry::Item(item(Action::Diminuendo, Msg::CtxDiminuendo)),
+        ]
+    } else {
+        Vec::new()
+    };
+    let octaves = rows(&[
+        (LineKind::OctaveUp, Msg::Line8va),
+        (LineKind::OctaveDown, Msg::Line8vb),
+        (LineKind::TwoOctavesUp, Msg::Line15ma),
+        (LineKind::TwoOctavesDown, Msg::Line15mb),
+    ]);
+    let trill = rows(&[(LineKind::Trill, Msg::LineTrill)]);
+    let pedals = rows(&[
+        (LineKind::Pedal, Msg::LinePedal),
+        (LineKind::PedalLine, Msg::LinePedalLine),
+    ]);
+
+    let mut entries = Vec::new();
+    for group in [hairpins, octaves, trill, pedals] {
+        if group.is_empty() {
+            continue;
+        }
+        if !entries.is_empty() {
+            entries.push(Entry::Separator);
+        }
+        entries.extend(group);
+    }
+    (!entries.is_empty()).then_some(Entry::Submenu(Menu {
+        kind: Kind::Plain(Msg::CtxLines),
+        entries,
+    }))
+}
+
 /// What the page's context menu offers for the selection: only what applies
 /// to what is held, in groups with a rule between them, and File Info last
 /// wherever the menu is opened.
@@ -275,6 +327,9 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
     let (notes, chords) = (!held.notes.is_empty(), !held.chords.is_empty());
     let (graces, rests) = (!held.graces.is_empty(), !held.rests.is_empty());
     let curves = !held.curves.is_empty();
+    // Octave lines, trill lines and glissandi; the ink of a pedal holds the
+    // note or rest it hangs on instead.
+    let held_lines = !held.lines.is_empty();
     let plain = |action, text| Entry::Item(item(action, text));
 
     // Delete only empties selected bars, so it is told apart from taking them
@@ -354,7 +409,7 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
     }
 
     let mut top = Vec::new();
-    if notes || chords || graces || rests || curves {
+    if notes || chords || graces || rests || curves || held_lines {
         let text = if bars {
             Msg::CtxClearBars
         } else {
@@ -420,6 +475,7 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
         }));
     }
 
+    let mut lines = lines(editor, chords || rests);
     if notes || chords || rests {
         if chords || rests {
             let none = (None, Msg::DynamicNone);
@@ -438,9 +494,8 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                     .chain([plain(Action::DynamicOther, Msg::DynamicOther)])
                     .collect(),
             }));
-            kinds.push(plain(Action::Crescendo, Msg::CtxCrescendo));
-            kinds.push(plain(Action::Diminuendo, Msg::CtxDiminuendo));
         }
+        kinds.extend(lines.take());
         if let Some(there) = editor.place_marks() {
             let choice = |action, text, checked| {
                 Entry::Item(Item {
@@ -600,6 +655,9 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
             }));
         }
     }
+
+    // A line held alone has no note to stand among.
+    kinds.extend(lines);
 
     if let Some((_, there)) = editor.clef_here() {
         kinds.push(clefs(Some(there), Action::ClefHere));

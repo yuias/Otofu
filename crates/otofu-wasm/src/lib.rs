@@ -39,8 +39,8 @@ use otofu_model::{
     Accidental, Articulation, Clef, Command, Hairpin, Id, NoteValue, NoteheadShape, TupletRatio,
 };
 use otofu_session::{
-    BarChange, BarRange, ChordMark, EntryMode, KeyEntry, KeyEvent, MarkChange, NewDocument,
-    Pressed, Session, TypePlace, View, With,
+    BarChange, BarRange, ChordMark, EntryMode, KeyEntry, KeyEvent, LineKind, MarkChange,
+    NewDocument, Pressed, Session, TypePlace, View, With,
 };
 use serde::{
     Serialize,
@@ -723,8 +723,8 @@ impl Otofu {
             .transpose()
     }
 
-    /// What a selection resolves to: `{"notes", "chords", "graces", "rests"}`,
-    /// each a list of ids, each id once. A note answers for its chord, and a
+    /// What a selection resolves to: `{"notes", "chords", "graces", "rests",
+    /// "curves", "lines"}`, each a list of ids, each id once. A note answers for its chord, and a
     /// grace note for its group; an id nothing answers to is dropped.
     ///
     /// What the interface gates its menus, palette and hints on, and what the
@@ -915,6 +915,32 @@ impl Otofu {
             .as_ref()
             .map(written)
             .transpose()
+    }
+
+    /// What drawing the line `kind`, a `LineKind` of the session as a bare
+    /// name such as `"OctaveUp"`, over what is picked takes, as one batch for
+    /// `apply`, or taking it off where it is there. With lines alone picked,
+    /// turning them to `kind`.
+    ///
+    /// `picks` is a JSON array of `{id, nth}`. Answers nothing where nothing
+    /// would change.
+    #[wasm_bindgen(js_name = lineToggle)]
+    pub fn line_toggle(&self, picks: &str, kind: &str) -> Result<Option<String>, JsError> {
+        let picks: Vec<Source> = serde_json::from_str(picks).map_err(refused)?;
+        let kind: LineKind = read_name(kind)?;
+        self.session
+            .line_toggle(&picks, kind)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// The lines `lineToggle` would take off for `picks`, a JSON array of
+    /// `{id, nth}`: what the page menu ticks.
+    #[wasm_bindgen(js_name = lineMarks)]
+    pub fn line_marks(&self, picks: &str) -> Result<String, JsError> {
+        let picks: Vec<Source> = serde_json::from_str(picks).map_err(refused)?;
+        written(self.session.line_marks(&picks))
     }
 
     /// What writing the dynamic `text` over what is picked takes, as one batch

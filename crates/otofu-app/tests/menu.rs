@@ -424,8 +424,13 @@ fn the_page_menu_offers_marks_for_what_is_held() {
     // What the Dynamic group ticks, where it is offered with the hairpins.
     let dynamics = |editor: &Editor| {
         let entries = context(editor);
-        let hairpins = entries
-            .iter()
+        let lines = entries.iter().find_map(|entry| match entry {
+            Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxLines)) => Some(menu),
+            _ => None,
+        });
+        let hairpins = lines
+            .into_iter()
+            .flat_map(|menu| &menu.entries)
             .filter(|entry| {
                 matches!(
                     entry,

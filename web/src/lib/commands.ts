@@ -251,7 +251,18 @@ export type Held = {
   graces: number[];
   rests: number[];
   curves: number[];
+  lines: number[];
 };
+
+/// A line over a run of notes as `Otofu.lineToggle` takes it.
+export type LineKind =
+  | 'OctaveUp'
+  | 'OctaveDown'
+  | 'TwoOctavesUp'
+  | 'TwoOctavesDown'
+  | 'Trill'
+  | 'Pedal'
+  | 'PedalLine';
 
 /// A mark on a chord as `Otofu.chordMarkToggle` takes it. `direction` is null
 /// for a roll without an arrow.

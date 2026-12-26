@@ -17,11 +17,12 @@ use otofu_engrave::{
 };
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Beats, Command, DirectionKind, Duration, Enclosure,
-    Event as Sounding, Fingering, Grace, Hairpin, Id, NotePlacement, NoteValue, OrnamentKind,
-    Pitch, Placement, RollDirection, SpannerKind, StemDirection, Step, TimeSignature,
+    Event as Sounding, Fingering, GlissandoLine, Grace, Hairpin, Id, NotePlacement, NoteValue,
+    OrnamentKind, Pitch, Placement, RollDirection, Spanner, SpannerKind, StemDirection, Step,
+    TimeSignature,
 };
 use otofu_session::{
-    ChordMark, EntryMode, KeyEvent, NewDocument, Reading, RehearsalStyle, RepeatSign,
+    ChordMark, EntryMode, KeyEvent, LineKind, NewDocument, Reading, RehearsalStyle, RepeatSign,
 };
 
 /// A blank score with a quarter note entered into each of its first measures.
@@ -1515,9 +1516,9 @@ fn signs_from_the_menu_are_ticked() {
 
     let after = context(&editor)
         .into_iter()
-        .skip_while(
-            |entry| !matches!(entry, Entry::Item(item) if item.action == Action::Diminuendo),
-        )
+        .skip_while(|entry| {
+            !matches!(entry, Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxLines)))
+        })
         .nth(1);
     assert!(matches!(
         after,
@@ -1984,4 +1985,324 @@ fn chord_marks_take_a_sign_from_its_key() {
     by_key(&mut editor, Key::Minus);
     assert_eq!(accidental(&editor, note), Some(Accidental::Flat));
     assert_eq!(above(&editor), None);
+}
+
+const OTTAVA: Action = Action::Line(LineKind::OctaveUp);
+const OTTAVA_BASSA: Action = Action::Line(LineKind::OctaveDown);
+const QUINDICESIMA: Action = Action::Line(LineKind::TwoOctavesUp);
+const QUINDICESIMA_BASSA: Action = Action::Line(LineKind::TwoOctavesDown);
+const TRILL_LINE: Action = Action::Line(LineKind::Trill);
+const PEDAL: Action = Action::Line(LineKind::Pedal);
+const PEDAL_LINE: Action = Action::Line(LineKind::PedalLine);
+
+/// The items of the Lines submenu with their ticks, a rule as `None`.
+fn lines_menu(editor: &Editor) -> Option<Vec<Option<(Action, bool)>>> {
+    context(editor).into_iter().find_map(|entry| match entry {
+        Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxLines)) => Some(
+            menu.entries
+                .into_iter()
+                .map(|entry| match entry {
+                    Entry::Item(item) => Some((item.action, item.checked == Some(true))),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => None,
+    })
+}
+
+fn lines_ticked(editor: &Editor) -> Vec<Action> {
+    lines_menu(editor)
+        .expect("Lines is offered")
+        .into_iter()
+        .flatten()
+        .filter_map(|(action, ticked)| ticked.then_some(action))
+        .collect()
+}
+
+/// The page menu's own rows, a submenu by its title.
+fn rows(editor: &Editor) -> Vec<Msg> {
+    context(editor)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Item(item) => Some(item.text),
+            Entry::Submenu(menu) => match menu.kind {
+                Kind::Plain(text) => Some(text),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn spanners(editor: &Editor) -> Vec<SpannerKind> {
+    editor.doc().session().score().parts[0]
+        .spanners
+        .iter()
+        .map(|spanner| spanner.kind)
+        .collect()
+}
+
+/// Clicks ink of `role`, as a hand picks a line.
+fn click_ink(editor: &mut Editor, role: MarkRole) {
+    let page = editor.page().unwrap();
+    let whole = Rect::new(
+        0.0,
+        0.0,
+        page.size.width_mm / page.staff_space_mm,
+        page.size.height_mm / page.staff_space_mm,
+    );
+    let drawn = editor.doc().session().within(0, whole);
+    let at = drawn
+        .iter()
+        .filter(|target| target.role == role)
+        .map(|target| centre(target.rect))
+        .find(|&at| {
+            editor.click(at, false, false);
+            matches!(editor.picks(), [pick] if pick.role == role)
+        });
+    assert!(at.is_some(), "no {role:?} can be clicked: {drawn:?}");
+}
+
+#[test]
+fn lines_from_the_menu_are_ticked() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0, 2.0]) else {
+        return;
+    };
+    select(&mut editor, notes[0], false);
+    select(&mut editor, notes[1], true);
+    let offered = |ticked: &[Action]| {
+        let row = |action| Some((action, ticked.contains(&action)));
+        vec![
+            row(Action::Crescendo),
+            row(Action::Diminuendo),
+            None,
+            row(OTTAVA),
+            row(OTTAVA_BASSA),
+            row(QUINDICESIMA),
+            row(QUINDICESIMA_BASSA),
+            None,
+            row(TRILL_LINE),
+            None,
+            row(PEDAL),
+            row(PEDAL_LINE),
+        ]
+    };
+    assert_eq!(lines_menu(&editor), Some(offered(&[])));
+    // The hairpins have no rows of their own, and Lines stands where they did.
+    let titles = rows(&editor);
+    let at = titles
+        .iter()
+        .position(|&title| title == Msg::CtxDynamic)
+        .expect("a note takes a dynamic");
+    assert_eq!(
+        titles[at..at + 3],
+        [Msg::CtxDynamic, Msg::CtxLines, Msg::CtxTextSigns]
+    );
+    assert!(!titles.contains(&Msg::CtxCrescendo));
+
+    let held = editor.picks().to_vec();
+    let bare = saved(&editor);
+    for line in [OTTAVA, TRILL_LINE, PEDAL] {
+        let before = saved(&editor);
+        assert_eq!(editor.perform(line), Effect::Redraw, "{line:?}");
+        assert!(lines_ticked(&editor).contains(&line), "{line:?}");
+        // Chosen again it is taken off, and each choice is one undo step.
+        assert_eq!(editor.perform(line), Effect::Redraw, "{line:?}");
+        assert_eq!(saved(&editor), before, "{line:?}");
+        editor.perform(Action::Undo);
+        assert!(lines_ticked(&editor).contains(&line), "{line:?}");
+    }
+    assert_eq!(
+        lines_menu(&editor),
+        Some(offered(&[OTTAVA, TRILL_LINE, PEDAL]))
+    );
+    let sources = |picks: &[otofu_app::editor::Pick]| -> Vec<Source> {
+        picks.iter().map(|pick| pick.source).collect()
+    };
+    assert_eq!(sources(editor.picks()), sources(&held));
+
+    // The other of a family takes the place of the one there.
+    editor.perform(QUINDICESIMA);
+    editor.perform(PEDAL_LINE);
+    assert_eq!(
+        lines_ticked(&editor),
+        [QUINDICESIMA, TRILL_LINE, PEDAL_LINE]
+    );
+    for _ in 0..5 {
+        editor.perform(Action::Undo);
+    }
+    assert_eq!(saved(&editor), bare);
+
+    // A rest takes a pedal and a hairpin, but no line over notes.
+    select(&mut editor, notes[0], false);
+    editor.perform(Action::Rest);
+    assert!(!editor.held().rests.is_empty(), "the rest stays held");
+    let actions: Vec<Action> = lines_menu(&editor)
+        .expect("a rest takes a pedal")
+        .into_iter()
+        .flatten()
+        .map(|(action, _)| action)
+        .collect();
+    assert_eq!(
+        actions,
+        [Action::Crescendo, Action::Diminuendo, PEDAL, PEDAL_LINE]
+    );
+
+    // A grace note alone takes none. No command mints a grace's ids, so the
+    // score is loaded again with one.
+    let mut document = editor.doc().session().document();
+    let chord = chord_of(&editor, notes[1]);
+    for measure in &mut document.score.parts[0].staves[0].measures {
+        for event in &mut measure.voices[0].events {
+            if let Sounding::Chord(held) = event
+                && held.id == chord
+            {
+                held.graces = vec![Grace::single(Pitch::new(Step::D, 0, 5), NoteValue::Eighth)];
+            }
+        }
+    }
+    document.score.assign_ids();
+    let fonts = Fonts::load().expect("loaded before");
+    let doc = Doc::recovered(document.to_json().as_bytes(), "grace.otofu", &fonts)
+        .expect("the document opens");
+    let mut editor = Editor::new(doc);
+    let grace = editor.doc().session().score().parts[0].staves[0]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices[0].events)
+        .find_map(|event| match event {
+            Sounding::Chord(chord) => chord.graces.first(),
+            _ => None,
+        })
+        .expect("the grace is read back")
+        .notes[0]
+        .id;
+    let (_, drawn) = editor.doc().session().drawn_at(grace).expect("drawn");
+    editor.sweep(drawn, false);
+    assert_eq!(editor.held().graces.len(), 1);
+    assert!(editor.held().chords.is_empty(), "got {:?}", editor.picks());
+    assert_eq!(lines_menu(&editor), None);
+}
+
+#[test]
+fn lines_held_alone_offer_the_other_kinds() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0, 2.0]) else {
+        return;
+    };
+    let select_both = |editor: &mut Editor| {
+        select(editor, notes[0], false);
+        select(editor, notes[1], true);
+    };
+
+    select_both(&mut editor);
+    editor.perform(OTTAVA);
+    click_ink(&mut editor, MarkRole::OctaveLine);
+    let octaves = |ticked: Action| {
+        Some(
+            [OTTAVA, OTTAVA_BASSA, QUINDICESIMA, QUINDICESIMA_BASSA]
+                .map(|action| Some((action, action == ticked)))
+                .to_vec(),
+        )
+    };
+    assert_eq!(lines_menu(&editor), octaves(OTTAVA));
+    assert_eq!(
+        rows(&editor),
+        [Msg::CtxDelete, Msg::CtxLines, Msg::MenuFileInfo]
+    );
+    let line = editor.picks()[0].source;
+    assert_eq!(editor.perform(QUINDICESIMA), Effect::Redraw);
+    assert_eq!(spanners(&editor), [SpannerKind::OctaveLine { octaves: 2 }]);
+    assert_eq!(editor.picks()[0].source, line, "the turned line stays held");
+    assert_eq!(lines_menu(&editor), octaves(QUINDICESIMA));
+    assert_eq!(editor.perform(QUINDICESIMA), Effect::Redraw);
+    assert!(spanners(&editor).is_empty());
+    assert!(editor.picks().is_empty(), "got {:?}", editor.picks());
+
+    select_both(&mut editor);
+    editor.perform(TRILL_LINE);
+    click_ink(&mut editor, MarkRole::TrillLine);
+    assert_eq!(lines_menu(&editor), Some(vec![Some((TRILL_LINE, true))]));
+    assert_eq!(editor.perform(TRILL_LINE), Effect::Redraw);
+    assert!(spanners(&editor).is_empty());
+    assert!(editor.picks().is_empty(), "got {:?}", editor.picks());
+
+    // A pedal's ink hangs on a note, so the note's own rows stay, hairpins
+    // among them; of the other lines only the pedals are offered.
+    select_both(&mut editor);
+    editor.perform(PEDAL);
+    click_ink(&mut editor, MarkRole::Pedal);
+    let pedals = |ticked: Action| {
+        Some(vec![
+            Some((Action::Crescendo, false)),
+            Some((Action::Diminuendo, false)),
+            None,
+            Some((PEDAL, ticked == PEDAL)),
+            Some((PEDAL_LINE, ticked == PEDAL_LINE)),
+        ])
+    };
+    assert_eq!(lines_menu(&editor), pedals(PEDAL));
+    let down = editor.picks()[0].source;
+    assert_eq!(editor.perform(PEDAL_LINE), Effect::Redraw);
+    assert_eq!(
+        editor.picks()[0].source,
+        down,
+        "the turned pedal stays held"
+    );
+    assert_eq!(lines_menu(&editor), pedals(PEDAL_LINE));
+    assert_eq!(editor.perform(PEDAL_LINE), Effect::Redraw);
+    assert!(editor.picks().is_empty(), "got {:?}", editor.picks());
+
+    // A glissando has no kind to turn into.
+    let changed = editor
+        .doc_mut()
+        .session_mut()
+        .apply(vec![Command::AddSpanner {
+            spanner: Spanner::new(
+                SpannerKind::Glissando {
+                    line: GlissandoLine::Straight,
+                },
+                notes[0],
+                notes[1],
+            ),
+        }])
+        .expect("two notes take a glissando");
+    editor.settle(&changed);
+    click_ink(&mut editor, MarkRole::Glissando);
+    assert_eq!(rows(&editor), [Msg::CtxDelete, Msg::MenuFileInfo]);
+}
+
+#[test]
+fn lines_clicked_are_deleted() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0, 2.0]) else {
+        return;
+    };
+    let bare = saved(&editor);
+    for (line, role) in [
+        (OTTAVA, MarkRole::OctaveLine),
+        (TRILL_LINE, MarkRole::TrillLine),
+        (PEDAL, MarkRole::Pedal),
+        (PEDAL_LINE, MarkRole::Pedal),
+    ] {
+        select(&mut editor, notes[0], false);
+        select(&mut editor, notes[1], true);
+        assert_eq!(editor.perform(line), Effect::Redraw, "{line:?}");
+        let drawn = saved(&editor);
+        click_ink(&mut editor, role);
+        assert!(rows(&editor).contains(&Msg::CtxDelete), "{line:?}");
+        assert_eq!(editor.perform(Action::Delete), Effect::Redraw, "{line:?}");
+        assert!(spanners(&editor).is_empty(), "{line:?}");
+        assert!(
+            bar_directions(&editor).iter().all(Vec::is_empty),
+            "{line:?}"
+        );
+        // Of a trill with its line, Delete on the line leaves the `tr`.
+        if line != TRILL_LINE {
+            assert_eq!(saved(&editor), bare, "{line:?}");
+        }
+        editor.perform(Action::Undo);
+        assert_eq!(saved(&editor), drawn, "{line:?}");
+        editor.perform(Action::Undo);
+        assert_eq!(saved(&editor), bare, "{line:?}");
+    }
 }
