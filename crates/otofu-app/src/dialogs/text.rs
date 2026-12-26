@@ -1,4 +1,5 @@
-//! The Text dialog: words for a staff, and which of Finale's kinds they are.
+//! The Text dialog: words for a staff or a dynamic typed out, and which of
+//! Finale's kinds they are.
 
 use eframe::egui::{
     self, Event, Key,
@@ -128,6 +129,7 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
                 (TextKind::Expressive, tr(Msg::TextExpressive)),
                 (TextKind::Technique, tr(Msg::TextTechnique)),
                 (TextKind::TempoAlteration, tr(Msg::TextAlteration)),
+                (TextKind::Dynamic, tr(Msg::TextDynamic)),
             ],
         );
     });

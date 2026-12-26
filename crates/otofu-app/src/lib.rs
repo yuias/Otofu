@@ -101,7 +101,8 @@ enum Form {
     TimeSignature(time_signature::Wanted),
     /// The page menu's Tuplet…, for what was selected when it opened.
     Tuplet(tuplet::Wanted),
-    /// The page menu's Text…, for what was selected when it opened.
+    /// The page menu's Text… or Dynamic › Other…, or a double-click on a
+    /// dynamic, for what was selected when it opened.
     Text(text::Wanted),
     /// The page menu's Tempo Mark…, or a double-click on a metronome mark.
     Tempo(tempo::Wanted),
@@ -724,8 +725,9 @@ impl App {
                     ctx.request_repaint();
                 }
             }
-            Effect::Text => {
-                if let Some((sources, held)) = self.editor.text_asked() {
+            Effect::Text(kind) => {
+                if let Some((sources, mut held)) = self.editor.text_asked() {
+                    held.kind = kind.unwrap_or(held.kind);
                     self.form = Some(Form::Text(text::Wanted::new(sources, held)));
                     ctx.request_repaint();
                 }
@@ -938,10 +940,10 @@ impl eframe::App for App {
             let ctx = ui.ctx().clone();
             self.perform(&ctx, action);
         }
-        // A double-click on a metronome mark asks for its dialog.
-        if self.editor.take_tempo_clicked() {
+        // A double-click on a metronome mark or a dynamic asks for its dialog.
+        if let Some(action) = self.editor.take_double_clicked() {
             let ctx = ui.ctx().clone();
-            self.perform(&ctx, Action::Tempo);
+            self.perform(&ctx, action);
         }
         // A click that entered a note edited the page after it was drawn.
         if self.editor.take_redraw() {

@@ -102,6 +102,7 @@
     type ScoreInfo,
     type StaffMapping,
     type StaffText,
+    type TextKind,
     type TempoText,
     type TimeSignature,
     type TypePlace,
@@ -1219,8 +1220,8 @@
   /// Opens the text at a point for typing.
   ///
   /// The engine says whether there is text there at all and what it says: a
-  /// measure number and a dynamic are drawn from something other than a
-  /// string, and a source alone cannot tell a chord's lyric from its words.
+  /// measure number and a dynamic are drawn from something other than plain
+  /// letters, and a source alone cannot tell a chord's lyric from its words.
   function openAt(x: number, y: number) {
     if (!engine || entering) return;
     const answer = engine.hit(index, x, y, 3 / zoom);
@@ -1233,9 +1234,11 @@
     }
     const text = engine.wording(hit.source.id, hit.source.nth, hit.role);
     if (text === undefined) {
-      // A metronome mark is drawn from a value and a rate, so there are no
-      // words to type over.
-      if (placeMarks?.metronome && picks[0].key === key(hit.source)) openTempo();
+      // No words to type over: a metronome mark is drawn from a value and a
+      // rate, a dynamic partly in the music font.
+      if (picks[0]?.key !== key(hit.source)) return;
+      if (placeMarks?.metronome) openTempo();
+      else if (placeMarks?.dynamic) openText();
       return;
     }
 
@@ -2713,11 +2716,13 @@
     if (event.code === openingKey) openingKey = null;
   }
 
-  /// Opens the Text dialog on what is selected. `code` is the key that asked.
-  function openText(code: string | null = null) {
+  /// Opens the Text dialog on what is selected. `code` is the key that asked,
+  /// and `kind` the kind to open on where the request settles it.
+  function openText(code: string | null = null, kind?: TextKind) {
     if (!placeMarks) return;
     openingKey = code;
-    textAsked = { sources: sources(), held: placeMarks.text };
+    const held = placeMarks.text;
+    textAsked = { sources: sources(), held: kind ? { ...held, kind } : held };
     textOpen = true;
   }
 
@@ -3116,6 +3121,7 @@
                             </ContextMenu.RadioItem>
                           {/each}
                         </ContextMenu.RadioGroup>
+                        {@render menuItem(m.dynamic_other(), () => openText(null, 'Dynamic'))}
                       </ContextMenu.SubContent>
                     </ContextMenu.Sub>
                     {@render menuItem(m.ctx_crescendo(), () => hairpin('Crescendo'), keysFor('crescendo'))}

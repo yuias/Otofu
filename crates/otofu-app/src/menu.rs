@@ -435,6 +435,7 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                             ..item(Action::Dynamic(dynamic), text)
                         })
                     })
+                    .chain([plain(Action::DynamicOther, Msg::DynamicOther)])
                     .collect(),
             }));
             kinds.push(plain(Action::Crescendo, Msg::CtxCrescendo));

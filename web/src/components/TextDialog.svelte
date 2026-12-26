@@ -21,6 +21,7 @@
     ['Expressive', m.text_expressive],
     ['Technique', m.text_technique],
     ['TempoAlteration', m.text_alteration],
+    ['Dynamic', m.text_dynamic],
   ];
 
   let text = $state('');
@@ -106,6 +107,14 @@
     padding: var(--space-5) 14px;
     border-radius: var(--radius-xl);
     background: var(--well);
+  }
+
+  /* Four kinds in a row run out of a narrow window. */
+  @media (max-width: 500px) {
+    form :global(.option-list) {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+    }
   }
 
   input[type='text'] {

@@ -1,12 +1,12 @@
-//! Marks over the staff that are entered from a menu: staff text, tempo marks,
-//! rehearsal marks and repeat signs.
+//! Marks entered from a menu or a dialog: staff text, dynamics typed out,
+//! tempo marks, rehearsal marks and repeat signs.
 //!
 //! A part view shows the marks of the whole score, so from there they are put
 //! on the top staff of the score, and staff text for one player stays on the
 //! part's own.
 
 use crate::hairpins::Rewritten;
-use crate::{BarAt, BarRange, Session, View, filled_value};
+use crate::{BarAt, BarRange, Session, View, filled_value, is_dynamic};
 use otofu_engrave::layout::{Attached, Source};
 use otofu_model::score::{host_rank, is_tempo_words};
 use otofu_model::{
@@ -23,6 +23,7 @@ pub enum TextKind {
     Expressive,
     Technique,
     TempoAlteration,
+    Dynamic,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +80,8 @@ pub struct PlaceMarks {
     /// The one thing held is a metronome mark, which a double-click opens in
     /// the dialog.
     pub metronome: bool,
+    /// The same for a dynamic, which opens in the Text dialog.
+    pub dynamic: bool,
 }
 
 impl RepeatSign {
@@ -152,14 +155,21 @@ fn is_text_mark(directions: &[Direction], index: usize) -> bool {
             && !is_repeat_sign(directions, index)
 }
 
-/// The words at `directions[index]` that a change of staff text rewrites.
+/// The words or dynamic at `directions[index]` that a change of staff text
+/// rewrites.
 fn staff_words(directions: &[Direction], index: usize) -> Option<StaffText> {
     let direction = &directions[index];
-    let DirectionKind::Words {
-        text, italic, bold, ..
-    } = &direction.kind
-    else {
-        return None;
+    let (text, italic, bold) = match &direction.kind {
+        DirectionKind::Words {
+            text, italic, bold, ..
+        } => (text, italic, bold),
+        DirectionKind::Dynamic(text) => {
+            return Some(StaffText {
+                text: text.clone(),
+                kind: TextKind::Dynamic,
+            });
+        }
+        _ => return None,
     };
     if is_tempo_words(directions, index) || is_repeat_sign(directions, index) {
         return None;
@@ -182,7 +192,8 @@ fn style_for(kind: TextKind, sung: bool) -> (bool, Option<Placement>) {
     match kind {
         // Under a sung staff are the lyrics.
         TextKind::Expressive => (true, (!sung).then_some(Placement::Below)),
-        TextKind::Technique => (false, None),
+        // A dynamic's side is the engraver's, as for one chosen from the menu.
+        TextKind::Technique | TextKind::Dynamic => (false, None),
         TextKind::TempoAlteration => (true, Some(Placement::Above)),
     }
 }
@@ -531,12 +542,18 @@ impl Session {
             }
         }
 
+        let alone_is = |kind: fn(&[Direction], usize) -> bool| {
+            alone
+                .as_ref()
+                .is_some_and(|alone| kind(&alone.directions, alone.index))
+        };
         Some(PlaceMarks {
             text,
             tempo,
             rehearsal,
             repeats,
-            metronome: alone.is_some_and(|alone| is_metronome(&alone.directions, alone.index)),
+            metronome: alone_is(is_metronome),
+            dynamic: alone_is(|directions, index| is_dynamic(&directions[index])),
         })
     }
 
@@ -547,7 +564,21 @@ impl Session {
         let alone = self.held_alone(held);
         let place = |own| self.mark_place(held, alone.as_ref(), own);
         match change {
-            MarkChange::Text(text) => self.set_text(held, alone.as_ref(), text, &mut rewritten)?,
+            MarkChange::Text(text) => {
+                let there = alone
+                    .as_ref()
+                    .and_then(|alone| self.held_words(held, alone));
+                // A new dynamic stands where a chosen one would, and replaces
+                // the one there.
+                if there.is_none() && text.kind == TextKind::Dynamic {
+                    let said = text.text.trim();
+                    if said.is_empty() {
+                        return None;
+                    }
+                    return self.dynamic_set(held, Some(said));
+                }
+                self.set_text(held, alone.as_ref(), there, text, &mut rewritten)?
+            }
             MarkChange::Tempo(tempo) => {
                 self.set_tempo(place(is_tempo_mark)?, tempo, &mut rewritten)?
             }
@@ -566,12 +597,12 @@ impl Session {
         &self,
         held: &[Source],
         alone: Option<&Alone<'_>>,
+        there: Option<(Id, usize, StaffText, MarkPlace)>,
         change: &StaffText,
         rewritten: &mut Rewritten,
     ) -> Option<()> {
         let text = change.text.trim();
-        if let Some((id, index, was, place)) = alone.and_then(|alone| self.held_words(held, alone))
-        {
+        if let Some((id, index, was, place)) = there {
             if text.is_empty() {
                 self.slots(rewritten, id)[index] = None;
                 return Some(());
@@ -580,27 +611,41 @@ impl Session {
             if !turned && text == was.text.trim() {
                 return Some(());
             }
-            if turned {
+            if turned && change.kind != TextKind::Dynamic {
                 let (events, _) = self.sounding(place.part, place.staff, place.measure)?;
                 self.part_from_words(&events, place.moment, rewritten);
             }
-            let sung = self.is_sung(place.part, place.staff);
+            let (slanted, placement) =
+                style_for(change.kind, self.is_sung(place.part, place.staff));
             let direction = self.slots(rewritten, id)[index].as_mut()?;
-            if let DirectionKind::Words {
-                text: said,
-                italic,
-                bold,
-                ..
-            } = &mut direction.kind
-            {
-                text.clone_into(said);
-                if turned {
-                    let (slanted, placement) = style_for(change.kind, sung);
-                    (*italic, *bold) = (slanted, false);
-                    direction.placement = placement;
-                    // An imported height would keep it on the old side.
-                    direction.source_height = None;
+            match &mut direction.kind {
+                kind if change.kind == TextKind::Dynamic => {
+                    *kind = DirectionKind::Dynamic(text.to_owned());
                 }
+                DirectionKind::Words {
+                    text: said,
+                    italic,
+                    bold,
+                    ..
+                } => {
+                    text.clone_into(said);
+                    if turned {
+                        (*italic, *bold) = (slanted, false);
+                    }
+                }
+                kind => {
+                    *kind = DirectionKind::Words {
+                        text: text.to_owned(),
+                        italic: slanted,
+                        bold: false,
+                        size: None,
+                    };
+                }
+            }
+            if turned {
+                direction.placement = placement;
+                // An imported height would keep it on the old side.
+                direction.source_height = None;
             }
             return Some(());
         }

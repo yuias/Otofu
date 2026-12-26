@@ -1033,7 +1033,12 @@ fn tuplet_dialog_looks_right() {
     }
 }
 
-const KINDS: [Msg; 3] = [Msg::TextExpressive, Msg::TextTechnique, Msg::TextAlteration];
+const KINDS: [Msg; 4] = [
+    Msg::TextExpressive,
+    Msg::TextTechnique,
+    Msg::TextAlteration,
+    Msg::TextDynamic,
+];
 
 /// The words of the first bar's first voice: text, italic and side.
 fn words(harness: &Harness<'_, App>) -> Vec<(String, bool, Option<Placement>)> {
@@ -1818,4 +1823,150 @@ fn opening_key_works_while_entering() {
     let x = (Key::X, Key::X);
     strike(&mut harness, x, Modifiers::NONE, "x");
     assert_eq!(words_typed(&harness), "");
+}
+
+/// The dynamics of the first bar's first voice, as written.
+fn dynamics(harness: &Harness<'_, App>) -> Vec<String> {
+    kinds(harness)
+        .into_iter()
+        .filter_map(|kind| match kind {
+            DirectionKind::Dynamic(text) => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn dynamic_other_opens_with_its_kind() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    open(&mut harness, Action::DynamicOther);
+    assert!(!harness.state().dialog_open(), "nothing is selected");
+
+    // Right after entry: the note entered is still selected.
+    strike_eighth(&mut harness);
+    harness
+        .state_mut()
+        .editor
+        .perform(Action::Dynamic(Some("mf")));
+    let marked = score_json(&harness);
+    let held = harness.state().editor.picks()[0].source;
+    let offered: Vec<Action> = menu::context(&harness.state().editor)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Submenu(menu) if matches!(menu.kind, menu::Kind::Plain(Msg::CtxDynamic)) => {
+                Some(menu)
+            }
+            _ => None,
+        })
+        .flat_map(|menu| menu.entries)
+        .filter_map(|entry| match entry {
+            Entry::Item(item) => Some(item.action),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(offered.last(), Some(&Action::DynamicOther));
+
+    // Other… asks for the kind; Text… opens on the usual one, which the
+    // dialog can change.
+    for other in [true, false] {
+        let (action, kind) = if other {
+            (Action::DynamicOther, Msg::TextDynamic)
+        } else {
+            (Action::Text, Msg::TextExpressive)
+        };
+        open(&mut harness, action);
+        assert!(field(&harness, tr(Msg::TextTitle)).is_focused());
+        assert_eq!(text_shown(&harness), (String::new(), kind));
+        field(&harness, tr(Msg::TextTitle)).type_text("più f");
+        harness.run();
+        harness
+            .get_by_role_and_label(Role::RadioButton, tr(Msg::TextDynamic))
+            .click();
+        harness.run();
+        harness.get_by_label(tr(Msg::TimeOk)).click();
+        harness.run();
+
+        assert!(!harness.state().dialog_open());
+        assert_eq!(dynamics(&harness), ["più f"]);
+        assert!(words(&harness).is_empty());
+        assert_eq!(harness.state().editor.picks()[0].source, held);
+        harness.state_mut().editor.perform(Action::Undo);
+        assert_eq!(score_json(&harness), marked);
+        harness.run();
+    }
+}
+
+#[test]
+fn dynamic_opens_from_a_double_click() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    harness
+        .ctx
+        .options_mut(|options| options.input_options.max_double_click_delay = 0.6);
+    strike_eighth(&mut harness);
+    open(&mut harness, Action::DynamicOther);
+    field(&harness, tr(Msg::TextTitle)).type_text("più f");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    harness.state_mut().editor.perform(Action::Select);
+    harness.run();
+    let written = score_json(&harness);
+    let revision = harness.state().editor.doc().session().revision();
+
+    // On the word and on the letter, which are drawn apart.
+    for rightmost in [false, true] {
+        let at = drawn_mark(&harness, rightmost);
+        double_click(&mut harness, at);
+        assert!(harness.state().dialog_open(), "{rightmost}");
+        assert!(harness.state().editor.typing().is_none());
+        assert_eq!(text_shown(&harness), ("più f".to_owned(), Msg::TextDynamic));
+        // Untouched, OK is no step.
+        harness.key_press(Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().editor.doc().session().revision(), revision);
+    }
+
+    let at = drawn_mark(&harness, true);
+    double_click(&mut harness, at);
+    field(&harness, tr(Msg::TextTitle)).type_text("sffz");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(dynamics(&harness), ["sffz"]);
+    harness.state_mut().editor.perform(Action::Undo);
+    assert_eq!(score_json(&harness), written);
+    harness.run();
+
+    // Emptied, it is removed and let go.
+    let at = drawn_mark(&harness, true);
+    double_click(&mut harness, at);
+    harness.key_press(Key::Backspace);
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(dynamics(&harness).is_empty());
+    assert!(harness.state().editor.picks().is_empty());
+    harness.state_mut().editor.perform(Action::Undo);
+    assert_eq!(score_json(&harness), written);
+}
+
+#[test]
+fn dynamic_dialog_looks_right() {
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in [
+        (Theme::Light, "dynamic_light"),
+        (Theme::Dark, "dynamic_dark"),
+    ] {
+        let mut harness = harness(theme, &fonts);
+        strike_eighth(&mut harness);
+        open(&mut harness, Action::DynamicOther);
+        field(&harness, tr(Msg::TextTitle)).type_text("più f");
+        harness.run();
+        settle(&mut harness);
+        harness.snapshot_or_create(name);
+        results.extend(harness.take_snapshot_results());
+    }
 }

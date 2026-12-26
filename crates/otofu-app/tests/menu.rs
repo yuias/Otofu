@@ -439,7 +439,12 @@ fn the_page_menu_offers_marks_for_what_is_held() {
             _ => None,
         })?;
         assert_eq!(hairpins, 2);
-        assert_eq!(menu.entries.len(), 12);
+        // None, the eleven dynamics and Other….
+        assert_eq!(menu.entries.len(), 13);
+        assert!(matches!(
+            menu.entries.last(),
+            Some(Entry::Item(item)) if item.action == Action::DynamicOther
+        ));
         Some(
             menu.entries
                 .iter()

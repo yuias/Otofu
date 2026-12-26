@@ -764,6 +764,13 @@ fn a_mark_change_and_place_marks_cross() {
             MarkChange::Repeat(RepeatSign::DsAlCoda),
             r#"{"Repeat":"DsAlCoda"}"#,
         ),
+        (
+            MarkChange::Text(StaffText {
+                text: "più f".into(),
+                kind: TextKind::Dynamic,
+            }),
+            r#"{"Text":{"text":"più f","kind":"Dynamic"}}"#,
+        ),
     ];
     for (change, json) in &changes {
         assert_eq!(serde_json::to_string(change).expect("writable"), *json);
@@ -793,7 +800,7 @@ fn a_mark_change_and_place_marks_cross() {
     let json = serde_json::to_string(&place).expect("writable");
     assert_eq!(
         json,
-        r#"{"text":{"text":"","kind":"Expressive"},"tempo":{"text":"","beat":"Quarter","dots":0,"per_minute":"","parentheses":false},"rehearsal":null,"repeats":["Segno"],"metronome":false}"#
+        r#"{"text":{"text":"","kind":"Expressive"},"tempo":{"text":"","beat":"Quarter","dots":0,"per_minute":"","parentheses":false},"rehearsal":null,"repeats":["Segno"],"metronome":false,"dynamic":false}"#
     );
     assert_eq!(
         serde_json::from_str::<PlaceMarks>(&json).expect("and readable"),

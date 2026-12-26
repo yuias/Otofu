@@ -2473,3 +2473,189 @@ fn from_a_part_a_mark_comes_off() {
     assert!((0..3).all(|part| repeat_marks(&session, part, 0) == 0));
     assert!(every_shown(&session).is_empty());
 }
+
+fn dynamic(said: &str) -> Direction {
+    direction(DirectionKind::Dynamic(said.to_owned()))
+}
+
+/// A dynamic with everything a change of its letters is to keep.
+fn placed_dynamic(said: &str) -> Direction {
+    Direction {
+        placement: Some(Placement::Above),
+        source_height: Some(40),
+        offset: Beats::new(1, 8),
+        shift: 5,
+        ..dynamic(said)
+    }
+}
+
+#[test]
+fn dynamic_text_replaces_the_one_there() {
+    let mut score = scored(vec![vec![quarters()], vec![quarters()]]);
+    let there = Direction {
+        offset: Beats::default(),
+        ..placed_dynamic("mf")
+    };
+    put(&mut score, 0, 0, 1, there.clone());
+    put(&mut score, 1, 0, 0, beside("120"));
+    let mut session = opened(score, font_or_skip!());
+    // The later note of each part is held too, and takes none.
+    let picks = [(0, 1), (0, 3), (1, 2), (1, 3)]
+        .map(|(part, index)| Source::new(event(&session, part, 0, index)));
+    set(&mut session, &picks, text("  più f  ", TextKind::Dynamic));
+    let replaced = Direction {
+        kind: DirectionKind::Dynamic("più f".into()),
+        ..there
+    };
+    assert_eq!(directions(&session, 0, 0, 1), [replaced]);
+    assert!(directions(&session, 0, 0, 3).is_empty());
+    assert_eq!(directions(&session, 1, 0, 2), [dynamic("più f")]);
+    assert_eq!(
+        session.mark_set(&picks, &text("più f", TextKind::Dynamic)),
+        None
+    );
+
+    // Another mark held alone only says where.
+    let metronome = [mark(event(&session, 1, 0, 0), 0)];
+    set(&mut session, &metronome, text("sffz", TextKind::Dynamic));
+    assert_eq!(
+        directions(&session, 1, 0, 0),
+        [beside("120"), dynamic("sffz")]
+    );
+}
+
+#[test]
+fn dynamic_held_alone_is_changed() {
+    let mut score = scored(vec![vec![quarters()], vec![quarters()]]);
+    put(&mut score, 1, 0, 2, dynamic("p"));
+    put(&mut score, 1, 0, 2, placed_dynamic("mf"));
+    let mut session = opened(score, font_or_skip!());
+    let id = event(&session, 1, 0, 2);
+    let at = [mark(id, 1)];
+    let offered = session.place_marks(&at).expect("offered");
+    assert_eq!(
+        offered.text,
+        StaffText {
+            text: "mf".into(),
+            kind: TextKind::Dynamic,
+        }
+    );
+    assert!(offered.dynamic && !offered.metronome);
+    let note = session.place_marks(&[Source::new(id)]).expect("offered");
+    assert!(!note.dynamic);
+    assert_eq!(
+        (note.text.text.as_str(), note.text.kind),
+        ("", TextKind::Expressive)
+    );
+    assert_eq!(session.mark_set(&at, &text("mf", TextKind::Dynamic)), None);
+
+    set(&mut session, &at, text(" p sub. ", TextKind::Dynamic));
+    assert_eq!(
+        directions(&session, 1, 0, 2),
+        [dynamic("p"), placed_dynamic("p sub.")]
+    );
+}
+
+#[test]
+fn dynamic_becomes_words_and_back() {
+    let mut score = plain(1);
+    put(&mut score, 0, 0, 0, placed_dynamic("mf"));
+    put(
+        &mut score,
+        0,
+        0,
+        0,
+        Direction {
+            offset: Beats::new(1, 8),
+            ..beside("120")
+        },
+    );
+    let mut session = opened(score, font_or_skip!());
+    let at = [mark(event(&session, 0, 0, 0), 0)];
+    let kept = |kind, placement| Direction {
+        kind,
+        placement,
+        source_height: None,
+        ..placed_dynamic("")
+    };
+    let words = |said: &str, italic| DirectionKind::Words {
+        text: said.into(),
+        italic,
+        bold: false,
+        size: None,
+    };
+
+    for (kind, italic, placement) in [
+        (TextKind::Expressive, true, Some(Placement::Below)),
+        (TextKind::Technique, false, None),
+        (TextKind::TempoAlteration, true, Some(Placement::Above)),
+    ] {
+        set(&mut session, &at, text("subito", kind));
+        assert_eq!(
+            directions(&session, 0, 0, 0)[0],
+            kept(words("subito", italic), placement),
+            "{kind:?}"
+        );
+        // Or the metronome mark would be set after the new words.
+        assert_eq!(
+            directions(&session, 0, 0, 0)[1].align,
+            Some(DirectionAlign::Left)
+        );
+        assert_eq!(session.place_marks(&at).expect("offered").text.kind, kind);
+
+        set(&mut session, &at, text("sf", TextKind::Dynamic));
+        assert_eq!(
+            directions(&session, 0, 0, 0)[0],
+            kept(DirectionKind::Dynamic("sf".into()), None),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn dynamic_blank_takes_off_only_what_is_held_alone() {
+    let mut score = plain(1);
+    put(&mut score, 0, 0, 0, dynamic("mf"));
+    put(&mut score, 0, 0, 1, dynamic("f"));
+    put(&mut score, 0, 0, 2, beside("120"));
+    let mut session = opened(score, font_or_skip!());
+    let [first, second, third] = [0, 1, 2].map(|index| event(&session, 0, 0, index));
+    let blank = text("  ", TextKind::Dynamic);
+
+    for held in [
+        vec![Source::new(first)],
+        vec![Source::new(first), Source::new(second)],
+        vec![mark(first, 0), mark(second, 0)],
+        vec![mark(third, 0)],
+    ] {
+        assert_eq!(session.mark_set(&held, &blank), None, "{held:?}");
+    }
+
+    set(&mut session, &[mark(first, 0)], blank);
+    assert!(directions(&session, 0, 0, 0).is_empty());
+    assert_eq!(directions(&session, 0, 0, 1), [dynamic("f")]);
+    // Whichever kind is chosen over the empty field.
+    set(
+        &mut session,
+        &[mark(second, 0)],
+        text("", TextKind::Expressive),
+    );
+    assert!(directions(&session, 0, 0, 1).is_empty());
+}
+
+#[test]
+fn dynamic_text_comes_back_from_musicxml() {
+    let mut session = opened(plain(1), font_or_skip!());
+    let said = ["più f", "sffz", "p sub.", "molto cresc."];
+    for (index, said) in said.into_iter().enumerate() {
+        let at = held(&session, 0, 0, index);
+        set(&mut session, &at, text(said, TextKind::Dynamic));
+    }
+    let xml = otofu_musicxml::write_score(session.score(), &Default::default());
+    let back = otofu_musicxml::parse_score(&xml).expect("what was written reads");
+    for (index, said) in said.into_iter().enumerate() {
+        let read = back.parts[0].staves[0].measures[0].voices[0].events[index].directions();
+        assert_eq!(read.len(), 1, "{said}");
+        assert_eq!(read[0].kind, DirectionKind::Dynamic(said.into()));
+    }
+}

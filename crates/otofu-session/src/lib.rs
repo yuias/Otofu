@@ -1453,10 +1453,10 @@ impl Session {
     /// question. The role is the other half, because an event numbers each kind
     /// of its marks in a list of its own and the source cannot tell them apart.
     ///
-    /// Answers `None` for anything that is not text a person wrote — a measure
-    /// number, an ending, a dynamic, which are drawn from something other than
-    /// a string. A lyric is typed along the notes instead, through
-    /// [`Session::typed`].
+    /// Answers `None` for anything that no field can stand over: a measure
+    /// number and an ending are drawn from something other than a string, and
+    /// a dynamic partly in the music font, so it is typed in the Text dialog.
+    /// A lyric is typed along the notes instead, through [`Session::typed`].
     pub fn wording(&self, id: Id, nth: u16, role: MarkRole) -> Option<&str> {
         match self.written(id, nth, role)? {
             Written::Credit(text) | Written::Label(text) => text.as_deref(),
@@ -2788,8 +2788,8 @@ impl Session {
                 .get(listed(id, nth, Attached::Direction)?)?
                 .kind
             {
-                // A dynamic is drawn from the music font, one glyph a letter,
-                // so it is not a string anybody typed into the score.
+                // A dynamic's letters are drawn from the music font, one glyph
+                // each, so no field can stand over it.
                 DirectionKind::Words { text, .. } | DirectionKind::Rehearsal { text, .. } => {
                     Written::Said(text)
                 }

@@ -112,6 +112,8 @@ pub enum Action {
     Fingering(Option<u8>),
     /// A choice from the page menu's Dynamic submenu, or `None` for none.
     Dynamic(Option<&'static str>),
+    /// The Dynamic submenu's Other…, which asks for one typed out.
+    DynamicOther,
     /// A choice from the page menu's Articulation submenu, a toggle.
     Articulation(Articulation),
     /// A caesura, ornament, arpeggio or tremolo from the page menu, a toggle.

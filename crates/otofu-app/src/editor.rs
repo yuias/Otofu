@@ -17,7 +17,7 @@ use otofu_playback::Moment;
 use otofu_session::{
     Bar, BarAt, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, EntryMode, HeldBars,
     KeyEntry, KeyEvent, Leave as TypeLeave, MarkChange, Marked, PlaceMarks, Pressed, Reading,
-    RhythmRefusal, StaffText, TempoText, Toward, TypeLine, TypePlace, TypeSpot, With,
+    RhythmRefusal, StaffText, TempoText, TextKind, Toward, TypeLine, TypePlace, TypeSpot, With,
 };
 
 use crate::{
@@ -306,8 +306,9 @@ pub enum Effect {
     TimeSignature,
     /// Show the Tuplet dialog for the notes and rests held.
     Tuplet,
-    /// Show the Text dialog for what is held.
-    Text,
+    /// Show the Text dialog for what is held, on the kind given where the
+    /// request settles it.
+    Text(Option<TextKind>),
     /// Show the Tempo Mark dialog for what is held.
     Tempo,
     /// Pick a file and write the PDF.
@@ -353,8 +354,9 @@ pub struct Editor {
     keys: KeyEntry,
     /// Set when a click edited the page shown, for the window to draw it again.
     redraw: bool,
-    /// A double-click on a metronome mark has yet to open its dialog.
-    tempo_clicked: bool,
+    /// The action opening the dialog that a double-click on a mark asked for,
+    /// until the window takes it.
+    double_clicked: Option<Action>,
     /// The notes that the last gesture, or the keys since, are to be heard
     /// as, until the window asks for them.
     heard: Vec<Id>,
@@ -400,7 +402,7 @@ impl Editor {
             rests: false,
             keys: KeyEntry::default(),
             redraw: false,
-            tempo_clicked: false,
+            double_clicked: None,
             heard: Vec::new(),
             grabbed: None,
             dragged: Vec::new(),
@@ -1014,10 +1016,10 @@ impl Editor {
         Some((sources, held.tempo))
     }
 
-    /// Whether a double-click asked for the Tempo Mark dialog since this was
-    /// last asked.
-    pub fn take_tempo_clicked(&mut self) -> bool {
-        std::mem::take(&mut self.tempo_clicked)
+    /// What a double-click has asked for since this was last asked: the Tempo
+    /// Mark dialog, or the Text dialog on a dynamic.
+    pub fn take_double_clicked(&mut self) -> Option<Action> {
+        self.double_clicked.take()
     }
 
     /// Makes the change a dialog of marks asks for, to what it was opened on.
@@ -1366,11 +1368,11 @@ impl Editor {
 
     /// Opens the text at `point` on the page shown for
     /// typing, if the point is over text a person wrote. A syllable opens the
-    /// field that goes on to the next note. A metronome mark held
+    /// field that goes on to the next note. A metronome mark or a dynamic held
     /// alone asks for its dialog instead. A measure number and
-    /// a dynamic are drawn from something other than a string, and a source
-    /// alone cannot tell a chord's lyric from its words, so the session is
-    /// asked what the mark says.
+    /// a dynamic are drawn from something other than plain letters, and a
+    /// source alone cannot tell a chord's lyric from its words, so the session
+    /// is asked what the mark says.
     pub fn open_text(&mut self, point: Point) {
         if self.entering {
             return;
@@ -1384,9 +1386,16 @@ impl Editor {
             return;
         }
         let Some(text) = session.wording(target.source.id, target.source.nth, target.role) else {
-            // Drawn from a value and a rate, so there are no words to type over.
-            self.tempo_clicked = self.sources() == [target.source]
-                && self.place_marks().is_some_and(|there| there.metronome);
+            // No words to type over: a metronome mark is drawn from a value
+            // and a rate, a dynamic partly in the music font.
+            let alone = self.sources() == [target.source];
+            self.double_clicked = self.place_marks().filter(|_| alone).and_then(|there| {
+                if there.metronome {
+                    Some(Action::Tempo)
+                } else {
+                    there.dynamic.then_some(Action::Text)
+                }
+            });
             return;
         };
         let Some(page) = self.page() else { return };
@@ -2134,7 +2143,10 @@ impl Editor {
                 };
             }
             Action::TupletOther if self.tuplet_asked().is_some() => return Effect::Tuplet,
-            Action::Text if self.place_marks().is_some() => return Effect::Text,
+            Action::Text if self.place_marks().is_some() => return Effect::Text(None),
+            Action::DynamicOther if self.place_marks().is_some() => {
+                return Effect::Text(Some(TextKind::Dynamic));
+            }
             Action::Tempo if self.place_marks().is_some() => return Effect::Tempo,
             // The bars stay selected, as places rather than what filled them.
             Action::Delete | Action::Rest if self.bars().is_some() => {

@@ -161,7 +161,8 @@ does Delete.
 The context menu's Dynamic puts a dynamic on the first selected note of each
 part, again on the top staff, in place of one already there; None takes the
 dynamics off everything selected. With only a dynamic selected, it changes that
-one. Articulation and Fermata put their mark on every selected chord, and a
+one. Other… at the end of it takes a dynamic the menu does not list, typed out
+(see Text… below). Articulation and Fermata put their mark on every selected chord, and a
 fermata on rests too, or take it off where all have it. Staccato and
 staccatissimo, accent and marcato, up-bow and down-bow, and breath mark and
 caesura, both under Articulation, replace each other.
@@ -188,16 +189,21 @@ choosing another kind of rehearsal mark replaces the one there. With only a
 rehearsal mark, a segno, a coda or the words of a repeat selected, the items of
 its kind act where it stands.
 
-Text… in the same submenu asks for words and one of three kinds. Expressive
+Text… in the same submenu asks for words and one of four kinds. Expressive
 words ("dolce") are italic and stand below the staff, or above a staff with
 lyrics. Technique words ("pizz.") are upright, above the staff. Both go once in
 each part, on the first selected note of its top selected staff, or on the first
 rest where no note is selected there. A Tempo Alteration ("rit.") is italic,
-above, and goes once, on the top staff drawn there. With staff words
-selected on their own, the dialog opens with them and changes them, and leaving
-it empty takes them off; otherwise it opens empty and adds what is typed. OK is
-one step to undo, and Cancel or blank words with nothing to take off leave no
-step.
+above, and goes once, on the top staff drawn there. A Dynamic ("più f",
+"sffz", "p sub.") goes where one chosen from the Dynamic menu would, in place
+of one already there; the words that are dynamics by themselves are set in
+dynamic letters and the rest in italics. With staff words or a dynamic selected
+on their own, the dialog opens with them and changes them, another kind turns
+them into that kind, and leaving it empty takes them off; otherwise it opens
+empty and adds what is typed. A double-click on a dynamic opens it this way,
+but not while entering, and Dynamic › Other… opens the dialog on the Dynamic
+kind. OK is one step to undo, and Cancel or blank words with nothing to take
+off leave no step.
 
 Tempo Mark… asks for words ("Allegro"), a note value, a rate and whether the
 rate stands in parentheses, and puts bold words, a metronome mark, or both side
@@ -513,7 +519,7 @@ text, rehearsal mark) opens it for typing in place, in the font it is drawn in;
 Edit Text in the page menu does the same. The engine says whether there is
 editable text at the point; measure numbers, dynamics and metronome marks are
 not editable text. A double-click on a metronome mark opens the Tempo Mark
-dialog instead.
+dialog instead, and one on a dynamic the Text dialog.
 
 - Enter or clicking elsewhere commits; Escape cancels.
 - Emptying a title or a name removes it. Staff text or a rehearsal mark left

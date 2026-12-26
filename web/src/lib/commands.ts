@@ -516,7 +516,7 @@ export type RepeatSign =
   | 'DsAlCoda';
 
 /// Finale's categories for text on a staff.
-export type TextKind = 'Expressive' | 'Technique' | 'TempoAlteration';
+export type TextKind = 'Expressive' | 'Technique' | 'TempoAlteration' | 'Dynamic';
 
 export type StaffText = { text: string; kind: TextKind };
 
@@ -547,6 +547,8 @@ export type PlaceMarks = {
   /// The one thing held is a metronome mark, which a double-click opens in
   /// the dialog.
   metronome: boolean;
+  /// The same for a dynamic, which opens in the Text dialog.
+  dynamic: boolean;
 };
 
 /// What an edit did: how many pages there now are, which of them to draw
