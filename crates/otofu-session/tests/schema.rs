@@ -17,9 +17,9 @@ use otofu_model::{
 };
 use otofu_session::{
     BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, ChordMark,
-    Entry, Held, KeyedEntry, Leave, MarkChange, Marked, NewDocument, PartView, PlaceMarks, Pressed,
-    Reading, RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText, TempoText, TextKind,
-    TypeLine, TypePlace, TypeRefusal, Typed, View,
+    Entry, Held, KeyedEntry, Leave, LineKind, MarkChange, Marked, NewDocument, PartView,
+    PlaceMarks, Pressed, Reading, RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText,
+    TempoText, TextKind, TypeLine, TypePlace, TypeRefusal, Typed, View,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -106,15 +106,27 @@ fn what_a_selection_holds_crosses_whole() {
         graces: Vec::new(),
         rests: Vec::new(),
         curves: vec![Id::UNASSIGNED],
+        lines: vec![Id::UNASSIGNED],
     };
     let json = serde_json::to_string(&held).expect("a selection is writable");
     assert_eq!(
         json,
-        r#"{"notes":[0],"chords":[0],"graces":[],"rests":[],"curves":[0]}"#
+        r#"{"notes":[0],"chords":[0],"graces":[],"rests":[],"curves":[0],"lines":[0]}"#
     );
     assert_eq!(
         serde_json::from_str::<Held>(&json).expect("and readable"),
         held
+    );
+}
+
+#[test]
+fn a_line_kind_crosses_by_name() {
+    let kinds = [LineKind::OctaveUp, LineKind::PedalLine];
+    let json = serde_json::to_string(&kinds).expect("writable");
+    assert_eq!(json, r#"["OctaveUp","PedalLine"]"#);
+    assert_eq!(
+        serde_json::from_str::<[LineKind; 2]>(&json).expect("and readable"),
+        kinds
     );
 }
 

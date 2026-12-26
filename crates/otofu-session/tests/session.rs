@@ -7356,6 +7356,7 @@ fn erasure_takes_off_ties_and_slurs() {
 
     let held = session.held(&[tie, slur, slur, octave]);
     assert_eq!(held.curves, [tie, slur]);
+    assert_eq!(held.lines, [octave]);
     assert!(held.notes.is_empty() && held.chords.is_empty());
 
     // Drawn on two systems, the slur is picked twice.
@@ -7368,10 +7369,25 @@ fn erasure_takes_off_ties_and_slurs() {
             owners: Vec::new(),
         })
     );
+    let lowered = [0, 1].map(|index| {
+        let note = chord_ids(&before, 0, index).1[0];
+        let mut pitch = before
+            .note(note)
+            .and_then(|note| note.pitch())
+            .expect("pitched");
+        pitch.octave -= 1;
+        Command::SetPlacement {
+            note,
+            placement: NotePlacement::Pitched(pitch),
+        }
+    });
     assert_eq!(
-        session.erasure(&[pick(octave, MarkRole::Slur)]),
+        session.erasure(&[pick(octave, MarkRole::OctaveLine)]),
         Some(Erasure {
-            commands: Vec::new(),
+            commands: [Command::RemoveSpanner { id: octave }]
+                .into_iter()
+                .chain(lowered)
+                .collect(),
             owners: Vec::new(),
         })
     );

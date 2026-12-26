@@ -51,6 +51,7 @@ mod curves;
 mod hairpins;
 mod insert;
 mod keys;
+mod lines;
 mod marks;
 mod rebar;
 mod tuplet;
@@ -61,6 +62,8 @@ pub use change::{BarChange, BarMarks};
 use curves::places;
 pub use keys::{Caret, CaretLine, KeyEntry, KeyEvent, KeyedEntry, Pressed, With};
 use keys::{notes_of, sign_context, voice_of};
+use lines::Displacement;
+pub use lines::LineKind;
 pub use marks::{
     MarkChange, PlaceMarks, RehearsalStyle, RepeatSign, StaffText, TempoText, TextKind,
 };
@@ -376,6 +379,8 @@ pub struct Held {
     pub rests: Vec<Id>,
     /// The ties and slurs held.
     pub curves: Vec<Id>,
+    /// The octave lines, trill lines and glissandi held.
+    pub lines: Vec<Id>,
 }
 
 /// What the page menu ticks for a selection.
@@ -1045,51 +1050,9 @@ impl Session {
     pub fn placement_at(&self, spot: Spot) -> Option<NotePlacement> {
         let mut force = self.in_force(spot.part, spot.staff, spot.measure)?;
         force.clef = self.clef_at(spot.part, spot.staff, spot.measure, spot.before)?;
-        let shift = self.octave_shift_at(spot.part, spot.staff, spot.measure, spot.before);
+        let shift =
+            Displacement::of(&self.score, spot.part, spot.staff).at((spot.measure, spot.before));
         Some(placement_for(&force, spot.position + 7 * i32::from(shift)))
-    }
-
-    /// How many octaves an octave line displaces a chord entered at `onset`
-    /// of `measure` on this staff, read as the engraver does: every chord
-    /// from the line's first to its last, in any voice, is drawn `octaves`
-    /// nearer the staff, and where lines overlap the larger magnitude wins.
-    fn octave_shift_at(&self, part: usize, staff: usize, measure: usize, onset: Beats) -> i8 {
-        let Some(held) = self.score.parts.get(part) else {
-            return 0;
-        };
-        let mut shift: i8 = 0;
-        for spanner in &held.spanners {
-            let SpannerKind::OctaveLine { octaves } = spanner.kind else {
-                continue;
-            };
-            let (Some(from), Some(to)) = (
-                self.chord_position(spanner.from),
-                self.chord_position(spanner.to),
-            ) else {
-                continue;
-            };
-            if (from.0, from.1) != (part, staff) || (to.0, to.1) != (part, staff) {
-                continue;
-            }
-            let (start, end) = if from.2 <= to.2 {
-                (from.2, to.2)
-            } else {
-                (to.2, from.2)
-            };
-            let here = (measure, onset);
-            if start <= here && here <= end && octaves.unsigned_abs() > shift.unsigned_abs() {
-                shift = octaves;
-            }
-        }
-        shift
-    }
-
-    /// The part, staff and (measure, onset) of a chord id.
-    fn chord_position(&self, id: Id) -> Option<(usize, usize, (usize, Beats))> {
-        let Located::Chord(at) = self.score.locate(id)? else {
-            return None;
-        };
-        Some((at.part, at.staff, (at.measure, self.onset_of(at)?)))
     }
 
     /// Where an event starts in its measure, counted in its own voice.
@@ -1819,9 +1782,12 @@ impl Session {
     /// `None` where any pick names the thing itself — a notehead, a rest, an
     /// accidental, a dot, a stem, a flag, a beam or a ledger line — and the
     /// caller runs [`Session::deletion`] instead. Anything else is a mark: a
-    /// pick of one this cannot take off (an octave line) answers
-    /// `Some` with no commands, so that pressing Delete over it does not
-    /// delete the note it hangs on.
+    /// pick of one this cannot take off (a pedal) answers `Some` with no
+    /// commands, so that pressing Delete over it does not delete the note it
+    /// hangs on.
+    ///
+    /// Taking off an octave line moves the pitches under it, so that no note
+    /// moves on the page.
     ///
     /// Every mark of one owner and one list goes in a single `Set…` command:
     /// a second would name indices the first one moved. One batch, so one undo
@@ -1833,8 +1799,8 @@ impl Session {
     /// A syllable leaves the others where they are, and the hyphens beside it
     /// are put right.
     ///
-    /// A tie, a slur or a hairpin has no owner to select next: it hangs on
-    /// two, and neither is the obvious one.
+    /// A tie, a slur, a hairpin or a line has no owner to select next: it
+    /// hangs on two, and neither is the obvious one.
     pub fn erasure(&self, picks: &[(Source, MarkRole)]) -> Option<Erasure> {
         #[derive(Default)]
         struct Taken {
@@ -1882,6 +1848,7 @@ impl Session {
             .filter(|curve| picked.contains(&curve.id))
             .map(|curve| Command::RemoveSpanner { id: curve.id })
             .collect();
+        commands.extend(self.lines_removed(&picked));
 
         // A vector rather than a map, so that owners come out in the order the
         // picks first named them.
@@ -2914,6 +2881,7 @@ impl Session {
             Grace,
             Rest,
             Curve,
+            Line,
         }
 
         // Looked up in one pass over the score: front ends ask on every frame,
@@ -2954,6 +2922,9 @@ impl Session {
         for curve in self.curves().filter(|_| !wanted.is_empty()) {
             found(curve.id, Kind::Curve);
         }
+        for line in self.lines().filter(|_| !wanted.is_empty()) {
+            found(line.id, Kind::Line);
+        }
 
         let mut held = Held::default();
         let mut seen = HashSet::new();
@@ -2976,6 +2947,7 @@ impl Session {
                 Some(Kind::Grace) => once(&mut held.graces, id),
                 Some(Kind::Rest) => once(&mut held.rests, id),
                 Some(Kind::Curve) => once(&mut held.curves, id),
+                Some(Kind::Line) => once(&mut held.lines, id),
                 None => {}
             }
         }

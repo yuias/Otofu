@@ -158,6 +158,10 @@ top staff selected, and it replaces those it overlaps in its voice. With only th
 hairpin selected, the other key turns it round, the same key takes it off, and so
 does Delete.
 
+Delete takes off a selected octave line, trill line or glissando too. Taking off
+an octave line moves no note on the page: the notes that were under it change
+pitch instead, and sound as they are written.
+
 The context menu's Dynamic puts a dynamic on the first selected note of each
 part, again on the top staff, in place of one already there; None takes the
 dynamics off everything selected. With only a dynamic selected, it changes that
