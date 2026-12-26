@@ -1753,21 +1753,39 @@ fn right_edge(session: &Session) -> f32 {
         .fold(f32::MIN, f32::max)
 }
 
-#[test]
-fn next_and_previous_step_within_and_across_bars_skipping_graces_and_spacers() {
-    let font = font_or_skip!();
-    let mut d = quarter_at(Step::D);
-    let Event::Chord(d_chord) = &mut d else {
-        unreachable!("a chord was just built")
+/// `event` with one eighth grace of each step before it, in playing order.
+fn graced(mut event: Event, steps: &[Step]) -> Event {
+    let Event::Chord(chord) = &mut event else {
+        panic!("only a chord takes graces")
     };
-    d_chord
-        .graces
-        .push(Grace::single(Pitch::new(Step::B, 0, 3), NoteValue::Eighth));
+    for &step in steps {
+        chord
+            .graces
+            .push(Grace::single(Pitch::new(step, 0, 4), NoteValue::Eighth));
+    }
+    event
+}
 
+/// The graces of the chord at a position.
+fn graces_at(score: &Score, staff: usize, measure: usize, index: usize) -> &[Grace] {
+    match &score.parts[0].staves[staff].measures[measure].voices[0].events[index] {
+        Event::Chord(chord) => &chord.graces,
+        Event::Rest(_) => panic!("expected a chord"),
+    }
+}
+
+/// `from` and everything one direction leads to from it, in order.
+fn walked(session: &Session, from: Id, toward: Toward) -> Vec<Id> {
+    std::iter::successors(Some(from), |&id| session.adjacent(id, toward)).collect()
+}
+
+#[test]
+fn next_and_previous_step_onto_graces_and_over_spacers() {
+    let font = font_or_skip!();
     let score = scored(vec![
         vec![
             quarter_at(Step::C),
-            d,
+            graced(quarter_at(Step::D), &[Step::B, Step::A]),
             Event::Rest(Rest::spacer(Duration::new(NoteValue::Quarter))),
             quarter_at(Step::E),
         ],
@@ -1775,46 +1793,130 @@ fn next_and_previous_step_within_and_across_bars_skipping_graces_and_spacers() {
     ]);
 
     let c = note_id_at(&score, 0, 0, 0, 0);
-    let d_note = note_id_at(&score, 0, 0, 1, 0);
-    let grace = match &score.parts[0].staves[0].measures[0].voices[0].events[1] {
-        Event::Chord(chord) => chord.graces[0].notes[0].id,
-        Event::Rest(_) => unreachable!("a chord was just built"),
-    };
+    let [first, second] = [0, 1].map(|grace| graces_at(&score, 0, 0, 1)[grace].notes[0].id);
+    let d = note_id_at(&score, 0, 0, 1, 0);
     let e = note_id_at(&score, 0, 0, 3, 0);
     let f = note_id_at(&score, 1, 0, 0, 0);
     let g = note_id_at(&score, 1, 0, 1, 0);
 
     let session = opened(score, font);
 
-    assert_eq!(session.adjacent(c, Toward::Next), Some(d_note));
-    assert_eq!(
-        session.adjacent(grace, Toward::Next),
-        Some(e),
-        "a grace resolves to its chord's position, and the spacer rest after it is skipped"
-    );
-    assert_eq!(
-        session.adjacent(e, Toward::Next),
-        Some(f),
-        "carries into the next bar"
-    );
-    assert_eq!(
-        session.adjacent(g, Toward::Next),
-        None,
-        "the end of the score"
-    );
+    let mut order = vec![c, first, second, d, e, f, g];
+    assert_eq!(walked(&session, c, Toward::Next), order);
+    order.reverse();
+    assert_eq!(walked(&session, g, Toward::Previous), order);
+}
 
-    assert_eq!(session.adjacent(f, Toward::Previous), Some(e));
+#[test]
+fn arrow_goes_through_a_run_over_a_barline() {
+    let font = font_or_skip!();
+    let score = scored(vec![
+        vec![quarter_at(Step::C), quarter_at(Step::D)],
+        vec![
+            graced(quarter_at(Step::E), &[Step::F, Step::G]),
+            quarter_at(Step::A),
+        ],
+    ]);
+
+    let d = note_id_at(&score, 0, 0, 1, 0);
+    let graces = graces_at(&score, 0, 1, 0);
+    let [first, second] = [0, 1].map(|grace| graces[grace].notes[0].id);
+    let group = graces[0].id;
+    let e = note_id_at(&score, 1, 0, 0, 0);
+    let chord = event_id(&score, 1, 0, 0);
+
+    let session = opened(score, font);
+
+    assert_eq!(session.adjacent(d, Toward::Next), Some(first));
+    assert_eq!(session.adjacent(first, Toward::Next), Some(second));
+    assert_eq!(session.adjacent(second, Toward::Next), Some(e));
+    assert_eq!(session.adjacent(e, Toward::Previous), Some(second));
+    assert_eq!(session.adjacent(second, Toward::Previous), Some(first));
+    assert_eq!(session.adjacent(first, Toward::Previous), Some(d));
+
+    // A stem names the group, and a whole chord starts past its graces.
+    assert_eq!(session.adjacent(group, Toward::Next), Some(second));
+    assert_eq!(session.adjacent(group, Toward::Previous), Some(d));
+    assert_eq!(session.adjacent(chord, Toward::Previous), Some(second));
+}
+
+#[test]
+fn arrow_up_and_down_moves_within_a_grace_chord() {
+    let font = font_or_skip!();
+    let mut score = Score::blank(&Blank {
+        clefs: vec![Clef::TREBLE, Clef::BASS],
+        measures: 1,
+        ..Blank::default()
+    });
+    // Listed from the top, so that the order comes from the staff positions.
+    let grace_chord = |mut event: Event, octave: i8| {
+        if let Event::Chord(chord) = &mut event {
+            let mut grace = Grace::single(Pitch::new(Step::G, 0, octave), NoteValue::Eighth);
+            grace.notes.push(Note::new(Pitch::new(Step::E, 0, octave)));
+            chord.graces.push(grace);
+        }
+        event
+    };
+    score.parts[0].staves[0].measures[0].voices[0].events =
+        vec![quarter_at(Step::C), grace_chord(quarter_at(Step::D), 4)];
+    let low = |step| {
+        Event::Chord(Chord::single(
+            Pitch::new(step, 0, 3),
+            Duration::new(NoteValue::Quarter),
+        ))
+    };
+    score.parts[0].staves[1].measures[0].voices[0].events =
+        vec![low(Step::C), grace_chord(low(Step::D), 3)];
+    score.assign_ids();
+
+    let pair = |staff: usize| {
+        let grace = &graces_at(&score, staff, 0, 1)[0];
+        (grace.id, grace.notes[0].id, grace.notes[1].id)
+    };
+    let (group, top, bottom) = pair(0);
+    let (_, lower_top, lower_bottom) = pair(1);
+    let upper_note = note_id_at(&score, 0, 0, 1, 0);
+    let lower_note = match &score.parts[0].staves[1].measures[0].voices[0].events[1] {
+        Event::Chord(chord) => chord.notes[0].id,
+        Event::Rest(_) => unreachable!("a chord was just built"),
+    };
+
+    let session = opened(score, font);
+
+    assert_eq!(session.adjacent(top, Toward::Down), Some(bottom));
+    assert_eq!(session.adjacent(bottom, Toward::Up), Some(top));
     assert_eq!(
-        session.adjacent(e, Toward::Previous),
-        Some(d_note),
-        "the spacer rest is skipped going backward too"
+        session.adjacent(group, Toward::Down),
+        Some(bottom),
+        "a whole grace chord moves as its highest note"
     );
-    assert_eq!(session.adjacent(d_note, Toward::Previous), Some(c));
-    assert_eq!(
-        session.adjacent(c, Toward::Previous),
-        None,
-        "the start of the score"
-    );
+    assert_eq!(session.adjacent(top, Toward::Up), None);
+    assert_eq!(session.adjacent(bottom, Toward::Down), Some(lower_note));
+    assert_eq!(session.adjacent(lower_top, Toward::Up), Some(upper_note));
+    assert_eq!(session.adjacent(lower_bottom, Toward::Down), None);
+}
+
+#[test]
+fn arrow_to_a_bar_lands_on_its_note() {
+    let font = font_or_skip!();
+    let score = scored(vec![
+        vec![graced(quarter_at(Step::C), &[Step::B])],
+        vec![graced(quarter_at(Step::E), &[Step::F, Step::G])],
+        vec![quarter_at(Step::A)],
+    ]);
+
+    let c = note_id_at(&score, 0, 0, 0, 0);
+    let before_c = graces_at(&score, 0, 0, 0)[0].notes[0].id;
+    let e = note_id_at(&score, 1, 0, 0, 0);
+    let before_e = graces_at(&score, 0, 1, 0)[1].notes[0].id;
+    let a = note_id_at(&score, 2, 0, 0, 0);
+
+    let session = opened(score, font);
+
+    assert_eq!(session.adjacent(c, Toward::NextMeasure), Some(e));
+    assert_eq!(session.adjacent(before_c, Toward::NextMeasure), Some(e));
+    assert_eq!(session.adjacent(a, Toward::PreviousMeasure), Some(e));
+    assert_eq!(session.adjacent(before_e, Toward::PreviousMeasure), Some(c));
 }
 
 #[test]

@@ -1161,12 +1161,15 @@ impl Session {
     }
 
     /// The entry next to `id` in the direction `toward` asks for. `id` may
-    /// name a note (in a chord), a chord, a rest, or one of a chord's
-    /// ornaments — a grace resolves to the chord it is crushed against, since
-    /// it carries no position of its own to step from.
+    /// name a note (in a chord), a chord, a rest, a grace note or a group of
+    /// them.
     ///
-    /// The answer is always a note id — a chord's highest by staff position —
-    /// or a rest's own id, never a chord's or a grace's.
+    /// [`Toward::Next`] and [`Toward::Previous`] stop on every grace note, in
+    /// playing order before the chord they lead to; a move by measure lands on
+    /// the chord.
+    ///
+    /// The answer is always a note id — the highest by staff position of a
+    /// chord or a grace — or a rest's own id, never a chord's or a group's.
     ///
     /// `None` where there is nowhere to go: past either end of the score for
     /// [`Toward::Next`] and [`Toward::Previous`], past either end of the
@@ -1175,17 +1178,36 @@ impl Session {
     /// chord finds no staff above or below to land on.
     pub fn adjacent(&self, id: Id, toward: Toward) -> Option<Id> {
         let (at, note) = self.entry_position(id)?;
+        let (grace, note) = match self.score.locate(id)? {
+            Located::Grace { grace, .. } => (Some(grace), None),
+            Located::GraceNote { grace, note, .. } => (Some(grace), Some(note)),
+            _ => (None, note),
+        };
         match toward {
-            Toward::Next => self.step(at, true).and_then(|found| self.landed(found)),
-            Toward::Previous => self.step(at, false).and_then(|found| self.landed(found)),
+            Toward::Next => match grace {
+                Some(grace) => self.landed_grace(at, grace + 1).or_else(|| self.landed(at)),
+                None => self
+                    .step(at, true)
+                    .and_then(|found| self.landed_grace(found, 0).or_else(|| self.landed(found))),
+            },
+            Toward::Previous => {
+                // From the chord itself, all of its graces are still before it.
+                match grace
+                    .unwrap_or_else(|| self.graces_at(at).len())
+                    .checked_sub(1)
+                {
+                    Some(before) => self.landed_grace(at, before),
+                    None => self.step(at, false).and_then(|found| self.landed(found)),
+                }
+            }
             Toward::NextMeasure => self
                 .measure_start(at, true)
                 .and_then(|found| self.landed(found)),
             Toward::PreviousMeasure => self
                 .measure_start(at, false)
                 .and_then(|found| self.landed(found)),
-            Toward::Up => self.vertical(at, note, true),
-            Toward::Down => self.vertical(at, note, false),
+            Toward::Up => self.vertical(at, grace, note, true),
+            Toward::Down => self.vertical(at, grace, note, false),
         }
     }
 
@@ -1209,6 +1231,20 @@ impl Session {
             Event::Chord(chord) => Some(highest(chord).id),
             Event::Rest(rest) => Some(rest.id),
         }
+    }
+
+    /// The graces leading to the event at `at`. A rest has none.
+    fn graces_at(&self, at: EventAt) -> &[Grace] {
+        match self.score.event(at) {
+            Some(Event::Chord(chord)) => &chord.graces,
+            _ => &[],
+        }
+    }
+
+    /// What [`Session::adjacent`] answers for landing on a grace at `at`.
+    fn landed_grace(&self, at: EventAt, grace: usize) -> Option<Id> {
+        let notes = &self.graces_at(at).get(grace)?.notes;
+        Some(notes[*note_order(notes).last()?].id)
     }
 
     /// The next or previous event in the same voice, skipping spacer rests
@@ -1323,25 +1359,35 @@ impl Session {
         Some((measure, voice))
     }
 
-    /// [`Toward::Up`] or [`Toward::Down`] from `at`: `note`'s index into the
-    /// chord's notes where `id` named one in particular, and the chord's
-    /// highest otherwise — a whole chord or a grace navigates as its highest
-    /// note would. Within the chord this is the next note in that direction
-    /// by staff position; from its edge, or from a rest, it crosses onto the
-    /// staff above or below.
-    fn vertical(&self, at: EventAt, note: Option<usize>, up: bool) -> Option<Id> {
+    /// [`Toward::Up`] or [`Toward::Down`] from `at`, within the chord there or
+    /// within its `grace` where one is named. `note` indexes its notes where
+    /// `id` named one in particular; a whole chord or grace navigates as its
+    /// highest note would. Within it this is the next note in that direction by
+    /// staff position; from its edge, or from a rest, it crosses onto the staff
+    /// above or below.
+    fn vertical(
+        &self,
+        at: EventAt,
+        grace: Option<usize>,
+        note: Option<usize>,
+        up: bool,
+    ) -> Option<Id> {
         let Event::Chord(chord) = self.score.event(at)? else {
             return self.crossing(at, up);
         };
-        let order = chord_order(chord);
+        let notes = match grace {
+            Some(grace) => &chord.graces.get(grace)?.notes,
+            None => &chord.notes,
+        };
+        let order = note_order(notes);
         let index = note.unwrap_or(*order.last().expect("a chord holds at least one note"));
         let position = order.iter().position(|&candidate| candidate == index)?;
         if up {
             if let Some(&next) = order.get(position + 1) {
-                return Some(chord.notes[next].id);
+                return Some(notes[next].id);
             }
         } else if position > 0 {
-            return Some(chord.notes[order[position - 1]].id);
+            return Some(notes[order[position - 1]].id);
         }
         self.crossing(at, up)
     }
@@ -5028,10 +5074,11 @@ impl Session {
     }
 }
 
-/// A chord's notes' indices, ordered by staff position, lowest first.
-fn chord_order(chord: &Chord) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..chord.notes.len()).collect();
-    order.sort_by_key(|&index| staffpos::diatonic(&chord.notes[index]));
+/// The indices of the notes of a chord or a grace, ordered by staff position,
+/// lowest first.
+fn note_order(notes: &[Note]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..notes.len()).collect();
+    order.sort_by_key(|&index| staffpos::diatonic(&notes[index]));
     order
 }
 

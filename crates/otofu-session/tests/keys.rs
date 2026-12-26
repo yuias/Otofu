@@ -6,7 +6,7 @@ use otofu_engrave::EngraveOptions;
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_font::{NominalText, SmuflFont};
-use otofu_model::{Accidental, Beats, Note, NotePlacement, NoteValue, NoteheadShape};
+use otofu_model::{Accidental, Beats, Grace, Note, NotePlacement, NoteValue, NoteheadShape};
 use otofu_model::{
     Blank, Chord, Clef, Duration, Event, Id, Key, Measure, Part, Pitch, Rest, Score, SpannerKind,
     Staff, Step, TimeSignature, Transpose, TupletRatio, Voice,
@@ -765,6 +765,49 @@ fn right_at_the_end_puts_the_caret_after_the_last_event() {
     keys.entered(&session, &[first]);
     assert_eq!(keys.step(&session, None, Toward::Next, None), None);
     assert_eq!(keys.caret(&session, None), at(0, beats(1, 1)));
+}
+
+#[test]
+fn arrow_onto_a_grace_puts_the_caret_at_its_note() {
+    let font = font_or_skip!();
+    let mut score = treble(1);
+    let mut graced = note(Step::D, NoteValue::Quarter);
+    if let Event::Chord(chord) = &mut graced {
+        for step in [Step::F, Step::E] {
+            chord
+                .graces
+                .push(Grace::single(Pitch::new(step, 0, 4), NoteValue::Eighth));
+        }
+    }
+    write(
+        &mut score,
+        0,
+        0,
+        vec![
+            note(Step::C, NoteValue::Quarter),
+            graced,
+            rest_of(NoteValue::Half),
+        ],
+    );
+    let session = opened(score, font);
+    let c = picked(&session, 0, 0, 0);
+    let d = picked(&session, 0, 0, 1);
+    let Event::Chord(chord) = &events(&session, 0, 0)[1] else {
+        panic!("the second event is a chord")
+    };
+    let [first, second] = [0, 1].map(|grace| chord.graces[grace].notes[0].id);
+    let mut keys = started(&session);
+
+    for (from, toward, to, caret) in [
+        (c, Toward::Next, first, beats(1, 4)),
+        (first, Toward::Next, second, beats(1, 4)),
+        (second, Toward::Next, d, beats(1, 4)),
+        (d, Toward::Previous, second, beats(1, 4)),
+        (first, Toward::Previous, c, zero()),
+    ] {
+        assert_eq!(keys.step(&session, Some(from), toward, None), Some(to));
+        assert_eq!(keys.caret(&session, None), at(0, caret), "{toward:?}");
+    }
 }
 
 /// Two parts of one treble staff and two bars of rest each.

@@ -712,9 +712,9 @@ impl Otofu {
 
     /// The entry next to `id` in the direction `toward` asks for: `"Next"`,
     /// `"Previous"`, `"NextMeasure"`, `"PreviousMeasure"`, `"Up"` or
-    /// `"Down"`. Answers a note id — a chord's highest by staff position — or
-    /// a rest's own id, never a chord's or a grace's; nothing where there is
-    /// nowhere to go in that direction.
+    /// `"Down"`. Answers a note id — the highest by staff position of a chord
+    /// or a grace — or a rest's own id, never a chord's or a grace group's;
+    /// nothing where there is nowhere to go in that direction.
     pub fn adjacent(&self, id: f64, toward: &str) -> Result<Option<String>, JsError> {
         self.session
             .adjacent(read_id(id)?, read_name(toward)?)

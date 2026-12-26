@@ -42,8 +42,9 @@ controllers are ignored.
 - A click that enters a note moves the caret after it, as `0` does with its
   rest.
 - An arrow key selects as usual and moves the caret to the start of what it
-  selects. With nothing selected it starts from the caret. Right at the end of
-  the music puts the caret after the last note.
+  selects; on a grace note, to the start of the note it leads to. With nothing
+  selected it starts from the caret. Right at the end of the music puts the
+  caret after the last note.
 - After an undo, a deletion or a change of length, the caret stands after the
   last entered note that still exists.
 - In a part view, the caret stays if its part is shown.

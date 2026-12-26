@@ -113,6 +113,11 @@ document colours.
   together: either replaces the other, Shift or not. The engine answers the bar
   (`bar_at`), what a range holds (`bars_held`) and the boxes to draw
   (`bars_in`), the last two again after every edit.
+- Left and Right move the selection to the previous or next note or rest of the
+  voice, stopping on every grace note before the note it leads to. With Ctrl
+  (Cmd on macOS) they move by a bar, onto its first note or rest, and Up and
+  Down walk a chord, a grace chord included, then cross to the staff above or
+  below.
 - The selection is view state, kept in the front end as a list.
 
 ## Editing the selection
