@@ -109,48 +109,15 @@ impl Spelling {
 /// `text`, per the table Otofu follows in place of Finale's `use-symbols`
 /// glyphs.
 fn default_quality(kind: ChordKind) -> Vec<SymbolRun> {
-    let text = match kind {
-        ChordKind::Major => "",
-        ChordKind::Minor => "m",
-        ChordKind::Augmented => "+",
-        ChordKind::Diminished => "dim",
-        ChordKind::Dominant => "7",
-        ChordKind::MajorSeventh => "maj7",
-        ChordKind::MinorSeventh => "m7",
-        ChordKind::DiminishedSeventh => "dim7",
-        ChordKind::AugmentedSeventh => "+7",
-        ChordKind::HalfDiminished => {
-            return vec![
-                SymbolRun::Text("m7(".to_string()),
-                SymbolRun::Glyph("csymAccidentalFlat"),
-                SymbolRun::Text("5)".to_string()),
-            ];
-        }
-        ChordKind::MajorMinor => "m(maj7)",
-        ChordKind::MajorSixth => "6",
-        ChordKind::MinorSixth => "m6",
-        ChordKind::DominantNinth => "9",
-        ChordKind::MajorNinth => "maj9",
-        ChordKind::MinorNinth => "m9",
-        ChordKind::Dominant11th => "11",
-        ChordKind::Major11th => "maj11",
-        ChordKind::Minor11th => "m11",
-        ChordKind::Dominant13th => "13",
-        ChordKind::Major13th => "maj13",
-        ChordKind::Minor13th => "m13",
-        ChordKind::SuspendedSecond => "sus2",
-        ChordKind::SuspendedFourth => "sus4",
-        ChordKind::Neapolitan => "N6",
-        ChordKind::Italian => "It+6",
-        ChordKind::French => "Fr+6",
-        ChordKind::German => "Ger+6",
-        ChordKind::Pedal => "ped",
-        ChordKind::Power => "5",
-        ChordKind::Tristan => "Tristan",
-        // `Other`'s spelling lives only in `text`; with no `text` there is
-        // nothing to add. `None` is handled before this is reached.
-        ChordKind::Other | ChordKind::None => "",
-    };
+    // The one default spelling with a flat, which is printed as a sign.
+    if kind == ChordKind::HalfDiminished {
+        return vec![
+            SymbolRun::Text("m7(".to_string()),
+            SymbolRun::Glyph("csymAccidentalFlat"),
+            SymbolRun::Text("5)".to_string()),
+        ];
+    }
+    let text = kind.default_suffix();
     if text.is_empty() {
         Vec::new()
     } else {
@@ -234,21 +201,7 @@ pub(crate) fn spell_tiers(harmony: &Harmony) -> Vec<Piece> {
         None => push_quality(&mut spelling, &default_quality(harmony.kind)),
     }
 
-    // A source that spells the quality itself often writes its degrees into
-    // that text as well ("add9" over an added ninth), so a degree whose number
-    // the text already shows is not printed twice.
-    let spelled: Vec<u8> = harmony
-        .text
-        .as_deref()
-        .unwrap_or_default()
-        .split(|c: char| !c.is_ascii_digit())
-        .filter_map(|number| number.parse().ok())
-        .collect();
-    let printed: Vec<&Degree> = harmony
-        .degrees
-        .iter()
-        .filter(|d| d.printed && !spelled.contains(&d.value))
-        .collect();
+    let printed: Vec<&Degree> = harmony.printed_degrees().collect();
     if !printed.is_empty() {
         spelling.text(Tier::Extension, "(");
         for (i, degree) in printed.into_iter().enumerate() {
@@ -560,6 +513,95 @@ mod tests {
                 vec![SymbolRun::Text(format!("C{suffix}"))],
                 "unexpected spelling for {kind:?}"
             );
+        }
+    }
+
+    #[test]
+    fn typed_names_are_printed_as_read() {
+        let printed = |typed: &str| -> String {
+            spell(&Harmony::parse(typed).expect("a chord name"))
+                .into_iter()
+                .map(|run| match run {
+                    SymbolRun::Text(text) => text,
+                    SymbolRun::Glyph("csymAccidentalFlat") => "♭".to_string(),
+                    SymbolRun::Glyph("csymAccidentalSharp") => "♯".to_string(),
+                    SymbolRun::Glyph("csymAccidentalDoubleFlat") => "𝄫".to_string(),
+                    SymbolRun::Glyph("csymAccidentalDoubleSharp") => "𝄪".to_string(),
+                    SymbolRun::Glyph(name) => panic!("unexpected glyph {name}"),
+                })
+                .collect()
+        };
+        let table = [
+            // Qualities only typing reads.
+            ("CM", "CM"),
+            ("Cmaj", "Cmaj"),
+            ("C-", "C-"),
+            ("Caug", "Caug"),
+            ("Co", "C°"),
+            ("C°", "C°"),
+            ("CM7", "CM7"),
+            ("CMaj7", "CMaj7"),
+            ("C△7", "C△7"),
+            ("C△", "C△"),
+            ("CM9", "CM9"),
+            ("Co7", "C°7"),
+            ("C°7", "C°7"),
+            ("Caug7", "Caug7"),
+            ("Cm7b5", "Cm7(♭5)"),
+            ("Cm7-5", "Cm7(♭5)"),
+            ("Cmin7b5", "Cm7(♭5)"),
+            ("C-7b5", "Cm7(♭5)"),
+            ("C%", "Cø"),
+            ("C%7", "Cø7"),
+            ("Cø", "Cø"),
+            ("Cø7", "Cø7"),
+            ("CmM7", "CmM7"),
+            ("Cmmaj7", "Cmmaj7"),
+            ("Cm(M7)", "Cm(M7)"),
+            ("C6/9", "C6/9"),
+            ("C69", "C69"),
+            ("C7sus4", "C7sus4"),
+            ("C7sus", "C7sus"),
+            ("C9sus4", "C9sus4"),
+            ("C9sus", "C9sus"),
+            ("C13sus4", "C13sus4"),
+            ("C13sus", "C13sus"),
+            ("Cadd9", "Cadd9"),
+            ("Cadd2", "Cadd2"),
+            ("Cadd11", "Cadd11"),
+            // Roots, basses and alterations.
+            ("C7b9", "C7(♭9)"),
+            ("C7(b9,13)", "C7(♭9,13)"),
+            ("C7(9)", "C7(9)"),
+            ("C7#11", "C7(♯11)"),
+            ("Csus2", "Csus2"),
+            ("C6/9/E", "C6/9/E"),
+            ("Bb", "B♭"),
+            ("bb", "B♭"),
+            ("B", "B"),
+            ("Bbb7", "B𝄫7"),
+            ("F#m7", "F♯m7"),
+            ("Am/G#", "Am/G♯"),
+            ("F#7(b9)/A#", "F♯7(♭9)/A♯"),
+            ("G,b9", "G(♭9)"),
+            ("C+", "C+"),
+            ("C-7", "C-7"),
+            ("Cdim7", "Cdim7"),
+            ("CM7#5", "CM7(♯5)"),
+            ("Cm7b5b9", "Cm7(♭5)(♭9)"),
+            ("Cmadd9", "Cm(add9)"),
+            ("Cadd13", "C(add13)"),
+            ("Cno3", "C(no3)"),
+            ("C7omit3", "C7(no3)"),
+            ("Calt", "Calt"),
+            ("N.C.", "N.C."),
+            // What is not understood keeps its letters.
+            ("C7alt", "C7alt"),
+            ("C9sus4(b9)", "C9sus4(b9)"),
+            ("C7(add#11)", "C7(add#11)"),
+        ];
+        for (typed, expected) in table {
+            assert_eq!(printed(typed), expected, "from {typed:?}");
         }
     }
 

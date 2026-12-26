@@ -1014,38 +1014,6 @@ pub(crate) fn expressions(
     }
 }
 
-/// Chord quality by the text of its suffix, and whether the quality's own
-/// spelling is kept as `Harmony::text`. Finale's chord suffixes are free text,
-/// so the quality is read from how the suffix is spelled; text that no row
-/// names is `Other` and keeps its spelling.
-const CHORD_SUFFIXES: &[(&[&str], ChordKind, bool)] = &[
-    (&["7"], ChordKind::Dominant, false),
-    (&["6"], ChordKind::MajorSixth, false),
-    (&["9"], ChordKind::DominantNinth, false),
-    (&["13"], ChordKind::Dominant13th, false),
-    (&["m", "min", "mi"], ChordKind::Minor, true),
-    (
-        &["min7", "mi7", "m7", "-7", "\u{2013}7"],
-        ChordKind::MinorSeventh,
-        true,
-    ),
-    (&["maj7", "ma7"], ChordKind::MajorSeventh, true),
-    (&["dim"], ChordKind::Diminished, true),
-    (&["dim7"], ChordKind::DiminishedSeventh, true),
-    (
-        &["min7(b5)", "mi7(b5)", "m7(b5)"],
-        ChordKind::HalfDiminished,
-        true,
-    ),
-    (&["+7"], ChordKind::AugmentedSeventh, true),
-    (&["min6"], ChordKind::MinorSixth, true),
-    (&["min9", "m9"], ChordKind::MinorNinth, true),
-    (&["min11"], ChordKind::Minor11th, true),
-    (&["maj9"], ChordKind::MajorNinth, true),
-    (&["sus4", "sus"], ChordKind::SuspendedFourth, true),
-    (&["5"], ChordKind::Power, true),
-];
-
 /// Puts each chord symbol on the event of its staff and measure that Finale
 /// would attach it to. The root and bass are scale degrees of the staff's
 /// written key, spelled the way a note's pitch is. A symbol is dropped when no
@@ -1110,14 +1078,17 @@ pub(crate) fn harmonies(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score
             }
         }
 
+        // Finale's chord suffixes are free text, so the quality is read from how
+        // the suffix is spelled, and the spelling is kept unless it is a bare
+        // figure that the default one repeats.
         let (kind, text) = if suffix.is_empty() {
             (ChordKind::Major, None)
         } else {
-            match CHORD_SUFFIXES
-                .iter()
-                .find(|(spellings, _, _)| spellings.contains(&suffix.as_str()))
-            {
-                Some(&(_, kind, keep)) => (kind, keep.then_some(suffix)),
+            match ChordKind::from_suffix(&suffix) {
+                Some(kind) => {
+                    let keep = !matches!(suffix.as_str(), "7" | "6" | "9" | "13");
+                    (kind, keep.then_some(suffix))
+                }
                 None => (ChordKind::Other, Some(suffix)),
             }
         };

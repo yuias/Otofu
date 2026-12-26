@@ -14,9 +14,9 @@ use otofu_format::{
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, Clef, Direction, DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata,
-    FermataShape, Fingering, Grace, Hairpin, Id, Key, Lyric, LyricAlign, Measure, Note, NoteValue,
-    Ornament, OrnamentKind, Part, Pitch, Placement, Rest, Score, ScoreInfo, SourceBreak, Spanner,
-    SpannerKind, Staff, Step, Syllabic, TimeSignature, Tremolo, Voice,
+    FermataShape, Fingering, Grace, Hairpin, Harmony, Id, Key, Lyric, LyricAlign, Measure, Note,
+    NoteValue, Ornament, OrnamentKind, Part, Pitch, Placement, Rest, Score, ScoreInfo, SourceBreak,
+    Spanner, SpannerKind, Staff, Step, Syllabic, TimeSignature, Tremolo, Voice,
 };
 use otofu_musicxml::{parse_score, parse_score_with_layout, write_score};
 use serde_json::Value;
@@ -549,6 +549,51 @@ fn score_of(staves: Vec<Staff>) -> Score {
     };
     score.assign_ids();
     score
+}
+
+#[test]
+fn typed_chord_names_round_trip() {
+    let measures = [
+        "C",
+        "bb",
+        "Bbb7/F##",
+        "F#7(b9)/A#",
+        "C7(b9,13)(#11)",
+        "Cadd13no3omit5",
+        "Co7",
+        "C%",
+        "C△7",
+        "Cm(M7)",
+        "C6/9/E",
+        "C13sus(b9)",
+        "Cm7b5b9",
+        "CN6",
+        "CTristan",
+        "Calt",
+        "C,<&\">",
+        "Dolce",
+        "N.C.",
+    ]
+    .into_iter()
+    .zip(1..)
+    .map(|(typed, number)| {
+        let mut chord = note(Step::C, 4, NoteValue::Whole);
+        chord.directions.push(Direction {
+            kind: DirectionKind::Harmony(Harmony::parse(typed).expect("a chord name")),
+            placement: None,
+            source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
+        });
+        let clef = (number == 1).then_some(Clef::TREBLE);
+        measure_of(number, clef, vec![Event::Chord(chord)])
+    })
+    .collect();
+    assert_round_trips(
+        "typed_chord_names_round_trip",
+        &score_of(vec![Staff::new(measures)]),
+    );
 }
 
 #[test]
