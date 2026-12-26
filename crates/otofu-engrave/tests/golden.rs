@@ -16394,3 +16394,176 @@ fn column_places(layout: &Layout) -> Vec<f32> {
         .flat_map(|measure| measure.columns.iter().map(|column| column.x))
         .collect()
 }
+
+/// Two voices on one staff, ornaments on both. In the second bar the upper
+/// voice rests, and the lower voice states a side for one of its ornaments;
+/// in the third there is one voice; in the fourth the upper voice's stem
+/// points down.
+fn two_voice_ornaments_score() -> Score {
+    let chord = |step, octave, ornament: Option<Ornament>| {
+        let mut chord = Chord::single(
+            Pitch::new(step, 0, octave),
+            Duration::new(NoteValue::Quarter),
+        );
+        chord.ornament = ornament;
+        chord
+    };
+    let turn = || Some(Ornament::new(OrnamentKind::Turn));
+    let trill = || {
+        Some(Ornament {
+            accidental_above: Some(Accidental::Flat),
+            ..Ornament::new(OrnamentKind::Trill)
+        })
+    };
+    let measure = |number, voices: Vec<Vec<Event>>| {
+        let mut measure = Measure::new(number);
+        for (index, events) in voices.into_iter().enumerate() {
+            let mut voice = Voice::new(index as u8 + 1);
+            voice.events = events;
+            measure.voices.push(voice);
+        }
+        measure
+    };
+    let quarters = |chords: [Chord; 4]| chords.into_iter().map(Event::Chord).collect::<Vec<_>>();
+
+    let mut first = measure(
+        1,
+        vec![
+            quarters([
+                chord(Step::E, 5, turn()),
+                chord(Step::F, 5, None),
+                chord(Step::E, 5, None),
+                chord(Step::F, 5, None),
+            ]),
+            quarters([
+                chord(Step::G, 4, turn()),
+                chord(Step::A, 4, trill()),
+                chord(Step::G, 4, None),
+                chord(Step::F, 4, Some(Ornament::new(OrnamentKind::DelayedTurn))),
+            ]),
+        ],
+    );
+    first.attributes.clef = Some(Clef::TREBLE);
+    first.attributes.time = Some(TimeSignature::new(4, 4));
+
+    let stated = Some(Ornament {
+        placement: Some(Placement::Above),
+        ..Ornament::new(OrnamentKind::Turn)
+    });
+    let second = measure(
+        2,
+        vec![
+            (0..4)
+                .map(|_| Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))))
+                .collect(),
+            quarters([
+                chord(Step::G, 4, turn()),
+                chord(Step::A, 4, stated),
+                chord(Step::G, 4, None),
+                chord(Step::F, 4, None),
+            ]),
+        ],
+    );
+    let third = measure(
+        3,
+        vec![quarters([
+            chord(Step::E, 5, turn()),
+            chord(Step::D, 5, None),
+            chord(Step::C, 5, None),
+            chord(Step::D, 5, None),
+        ])],
+    );
+    let mut turned = chord(Step::E, 5, turn());
+    turned.stem = StemDirection::Down;
+    let mut fourth = measure(
+        4,
+        vec![
+            vec![Event::Chord(turned)],
+            vec![Event::Chord(chord(Step::G, 4, None))],
+        ],
+    );
+    fourth.right_barline = Barline::Final;
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![first, second, third, fourth])],
+        ..Score::default()
+    };
+    span(
+        &mut score,
+        SpannerKind::TrillLine,
+        (0, 0, 1, 1),
+        (0, 0, 1, 2),
+    );
+    score
+}
+
+/// Where two voices are written at once, the one with stems down has its
+/// ornaments, their accidentals and its trill lines under its notes.
+#[test]
+fn a_lower_voice_takes_its_ornaments_below() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let score = two_voice_ornaments_score();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let ornaments = |measure, voice, event| {
+        let chord = chord_at(&score, 0, measure, voice, event);
+        let head = notehead_position(staff, chord.notes[0].id).y;
+        let marks: Vec<(&str, Rect)> = marks_of(staff, MarkRole::Ornament, chord.id)
+            .into_iter()
+            .map(|mark| (glyph_name(mark), bounds(mark, &metrics)))
+            .collect();
+        assert!(!marks.is_empty());
+        (head, marks)
+    };
+    let below = |measure, voice, event| {
+        let (head, marks) = ornaments(measure, voice, event);
+        for (glyph, rect) in marks {
+            assert!(rect.top > head, "{glyph} is not below its note");
+            assert!(rect.top > staff.top + 4.0, "{glyph} is not below the staff");
+        }
+    };
+    let above = |measure, voice, event| {
+        let (head, marks) = ornaments(measure, voice, event);
+        for (glyph, rect) in marks {
+            assert!(rect.bottom < head, "{glyph} is not above its note");
+        }
+    };
+
+    above(0, 0, 0);
+    below(0, 1, 0);
+    below(0, 1, 1);
+    below(0, 1, 3);
+    below(1, 1, 0);
+    above(1, 1, 1);
+    above(2, 0, 0);
+    above(3, 0, 0);
+
+    // The accidental stands between the note and the trill, as it does under
+    // an ornament above.
+    let (_, marks) = ornaments(0, 1, 1);
+    let [flat, tr] = ["accidentalFlat", "ornamentTrill"].map(|wanted| {
+        marks
+            .iter()
+            .find(|(glyph, _)| *glyph == wanted)
+            .expect("both are drawn")
+            .1
+    });
+    assert!(flat.bottom < tr.top);
+
+    let line = score.parts[0].spanners[0].id;
+    let wiggles: Vec<Rect> = staff
+        .marks
+        .iter()
+        .filter(|mark| mark.source == Some(Source::new(line)))
+        .map(|mark| bounds(mark, &metrics))
+        .collect();
+    assert!(!wiggles.is_empty());
+    for wiggle in wiggles {
+        let off = (wiggle.top + wiggle.bottom) - (tr.top + tr.bottom);
+        assert!(off.abs() < 0.02, "the line left its tr by {off}");
+        assert!(wiggle.left > tr.right);
+    }
+}

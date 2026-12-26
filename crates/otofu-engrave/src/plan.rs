@@ -4088,7 +4088,7 @@ fn trill_spans(
             spans.push(TrillSpan {
                 staff_index,
                 spanner: spanner.id,
-                above: trill_side(score, spanner, earlier),
+                above: trill_side(score, spanner, earlier, staff_attributes, start.1),
                 start: start.0,
                 end: end.0,
                 reversed: !forward,
@@ -4101,24 +4101,75 @@ fn trill_spans(
 /// Which side a trill line draws on, once its ends are already known to be
 /// chords of one part and one staff.
 ///
-/// The spanner's own `placement` wins when the source set one. Otherwise the
-/// line follows a `Trill` on the chord that sounds first — above unless that
-/// ornament was placed below — and sits above when there is no `tr` at all.
-/// `earlier` is that chord, not necessarily `spanner.from`: a reversed line
-/// still takes its side from the chord it opens on.
-fn trill_side(score: &Score, spanner: &Spanner, earlier: EventAt) -> bool {
+/// The spanner's own `placement` wins when the source set one, then that of a
+/// `Trill` on the chord that sounds first. Otherwise the line goes where that
+/// chord's ornament would (see [`ornament_goes_below`]). `earlier` is that
+/// chord, not necessarily `spanner.from`: a reversed line still takes its side
+/// from the chord it opens on. `onset` is where it stands in its measure.
+fn trill_side(
+    score: &Score,
+    spanner: &Spanner,
+    earlier: EventAt,
+    attributes: &[StaffAttributes],
+    onset: Beats,
+) -> bool {
     if let Some(placement) = spanner.placement {
         return placement != Placement::Below;
     }
-    let below = matches!(
-        score.event(earlier),
-        Some(Event::Chord(chord))
-            if chord.ornament.is_some_and(|ornament| {
-                ornament.kind == OrnamentKind::Trill
-                    && ornament.placement == Some(Placement::Below)
+    let Some(Event::Chord(chord)) = score.event(earlier) else {
+        return true;
+    };
+    let stated = chord
+        .ornament
+        .filter(|ornament| ornament.kind == OrnamentKind::Trill)
+        .and_then(|ornament| ornament.placement);
+    if let Some(placement) = stated {
+        return placement != Placement::Below;
+    }
+    let measure = &score.parts[earlier.part].staves[earlier.staff].measures[earlier.measure];
+    let time = &attributes[earlier.measure].time;
+    !ornament_goes_below(measure, time, earlier.voice, earlier.event, onset)
+}
+
+/// Whether a chord's ornament goes below it where the score states no side:
+/// where two voices are written at once, the lower one, with its stems down,
+/// has the mark under its notes, clear of the other. The upper voice keeps it
+/// above whichever way its stems point, as does a chord moved to another
+/// staff.
+fn ornament_goes_below(
+    measure: &Measure,
+    time: &TimeSignature,
+    voice_index: usize,
+    event_index: usize,
+    onset: Beats,
+) -> bool {
+    let Some(event @ Event::Chord(chord)) = measure.voices[voice_index].events.get(event_index)
+    else {
+        return false;
+    };
+    let (rank, voice_count) = voice_slot(measure, voice_index);
+    if rank.is_multiple_of(2) || chord.staff_shift != 0 || voice_stem_up(chord, rank, voice_count) {
+        return false;
+    }
+    let end = onset + event.whole_notes(time);
+    measure
+        .voices
+        .iter()
+        .enumerate()
+        .filter(|&(other, _)| other != voice_index)
+        .any(|(_, voice)| {
+            let mut start = Beats::from_integer(0);
+            voice.events.iter().any(|event| {
+                let stop = start + event.whole_notes(time);
+                let written = match event {
+                    Event::Chord(chord) => !chord.is_hidden() && chord.staff_shift == 0,
+                    Event::Rest(rest) => rest.visible,
+                };
+                let overlaps = written && start < end && stop > onset;
+                start = stop;
+                overlaps
             })
-    );
-    !below
+        })
 }
 
 /// One line of dashes or line bracket by measure range, for drawing it on the
@@ -10842,6 +10893,21 @@ fn emit_measure(
                                     .staff
                                     > 0,
                                 bowing_below: rank > 0 && voice_count > 1,
+                                ornament_above: chord
+                                    .ornament
+                                    .and_then(|ornament| ornament.placement)
+                                    .map_or_else(
+                                        || {
+                                            !ornament_goes_below(
+                                                measure,
+                                                &attributes.time,
+                                                voice_index,
+                                                index,
+                                                onset,
+                                            )
+                                        },
+                                        |placement| placement != Placement::Below,
+                                    ),
                                 voice_index,
                                 other_ink: if readings[voice_index][index].shift == 0 {
                                     &voice_ink
@@ -11661,6 +11727,9 @@ struct ChordPlacement<'a> {
     /// one, where its bowing, and a fingering with no side of its own, go
     /// below the notes.
     bowing_below: bool,
+    /// The side of the chord's ornament: the score's, or else the engraver's
+    /// (see [`ornament_goes_below`]).
+    ornament_above: bool,
     /// Index of the chord's voice within its measure, which tells its own ink
     /// from the other voices' in `other_ink`.
     voice_index: usize,
@@ -11778,7 +11847,7 @@ fn emit_chord(
         curves.spans.ornaments.push(OrnamentSite {
             chord: chord.id,
             staff: curves.staff,
-            above: ornament.placement != Some(Placement::Below),
+            above: placement.ornament_above,
             delayed: ornament.kind.is_delayed(),
         });
     }
@@ -12077,6 +12146,7 @@ fn emit_chord(
             ink,
             stem_up,
             None,
+            placement.ornament_above,
         );
         collect_trill_anchors(
             curves,
@@ -12161,6 +12231,7 @@ fn emit_chord(
         ink,
         stem_up,
         clear_tip,
+        placement.ornament_above,
     );
     collect_trill_anchors(
         curves,
@@ -12233,10 +12304,10 @@ fn collect_trill_anchors(
         };
         let mut tr = None;
         let (x, middle) = if starts {
-            let has_tr = chord.ornament.is_some_and(|ornament| {
-                ornament.kind == OrnamentKind::Trill
-                    && (ornament.placement != Some(Placement::Below)) == above
-            });
+            let has_tr = chord
+                .ornament
+                .is_some_and(|ornament| ornament.kind == OrnamentKind::Trill)
+                && placement.ornament_above == above;
             match (has_tr, ornament_ink.glyph) {
                 (true, Some((right, glyph_middle))) => {
                     tr = Some(chord.id);
@@ -13189,9 +13260,9 @@ fn push_ornament_glyph(
 /// Draws a chord's ornament and its accidentals, returning where it landed
 /// (see [`OrnamentInk`]).
 ///
-/// Placement and the outward-clearing rule are exactly the fermata's: an
-/// ornament sits above the staff and outside the stem, beam and
-/// articulations unless the source placed it below. An accidental stacks
+/// The outward-clearing rule is exactly the fermata's: an ornament sits
+/// outside the staff, stem, beam and articulations on the `above` side or
+/// below. An accidental stacks
 /// outward from the ornament: the near side (below for an ornament above,
 /// above for one below, since that is the side towards the staff) takes the
 /// ornament's place against the limit, and the ornament moves out to clear
@@ -13206,6 +13277,7 @@ fn emit_ornament(
     ink: (f32, f32),
     stem_up: bool,
     beam_tip: Option<BeamTip>,
+    above: bool,
 ) -> OrnamentInk {
     let Some(ornament) = chord.ornament else {
         return OrnamentInk {
@@ -13213,7 +13285,6 @@ fn emit_ornament(
             glyph: None,
         };
     };
-    let above = ornament.placement != Some(Placement::Below);
     let glyph = ornament.kind.glyph_name();
     let limit = outward_limit(above, staff_top, ink, stem_up, beam_tip);
     let (near, far) = if above {
