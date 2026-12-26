@@ -1,6 +1,6 @@
 //! The tool palette: the mode, how a click enters, the note value, whether a
-//! click enters rests, the signs and the voice, in a small panel that floats
-//! over the workspace and can be held against a side.
+//! click enters rests or grace notes, the signs and the voice, in a small panel
+//! that floats over the workspace and can be held against a side.
 //!
 //! Every control is non-focusable, so that a press on one leaves the keyboard
 //! with the score, as in the web editor.
@@ -88,7 +88,8 @@ impl ToolPalette {
     /// Draws the palette over `workspace`. The modes and the signs are returned
     /// as actions, so that they take the keys' path; the value and the voice
     /// are set on `editor` directly, since the keys that name them mean
-    /// something else, and so is the rest button, which has no key.
+    /// something else, and so are the rest and grace buttons, which have no
+    /// key.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -310,38 +311,57 @@ impl ToolPalette {
             }
         }
 
-        // Folded, it shows only while on, so that what a click enters is not
-        // hidden.
-        if !placement.collapsed || editor.rests() {
-            let on = editor.rests();
-            let name = tr(Msg::ToolRest);
-            let (rect, response) = ui.allocate_exact_size(vec2(INNER, VALUE_HEIGHT), Sense::CLICK);
-            response.widget_info(|| WidgetInfo::selected(Role::Button, entering, on, name));
-            let painter = opaque(ui);
-            let mut ink = p.text;
-            if on {
-                painter.rect(
-                    rect,
-                    RADIUS_LG,
-                    p.accent_soft,
-                    Stroke::new(1.5, p.accent),
-                    StrokeKind::Inside,
+        // Rest and grace share a row. Folded, only the one that is on shows,
+        // across the whole row, so that what a click enters is not hidden.
+        // The key named for each enters a rest, or makes a grace note, without
+        // the button; nothing else on screen says so.
+        let switches: Vec<_> = [
+            (editor.rests(), Icon::Rest, Msg::ToolRest, Action::EnterRest),
+            (editor.gracing(), Icon::Grace, Msg::ToolGrace, Action::Grace),
+        ]
+        .into_iter()
+        .filter(|&(on, ..)| !placement.collapsed || on)
+        .collect();
+        if !switches.is_empty() {
+            let count = switches.len() as f32;
+            let width = (INNER - (count - 1.0) * GAP) / count;
+            let (area, _) = ui.allocate_exact_size(vec2(INNER, VALUE_HEIGHT), Sense::hover());
+            for (at, (on, icon, msg, action)) in switches.into_iter().enumerate() {
+                let rect = Rect::from_min_size(
+                    area.min + vec2(at as f32 * (width + GAP), 0.0),
+                    vec2(width, VALUE_HEIGHT),
                 );
-                ink = p.accent_strong;
-            } else if !entering {
-                ink = ink.gamma_multiply(DIM);
-            } else if response.hovered() {
-                painter.rect_filled(rect, RADIUS_LG, p.item_hover);
-            }
-            icons::paint(ui, Icon::Rest, rect.center(), 20.0, ink);
-            if entering {
-                // The key enters a rest without the button; nothing else on
-                // screen says so.
-                let keys = keys(Action::EnterRest);
-                let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-                on_hover_tip(response.clone(), name, &keys);
-                if response.clicked() {
-                    editor.choose_rests(!on);
+                let id = ui.make_persistent_id(msg.key());
+                let response = ui.interact(rect, id, Sense::CLICK);
+                let name = tr(msg);
+                response.widget_info(|| WidgetInfo::selected(Role::Button, entering, on, name));
+                let painter = opaque(ui);
+                let mut ink = p.text;
+                if on {
+                    painter.rect(
+                        rect,
+                        RADIUS_MD,
+                        p.accent_soft,
+                        Stroke::new(1.5, p.accent),
+                        StrokeKind::Inside,
+                    );
+                    ink = p.accent_strong;
+                } else if !entering {
+                    ink = ink.gamma_multiply(DIM);
+                } else if response.hovered() {
+                    painter.rect_filled(rect, RADIUS_MD, p.item_hover);
+                }
+                icons::paint(ui, icon, rect.center(), 18.0, ink);
+                if entering {
+                    let keys = keys(action);
+                    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+                    on_hover_tip(response.clone(), name, &keys);
+                    if response.clicked() {
+                        match action {
+                            Action::EnterRest => editor.choose_rests(!on),
+                            _ => editor.choose_gracing(!on),
+                        }
+                    }
                 }
             }
         }

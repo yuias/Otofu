@@ -13,6 +13,7 @@
     voice,
     entryMode,
     rests,
+    gracing,
     canAccidental,
     canDot,
     onmode,
@@ -20,6 +21,7 @@
     onvoice,
     onentrymode,
     onrests,
+    ongracing,
     onaccidental,
     ondot,
   }: {
@@ -31,6 +33,8 @@
     entryMode: EntryMode;
     /// Whether a click enters a rest.
     rests: boolean;
+    /// Whether a click enters a grace note.
+    gracing: boolean;
     /// Whether a note is selected to take an accidental.
     canAccidental: boolean;
     /// Whether a chord or a rest is selected to take a dot.
@@ -40,6 +44,7 @@
     onvoice: (voice: number | null) => void;
     onentrymode: (mode: EntryMode) => void;
     onrests: (rests: boolean) => void;
+    ongracing: (gracing: boolean) => void;
     onaccidental: (accidental: Accidental) => void;
     ondot: () => void;
   } = $props();
@@ -288,25 +293,31 @@
       {/each}
     </Toolbar.Group>
 
-    <!-- A switch beside the values rather than one of them: a rest has the
-         chosen value too. Folded, it shows only while on, so that what a click
-         enters is not hidden. Its key is named because nothing else on screen
-         says there is one. -->
-    {#if !placement.collapsed || rests}
-      <Tip label={m.tool_rest()} keys={entering ? keysFor('enterRest') : []} side="right">
-        {#snippet trigger(props)}
-          <Toolbar.Button
-            {...props}
-            class="rest"
-            aria-label={m.tool_rest()}
-            aria-pressed={rests}
-            disabled={!entering}
-            onclick={() => onrests(!rests)}
-          >
-            <Icon name="rest" size={20} />
-          </Toolbar.Button>
-        {/snippet}
-      </Tip>
+    <!-- Switches beside the values rather than among them: a rest and a grace
+         note have a value too. Folded, only the one that is on shows, so that
+         what a click enters is not hidden. The key named for each does without
+         the switch, which nothing else on screen says. -->
+    {#if !placement.collapsed || rests || gracing}
+      <div class="switches">
+        {#each [['rest', m.tool_rest(), rests, keysFor('enterRest'), onrests], ['grace', m.tool_grace(), gracing, keysFor('grace'), ongracing]] as const as [icon, label, on, keys, set] (icon)}
+          {#if !placement.collapsed || on}
+            <Tip {label} keys={entering ? keys : []} side="right">
+              {#snippet trigger(props)}
+                <Toolbar.Button
+                  {...props}
+                  class="switch"
+                  aria-label={label}
+                  aria-pressed={on}
+                  disabled={!entering}
+                  onclick={() => set(!on)}
+                >
+                  <Icon name={icon} />
+                </Toolbar.Button>
+              {/snippet}
+            </Tip>
+          {/if}
+        {/each}
+      </div>
     {/if}
 
     {#if !placement.collapsed}
@@ -440,7 +451,7 @@
     gap: 1px;
   }
 
-  .palette :global(:is(.tool, .value, .rest, .voice)) {
+  .palette :global(:is(.tool, .value, .switch, .voice)) {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -453,7 +464,7 @@
     transition: background-color var(--motion-fast) var(--easing);
   }
 
-  .palette :global(:is(.tool, .value, .rest, .voice):hover:enabled) {
+  .palette :global(:is(.tool, .value, .switch, .voice):hover:enabled) {
     background: var(--item-hover);
   }
 
@@ -466,11 +477,24 @@
     color: var(--on-accent);
   }
 
-  .palette :global(:is(.value, .rest)) {
+  .palette :global(:is(.value, .switch)) {
     height: 31px;
   }
 
-  .palette :global(:is(.value[data-state='on'], .rest[aria-pressed='true'])) {
+  .switches {
+    display: flex;
+    gap: 2px;
+  }
+
+  /* Half the palette each, as two signs are, or all of it alone. */
+  .palette :global(.switch) {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border-radius: var(--radius-md);
+  }
+
+  .palette :global(:is(.value[data-state='on'], .switch[aria-pressed='true'])) {
     background: var(--accent-soft);
     color: var(--accent-strong);
     box-shadow: inset 0 0 0 1.5px var(--accent);
@@ -489,7 +513,7 @@
     font-weight: 500;
   }
 
-  .palette :global(:is(.rest, .voice, .sign, .entry-mode):disabled) {
+  .palette :global(:is(.switch, .voice, .sign, .entry-mode):disabled) {
     opacity: 0.45;
     cursor: default;
   }

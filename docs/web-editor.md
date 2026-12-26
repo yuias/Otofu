@@ -37,11 +37,11 @@ white. It changes the screen only; a PDF is always written on paper white. The
 browser remembers the choice.
 
 The palette sets what a click on the page does (select or enter, insert or
-overwrite, the value, note or rest, the voice). It can be dragged by its dots
-and folded to show only the current tool and value, and the rest button while it
-is on; the browser remembers both. Its controls do not take focus on a
-pointer press, so letter keys still reach the score; Tab reaches them from the
-keyboard.
+overwrite, the value, note, rest or grace note, the voice). It can be dragged by
+its dots and folded to show only the current tool and value, and the rest or
+grace button while it is on; the browser remembers both. Its controls do not
+take focus on a pointer press, so letter keys still reach the score; Tab reaches
+them from the keyboard.
 
 The interface language is the one stored under `PARAGLIDE_LOCALE` in local
 storage, else the browser's, else English.
@@ -527,6 +527,21 @@ note entry, and a key held down enters one rest. The rest is selected, every
 piece of it where it was split over a barline. A rest that fills a whole bar
 becomes a whole-bar rest. In overwrite the silence after the caret may be spelled
 again, but not the rests before it. Each press is one undo step.
+
+The **grace** button, beside rest, makes a click put a grace note, at the
+clicked height, before the note or chord at or right of the click, in the same
+bar and in the voice chosen (else the bar's first). Among grace notes already
+there it goes after those left of the click. One alone is slashed where it has a
+flag; several are beamed without strokes. Where no note follows in the bar, the
+click is refused and the status line says so. Shift-click adds the note to the
+nearest grace note instead, as a chord; insert, overwrite and Option- or
+Alt-click change nothing. Each click is one undo step.
+
+While the button is on, the palette and the digits have a value of their own for
+it, an eighth at first, and switching it off brings the former value back. The
+button changes what a click does and nothing else: a MIDI key or `0` still
+enters a full-size note or a rest, of the value the palette shows. The grace and
+rest buttons switch each other off, and both go off when entry ends.
 
 **Insert** puts the note in and moves the later music of the same voice on the
 same staff later by its length:

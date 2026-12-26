@@ -1340,6 +1340,27 @@ impl Otofu {
         written(pressed)
     }
 
+    /// What a click with the Grace button on takes: a grace note of `value`
+    /// before the note at or right of the point, or with `join` its note added
+    /// to the nearest grace note. Answers `{"Ok": {onset, commands, entered}}`,
+    /// with `entered` naming the new note alone, `{"Err": "NoNote"}` or
+    /// `{"Err": "NoPlace"}`; a point off every staff is the last of these.
+    pub fn gracing(
+        &self,
+        page: usize,
+        x: f32,
+        y: f32,
+        value: &str,
+        voice: Option<u8>,
+        join: bool,
+    ) -> Result<String, JsError> {
+        let value: NoteValue = read_name(value)?;
+        written(
+            self.session
+                .gracing(page, Point::new(x, y), value, voice, join),
+        )
+    }
+
     /// Alt+G: turns the held chords into grace notes, or grace notes back, or
     /// with `entering` has the note just entered wait for the one it leads to.
     /// `ids` is a JSON array. Answers `"Waiting"`, `"Dropped"`, `{"Refused":

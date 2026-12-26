@@ -46,6 +46,7 @@ pub enum Icon {
     Sixteenth,
     ThirtySecond,
     Rest,
+    Grace,
     Play,
     Stop,
     Sounds,
@@ -65,7 +66,7 @@ enum Part {
 use Part::{Disc, Head, Stroke as Line};
 
 impl Icon {
-    pub const ALL: [Icon; 29] = [
+    pub const ALL: [Icon; 30] = [
         Icon::Undo,
         Icon::Redo,
         Icon::Left,
@@ -92,6 +93,7 @@ impl Icon {
         Icon::Sixteenth,
         Icon::ThirtySecond,
         Icon::Rest,
+        Icon::Grace,
         Icon::Play,
         Icon::Stop,
         Icon::Sounds,
@@ -126,6 +128,7 @@ impl Icon {
             Icon::Sixteenth => "Sixteenth",
             Icon::ThirtySecond => "ThirtySecond",
             Icon::Rest => "rest",
+            Icon::Grace => "grace",
             Icon::Play => "play",
             Icon::Stop => "stop",
             Icon::Sounds => "sounds",
@@ -217,6 +220,13 @@ impl Icon {
             Icon::Rest => &[
                 Disc(7.2, 6.6, 1.9),
                 Line("M7.2 8.3c1.9.8 4.1.3 6.1-2.3L9.2 17", STROKE),
+            ],
+            // A small eighth note with a stroke through its stem.
+            Icon::Grace => &[
+                Head(8.0, 13.6, 2.7, 2.0, 0.0, true),
+                Line("M10.5 13V4.5", STROKE),
+                Line("M10.5 4.5c.2 2.2 3.4 2.8 3.2 5.6", STROKE),
+                Line("M7.2 10.8l7.4-5", 1.2),
             ],
         }
     }

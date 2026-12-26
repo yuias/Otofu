@@ -151,7 +151,7 @@ pub fn describe(picks: &[Pick]) -> String {
 /// While entering, `entering` says whether anything is picked, and the keys
 /// are those of entry, and `mode` is the one a click enters in, so that the
 /// Alt hint can name the other.
-pub fn hints(held: &Held, entering: Option<bool>, mode: EntryMode, mac: bool) -> Vec<Hint> {
+pub fn hints(held: &Held, entering: Option<bool>, mode: Option<EntryMode>, mac: bool) -> Vec<Hint> {
     let keys = |actions: &[Action]| -> Vec<String> {
         actions.iter().flat_map(|action| action.keys(mac)).collect()
     };
@@ -175,6 +175,9 @@ pub fn hints(held: &Held, entering: Option<bool>, mode: EntryMode, mac: bool) ->
     let stem = hint(&[Action::Stem], Msg::HintStem);
     let dot = hint(&[Action::Dot], Msg::HintDot);
     let navigate = hint(&[Action::Next, Action::Previous], Msg::HintNavigate);
+    // A grace note's head counts among the notes held, but takes no stem key,
+    // dot or rest.
+    let graces_alone = held.chords.is_empty() && !held.graces.is_empty();
     if let Some(picked) = entering {
         let mut hints = vec![
             Hint {
@@ -186,16 +189,22 @@ pub fn hints(held: &Held, entering: Option<bool>, mode: EntryMode, mac: bool) ->
         // Nothing is there to delete or toggle until entry has left a note
         // selected.
         if picked {
-            hints.extend([delete, rest]);
+            hints.push(delete);
+            if !graces_alone {
+                hints.push(rest);
+            }
         }
         hints.push(hint(&[Action::Select], Msg::HintLeave));
-        hints.push(Hint {
-            keys: vec![if mac { "⌥" } else { "Alt" }.to_owned()],
-            label: tr(match mode {
-                EntryMode::Insert => Msg::HintClickOverwrite,
-                EntryMode::Overwrite => Msg::HintClickInsert,
-            }),
-        });
+        // `None` where a click is in neither entry mode.
+        if let Some(mode) = mode {
+            hints.push(Hint {
+                keys: vec![if mac { "⌥" } else { "Alt" }.to_owned()],
+                label: tr(match mode {
+                    EntryMode::Insert => Msg::HintClickOverwrite,
+                    EntryMode::Overwrite => Msg::HintClickInsert,
+                }),
+            });
+        }
         hints.push(Hint {
             keys: vec!["Shift".to_owned()],
             label: tr(Msg::HintClickChord),
@@ -207,9 +216,7 @@ pub fn hints(held: &Held, entering: Option<bool>, mode: EntryMode, mac: bool) ->
         &[Action::Sharp, Action::Flat, Action::Natural],
         Msg::HintAccidental,
     );
-    // A grace note's head counts among the notes held, but takes no stem key,
-    // dot or rest.
-    if held.chords.is_empty() && !held.graces.is_empty() {
+    if graces_alone {
         // Only a head moves or takes a sign.
         let mut hints = if held.notes.is_empty() {
             Vec::new()

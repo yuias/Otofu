@@ -360,12 +360,18 @@ pub struct Editor {
     /// Whether a click pushes what is there along or writes over it.
     mode: EntryMode,
     /// The value a click enters, kept while selecting so that the mode comes
-    /// back where it was left.
+    /// back where it was left. Grace notes have `grace_value` instead.
     value: NoteValue,
     /// The voice a new note joins, or the bar's own.
     voice: Option<u8>,
     /// Whether a click enters a rest; off outside entry. Keys are not affected.
     rests: bool,
+    /// Whether a click enters a grace note; off outside entry, and never on
+    /// with `rests`.
+    gracing: bool,
+    /// The value in force while `gracing`, so that switching it off gives
+    /// `value` back.
+    grace_value: NoteValue,
     /// Where a keyboard's next note goes, and which of its keys are held.
     keys: KeyEntry,
     /// Set when a click edited the page shown, for the window to draw it again.
@@ -427,6 +433,8 @@ impl Editor {
             value: NoteValue::Quarter,
             voice: None,
             rests: false,
+            gracing: false,
+            grace_value: NoteValue::Eighth,
             keys: KeyEntry::default(),
             redraw: false,
             double_clicked: None,
@@ -581,17 +589,18 @@ impl Editor {
                     || tr(Msg::VoiceAuto).to_owned(),
                     |number| number.to_string(),
                 );
+                let value = if self.rests {
+                    status::rest_name(self.value())
+                } else if self.gracing {
+                    let value = status::value_name(self.value());
+                    trf(Msg::ValueAsGrace, &[("value", &value)])
+                } else {
+                    status::value_name(self.value())
+                };
                 trf(
                     Msg::StatusEntering,
                     &[
-                        (
-                            "value",
-                            &if self.rests {
-                                status::rest_name(self.value)
-                            } else {
-                                status::value_name(self.value)
-                            },
-                        ),
+                        ("value", &value),
                         ("voice", &voice),
                         ("mode", entry_mode_name(self.mode)),
                     ],
@@ -656,7 +665,8 @@ impl Editor {
         status::hints(
             &self.doc.session().held(&self.ids()),
             self.entering.then_some(!self.picks.is_empty()),
-            self.mode,
+            // A grace click neither inserts nor overwrites.
+            (!self.gracing).then_some(self.mode),
             mac,
         )
     }
@@ -670,8 +680,13 @@ impl Editor {
         self.entering
     }
 
+    /// The value the palette shows, which is what goes in next.
     pub fn value(&self) -> NoteValue {
-        self.value
+        if self.gracing {
+            self.grace_value
+        } else {
+            self.value
+        }
     }
 
     pub fn voice(&self) -> Option<u8> {
@@ -684,6 +699,10 @@ impl Editor {
 
     pub fn rests(&self) -> bool {
         self.rests
+    }
+
+    pub fn gracing(&self) -> bool {
+        self.gracing
     }
 
     /// Switches between entering and selecting. Entering starts with nothing
@@ -704,6 +723,7 @@ impl Editor {
         } else {
             self.keys.release_all();
             self.rests = false;
+            self.gracing = false;
             self.describe();
         }
         self.entering = entering;
@@ -712,7 +732,11 @@ impl Editor {
     /// Chooses what the next click enters. It does not touch the selection:
     /// only the value keys do that, and not while entering.
     pub fn choose_value(&mut self, value: NoteValue) {
-        self.value = value;
+        if self.gracing {
+            self.grace_value = value;
+        } else {
+            self.value = value;
+        }
         if self.entering {
             self.announce();
         }
@@ -730,6 +754,16 @@ impl Editor {
     pub fn choose_rests(&mut self, rests: bool) {
         if self.entering {
             self.rests = rests;
+            self.gracing &= !rests;
+            self.announce();
+        }
+    }
+
+    /// Makes clicks enter grace notes, or notes again; nothing outside entry.
+    pub fn choose_gracing(&mut self, gracing: bool) {
+        if self.entering {
+            self.gracing = gracing;
+            self.rests &= !gracing;
             self.announce();
         }
     }
@@ -813,7 +847,7 @@ impl Editor {
             self.hear(notes);
         }
         self.status = Status::Entered {
-            value: self.value,
+            value: self.value(),
             rest: self.rests,
             onset: entry.onset,
             mode,
@@ -845,6 +879,39 @@ impl Editor {
             self.hear(notes);
         }
         // The value chosen says nothing about a note that takes the chord's.
+        self.describe();
+    }
+
+    /// Puts a grace note before the note at or right of `point`, or with
+    /// `join` adds its note to the grace nearest there.
+    fn grace_at(&mut self, point: Point, join: bool) {
+        let session = self.doc.session();
+        let value = self.value();
+        let entry = match session.gracing(self.index, point, value, self.voice, join) {
+            Ok(entry) => entry,
+            Err(refusal) => {
+                // A click off every staff is refused as having no place; it
+                // says what any entry click there does.
+                self.status = match (session.spot(self.index, point), refusal) {
+                    (None, _) => Status::Nothing,
+                    (Some(_), GraceRefusal::NoNote) => Status::GraceNoNote,
+                    (Some(_), GraceRefusal::NoPlace) => Status::Refused,
+                };
+                return;
+            }
+        };
+        let Some(changed) = self.carry_out(Some(entry.commands)) else {
+            return;
+        };
+        self.keys.entered(self.doc.session(), &entry.entered);
+        self.redraw |= self.settle(&changed);
+        self.picks = entry
+            .entered
+            .iter()
+            .filter_map(|&id| self.owner_pick(id))
+            .collect();
+        // The new note alone: a grace note is in no chord of the score.
+        self.hear(entry.entered);
         self.describe();
     }
 
@@ -896,7 +963,7 @@ impl Editor {
     /// What a key enters is written with.
     fn with(&self) -> With {
         With {
-            value: self.value,
+            value: self.value(),
             voice: self.voice,
             mode: self.mode,
         }
@@ -927,7 +994,7 @@ impl Editor {
         // window next asks what to sound.
         self.heard.extend(entry.heard);
         self.status = Status::Entered {
-            value: self.value,
+            value: self.value(),
             rest,
             onset: entry.onset,
             mode: self.mode,
@@ -1159,6 +1226,12 @@ impl Editor {
         // the note being typed on.
         if self.entering && self.along().is_some() {
             self.commit_text();
+        }
+        // Before the others: with the Grace button on, Shift makes a grace
+        // chord and the other entry mode says nothing.
+        if self.entering && self.gracing {
+            self.grace_at(point, additive);
+            return;
         }
         if self.entering && additive {
             self.add_to_chord(point);

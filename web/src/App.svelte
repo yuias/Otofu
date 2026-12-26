@@ -84,6 +84,7 @@
     type FileSummary,
     type FormatInfo,
     type Graced,
+    type Gracing,
     type Held,
     type Leave,
     type LineKind,
@@ -258,6 +259,14 @@
   let entryMode: EntryMode = $state('Insert');
   /// Whether a click enters a rest; off outside entry. Keys are not affected.
   let rests = $state(false);
+  /// Whether a click enters a grace note; off outside entry, and never on with
+  /// `rests`.
+  let gracing = $state(false);
+  /// The value in force while `gracing`, so that switching it off gives `value`
+  /// back.
+  let graceValue: Enterable = $state('Eighth');
+  /// The value the palette shows, which is what goes in next.
+  const shownValue = $derived(gracing ? graceValue : value);
   // Which voice a new note joins, or nothing to let the engine take the
   // measure's own — which is what a bar whose only voice is numbered two
   // wants, and what a single-voice score wants everywhere.
@@ -368,7 +377,7 @@
     const accept = takesInput(document.activeElement) && document.hasFocus();
     let answer: string;
     try {
-      answer = engine.key(bytes, accept, value, voice ?? undefined, entryMode);
+      answer = engine.key(bytes, accept, shownValue, voice ?? undefined, entryMode);
     } catch (error) {
       status = `${error}`;
       return;
@@ -381,7 +390,7 @@
     if (!engine) return;
     let answer: string;
     try {
-      answer = engine.keysRest(value, voice ?? undefined, entryMode);
+      answer = engine.keysRest(shownValue, voice ?? undefined, entryMode);
     } catch (error) {
       status = `${error}`;
       return;
@@ -402,7 +411,7 @@
     settle(changed);
     pickNotes(entered);
     status = m.status_entered({
-      value: (rest ? restName : valueName)(value),
+      value: (rest ? restName : valueName)(shownValue),
       onset: fraction(onset),
       mode: modeName(entryMode),
     });
@@ -762,6 +771,9 @@
     const values = { keys: ENTERABLE.flatMap((each) => keysFor(`value:${each}`)), label: m.hint_value() };
     const del = { keys: keysFor('delete'), label: m.hint_delete() };
     const rest = { keys: keysFor('rest'), label: m.hint_rest() };
+    // A grace note's head counts among the notes held, but takes no stem key,
+    // dot or rest.
+    const gracesAlone = chords.length === 0 && graces.length > 0;
     if (entering) {
       return [
         { keys: [], label: m.hint_place() },
@@ -769,12 +781,18 @@
         // Only shown once entry has left something selected: there is
         // nothing to delete or toggle the moment a click is about where to
         // put a note.
-        ...(picks.length > 0 ? [del, rest] : []),
+        ...(picks.length > 0 ? [del] : []),
+        ...(picks.length > 0 && !gracesAlone ? [rest] : []),
         { keys: keysFor('select'), label: m.hint_leave() },
-        {
-          keys: [ALTERNATE_KEY],
-          label: entryMode === 'Insert' ? m.hint_click_overwrite() : m.hint_click_insert(),
-        },
+        // A grace click neither inserts nor overwrites.
+        ...(gracing
+          ? []
+          : [
+              {
+                keys: [ALTERNATE_KEY],
+                label: entryMode === 'Insert' ? m.hint_click_overwrite() : m.hint_click_insert(),
+              },
+            ]),
         { keys: ['Shift'], label: m.hint_click_chord() },
       ];
     }
@@ -788,9 +806,7 @@
       keys: (['sharp', 'flat', 'natural'] as Action[]).flatMap(keysFor),
       label: m.hint_accidental(),
     };
-    // A grace note's head counts among the notes held, but takes no stem key,
-    // dot or rest.
-    if (chords.length === 0 && graces.length > 0) {
+    if (gracesAlone) {
       // Only a head moves or takes a sign.
       return [...(notes.length > 0 ? [move, accidental] : []), values, nav, del];
     }
@@ -994,6 +1010,7 @@
   async function create(settings: NewDocument) {
     entering = false;
     rests = false;
+    gracing = false;
     try {
       await began(await blank(settings), 'untitled.otofu');
     } catch (error) {
@@ -1080,13 +1097,15 @@
       engine?.keysReleased();
       entering = false;
       rests = false;
+      gracing = false;
       describe();
     }
     readCaret();
   }
 
   function chooseValue(chosen: Enterable) {
-    value = chosen;
+    if (gracing) graceValue = chosen;
+    else value = chosen;
     if (entering) announce();
   }
 
@@ -1097,6 +1116,13 @@
 
   function chooseRests(chosen: boolean) {
     rests = chosen;
+    if (chosen) gracing = false;
+    if (entering) announce();
+  }
+
+  function chooseGracing(chosen: boolean) {
+    gracing = chosen;
+    if (chosen) rests = false;
     if (entering) announce();
   }
 
@@ -1108,8 +1134,9 @@
 
   /// What the status line says while entering.
   function announce() {
+    const named = (rests ? restName : valueName)(shownValue);
     status = m.status_entering({
-      value: (rests ? restName : valueName)(value),
+      value: gracing ? m.value_as_grace({ value: named }) : named,
       voice: voice ?? m.voice_auto(),
       mode: modeName(entryMode),
     });
@@ -1169,7 +1196,10 @@
   function pickAt(x: number, y: number, additive: boolean, alternate: boolean) {
     if (!engine) return;
     if (entering) {
-      if (additive) addToChord(x, y);
+      // Before the others: with the Grace button on, Shift makes a grace chord
+      // and the other entry mode says nothing.
+      if (gracing) graceAt(x, y, additive);
+      else if (additive) addToChord(x, y);
       else place(x, y, value, alternate);
       return;
     }
@@ -1929,6 +1959,28 @@
       onset: fraction(at.onset),
       mode: modeName(used),
     });
+  }
+
+  /// Puts a grace note before the note at or right of a point, or with `join`
+  /// adds its note to the grace nearest there.
+  function graceAt(x: number, y: number, join: boolean) {
+    if (!engine) return;
+    const planned: Gracing = JSON.parse(
+      engine.gracing(index, x, y, shownValue, voice ?? undefined, join),
+    );
+    if ('Err' in planned) {
+      // A click off every staff is refused as having no place; it says what
+      // any entry click there does.
+      if (!engine.spot(index, x, y)) status = m.status_nothing();
+      else status = planned.Err === 'NoNote' ? m.status_grace_no_note() : m.status_refused();
+      return;
+    }
+    const at = planned.Ok;
+    if (!edit(at.commands)) return;
+    engine.keysEntered(JSON.stringify(at.entered));
+    readCaret();
+    pickNotes(at.entered);
+    describe();
   }
 
   /// Adds the note at a point to the chord nearest it.
@@ -3490,10 +3542,11 @@
       {#if engine}
         <ToolPalette
           {entering}
-          {value}
+          value={shownValue}
           {voice}
           {entryMode}
           {rests}
+          {gracing}
           canAccidental={notes.length > 0}
           {canDot}
           onmode={mode}
@@ -3501,6 +3554,7 @@
           onvoice={chooseVoice}
           onentrymode={chooseEntryMode}
           onrests={chooseRests}
+          ongracing={chooseGracing}
           onaccidental={accidental}
           ondot={dot}
         />

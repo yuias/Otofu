@@ -25,7 +25,8 @@
     | 'Eighth'
     | 'Sixteenth'
     | 'ThirtySecond'
-    | 'rest';
+    | 'rest'
+    | 'grace';
 </script>
 
 <script lang="ts">
@@ -95,6 +96,20 @@
     <!-- An eighth rest. -->
     <circle cx="7.2" cy="6.6" r="1.9" fill="currentColor" stroke="none" />
     <path d="M7.2 8.3c1.9.8 4.1.3 6.1-2.3L9.2 17" />
+  {:else if name === 'grace'}
+    <!-- A small eighth note with a stroke through its stem. -->
+    <ellipse
+      cx="8"
+      cy="13.6"
+      rx="2.7"
+      ry="2"
+      transform="rotate(-20 8 13.6)"
+      fill="currentColor"
+      stroke="none"
+    />
+    <path d="M10.5 13V4.5" />
+    <path d="M10.5 4.5c.2 2.2 3.4 2.8 3.2 5.6" />
+    <path d="M7.2 10.8l7.4-5" stroke-width="1.2" />
   {:else if name === 'Whole'}
     <ellipse cx="10" cy="10" rx="4.6" ry="3.1" transform="rotate(-20 10 10)" stroke-width="1.7" />
   {:else}

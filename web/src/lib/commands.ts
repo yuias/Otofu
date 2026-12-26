@@ -302,6 +302,10 @@ export type Marked = {
   grace_slash: boolean;
 };
 
+/// What `Otofu.gracing` answers. Nothing is applied: `Ok` is for `apply`, and
+/// its `entered` names the new note alone.
+export type Gracing = { Ok: Entry } | { Err: 'NoNote' | 'NoPlace' };
+
 /// What `Otofu.keysGrace` answers. Only `Entered` edited the score, and it is
 /// already applied.
 export type Graced =

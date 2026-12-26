@@ -26,8 +26,8 @@ use otofu_drawlist::Point;
 use otofu_engrave::layout::MarkRole;
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
-use otofu_model::{Beats, Chord, Duration, Event as Written, NoteValue, Pitch, Step};
-use otofu_session::{EntryMode, NewDocument, Reading};
+use otofu_model::{Beats, Chord, Duration, Event as Written, Grace, Id, NoteValue, Pitch, Step};
+use otofu_session::{EntryMode, KeyEvent, NewDocument, Reading};
 use reference::HarnessExt;
 
 /// The size the web editor's reference screenshots were taken at.
@@ -345,6 +345,437 @@ fn second_quarter(harness: &Harness<'_, App>) -> Pos2 {
             (rect.top + rect.bottom) / 2.0,
         ),
     )
+}
+
+/// The graces of each chord of the first bar, in order.
+fn graces(editor: &Editor) -> Vec<&[Grace]> {
+    events(editor, 0)
+        .iter()
+        .filter_map(|event| match event {
+            Written::Chord(chord) => Some(chord.graces.as_slice()),
+            Written::Rest(_) => None,
+        })
+        .collect()
+}
+
+/// The box of the head of a note or grace note, in staff spaces.
+fn head_of(harness: &Harness<'_, App>, id: Id) -> otofu_drawlist::Rect {
+    let session = harness.state().editor.doc().session();
+    session
+        .within(0, otofu_drawlist::Rect::new(0.0, 0.0, 200.0, 200.0))
+        .into_iter()
+        .find(|target| target.source.id == id && target.role == MarkRole::Notehead)
+        .expect("the note is drawn")
+        .rect
+}
+
+/// A point just left of the head of the `index`th quarter of the first bar,
+/// `down` staff spaces below the top line of the first staff.
+fn before_quarter(harness: &Harness<'_, App>, index: usize, down: f32) -> Pos2 {
+    let editor = &harness.state().editor;
+    let Written::Chord(chord) = &events(editor, 0)[index] else {
+        panic!("the event is a chord")
+    };
+    let head = head_of(harness, chord.notes[0].id);
+    let top = editor.doc().session().layout().pages[0].systems[0].staves[0].top;
+    screen(harness, Point::new(head.left - 0.5, top + down))
+}
+
+fn click_with(harness: &mut Harness<'_, App>, at: Pos2, modifiers: Modifiers) {
+    harness.event(Event::ModifiersChanged(modifiers));
+    harness.event(Event::PointerMoved(at));
+    harness.run();
+    press_with(harness, at, true, modifiers);
+    harness.run();
+    press_with(harness, at, false, modifiers);
+    harness.event(Event::ModifiersChanged(Modifiers::NONE));
+    harness.run();
+}
+
+fn switch_on(harness: &mut Harness<'_, App>, label: &str) {
+    control(harness, label).click();
+    harness.run();
+}
+
+fn written_score(harness: &Harness<'_, App>) -> String {
+    serde_json::to_string(harness.state().editor.doc().session().score()).unwrap()
+}
+
+#[test]
+fn grace_button_enters_before_a_written_note() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = four_quarters(&fonts);
+    let name = tr(Msg::ToolGrace);
+    key(&mut harness, Key::E);
+    let before = written_score(&harness);
+    switch_on(&mut harness, name);
+    assert!(harness.state().editor.gracing());
+    assert_eq!(harness.state().editor.value(), NoteValue::Eighth);
+
+    let at = before_quarter(&harness, 1, 1.0);
+    click(&mut harness, at);
+    let editor = &harness.state().editor;
+    assert_eq!(events(editor, 0).len(), 4, "a grace note takes no time");
+    let [first, second, third, fourth] = graces(editor)[..] else {
+        panic!("the four quarters stand")
+    };
+    assert!(first.is_empty() && third.is_empty() && fourth.is_empty());
+    let [grace] = second else {
+        panic!("one grace note went in before the second quarter")
+    };
+    assert_eq!((grace.value, grace.slash), (NoteValue::Eighth, true));
+    let added = grace.notes[0].id;
+    let [pick] = editor.picks() else {
+        panic!("the grace note is selected")
+    };
+    assert_eq!((pick.source.id, pick.role), (added, MarkRole::Notehead));
+    assert!(editor.status().starts_with(tr(Msg::RoleGraceNote)));
+
+    // The caret stands after the note led to.
+    let editor = &harness.state().editor;
+    let heads: Vec<_> = events(editor, 0)[1..3]
+        .iter()
+        .map(|event| match event {
+            Written::Chord(chord) => head_of(&harness, chord.notes[0].id),
+            Written::Rest(_) => panic!("the bar holds quarters"),
+        })
+        .collect();
+    let caret = editor.caret_line().expect("entering").x;
+    assert!(
+        heads[0].right <= caret && caret <= heads[1].left,
+        "the caret is not after the second quarter"
+    );
+
+    // A grace note takes a sign, but no dot and no rest.
+    assert!(editor.held().chords.is_empty(), "so the dot is disabled");
+    let hints: Vec<_> = editor.hints(false).iter().map(|hint| hint.label).collect();
+    assert!(hints.contains(&tr(Msg::HintDelete)));
+    assert!(!hints.contains(&tr(Msg::HintRest)));
+    assert!(!hints.contains(&tr(Msg::HintClickOverwrite)));
+    let entered = written_score(&harness);
+    key(&mut harness, Key::Period);
+    key(&mut harness, Key::R);
+    assert_eq!(written_score(&harness), entered);
+    harness.state_mut().editor.perform(Action::Sharp);
+    harness.run();
+    assert_ne!(written_score(&harness), entered);
+    for _ in 0..2 {
+        harness.state_mut().editor.perform(Action::Undo);
+        harness.run();
+    }
+    assert_eq!(written_score(&harness), before);
+
+    // Off, the palette is back at the quarter.
+    switch_on(&mut harness, name);
+    assert!(!harness.state().editor.gracing());
+    assert_eq!(harness.state().editor.value(), NoteValue::Quarter);
+    harness.get_by_label("Entering \u{b7} Quarter note \u{b7} voice Auto \u{b7} Insert");
+}
+
+#[test]
+fn grace_button_makes_a_run_click_by_click() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = four_quarters(&fonts);
+    key(&mut harness, Key::E);
+    switch_on(&mut harness, tr(Msg::ToolGrace));
+    // Each click right of the graces before it, and left of the note.
+    let mut added = Vec::new();
+    for (step, down) in [2.0, 1.5, 1.0].into_iter().enumerate() {
+        let at = before_quarter(&harness, 1, down);
+        // Alt, for the other entry mode, means nothing to a grace note.
+        let modifiers = if step == 1 {
+            Modifiers::ALT
+        } else {
+            Modifiers::NONE
+        };
+        click_with(&mut harness, at, modifiers);
+        added.push(harness.state().editor.picks()[0].source.id);
+    }
+    let run = graces(&harness.state().editor)[1];
+    assert_eq!(
+        run.iter()
+            .map(|grace| grace.notes[0].id)
+            .collect::<Vec<_>>(),
+        added
+    );
+    assert!(run.iter().all(|grace| !grace.slash));
+    assert_eq!(events(&harness.state().editor, 0).len(), 4);
+}
+
+#[test]
+fn grace_click_without_a_note_says_why() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = blank(Theme::Light, &fonts);
+    let before = written_score(&harness);
+    key(&mut harness, Key::E);
+    switch_on(&mut harness, tr(Msg::ToolGrace));
+
+    let at = screen(&harness, on_staff(&harness, 2.0));
+    click(&mut harness, at);
+    harness.get_by_label(tr(Msg::StatusGraceNoNote));
+    // Far below the last staff of the page.
+    let at = screen(&harness, on_staff(&harness, 30.0));
+    click(&mut harness, at);
+    harness.get_by_label(tr(Msg::StatusNothing));
+    assert_eq!(written_score(&harness), before);
+    assert!(!harness.state().editor.doc().unsaved());
+}
+
+#[test]
+fn grace_button_has_a_value_of_its_own() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = four_quarters(&fonts);
+    let name = tr(Msg::ToolGrace);
+    key(&mut harness, Key::E);
+    key(&mut harness, Key::Num2);
+    switch_on(&mut harness, name);
+    assert_eq!(harness.state().editor.value(), NoteValue::Eighth);
+    harness.get_by_label("Entering \u{b7} Eighth note (grace) \u{b7} voice Auto \u{b7} Insert");
+
+    key(&mut harness, Key::Num6);
+    assert_eq!(harness.state().editor.value(), NoteValue::Sixteenth);
+    harness.get_by_label("Entering \u{b7} Sixteenth note (grace) \u{b7} voice Auto \u{b7} Insert");
+    let at = before_quarter(&harness, 1, 1.0);
+    click(&mut harness, at);
+    assert_eq!(
+        graces(&harness.state().editor)[1][0].value,
+        NoteValue::Sixteenth
+    );
+    // With that grace note selected, a digit still only chooses what the next
+    // click puts in.
+    key(&mut harness, Key::Num3);
+    assert_eq!(harness.state().editor.value(), NoteValue::ThirtySecond);
+    assert_eq!(
+        graces(&harness.state().editor)[1][0].value,
+        NoteValue::Sixteenth
+    );
+    key(&mut harness, Key::Num6);
+
+    switch_on(&mut harness, name);
+    assert_eq!(harness.state().editor.value(), NoteValue::Half);
+    // Kept for the next time, and the palette's own buttons choose it too.
+    switch_on(&mut harness, name);
+    assert_eq!(harness.state().editor.value(), NoteValue::Sixteenth);
+    control(&harness, "Thirty-second note").click();
+    harness.run();
+    assert_eq!(harness.state().editor.value(), NoteValue::ThirtySecond);
+
+    // Keys enter full-size notes and rests of the value shown.
+    control(&harness, "Quarter note").click();
+    harness.run();
+    let editor = &mut harness.state_mut().editor;
+    editor.key(KeyEvent::Down(60), true);
+    editor.key(KeyEvent::Up(60), true);
+    assert!(editor.status().starts_with("Quarter note at 1/2"));
+    harness.run();
+    assert!(graces(&harness.state().editor)[2].is_empty());
+    key(&mut harness, Key::Num0);
+    assert!(
+        harness
+            .state()
+            .editor
+            .status()
+            .starts_with("Quarter rest at")
+    );
+
+    key(&mut harness, Key::Escape);
+    assert_eq!(harness.state().editor.value(), NoteValue::Half);
+}
+
+#[test]
+fn grace_button_and_rest_button_exclude_each_other() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = blank(Theme::Light, &fonts);
+    let (grace, rest) = (tr(Msg::ToolGrace), tr(Msg::ToolRest));
+    let state = |harness: &Harness<'_, App>| {
+        let editor = &harness.state().editor;
+        (editor.gracing(), editor.rests(), editor.value())
+    };
+    let alternate = |harness: &Harness<'_, App>| {
+        let hints = harness.state().editor.hints(false);
+        hints.iter().any(|h| h.label == tr(Msg::HintClickOverwrite))
+    };
+    key(&mut harness, Key::E);
+    // Side by side in the row the rest button had.
+    let (left, right) = (
+        control(&harness, rest).rect(),
+        control(&harness, grace).rect(),
+    );
+    assert_eq!(left.top(), right.top());
+    assert!(left.right() < right.left());
+
+    switch_on(&mut harness, rest);
+    switch_on(&mut harness, grace);
+    assert_eq!(state(&harness), (true, false, NoteValue::Eighth));
+    assert!(!alternate(&harness));
+    switch_on(&mut harness, rest);
+    assert_eq!(state(&harness), (false, true, NoteValue::Quarter));
+    assert!(alternate(&harness));
+    harness.get_by_label("Entering \u{b7} Quarter rest \u{b7} voice Auto \u{b7} Insert");
+    switch_on(&mut harness, rest);
+    assert_eq!(state(&harness), (false, false, NoteValue::Quarter));
+}
+
+#[test]
+fn grace_button_goes_off_with_entry() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = blank(Theme::Light, &fonts);
+    let name = tr(Msg::ToolGrace);
+    // Selecting has no click to enter with.
+    control(&harness, name).click();
+    harness.run();
+    assert!(!harness.state().editor.gracing());
+
+    for leave in [None, Some(tr(Msg::ToolSelect))] {
+        key(&mut harness, Key::E);
+        assert!(!harness.state().editor.gracing());
+        switch_on(&mut harness, name);
+        assert!(harness.state().editor.gracing());
+        // Asking for the mode that is on leaves it alone.
+        key(&mut harness, Key::E);
+        assert!(harness.state().editor.gracing());
+        match leave {
+            None => key(&mut harness, Key::Escape),
+            Some(tool) => switch_on(&mut harness, tool),
+        }
+        assert!(!harness.state().editor.entering());
+        assert!(!harness.state().editor.gracing());
+        assert_eq!(harness.state().editor.value(), NoteValue::Quarter);
+    }
+}
+
+#[test]
+fn grace_button_shows_folded_only_while_on() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = blank(Theme::Light, &fonts);
+    let (grace, rest) = (tr(Msg::ToolGrace), tr(Msg::ToolRest));
+    switch_on(&mut harness, tr(Msg::PaletteCollapse));
+    key(&mut harness, Key::E);
+    assert!(harness.query_by_label(grace).is_none());
+    assert!(harness.query_by_label(rest).is_none());
+
+    switch_on(&mut harness, tr(Msg::PaletteExpand));
+    switch_on(&mut harness, grace);
+    switch_on(&mut harness, tr(Msg::PaletteCollapse));
+    assert!(harness.query_by_label(rest).is_none());
+    // Alone it takes the whole row, and the value shown is its own.
+    let row = control(&harness, "Eighth note").rect().width();
+    assert_eq!(control(&harness, grace).rect().width(), row);
+
+    switch_on(&mut harness, grace);
+    assert!(!harness.state().editor.gracing());
+    assert!(harness.query_by_label(grace).is_none());
+    control(&harness, "Quarter note");
+}
+
+#[test]
+fn grace_shift_click_makes_a_chord() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = four_quarters(&fonts);
+    key(&mut harness, Key::E);
+    switch_on(&mut harness, tr(Msg::ToolGrace));
+    // No grace note in the bar to join yet.
+    let at = before_quarter(&harness, 1, 1.0);
+    click_with(&mut harness, at, Modifiers::SHIFT);
+    harness.get_by_label(tr(Msg::StatusGraceNoNote));
+
+    click(&mut harness, at);
+    let first = graces(&harness.state().editor)[1][0].notes[0].id;
+    let head = head_of(&harness, first);
+    let across = (head.left + head.right) / 2.0;
+    let line = (head.top + head.bottom) / 2.0;
+
+    // The line the grace note is on already.
+    let at = screen(&harness, Point::new(across, line));
+    click_with(&mut harness, at, Modifiers::SHIFT);
+    harness.get_by_label(tr(Msg::StatusRefused));
+
+    // Given to the editor itself: the window takes what is to be heard with
+    // each frame.
+    let editor = &mut harness.state_mut().editor;
+    editor.click(Point::new(across, line + 1.0), true, false);
+    let added = editor.picks()[0].source.id;
+    assert_eq!(editor.take_heard(), vec![added]);
+    harness.run();
+    let editor = &harness.state().editor;
+    let [grace] = graces(editor)[1] else {
+        panic!("still one grace note, now a chord")
+    };
+    assert_eq!(grace.notes.len(), 2);
+    assert_ne!(added, first);
+    assert!(grace.notes.iter().any(|note| note.id == added));
+}
+
+#[test]
+fn grace_button_leaves_a_waiting_note_waiting() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = blank(Theme::Light, &fonts);
+    key(&mut harness, Key::E);
+    let at = screen(&harness, on_staff(&harness, 2.0));
+    click(&mut harness, at);
+    harness.state_mut().editor.perform(Action::Grace);
+    harness.run();
+    let caret = |harness: &Harness<'_, App>| harness.state().editor.caret_line().unwrap().x;
+    let at_the_note = caret(&harness);
+    switch_on(&mut harness, tr(Msg::ToolGrace));
+    assert_eq!(caret(&harness), at_the_note);
+
+    let editor = &mut harness.state_mut().editor;
+    editor.key(KeyEvent::Down(62), true);
+    editor.key(KeyEvent::Up(62), true);
+    harness.run();
+    let editor = &harness.state().editor;
+    let main = events(editor, 1)
+        .iter()
+        .find_map(|event| match event {
+            Written::Chord(chord) => Some(chord),
+            Written::Rest(_) => None,
+        })
+        .expect("the key went in where the note waited");
+    assert_eq!(main.duration, Duration::new(NoteValue::Eighth));
+    assert_eq!(main.graces.len(), 1);
+}
+
+#[test]
+fn grace_click_beside_a_waiting_note() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = blank(Theme::Light, &fonts);
+    key(&mut harness, Key::E);
+    let at = screen(&harness, on_staff(&harness, 2.0));
+    click(&mut harness, at);
+    harness.state_mut().editor.perform(Action::Grace);
+    harness.run();
+    let note = harness.state().editor.picks()[0].source.id;
+    let caret = |harness: &Harness<'_, App>| harness.state().editor.caret_line().unwrap().x;
+    let waiting = caret(&harness);
+    switch_on(&mut harness, tr(Msg::ToolGrace));
+    let head = head_of(&harness, note);
+
+    // Nothing is right of it to lead to, and it goes on waiting.
+    let before = written_score(&harness);
+    let at = screen(&harness, Point::new(head.right + 2.0, head.top));
+    click(&mut harness, at);
+    harness.get_by_label(tr(Msg::StatusGraceNoNote));
+    assert_eq!(written_score(&harness), before);
+    assert_eq!(caret(&harness), waiting);
+
+    // Left of it, it is a note as any other: it gets a grace note and waits
+    // no more.
+    let at = screen(&harness, Point::new(head.left - 0.5, head.top));
+    click(&mut harness, at);
+    let editor = &harness.state().editor;
+    let main = events(editor, 1)
+        .iter()
+        .find_map(|event| match event {
+            Written::Chord(chord) => Some(chord),
+            Written::Rest(_) => None,
+        })
+        .expect("the waiting note stands");
+    assert_eq!(main.notes[0].id, note);
+    assert_eq!(main.duration, Duration::new(NoteValue::Quarter));
+    assert_eq!(main.graces.len(), 1);
+    let main = head_of(&harness, note);
+    assert!(editor.caret_line().unwrap().x >= main.right);
 }
 
 #[test]
