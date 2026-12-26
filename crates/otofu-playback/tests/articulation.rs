@@ -493,7 +493,8 @@ fn a_slur_with_an_end_that_is_not_a_chord_of_the_part_holds_nothing() {
         .filter(|note| note.length != 480)
         .map(|note| note.length)
         .collect();
-    assert_eq!(heard, [PLAIN, PLAIN, (Q - 480) * 95 / 100, PLAIN]);
+    // The note before the graces gives them their time.
+    assert_eq!(heard, [PLAIN, (Q - 480) * 95 / 100, PLAIN, PLAIN]);
 }
 
 #[test]
@@ -754,7 +755,7 @@ fn a_slur_that_ends_on_a_chord_with_graces_leaves_that_chord_ending_early() {
         .iter()
         .map(|note| (note.start, note.length))
         .collect();
-    assert_eq!(found, [(0, Q), (Q, 480), (Q + 480, (Q - 480) * 95 / 100)]);
+    assert_eq!(found, [(0, Q - 480), (Q - 480, 480), (Q, PLAIN)]);
 }
 
 #[test]

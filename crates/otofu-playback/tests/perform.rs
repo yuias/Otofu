@@ -532,7 +532,7 @@ fn grace(step: Step, octave: i8) -> Grace {
 }
 
 #[test]
-fn graces_come_on_the_beat_and_take_the_time_of_the_note() {
+fn graces_come_ahead_of_the_beat_and_leave_the_note_whole() {
     let mut ornamented = chord(Step::C, 5, quarter());
     ornamented.graces = vec![grace(Step::D, 5), grace(Step::E, 5)];
     let score = one_part(vec![bar(vec![vec![
@@ -540,19 +540,19 @@ fn graces_come_on_the_beat_and_take_the_time_of_the_note() {
         Event::Chord(ornamented),
         rest(half()),
     ]])]);
-    // A 32nd note each; the note starts after them and ends where it did.
+    // A 32nd note each, at the end of the rest.
     assert_eq!(
         sounds(&play(&score)),
         [
-            (QUARTER, 480, Key::Pitch(74)),
-            (QUARTER + 480, 480, Key::Pitch(76)),
-            (QUARTER + 960, unmarked(QUARTER - 960), Key::Pitch(72)),
+            (QUARTER - 960, 480, Key::Pitch(74)),
+            (QUARTER - 480, 480, Key::Pitch(76)),
+            (QUARTER, unmarked(QUARTER), Key::Pitch(72)),
         ]
     );
 }
 
 #[test]
-fn graces_on_the_first_note_of_a_bar_stay_inside_the_bar() {
+fn graces_on_the_first_note_of_a_bar_sound_before_the_barline() {
     let mut ornamented = chord(Step::C, 5, quarter());
     ornamented.graces = vec![grace(Step::D, 5)];
     let score = one_part(vec![
@@ -567,9 +567,9 @@ fn graces_on_the_first_note_of_a_bar_stay_inside_the_bar() {
     assert_eq!(
         sounds(&performance),
         [
-            (0, unmarked(BAR), Key::Pitch(60)),
-            (BAR, 480, Key::Pitch(74)),
-            (BAR + 480, unmarked(QUARTER - 480), Key::Pitch(72)),
+            (0, unmarked(BAR - 480), Key::Pitch(60)),
+            (BAR - 480, 480, Key::Pitch(74)),
+            (BAR, unmarked(QUARTER), Key::Pitch(72)),
         ]
     );
 }
@@ -670,15 +670,15 @@ fn graces_on_tied_notes_keep_their_own_time() {
         sounds(&play(&score)),
         [
             (0, 480, Key::Pitch(74)),
-            // After its grace, up to the end of the note it is tied to, which
-            // sounds after its own grace.
+            // After its grace, which opens the piece, up to the end of the note
+            // it is tied to.
             (
                 480,
-                2 * QUARTER + unmarked(2 * QUARTER - 480),
+                2 * QUARTER - 480 + unmarked(2 * QUARTER),
                 Key::Pitch(72)
             ),
-            // The grace of the held-on note still sounds where it is written.
-            (2 * QUARTER, 480, Key::Pitch(71)),
+            // The grace of the held-on note sounds over the note held.
+            (2 * QUARTER - 480, 480, Key::Pitch(71)),
         ]
     );
 }

@@ -1081,8 +1081,8 @@ impl Session {
 
     /// The measure and onset an id stands at, which is where playing from it
     /// starts. A note, a rest and a chord stand at their event; a grace note
-    /// at the beat it is played on, which is its chord's; a tie or a slur where
-    /// it begins. `None` for what has no place in the music: a part, a group,
+    /// at the beat it leads to, which is its chord's; a tie or a slur where it
+    /// begins. `None` for what has no place in the music: a part, a group,
     /// the title, a staff, a measure with its clef and barlines.
     pub fn moment(&self, id: Id) -> Option<(usize, Beats)> {
         let at = match self.score.locate(id)? {

@@ -569,7 +569,7 @@ fn fermata_bar(event: usize, shape: FermataShape) -> Measure {
 /// The tempos of one played bar: at its start, then inside it, in ticks from
 /// its start.
 fn bar_points(performance: &Performance, index: usize) -> Vec<(Tick, f64)> {
-    let bar = performance.bars[index];
+    let bar = &performance.bars[index];
     let mut points = vec![(0, tempo_at(performance, bar.start))];
     points.extend(
         performance

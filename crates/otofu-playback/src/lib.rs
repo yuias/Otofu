@@ -31,11 +31,26 @@ pub struct Moment {
 }
 
 /// One measure as played; a repeat gives the same measure more than one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayedBar {
     pub measure: usize,
     pub start: Tick,
     pub length: Tick,
+    /// The beats of this bar that graces sound ahead of, as the tick from the
+    /// bar's start and how long before it they begin. Sorted by beat. Those of
+    /// the first beat sound at the end of the bar before.
+    leads: Vec<(Tick, Tick)>,
+}
+
+impl PlayedBar {
+    /// Notes graces that begin `lead` ticks before the beat at `beat`; of
+    /// several voices the longest counts.
+    fn lead_in(&mut self, beat: Tick, lead: Tick) {
+        match self.leads.binary_search_by_key(&beat, |&(at, _)| at) {
+            Ok(index) => self.leads[index].1 = self.leads[index].1.max(lead),
+            Err(index) => self.leads.insert(index, (beat, lead)),
+        }
+    }
 }
 
 /// A MIDI note number, or a General MIDI drum key.
@@ -114,11 +129,12 @@ pub fn perform(score: &Score, order: &[usize]) -> Performance {
             measure,
             start: length,
             length: bar_length,
+            leads: Vec::new(),
         });
         length = length.saturating_add(bar_length);
     }
     let dynamics = dynamics::dynamics(score, &lengths);
-    let notes = notes::played_notes(score, &bars, &dynamics);
+    let notes = notes::played_notes(score, &mut bars, &dynamics);
     let pedals = pedal::pedals(score, &lengths, &bars);
     let tempos = tempo::tempos(score, &lengths, &bars);
     Performance {
@@ -131,9 +147,11 @@ pub fn perform(score: &Score, order: &[usize]) -> Performance {
 }
 
 impl Performance {
-    /// The index in `bars` and the moment at a tick. The end of the last bar
-    /// and anything after it is no moment of the score, and a bar with no
-    /// length holds none.
+    /// The index in `bars` and the moment at a tick. While graces sound ahead
+    /// of a beat the moment is that beat, next to which they are drawn, also
+    /// where they sound in the bar before. The end of the last bar and anything
+    /// after it is no moment of the score, and a bar with no length holds
+    /// none.
     pub fn moment_at(&self, at: Tick) -> Option<(usize, Moment)> {
         let index = self
             .bars
@@ -144,11 +162,21 @@ impl Performance {
         if within >= bar.length {
             return None;
         }
+        let ahead = bar
+            .leads
+            .iter()
+            .find(|&&(beat, lead)| (beat.saturating_sub(lead)..beat).contains(&within));
+        let next = self.bars.get(index + 1);
+        let (index, within) = match (ahead, next.and_then(|next| next.leads.first())) {
+            (Some(&(beat, _)), _) => (index, beat),
+            (None, Some(&(0, lead))) if bar.length - within <= lead => (index + 1, 0),
+            _ => (index, within),
+        };
         let onset = Beats::new(i64::try_from(within).ok()?, 4 * PPQ as i64);
         Some((
             index,
             Moment {
-                measure: bar.measure,
+                measure: self.bars[index].measure,
                 onset,
             },
         ))
@@ -157,7 +185,8 @@ impl Performance {
     /// The tick of a moment. With several passes: the pass at `near` (an index
     /// in `bars`) if it plays that measure, else the first one after it, else
     /// the last before. A measure that is never played has none. An onset past
-    /// the end of the bar is its end.
+    /// the end of the bar is its end. A beat that graces lead to is where they
+    /// begin, so that playing from it has them.
     pub fn tick_of(&self, moment: Moment, near: usize) -> Option<Tick> {
         let plays = |bar: &PlayedBar| bar.measure == moment.measure;
         let index = self
@@ -168,9 +197,12 @@ impl Performance {
             .map(|found| near + found)
             .or_else(|| self.bars.iter().take(near).rposition(plays))?;
         let bar = &self.bars[index];
-        Some(
-            bar.start
-                .saturating_add(ticks(moment.onset).min(bar.length)),
-        )
+        let within = ticks(moment.onset).min(bar.length);
+        let lead = bar
+            .leads
+            .iter()
+            .find(|&&(beat, _)| beat == within)
+            .map_or(0, |&(_, lead)| lead);
+        Some(bar.start.saturating_add(within).saturating_sub(lead))
     }
 }

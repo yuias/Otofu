@@ -214,6 +214,11 @@ pub(crate) fn tempos(score: &Score, lengths: &[Tick], bars: &[PlayedBar]) -> Vec
     }
 
     let base = written_tempo(&mut items, &starts);
+    let held: Vec<(Tick, Tick)> = fermatas
+        .iter()
+        .chain(&holds)
+        .map(|&(from, to, _)| (from, to))
+        .collect();
     let holds = hold_divisors(&mut fermatas, holds);
 
     // Both are steps in written ticks, so the tempo that holds is the one in
@@ -240,12 +245,51 @@ pub(crate) fn tempos(score: &Score, lengths: &[Tick], bars: &[PlayedBar]) -> Vec
         put(&mut written, at, clamped(tempo / divisor));
     }
 
+    // A hold that ends at a beat is on what stands before it, and graces that
+    // lead to the beat come after that: it is over when they start.
+    let ends_at = |beat: Tick| {
+        held.iter().any(|&(_, to)| to == beat)
+            && !held.iter().any(|&(from, to)| from < beat && beat < to)
+    };
     let mut tempos = vec![(0, DEFAULT)];
-    for bar in bars {
+    for (index, bar) in bars.iter().enumerate() {
         let (start, end) = (starts[bar.measure], starts[bar.measure + 1]);
+        let mut freed: Vec<(Tick, Tick)> = bar
+            .leads
+            .iter()
+            .filter(|&&(beat, _)| beat > 0)
+            .map(|&(beat, lead)| (start + beat - lead, start + beat))
+            .collect();
+        if let Some(&(0, lead)) = bars.get(index + 1).and_then(|next| next.leads.first()) {
+            freed.push((end - lead, end));
+        }
+        freed.retain(|&(_, beat)| ends_at(beat));
+
+        let inside = |point: &(Tick, f64)| start < point.0 && point.0 < end;
         let from = written.partition_point(|point| point.0 <= start);
-        put(&mut tempos, bar.start, written[from - 1].1);
-        for &(at, tempo) in written[from..].iter().take_while(|point| point.0 < end) {
+        let mut points: Vec<Tick> = std::iter::once(start)
+            .chain(
+                written[from..]
+                    .iter()
+                    .take_while(|point| point.0 < end)
+                    .map(|point| point.0),
+            )
+            .collect();
+        if !freed.is_empty() {
+            points.extend(freed.iter().flat_map(|&(from, to)| [from, to]));
+            points.extend(
+                base.iter()
+                    .filter(|point| inside(point))
+                    .map(|point| point.0),
+            );
+            points.retain(|&at| at < end);
+            points.sort_unstable();
+            points.dedup();
+        }
+        for at in points {
+            let free = freed.iter().any(|&(from, to)| (from..to).contains(&at));
+            let steps = if free { &base } else { &written };
+            let tempo = steps[steps.partition_point(|point| point.0 <= at) - 1].1;
             put(&mut tempos, bar.start.saturating_add(at - start), tempo);
         }
     }

@@ -13,10 +13,11 @@ app on other systems have no playback and show no control for it.
 - With a note, a chord, a rest or a grace note selected, Play starts there and
   goes on to the end. A mark (a dynamic, a lyric) starts where the note or
   chord it belongs to does, and a slur where it begins. Of several selected,
-  the earliest counts. A grace note starts at the beat it is played on, so the
-  grace notes of that beat sound with it. A part's name, the title, a clef, a
-  time signature and a barline are nowhere in the music: with only those
-  selected, Play acts as with nothing selected.
+  the earliest counts. Where grace notes, of any staff, lead to the moment
+  chosen, Play starts with the first of them, so that they are heard; a grace
+  note and the note it leads to start at the same place. A part's name, the
+  title, a clef, a time signature and a barline are nowhere in the music: with
+  only those selected, Play acts as with nothing selected.
 - Each Play starts from the selection again, also right after a stop, since it
   is still what was chosen. Clear the selection to go on from where it
   stopped. A note that is played more than once, in a repeat, starts in its
@@ -30,7 +31,9 @@ app on other systems have no playback and show no control for it.
   Play after that starts from the new selection.
 - A part view plays that part alone, and the full score plays every part.
 - A line on the page shows the moment being heard, and stays, paler, where
-  playback stopped. The page turns with the music and scrolls to the system
+  playback stopped. While grace notes sound ahead of a beat the line stands at
+  that beat, beside which they are drawn, also when they sound at the end of the
+  bar before. The page turns with the music and scrolls to the system
   that plays. After a scroll by hand it stays where it was put until the music
   reaches the next page; after turning to another page by hand it stays there
   until the music arrives on it. A Play that starts
@@ -43,11 +46,13 @@ app on other systems have no playback and show no control for it.
   note on: a note that sounds goes on to the end it was played with, also
   where it was deleted, shortened or left out of the part view now shown, and
   a note that already began is not started again. Only where the bars before
-  it changed length are the notes that sound ended at once. It stops where the
-  bar it is in is deleted and, for bars played from a selection, when none of
-  them is left. The line that marks where it stopped stays with its bar the
-  same way. A part that is renamed goes on with the instrument it has; the
-  next Play sets up the new one, unless an instrument was chosen for it.
+  it changed length are the notes that sound ended at once. An edit made while
+  grace notes sound goes on from the first of them, and ends the notes that
+  sound. It stops where the bar it is in is deleted and, for bars played from a
+  selection, when none of them is left. The line that marks where it stopped
+  stays with its bar the same way. A part that is renamed goes on with the
+  instrument it has; the next Play sets up the new one, unless an instrument was
+  chosen for it.
 - A note sounds for half a second when it is entered, clicked or moved, with
   the instrument of its part. Entering sounds the note put in, from a
   [MIDI keyboard](midi-input.md) as from a click. A click on a
@@ -161,8 +166,26 @@ error output, and no note tries the device again for five seconds.
 - Ties as one note, also into an ending, when the two notes are played one after
   the other.
 - Tuplets, and transposing parts at their sounding pitch.
-- Grace notes, on the beat: a 32nd note each, and together at most half of the
-  note they belong to.
+- Grace notes, ahead of the beat: the note they lead to starts on its beat with
+  its whole length, and they sound right before it, a 32nd note each.
+  - They take their time from what stands before the beat in their voice, as
+    played. The note before ends that much earlier, and its marks act on what is
+    left of it, so a slurred note leads into the grace notes and a staccato is
+    half of the shorter note. A rest gives its end. On the first beat of a bar
+    the time is in the bar played before, so after a repeat or a jump it comes
+    from the note really heard before; a voice with nothing there counts as
+    resting.
+  - A run takes at most half of that note or rest, and its grace notes are
+    shorter in equal parts: eight after an eighth note last 120 ticks each (16
+    ms at quarter = 120).
+  - Other voices, staves and parts are not moved. A note tied into the note with
+    grace notes is held under them.
+  - Where nothing in the voice is played before the beat, at the start of the
+    piece or of selected bars, the grace notes are on the beat and take at most
+    the first half of their note. So they are where what stands before is too
+    short to give each a tick.
+  - A tempo mark on the note does not change its grace notes, which are before
+    it.
 - Hidden notes. Cue notes are silent unless the source says that they sound.
 - Metronome marks, read by the first number in their text. Without one the
   tempo is 120 quarter notes a minute, which includes every imported MIDI file:
@@ -207,7 +230,9 @@ error output, and no note tries the device again for five seconds.
   a gradual change falls inside. Fermatas at one moment in several parts are one
   hold, as long as the shortest event and of its shape, and of fermatas that end
   together only the shortest event counts; holds that still overlap use the
-  largest divisor. The tempo does not go under 5.
+  largest divisor. A hold that ends at a beat that grace notes lead to is over
+  when they start, unless another goes on past the beat. The tempo does not go
+  under 5.
 - An instrument for each part: the one chosen in the sounds panel, or else the
   one its name gives, or its group's name where the part is only numbered. The
   names are recognised in English, Italian, German and Japanese; a name that is

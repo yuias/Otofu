@@ -14,6 +14,7 @@ use crate::{Key, PPQ, PlayedBar, PlayedNote, Tick};
 const GRACE: Tick = PPQ / 8;
 
 /// What a chord's marks do to its notes.
+#[derive(Clone, Copy)]
 struct Marks {
     /// Percent of its written length that the main note sounds.
     length: u64,
@@ -145,22 +146,115 @@ struct Sounding {
     joined: bool,
 }
 
-/// A note of one measure, counted from the measure's start; the same for every
-/// time the measure is played.
-struct Written {
-    id: Id,
-    part: usize,
-    staff: usize,
-    key: Key,
-    velocity: u8,
+/// A note or rest of one measure, counted from the measure's start; the same
+/// for every time the measure is played.
+struct WrittenEvent {
+    voice: u8,
     from: Tick,
     to: Tick,
+    /// The grace chords that sound ahead of it.
+    graces: Tick,
+}
+
+/// A note of one measure; its time is its event's.
+struct Written {
+    id: Id,
+    key: Key,
+    velocity: u8,
+    /// The index of its event in the measure.
+    event: usize,
+    /// Which grace chord of the event holds it.
+    grace: Option<Tick>,
+    marks: Marks,
+}
+
+/// How one event of one played bar shares time with graces.
+#[derive(Default, Clone, Copy)]
+struct Timing {
+    /// What each of its grace chords lasts.
+    each: Tick,
+    /// Whether they sound before its beat. Where nothing stands before it to
+    /// take the time from, they take the start of the note instead.
+    ahead: bool,
+    /// Taken off its end by the graces of the event after it.
+    cut: Tick,
+}
+
+/// Gives the graces of one staff their time, bar by bar as played, since what
+/// stands before a beat is what was played before it. Answers by played bar and
+/// event, and notes in `bars` where graces sound ahead of a beat.
+///
+/// `measures` holds the events of each measure, voice by voice in time order.
+fn grace_times(
+    measures: &[Vec<WrittenEvent>],
+    bars: &mut [PlayedBar],
+) -> HashMap<(usize, usize), Timing> {
+    let mut times: HashMap<(usize, usize), Timing> = HashMap::new();
+    if measures.iter().flatten().all(|event| event.graces == 0) {
+        return times;
+    }
+    for bar in 0..bars.len() {
+        let events = &measures[bars[bar].measure];
+        for (index, event) in events.iter().enumerate() {
+            if event.graces == 0 {
+                continue;
+            }
+            // How long the voice has had what stands before the beat, and the
+            // event to shorten if that is one and not silence.
+            let before = if event.from > 0 {
+                events[..index]
+                    .iter()
+                    .rposition(|last| last.voice == event.voice && last.to == event.from)
+                    .map(|last| (event.from - events[last].from, Some((bar, last))))
+            } else {
+                bar.checked_sub(1).map(|previous| {
+                    let length = bars[previous].length;
+                    let events = &measures[bars[previous].measure];
+                    match events.iter().rposition(|last| last.voice == event.voice) {
+                        Some(last) if events[last].to >= length => (
+                            length.saturating_sub(events[last].from),
+                            Some((previous, last)),
+                        ),
+                        Some(last) => (length - events[last].to, None),
+                        None => (length, None),
+                    }
+                })
+            };
+            let (room, shortened) = before.unwrap_or((0, None));
+            // Graces that had no time before that event took its start.
+            let room = shortened.map_or(room, |(bar, last)| {
+                let taken = times
+                    .get(&(bar, last))
+                    .filter(|timing| !timing.ahead)
+                    .map_or(0, |timing| {
+                        timing.each * measures[bars[bar].measure][last].graces
+                    });
+                room.saturating_sub(taken)
+            });
+
+            let each = (room / 2 / event.graces).min(GRACE);
+            let timing = times.entry((bar, index)).or_default();
+            if each > 0 {
+                timing.each = each;
+                timing.ahead = true;
+                if let Some(shortened) = shortened {
+                    times.entry(shortened).or_default().cut = each * event.graces;
+                }
+                bars[bar].lead_in(event.from, each * event.graces);
+            } else {
+                // At most the first half of the note; one too short to give
+                // each a tick has no graces.
+                timing.each = ((event.to - event.from) / 2 / event.graces).min(GRACE);
+            }
+        }
+    }
+    times
 }
 
 /// The notes of the bars, sorted by start.
 pub(crate) fn played_notes(
     score: &Score,
-    bars: &[PlayedBar],
+    bars: &mut [PlayedBar],
     dynamics: &Dynamics,
 ) -> Vec<PlayedNote> {
     let mut passes: Vec<Vec<usize>> = vec![Vec::new(); score.measure_count()];
@@ -180,6 +274,10 @@ pub(crate) fn played_notes(
         for (staff_index, staff) in part.staves.iter().enumerate() {
             let fallback = TimeSignature::new(4, 4);
             let mut carry = Carry::new(&fallback);
+            let mut events: Vec<Vec<WrittenEvent>> = Vec::new();
+            events.resize_with(passes.len(), Vec::new);
+            let mut notes: Vec<Vec<Written>> = Vec::new();
+            notes.resize_with(passes.len(), Vec::new);
             for (measure_index, measure) in staff.measures.iter().enumerate() {
                 let (entering, changes) = carry.enter(measure);
                 let time = carry.time;
@@ -188,17 +286,22 @@ pub(crate) fn played_notes(
                     continue;
                 }
 
-                let mut written = Vec::new();
                 for voice in &measure.voices {
                     let mut onset = Beats::default();
                     for event in &voice.events {
                         let end = onset + event.whole_notes(time);
                         let from = ticks(onset);
                         let to = ticks(end);
+                        if from >= to {
+                            onset = end;
+                            continue;
+                        }
+                        let index = events[measure_index].len();
+                        let mut graces = 0;
                         if let Event::Chord(chord) = event
                             && (!chord.cue || chord.cue_sounds)
-                            && from < to
                         {
+                            graces = chord.graces.len() as Tick;
                             let clef = clef_at(entering, &changes, onset);
                             let at = dynamics.starts[measure_index].saturating_add(from);
                             let spans = slurs
@@ -207,8 +310,8 @@ pub(crate) fn played_notes(
                             let before = spans.partition_point(|&(start, _)| start <= at);
                             let slurred = before > 0 && at < spans[before - 1].1;
                             let marks = Marks::of(chord, slurred);
-                            // Looked up at the chord, which the graces before
-                            // its main note do not move.
+                            // Looked up at the chord, wherever its graces
+                            // sound.
                             let velocity = |grace| {
                                 dynamics.velocity(
                                     part_index,
@@ -218,29 +321,16 @@ pub(crate) fn played_notes(
                                     grace,
                                 )
                             };
-                            // Graces take at most the first half of the note, on
-                            // the beat; one too short to give each a tick has none.
-                            let count = chord.graces.len() as Tick;
-                            let each = ((to - from) / 2)
-                                .checked_div(count)
-                                .map_or(0, |each| each.min(GRACE));
-                            let mut main = from;
                             for (nth, grace) in chord.graces.iter().enumerate() {
-                                if each == 0 {
-                                    break;
-                                }
-                                let start = from + nth as Tick * each;
-                                main = start + each;
                                 for note in &grace.notes {
                                     if let Some(key) = key_of(note, clef) {
-                                        written.push(Written {
+                                        notes[measure_index].push(Written {
                                             id: note.id,
-                                            part: part_index,
-                                            staff: staff_index,
                                             key,
                                             velocity: velocity(true),
-                                            from: start,
-                                            to: main,
+                                            event: index,
+                                            grace: Some(nth as Tick),
+                                            marks,
                                         });
                                     }
                                 }
@@ -248,39 +338,70 @@ pub(crate) fn played_notes(
                             let accented = velocity(false).saturating_add(marks.accent).min(127);
                             for note in &chord.notes {
                                 if let Some(key) = key_of(note, clef) {
-                                    written.push(Written {
+                                    notes[measure_index].push(Written {
                                         id: note.id,
-                                        part: part_index,
-                                        staff: staff_index,
                                         key,
                                         velocity: accented,
-                                        from: main,
-                                        // Cut before ties join, so a chain ends
-                                        // as its last note does.
-                                        to: marks.end(main, to),
+                                        event: index,
+                                        grace: None,
+                                        marks,
                                     });
                                 }
                             }
                         }
+                        events[measure_index].push(WrittenEvent {
+                            voice: voice.number,
+                            from,
+                            to,
+                            graces,
+                        });
                         onset = end;
                     }
                 }
+            }
 
+            let times = grace_times(&events, bars);
+            for (measure_index, written) in notes.iter().enumerate() {
                 for &bar in &passes[measure_index] {
                     let start = bars[bar].start;
-                    sounding.extend(written.iter().map(|note| Sounding {
-                        note: PlayedNote {
-                            id: note.id,
-                            part: note.part,
-                            staff: note.staff,
-                            key: note.key,
-                            velocity: note.velocity,
-                            start: start.saturating_add(note.from),
-                            length: note.to - note.from,
-                        },
-                        bar,
-                        joined: false,
-                    }));
+                    for note in written {
+                        let event = &events[measure_index][note.event];
+                        let timing = times.get(&(bar, note.event)).copied().unwrap_or_default();
+                        let run = timing.each * event.graces;
+                        let main = if timing.ahead {
+                            event.from
+                        } else {
+                            event.from + run
+                        };
+                        let (from, length) = match note.grace {
+                            Some(_) if timing.each == 0 => continue,
+                            // The run ends where the note starts, and may
+                            // begin in the bar before.
+                            Some(nth) => (
+                                start.saturating_add(main) - run + nth * timing.each,
+                                timing.each,
+                            ),
+                            // Cut before ties join, so a chain ends as its
+                            // last note does.
+                            None => (
+                                start.saturating_add(main),
+                                note.marks.end(main, event.to - timing.cut) - main,
+                            ),
+                        };
+                        sounding.push(Sounding {
+                            note: PlayedNote {
+                                id: note.id,
+                                part: part_index,
+                                staff: staff_index,
+                                key: note.key,
+                                velocity: note.velocity,
+                                start: from,
+                                length,
+                            },
+                            bar,
+                            joined: false,
+                        });
+                    }
                 }
             }
         }
