@@ -174,9 +174,10 @@ its kind act where it stands.
 
 Text… in the same submenu asks for words and one of three kinds. Expressive
 words ("dolce") are italic and stand below the staff, or above a staff with
-lyrics. Technique words ("pizz.") are upright, above the staff. Both go on the
-first note or rest selected in each part. A Tempo Alteration ("rit.") is
-italic, above, and goes once, on the top staff drawn there. With staff words
+lyrics. Technique words ("pizz.") are upright, above the staff. Both go once in
+each part, on the first selected note of its top selected staff, or on the first
+rest where no note is selected there. A Tempo Alteration ("rit.") is italic,
+above, and goes once, on the top staff drawn there. With staff words
 selected on their own, the dialog opens with them and changes them, and leaving
 it empty takes them off; otherwise it opens empty and adds what is typed. OK is
 one step to undo, and Cancel or blank words with nothing to take off leave no
