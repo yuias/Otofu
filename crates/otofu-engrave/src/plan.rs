@@ -4664,8 +4664,10 @@ fn plan_measures(
 /// The exception is the run's first measure, whose directions (tempo, a
 /// dynamic, a rehearsal mark) are drawn at the start of the gathered rest; a
 /// direction on a later measure stops the run before it, and that measure
-/// opens the next one. A forced system or page break also ends a run, since
-/// the rest cannot be drawn across it.
+/// opens the next one. One that stands past the start of the first measure
+/// stops the run after it: at the start of a longer rest a "Fine" would read as
+/// the end of the measure before. A forced system or page break also ends a
+/// run, since the rest cannot be drawn across it.
 ///
 /// Both `index` and `index + span - 1` are real measure indices, which is what
 /// every barline lookup relies on: the run's opening is read from the first
@@ -4713,8 +4715,36 @@ fn silent_run(score: &Score, staves: &[StaffKey], index: usize, forced: &[bool])
             break;
         }
         span += 1;
+        if span == 1 && marked_past_its_start(score, staves, index) {
+            break;
+        }
     }
     span.max(1)
+}
+
+/// Whether a direction of the silent measure `index` stands past its start. A
+/// dynamic does not count: over silence its place says nothing, and the rest is
+/// worth more in one piece.
+///
+/// Not where the source left the next measure empty and declared a rest over
+/// it instead: on its own that measure would show nothing at all.
+fn marked_past_its_start(score: &Score, staves: &[StaffKey], index: usize) -> bool {
+    let voices = |at: usize| {
+        staves
+            .iter()
+            .filter_map(move |key| measure_of(score, *key, at))
+            .map(|measure| &measure.voices)
+    };
+    voices(index).flatten().any(|voice| {
+        voice
+            .events
+            .iter()
+            .flat_map(Event::directions)
+            .any(|direction| {
+                direction.offset > Beats::default()
+                    && !matches!(direction.kind, DirectionKind::Dynamic(_))
+            })
+    }) && !voices(index + 1).any(Vec::is_empty)
 }
 
 /// Whether every staff of a measure rests through the whole of it.

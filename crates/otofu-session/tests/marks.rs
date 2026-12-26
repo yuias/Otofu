@@ -1910,13 +1910,42 @@ fn shared_marks_break_a_gathered_rest() {
         measure: 4,
     });
     assert!(left > session.bars_in(0, &range)[0].left);
-    // Only the pages are told the rest is one bar long.
-    assert!(
-        session.shown_score().parts[0].staves[0]
-            .measures
-            .iter()
-            .all(|measure| measure.multiple_rest.is_none())
-    );
+}
+
+#[test]
+fn words_that_end_a_silent_bar_of_the_part_itself_stay_at_its_end() {
+    let bars = vec![
+        quarters(),
+        silent(),
+        silent(),
+        silent(),
+        silent(),
+        quarters(),
+    ];
+    let session = |marked: usize| {
+        let mut score = scored(vec![bars.clone()]);
+        put(
+            &mut score,
+            0,
+            marked,
+            0,
+            ending("Fine", Beats::from_integer(1)),
+        );
+        Some(viewed(score, font()?, 0))
+    };
+    let Some(first) = session(1) else {
+        eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+        return;
+    };
+    assert_eq!(gathered(&first, 0, 1), 1);
+    assert_eq!(gathered(&first, 0, 2), 3);
+    let (_, right) = across(&first, mark(event(&first, 0, 1, 0), 0));
+    let barline = right_of_bar(&first, 0, 1);
+    assert!((barline - 0.5..=barline + 0.01).contains(&right));
+
+    let later = session(3).expect("the font was there");
+    assert_eq!(gathered(&later, 0, 1), 2);
+    assert_eq!(gathered(&later, 0, 3), 1);
 }
 
 #[test]

@@ -144,8 +144,9 @@ part is engraved or written out; the document holds each only once.
   words still end at the barline. A part whose top staff has nothing written in
   that bar gets no mark.
 - A gathered rest stops before a bar with a mark, as it does for the part's own
-  marks. Where the mark falls after the start of its bar, the rest stops after
-  that bar too.
+  marks. Where a mark other than a dynamic falls after the start of its bar,
+  the rest stops after that bar too, so that a "Fine" stands at the end of the
+  bar it ends.
 
 Changing a part's page layout in the editor saves a settings entry for that
 part in the document. From then on the part no longer follows changes to the

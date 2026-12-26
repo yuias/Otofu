@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use crate::duration::{Beats, Duration, NoteValue, NoteheadShape, TupletRatio};
 use crate::pitch::{Accidental, Pitch, Step};
@@ -3145,8 +3145,8 @@ impl Score {
     /// part says nothing its own staves do not. `None` where no part has that
     /// id.
     pub fn part_alone(&self, part: Id) -> Option<Score> {
-        let (shared, _) = self.repeating_marks(part);
-        let part = shared
+        let part = self
+            .with_shared_marks(part)
             .parts
             .into_iter()
             .find(|candidate| candidate.id == part)?;
@@ -3165,32 +3165,9 @@ impl Score {
     /// come after an event's own directions, so that the place of each of those
     /// in its list is unchanged.
     pub fn with_shared_marks(&self, part: Id) -> Score {
-        let (mut score, inside) = self.repeating_marks(part);
-        // The engraver gathers the silent bars that follow a bar into its rest,
-        // and would then draw a mark from inside that bar at the start of them,
-        // a "Fine" before the bar it ends. A rest of one bar gathers none.
-        for staff in score
-            .parts
-            .iter_mut()
-            .filter(|held| held.id == part)
-            .flat_map(|held| &mut held.staves)
-        {
-            for &bar in &inside {
-                if let Some(measure) = staff.measures.get_mut(bar) {
-                    measure.multiple_rest = Some(1);
-                }
-            }
-        }
-        score
-    }
-
-    /// The score with the marks repeated, and the bars where one was put after
-    /// the start.
-    fn repeating_marks(&self, part: Id) -> (Score, BTreeSet<usize>) {
         let mut score = self.clone();
-        let mut inside = BTreeSet::new();
         let Some(shown) = self.parts.iter().position(|held| held.id == part) else {
-            return (score, inside);
+            return score;
         };
 
         let mut shared = Vec::new();
@@ -3263,7 +3240,7 @@ impl Score {
 
         let staves: Vec<_> = self.parts[shown].staves.iter().map(timed).collect();
         let Some(top) = staves.first() else {
-            return (score, inside);
+            return score;
         };
         // What the part has at each moment of the bar being filled, repeated
         // marks included.
@@ -3343,9 +3320,6 @@ impl Score {
                 direction.shift = 0;
                 direction.offset = moment - host.onset;
                 there.push((direction.kind.clone(), moment));
-                if moment > Beats::default() {
-                    inside.insert(bar);
-                }
                 score.parts[shown].staves[0].measures[bar].voices[host.voice].events[host.index]
                     .directions_mut()
                     .push(direction);
@@ -3372,7 +3346,7 @@ impl Score {
                 }
             }
         }
-        (score, inside)
+        score
     }
 
     /// The largest measure count across parts, which is how many measures the
