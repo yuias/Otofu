@@ -509,7 +509,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
     }
     let metres = metres(staves, count);
     let divisions = divisions(staves, &metres);
-    let spans = Spans::of(part);
+    let spans = Spans::of(part, &metres);
 
     xml.open("part", &[("id", id)]);
     // What the reader carries from one measure to the next: whether each staff
@@ -778,9 +778,16 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                             direction::write(xml, held, bar.staff, *number, offset);
                         }
                     }
-                    // The reader starts a line on the first chord after it, and
-                    // ends one on the last chord of the voice before it.
-                    direction::octave_lines(xml, spans.at(place), bar.staff, true);
+                    // The reader places a line by the moments these stand at,
+                    // and of several chords there takes the one next to it.
+                    direction::octave_lines(
+                        xml,
+                        spans.at(place),
+                        bar.staff,
+                        *number,
+                        divisions,
+                        true,
+                    );
                     // The second chord of a two-chord tremolo closes it with the
                     // stroke count of the first, which alone holds the mark.
                     let tremolo_stop = voice
@@ -795,7 +802,14 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                         Event::Chord(chord) => note::chord(xml, &slot, chord, tremolo_stop),
                         Event::Rest(rest) => note::rest(xml, &slot, rest),
                     }
-                    direction::octave_lines(xml, spans.at(place), bar.staff, false);
+                    direction::octave_lines(
+                        xml,
+                        spans.at(place),
+                        bar.staff,
+                        *number,
+                        divisions,
+                        false,
+                    );
                     cursor += length;
                 }
             }

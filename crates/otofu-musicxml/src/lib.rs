@@ -172,7 +172,7 @@ pub fn parse_score_with_layout(xml: &str) -> Result<Imported, MusicXmlError> {
     // character data in front of the root element.
     let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
     let root = tree::parse_document(xml)?.into_partwise();
-    let (mut score, ends) = convert::score_from_root(&root)?;
+    let (mut score, curves) = convert::score_from_root(&root)?;
     let mut source_layout = layout::read_source_layout(&root);
     source_layout.system_breaks = layout::has_system_breaks(&score);
     layout::read_page_sizes(&root, &mut score, source_layout.staff_scale.unwrap_or(1.0));
@@ -181,7 +181,7 @@ pub fn parse_score_with_layout(xml: &str) -> Result<Imported, MusicXmlError> {
     // outside the model should ever see an unassigned id, and `gather` assigns
     // again for the spanners it builds.
     score.assign_ids();
-    spanner::gather(&mut score, ends);
+    spanner::gather(&mut score, curves);
     Ok(Imported {
         score,
         layout: source_layout,

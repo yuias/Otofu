@@ -3941,8 +3941,8 @@ fn an_octave_shift_stopped_before_a_note_ends_on_the_one_before() {
     let f4 = chord(&bar2.events[3]).id;
 
     // The stop is written before the fourth note (F4) with no offset of its
-    // own; read at that point F4 has not sounded yet, so `<=` picks the
-    // greatest onset still below it — E4 — instead. The slur reuses the same
+    // own, so it stands where F4 starts and the line ends on the chord before,
+    // E4. The slur reuses the same
     // `number` as the line but is a different `EndKey` variant, so the two
     // pair independently: 1st note to 4th for the slur, 2nd to 3rd for the
     // line.
@@ -3989,11 +3989,9 @@ fn an_octave_shift_prefers_the_voice_it_started_in() {
     let c4 = chord(&voice2.events[0]).id;
     let d4 = chord(&voice2.events[1]).id;
 
-    // Read across every voice, the stop's greatest onset falls in voice 1
-    // (its last quarter, E6, sounds no earlier than voice 2's own D4); the
-    // search must prefer voice 2, where the line actually opened, so the
-    // stop resolves to D4 rather than crossing into a lower-numbered voice
-    // and scrambling `gather`'s `Place` ordering.
+    // Voice 1's last quarter, E6, starts with voice 2's D4. Of the two the
+    // line ends on the one in voice 2, where it started: the stop names no
+    // voice.
     let line = octave_line(part, c4).expect("an octave line starting on the voice 2 C4 chord");
     assert_eq!(line.kind, SpannerKind::OctaveLine { octaves: 1 });
     assert_eq!(line.to, d4);
@@ -4036,6 +4034,122 @@ fn an_octave_shift_offset_clamps_at_the_bars_start() {
     // `<backup>` that follows reveals voice 2's C4, still early enough to
     // take it.
     octave_line(part, c4).expect("an octave line starting on the voice 2 C4 chord");
+}
+
+/// One 4/4 bar at one division to the quarter, with `body` as its content.
+fn one_bar(body: &str) -> Score {
+    parse(&format!(
+        "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+         <attributes><divisions>1</divisions></attributes>{body}</measure></part></score-partwise>"
+    ))
+}
+
+fn quarter(step: &str, voice: u8) -> String {
+    format!(
+        "<note><pitch><step>{step}</step><octave>5</octave></pitch><duration>1</duration>\
+         <voice>{voice}</voice><type>quarter</type></note>"
+    )
+}
+
+fn shift(kind: &str, offset: i32) -> String {
+    format!(
+        "<direction><direction-type><octave-shift type=\"{kind}\" size=\"8\"/></direction-type>\
+         <offset>{offset}</offset></direction>"
+    )
+}
+
+/// The voice and event of each end of the only octave line.
+fn octave_line_ends(score: &Score) -> [(u8, usize); 2] {
+    let part = &score.parts[0];
+    let [line] = part.spanners.as_slice() else {
+        panic!("one octave line, not {}", part.spanners.len());
+    };
+    [line.from, line.to].map(|id| {
+        part.staves[0].measures[0]
+            .voices
+            .iter()
+            .find_map(|voice| {
+                let event = voice.events.iter().position(|event| event.id() == id)?;
+                Some((voice.number, event))
+            })
+            .expect("an end in the first bar")
+    })
+}
+
+#[test]
+fn an_octave_shift_is_placed_by_its_moment_not_its_voice() {
+    // Voice 1 is written whole before voice 2, which holds the first chord of
+    // the line; its stop comes first in the file.
+    let score = one_bar(&format!(
+        "<forward><duration>1</duration></forward>{}{}<backup><duration>2</duration></backup>{}{}",
+        quarter("F", 1),
+        shift("stop", 0),
+        shift("down", 0),
+        quarter("C", 2),
+    ));
+    assert_eq!(octave_line_ends(&score), [(2, 0), (1, 1)]);
+}
+
+#[test]
+fn an_octave_shift_starts_at_the_earliest_chord_of_any_voice() {
+    let score = one_bar(&format!(
+        "{}<forward><duration>2</duration></forward>{}{}<backup><duration>3</duration></backup>\
+         <forward><duration>1</duration></forward>{}",
+        shift("down", 0),
+        quarter("F", 1),
+        shift("stop", 0),
+        quarter("C", 2),
+    ));
+    assert_eq!(octave_line_ends(&score), [(2, 1), (1, 1)]);
+}
+
+#[test]
+fn an_octave_shift_stop_with_an_offset_covers_the_notes_before_that_moment() {
+    // Written before the last note, but placed after it.
+    let score = one_bar(&format!(
+        "{}{}{}{}",
+        shift("down", 0),
+        quarter("C", 1),
+        shift("stop", 1),
+        quarter("D", 1),
+    ));
+    assert_eq!(octave_line_ends(&score), [(1, 0), (1, 1)]);
+}
+
+#[test]
+fn an_octave_shift_stop_offset_onto_the_note_before_it_covers_that_note() {
+    let score = one_bar(&format!(
+        "{}{}{}{}",
+        shift("down", 0),
+        quarter("C", 1),
+        quarter("D", 1),
+        shift("stop", -1),
+    ));
+    assert_eq!(octave_line_ends(&score), [(1, 0), (1, 1)]);
+}
+
+#[test]
+fn an_octave_shift_start_offset_does_not_reach_the_note_before_it() {
+    let score = one_bar(&format!(
+        "{}{}{}{}",
+        quarter("C", 1),
+        shift("down", -1),
+        quarter("D", 1),
+        shift("stop", 0),
+    ));
+    assert_eq!(octave_line_ends(&score), [(1, 1), (1, 1)]);
+}
+
+#[test]
+fn an_octave_shift_closed_where_it_opened_is_dropped() {
+    let score = one_bar(&format!(
+        "{}{}{}{}",
+        quarter("C", 1),
+        shift("down", 0),
+        shift("stop", 0),
+        quarter("D", 1),
+    ));
+    assert!(score.parts[0].spanners.is_empty());
 }
 
 #[test]

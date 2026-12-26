@@ -1,6 +1,6 @@
 //! Joining the ends of curves into spanners after import.
 //!
-//! MusicXML writes a tie, a slur or an octave line as a mark at each of its
+//! MusicXML writes a tie or a slur as a mark at each of its
 //! ends and links the two by nothing at all, so the pairing has to be worked
 //! out here. It cannot be done while reading: a `Spanner` names its ends by
 //! `Id`, and nothing carries one until the score adopts it. Ends are
@@ -16,11 +16,12 @@
 //! folded into the chord it ornaments can take the slur that reached it out
 //! of the score.
 //!
-//! What is paired: ties (`<tied>`), octave lines (`<octave-shift>`), slurs
-//! (`<slur>`), a trill's wavy line (`<wavy-line>`) and glissandi
-//! (`<glissando>`, `<slide>`), each kept apart from the others by its own
-//! `EndKey` variant even where a source reuses the same `number` across them.
-//! A glissando's ends are notes, as a tie's are, where a slur's are chords.
+//! What is paired here: ties (`<tied>`), slurs (`<slur>`), a trill's wavy
+//! line (`<wavy-line>`) and glissandi (`<glissando>`, `<slide>`), each kept
+//! apart from the others by its own `EndKey` variant even where a source
+//! reuses the same `number` across them. A glissando's ends are notes, as a
+//! tie's are, where a slur's are chords. Octave lines (`<octave-shift>`)
+//! arrive already paired.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -52,10 +53,6 @@ pub(crate) enum EndKey {
     /// A slur, and the number the source gave it. Sources that never overlap
     /// slurs write 1 throughout.
     Number(u8),
-    /// An octave line, and the `<octave-shift>` `number` the source gave it.
-    /// Kept apart from `Number`, which a slur also writes as 1 throughout,
-    /// so a line and a slur sharing a number never pair with each other.
-    Octave(u8),
     /// A trill's wavy line, and the `<wavy-line>` `number` the source gave
     /// it. Kept apart from `Number`, so a wavy line and a slur sharing a
     /// number never pair with each other.
@@ -64,6 +61,23 @@ pub(crate) enum EndKey {
     /// from `Number` for the same reason, which matters most here: a note can
     /// open a slur and a glissando together, both numbered 1.
     Glissando(u8),
+}
+
+/// An octave line, paired while its part is read: its `<octave-shift>`s are
+/// matched by the moments they stand at, not by their order in the file.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OctaveLine {
+    /// See `SpannerKind::OctaveLine`.
+    pub octaves: i8,
+    pub from: Place,
+    pub to: Place,
+}
+
+/// What one part's reading leaves to be made into spanners.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Curves {
+    pub ends: Vec<SpannerEnd>,
+    pub octave_lines: Vec<OctaveLine>,
 }
 
 /// Where an end sits inside a part.
@@ -91,22 +105,35 @@ pub(crate) struct Place {
     pub note: Option<usize>,
 }
 
-/// Turns each part's recorded ends into the spanners they describe.
+/// Turns each part's recorded curves into the spanners they describe.
 ///
 /// Called after `Score::assign_ids`, because an end can only name what it
 /// connects once that thing has an id.
-pub(crate) fn gather(score: &mut Score, ends: Vec<Vec<SpannerEnd>>) {
-    for (part, mut part_ends) in score.parts.iter_mut().zip(ends) {
-        part_ends.sort_by_key(|end| end.at);
+pub(crate) fn gather(score: &mut Score, curves: Vec<Curves>) {
+    for (part, mut curves) in score.parts.iter_mut().zip(curves) {
+        curves.ends.sort_by_key(|end| end.at);
         let places = identify(part);
-        part.spanners = pair(&part_ends)
+        let ends = &curves.ends;
+        let mut joined: Vec<(SpannerKind, Place, Place, Option<Placement>)> = pair(ends)
             .into_iter()
-            .filter_map(|(from, to, placement)| {
+            .map(|(from, to, placement)| (ends[from].kind, ends[from].at, ends[to].at, placement))
+            .collect();
+        joined.extend(curves.octave_lines.iter().map(|line| {
+            let kind = SpannerKind::OctaveLine {
+                octaves: line.octaves,
+            };
+            (kind, line.from, line.to, None)
+        }));
+        // Spanners stand in the order their closing ends do.
+        joined.sort_by_key(|&(_, _, to, _)| to);
+        part.spanners = joined
+            .into_iter()
+            .filter_map(|(kind, from, to, placement)| {
                 Some(Spanner {
                     id: Id::UNASSIGNED,
-                    kind: part_ends[from].kind,
-                    from: *places.get(&part_ends[from].at)?,
-                    to: *places.get(&part_ends[to].at)?,
+                    kind,
+                    from: *places.get(&from)?,
+                    to: *places.get(&to)?,
                     placement,
                 })
             })

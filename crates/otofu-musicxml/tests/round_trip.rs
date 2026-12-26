@@ -1216,6 +1216,188 @@ fn spanner_slurs_meeting_on_one_chord_round_trip() {
     assert_eq!(start_numbers(&xml, "slur"), [1, 2, 2], "{xml}");
 }
 
+/// One staff of 4/4 bars, each holding voice 1 and voice 2.
+fn two_voice_score(bars: Vec<[Vec<Event>; 2]>) -> Score {
+    let measures = (1..)
+        .zip(bars)
+        .map(|(number, voices)| {
+            let clef = (number == 1).then_some(Clef::TREBLE);
+            let mut measure = measure_of(number, clef, Vec::new());
+            for (voice_number, events) in (1..).zip(voices) {
+                let mut voice = Voice::new(voice_number);
+                voice.events = events;
+                measure.voices.push(voice);
+            }
+            measure
+        })
+        .collect();
+    score_of(vec![Staff::new(measures)])
+}
+
+fn chord_of(step: Step, octave: i8, value: NoteValue) -> Event {
+    Event::Chord(note(step, octave, value))
+}
+
+fn rest_of(value: NoteValue) -> Event {
+    Event::Rest(Rest::new(Duration::new(value)))
+}
+
+/// Adds an 8va line for each pair of `(measure, voice index, event)` ends.
+fn add_octave_lines(score: &mut Score, lines: &[[(usize, usize, usize); 2]]) {
+    for ends in lines {
+        let [from, to] = ends.map(|(measure, voice, event)| {
+            score.parts[0].staves[0].measures[measure].voices[voice].events[event].id()
+        });
+        let line = Spanner::new(SpannerKind::OctaveLine { octaves: 1 }, from, to);
+        score.parts[0].spanners.push(line);
+    }
+    score.assign_ids();
+}
+
+#[test]
+fn spanner_an_octave_line_ending_in_an_earlier_voice_round_trips() {
+    let mut score = two_voice_score(vec![[
+        vec![
+            rest_of(NoteValue::Half),
+            chord_of(Step::F, 5, NoteValue::Half),
+        ],
+        vec![
+            chord_of(Step::C, 4, NoteValue::Quarter),
+            rest_of(NoteValue::Quarter),
+            rest_of(NoteValue::Half),
+        ],
+    ]]);
+    add_octave_lines(&mut score, &[[(0, 1, 0), (0, 0, 1)]]);
+    assert_round_trips(
+        "spanner_an_octave_line_ending_in_an_earlier_voice_round_trips",
+        &score,
+    );
+}
+
+#[test]
+fn spanner_an_octave_line_ending_in_a_later_voice_round_trips() {
+    let mut score = two_voice_score(vec![[
+        vec![
+            chord_of(Step::F, 5, NoteValue::Half),
+            rest_of(NoteValue::Half),
+        ],
+        vec![
+            rest_of(NoteValue::Half),
+            chord_of(Step::C, 4, NoteValue::Quarter),
+            rest_of(NoteValue::Quarter),
+        ],
+    ]]);
+    add_octave_lines(&mut score, &[[(0, 0, 0), (0, 1, 1)]]);
+    assert_round_trips(
+        "spanner_an_octave_line_ending_in_a_later_voice_round_trips",
+        &score,
+    );
+}
+
+#[test]
+fn spanner_octave_lines_over_bars_change_voice() {
+    let upper = || {
+        vec![
+            chord_of(Step::F, 5, NoteValue::Half),
+            chord_of(Step::G, 5, NoteValue::Half),
+        ]
+    };
+    let lower = || {
+        vec![
+            chord_of(Step::C, 4, NoteValue::Half),
+            chord_of(Step::D, 4, NoteValue::Half),
+        ]
+    };
+    let silent = || vec![rest_of(NoteValue::Half), rest_of(NoteValue::Half)];
+    let first_half = vec![
+        chord_of(Step::F, 5, NoteValue::Half),
+        rest_of(NoteValue::Half),
+    ];
+    let second_half = vec![
+        rest_of(NoteValue::Half),
+        chord_of(Step::C, 4, NoteValue::Half),
+    ];
+    let mut score = two_voice_score(vec![
+        [upper(), silent()],
+        [first_half, second_half],
+        [silent(), lower()],
+        [upper(), silent()],
+    ]);
+    // The first ends in a later voice than it starts in; the second starts in
+    // a later bar's second voice and ends in an earlier one.
+    add_octave_lines(
+        &mut score,
+        &[[(0, 0, 1), (1, 1, 1)], [(2, 1, 1), (3, 0, 0)]],
+    );
+    assert_round_trips("spanner_octave_lines_over_bars_change_voice", &score);
+}
+
+/// The other voice starts a chord while the last one of the line is sounding,
+/// so the line has to be closed before that chord and not where the last one
+/// ends.
+#[test]
+fn spanner_an_octave_line_stops_before_another_voices_next_chord() {
+    let mut score = two_voice_score(vec![[
+        vec![
+            chord_of(Step::F, 5, NoteValue::Half),
+            rest_of(NoteValue::Half),
+        ],
+        vec![
+            rest_of(NoteValue::Quarter),
+            chord_of(Step::D, 4, NoteValue::Quarter),
+            rest_of(NoteValue::Half),
+        ],
+    ]]);
+    add_octave_lines(&mut score, &[[(0, 0, 0), (0, 0, 0)]]);
+    assert_round_trips(
+        "spanner_an_octave_line_stops_before_another_voices_next_chord",
+        &score,
+    );
+}
+
+/// Both voices sound at the last moment of the line, and the end is the chord
+/// of the voice the line did not start in.
+#[test]
+fn spanner_an_octave_line_keeps_the_voice_of_its_end() {
+    let quarters = |step, octave| {
+        (0..4)
+            .map(|_| chord_of(step, octave, NoteValue::Quarter))
+            .collect::<Vec<_>>()
+    };
+    let mut score = two_voice_score(vec![[quarters(Step::F, 5), quarters(Step::C, 4)]]);
+    add_octave_lines(
+        &mut score,
+        &[[(0, 0, 0), (0, 1, 1)], [(0, 1, 2), (0, 0, 3)]],
+    );
+    assert_round_trips("spanner_an_octave_line_keeps_the_voice_of_its_end", &score);
+}
+
+/// The second line is written first, in voice 1, so numbers given in the order
+/// of the file would let the two share one while both are open.
+#[test]
+fn spanner_overlapping_octave_lines_get_their_own_numbers() {
+    let mut score = two_voice_score(vec![[
+        vec![
+            rest_of(NoteValue::Quarter),
+            chord_of(Step::F, 5, NoteValue::Quarter),
+            chord_of(Step::G, 5, NoteValue::Half),
+        ],
+        vec![
+            chord_of(Step::C, 4, NoteValue::Quarter),
+            rest_of(NoteValue::Quarter),
+            chord_of(Step::D, 4, NoteValue::Half),
+        ],
+    ]]);
+    add_octave_lines(
+        &mut score,
+        &[[(0, 1, 0), (0, 1, 2)], [(0, 0, 1), (0, 0, 1)]],
+    );
+    assert_round_trips(
+        "spanner_overlapping_octave_lines_get_their_own_numbers",
+        &score,
+    );
+}
+
 #[test]
 fn spanner_a_tie_between_chord_notes_round_trips() {
     let mut chords: Vec<Event> = (0..3)

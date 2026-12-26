@@ -4,9 +4,10 @@ use std::collections::{HashMap, HashSet};
 use std::mem::discriminant;
 
 use otofu_model::{
-    Arpeggio, Articulation, BreathShape, CaesuraShape, Chord, Event, Fermata, FermataShape,
+    Arpeggio, Articulation, Beats, BreathShape, CaesuraShape, Chord, Event, Fermata, FermataShape,
     Fingering, GlissandoLine, Id, Note, Ornament, OrnamentKind, Part, Placement, Rest,
-    RollDirection, Spanner, SpannerKind, Tremolo, TupletBracket, TupletNumber, TupletStyle,
+    RollDirection, Spanner, SpannerKind, TimeSignature, Tremolo, TupletBracket, TupletNumber,
+    TupletStyle,
 };
 
 use super::{Xml, accidental_name};
@@ -34,6 +35,8 @@ pub(super) enum Mark {
     OctaveLine {
         number: u8,
         octaves: i8,
+        /// From the end of the last chord back to where the line stops.
+        stop_offset: Beats,
     },
 }
 
@@ -53,12 +56,22 @@ impl Spans {
     /// start takes the lowest number of its kind that no open span holds and
     /// that no span closed at the same place held, so a stop and a start that
     /// meet on one chord can never be taken for each other.
-    pub(super) fn of(part: &Part) -> Self {
+    ///
+    /// An octave line's marks stand at moments of a staff and belong to no
+    /// voice, so its lines are numbered by when they are open instead.
+    pub(super) fn of(part: &Part, metres: &[TimeSignature]) -> Self {
         let mut places: HashMap<Id, Place> = HashMap::new();
+        // When each chord starts and ends, and when the chords of each
+        // measure of a staff start.
+        let mut moments: HashMap<Place, (Beats, Beats)> = HashMap::new();
+        let mut onsets: HashMap<(usize, usize), Vec<Beats>> = HashMap::new();
         for (staff, held) in part.staves.iter().enumerate() {
-            for (measure, bar) in held.measures.iter().enumerate() {
+            for (measure, (bar, time)) in held.measures.iter().zip(metres).enumerate() {
                 for voice in &bar.voices {
+                    let mut onset = Beats::from_integer(0);
                     for (event, held) in voice.events.iter().enumerate() {
+                        let start = onset;
+                        onset += held.whole_notes(time);
                         let Event::Chord(chord) = held else { continue };
                         let at = |grace, note| Place {
                             measure,
@@ -69,6 +82,8 @@ impl Spans {
                             note,
                         };
                         places.insert(chord.id, at(None, None));
+                        moments.insert(at(None, None), (start, onset));
+                        onsets.entry((measure, staff)).or_default().push(start);
                         for (index, note) in chord.notes.iter().enumerate() {
                             places.insert(note.id, at(None, Some(index)));
                         }
@@ -85,18 +100,45 @@ impl Spans {
         // `(place, starts, spanner)`. The sort is stable, so a span that opens
         // and closes on one place keeps its start first.
         let mut ends = Vec::new();
+        // The moments an octave line starts and stops at, with its chords.
+        let mut lines = Vec::new();
+        let mut stop_offsets = vec![Beats::from_integer(0); part.spanners.len()];
         for (index, spanner) in part.spanners.iter().enumerate() {
             let Spanner {
                 id: _,
-                kind: _,
+                kind,
                 from,
                 to,
                 placement: _,
             } = spanner;
-            if let (Some(from), Some(to)) = (places.get(from), places.get(to)) {
-                ends.push((*from, true, index));
-                ends.push((*to, false, index));
+            let (Some(&(mut from)), Some(&(mut to))) = (places.get(from), places.get(to)) else {
+                continue;
+            };
+            if matches!(kind, SpannerKind::OctaveLine { .. })
+                && moments.contains_key(&from)
+                && moments.contains_key(&to)
+            {
+                // A line may name its later chord first; its start has to be
+                // written at the earlier one.
+                if (to.measure, moments[&to].0) < (from.measure, moments[&from].0) {
+                    std::mem::swap(&mut from, &mut to);
+                }
+                let (onset, end) = moments[&to];
+                // The line covers what starts before its stop, so it stops
+                // before the next chord of the staff, which another voice may
+                // start while the last one is still sounding.
+                let stop = onsets[&(to.measure, to.staff)]
+                    .iter()
+                    .copied()
+                    .filter(|&next| next > onset && next < end)
+                    .min()
+                    .unwrap_or(end);
+                stop_offsets[index] = stop - end;
+                let start = (from.measure, moments[&from].0);
+                lines.push((start, from, (to.measure, stop), to, index));
             }
+            ends.push((from, true, index));
+            ends.push((to, false, index));
         }
         ends.sort_by_key(|(place, ..)| *place);
 
@@ -136,6 +178,26 @@ impl Spans {
             }
         }
 
+        // A number is free once its line has stopped, unless that stop is
+        // written after the new start: a reader going through the file would
+        // meet the two starts first.
+        lines.sort_by_key(|&(start, from, ..)| (start, from));
+        let mut latest: Vec<((usize, Beats), Place)> = Vec::new();
+        for (start, from, stop, to, index) in lines {
+            let slot = latest
+                .iter()
+                .position(|&(stopped, last)| {
+                    stopped <= start && (last.staff != from.staff || last < from)
+                })
+                .unwrap_or(latest.len());
+            if slot == latest.len() {
+                latest.push((stop, to));
+            } else {
+                latest[slot] = (stop, to);
+            }
+            numbers[index] = u8::try_from(slot + 1).expect("few lines are open at once");
+        }
+
         let mut spans: HashMap<Place, Vec<End>> = HashMap::new();
         for (place, starts, index) in ends {
             let Spanner {
@@ -157,6 +219,7 @@ impl Spans {
                 SpannerKind::OctaveLine { octaves } => Mark::OctaveLine {
                     number,
                     octaves: *octaves,
+                    stop_offset: stop_offsets[index],
                 },
                 SpannerKind::TrillLine => Mark::TrillLine {
                     number,

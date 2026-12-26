@@ -5,8 +5,8 @@ use otofu_model::{
     HarmonyNote, LineEnd, Placement, score::is_dynamic_name,
 };
 
-use super::Xml;
 use super::notations::{End, Mark};
+use super::{Xml, ticks};
 use crate::convert::chord_kind_musicxml_name;
 
 /// One direction, or one chord name, in front of the note it hangs on. `staff`
@@ -282,9 +282,21 @@ fn harmony_note(xml: &mut Xml, tag: &str, step_tag: &str, alter_tag: &str, note:
 /// The `<octave-shift>` starts or stops that fall on one chord. `staff` is the
 /// one the chord's voice belongs to, which is where the reader looks for the
 /// line, whatever staff the heads are drawn on.
-pub(super) fn octave_lines(xml: &mut Xml, ends: &[End], staff: usize, starting: bool) {
+pub(super) fn octave_lines(
+    xml: &mut Xml,
+    ends: &[End],
+    staff: usize,
+    voice: u8,
+    divisions: i64,
+    starting: bool,
+) {
     for end in ends.iter().filter(|end| end.starts == starting) {
-        let Mark::OctaveLine { number, octaves } = end.mark else {
+        let Mark::OctaveLine {
+            number,
+            octaves,
+            stop_offset,
+        } = end.mark
+        else {
             continue;
         };
         // A positive count draws the notes below where they sound, which is
@@ -310,6 +322,15 @@ pub(super) fn octave_lines(xml: &mut Xml, ends: &[End], staff: usize, starting: 
             ],
         );
         xml.close("direction-type");
+        if !starting {
+            let offset = ticks(stop_offset, divisions);
+            if offset != 0 {
+                xml.text("offset", &[], &offset.to_string());
+            }
+            // Tells the reader which of several chords sounding at the line's
+            // last moment it ends on: the one this follows.
+            xml.text("voice", &[], &voice.to_string());
+        }
         xml.text("staff", &[], &(staff + 1).to_string());
         xml.close("direction");
     }

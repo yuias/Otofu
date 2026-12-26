@@ -6,12 +6,12 @@
      before it — an extra note follows the close so that ignoring the offset
      would land on it instead. Bar 2: a slur and a 15ma line share the
      number 1, proving the two never pair with each other; the line's stop is
-     written before the note that follows its true end, resolving to the
-     note before it because nothing later has sounded yet. Bar 3: a line
+     written before the note that follows its true end, standing where that
+     note starts and so resolving to the note before it. Bar 3: a line
      opened over nothing but rests, whose first chord only arrives in bar 4.
-     Bar 5: a line opened on a voice-2 chord closed by a stop that, read
-     across every voice, would resolve into voice 1 instead, proving the
-     search prefers the voice the line actually opened on. Bars 6-7: a line
+     Bar 5: a line opened on a voice-2 chord, stopped where a voice-1 chord
+     and a voice-2 chord last started together, proving the end stays in the
+     voice the line opened on. Bars 6-7: a line
      opened in bar 6 and closed at the very start of bar 7, before that bar
      has sounded anything, over a bar 6 that ends on a rest, proving the
      fallback chord is bar 6's own last chord rather than one stale from an
