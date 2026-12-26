@@ -2446,6 +2446,12 @@ fn end_dropped_where_it_was_is_no_step() {
             let stop = stop_at(&session, &grip, held);
             assert_eq!(session.line_move(&grip, &stop), None, "{role:?} {end:?}");
 
+            // Nor does a click that slips.
+            for (x, y) in [(0.6, 0.0), (-0.6, 0.0), (0.0, 0.6), (0.0, -0.6)] {
+                let stop = stop_at(&session, &grip, Point::new(at.x + x, at.y + y));
+                assert_eq!(session.line_move(&grip, &stop), None, "{role:?} {end:?}");
+            }
+
             // Nor does a stop that is none of the line's.
             let elsewhere = LineStop {
                 onset: Beats::new(1, 64),

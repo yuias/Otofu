@@ -5,7 +5,7 @@
 //! pinned here rather than in a browser.
 
 use otofu_document::Document;
-use otofu_drawlist::Page;
+use otofu_drawlist::{Page, Point};
 use otofu_engrave::hit::Target;
 use otofu_engrave::layout::Source;
 use otofu_engrave::{EngraveOptions, Layout};
@@ -137,9 +137,13 @@ fn a_dragged_end_crosses_whole() {
     let grip = LineGrip {
         line,
         end: GripEnd::To,
+        at: Point::new(1.5, 2.0),
     };
     let json = serde_json::to_string(&grip).expect("writable");
-    assert_eq!(json, r#"{"line":{"id":0,"nth":8192},"end":"To"}"#);
+    assert_eq!(
+        json,
+        r#"{"line":{"id":0,"nth":8192},"end":"To","at":{"x":1.5,"y":2.0}}"#
+    );
     assert_eq!(
         serde_json::from_str::<LineGrip>(&json).expect("and readable"),
         grip
@@ -465,7 +469,7 @@ fn what_a_click_hit_crosses_whole() {
 
 /// The middle of the first notehead drawn on the first page, which is where a
 /// click aimed at it would be.
-fn first_notehead_point(session: &Session, font: &SmuflFont) -> otofu_drawlist::Point {
+fn first_notehead_point(session: &Session, font: &SmuflFont) -> Point {
     use otofu_engrave::layout::MarkRole;
     use otofu_engrave::metrics::Metrics;
     let page = &session.layout().pages[0];
@@ -473,7 +477,7 @@ fn first_notehead_point(session: &Session, font: &SmuflFont) -> otofu_drawlist::
         .find(|mark| mark.role() == MarkRole::Notehead)
         .expect("the fixture has a note");
     let rect = otofu_engrave::bounds(head, &Metrics::new(font, &NominalText));
-    otofu_drawlist::Point::new(
+    Point::new(
         0.5 * (rect.left + rect.right),
         0.5 * (rect.top + rect.bottom),
     )

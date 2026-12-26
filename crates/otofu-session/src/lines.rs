@@ -44,12 +44,19 @@ pub enum GripEnd {
 }
 
 /// An end of a line taken hold of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LineGrip {
     /// Names the line's ink, as a click on it does.
     pub line: Source,
     pub end: GripEnd,
+    /// Where on the page it was taken.
+    pub at: Point,
 }
+
+/// How far from where it was taken an end is left where it is, in staff spaces.
+/// Its ink can stand nearer to another stop than to its own: a trill line is
+/// drawn up to the next note.
+const GRIP_SLIP: f32 = 1.0;
 
 /// Where an end can be dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -1620,7 +1627,14 @@ impl Session {
                     .filter_map(|end| {
                         let away = self.end_reach(&line, end, page, point, slack, &metrics)?;
                         let line = line.names[0];
-                        Some((away, LineGrip { line, end }))
+                        Some((
+                            away,
+                            LineGrip {
+                                line,
+                                end,
+                                at: point,
+                            },
+                        ))
                     })
                     .collect::<Vec<_>>()
             })
@@ -1784,11 +1798,20 @@ impl Session {
 
     /// Where the end would go with the pointer at `point`: the stop nearest by
     /// x in the system under the pointer, or else the nearest system of the
-    /// page, always on the line's own staff. `None` where the page has nowhere
-    /// for it.
+    /// page, always on the line's own staff. Close to where it was taken it
+    /// stays where it is. `None` where the page has nowhere for it.
     pub fn line_stop(&self, grip: &LineGrip, page: usize, point: Point) -> Option<LineStop> {
         let line = self.gripped(grip.line)?;
         let tip = line.tips[grip.end as usize];
+        if (point.x - grip.at.x).hypot(point.y - grip.at.y) < GRIP_SLIP {
+            let staff = &self.score.parts[line.part].staves[tip.staff];
+            let drawn = self.line_drawn(&line, tip.staff, tip.moment)?;
+            return (drawn.page == page).then_some(LineStop {
+                measure: staff.measures[tip.moment.0].id,
+                onset: tip.moment.1,
+                drawn,
+            });
+        }
         let limits = self.limits(&line);
         let stops = self.end_stops(&line, grip.end, &limits);
 
