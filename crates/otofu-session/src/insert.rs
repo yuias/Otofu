@@ -10,10 +10,10 @@
 //! enough, the voice followed by its number and each bar read under its own
 //! metre. Events are moved by being removed and inserted again with their
 //! ids, which is what keeps their curves, and what lets an undo put back the
-//! same things. Their marks for the whole score stay at their place in the bar
-//! they stood in. What would cross a barline is written as one piece in each
-//! bar, tied where it is a chord. Where the staff ends before the push is
-//! absorbed, bars are appended to every staff of the score.
+//! same things. Their chord names and marks for the whole score stay at their
+//! place in the bar they stood in. What would cross a barline is written as one
+//! piece in each bar, tied where it is a chord. Where the staff ends before the
+//! push is absorbed, bars are appended to every staff of the score.
 //!
 //! A tuplet or a tremolo pair is moved whole and never cut, so an entry is
 //! refused where it would cut one or leave one across a barline. One that
@@ -31,8 +31,8 @@ use super::{
 use otofu_engrave::place::Spot;
 use otofu_model::score::is_for_the_score;
 use otofu_model::{
-    Barline, Beats, Command, Direction, Duration, Event, Id, Measure, NoteValue, Rest, Spanner,
-    SpannerKind, TimeSignature, Voice, VoiceRef,
+    Barline, Beats, Command, Direction, DirectionKind, Duration, Event, Id, Measure, NoteValue,
+    Rest, Spanner, SpannerKind, TimeSignature, Voice, VoiceRef,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -273,7 +273,7 @@ struct Stretch<'a> {
     end: usize,
     /// The directions that stay at their place in the bar, each with where
     /// their event stood: all of an absorbed rest's, and a pushed event's
-    /// marks for the whole score.
+    /// chord names and marks for the whole score.
     spent: Vec<(Beats, Vec<Direction>)>,
 }
 
@@ -648,7 +648,11 @@ impl Session {
                     let directions = held.directions();
                     let (mut stays, mut travels) = (Vec::new(), Vec::new());
                     for (index, direction) in directions.iter().enumerate() {
-                        if is_for_the_score(directions, index) {
+                        // A chord name is the harmony from its beat on,
+                        // whichever note comes to sound there.
+                        if matches!(direction.kind, DirectionKind::Harmony(_))
+                            || is_for_the_score(directions, index)
+                        {
                             stays.push(direction.clone());
                         } else {
                             travels.push(direction.clone());

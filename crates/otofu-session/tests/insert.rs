@@ -8,9 +8,9 @@ use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Barline, BeamAction, Beats, Blank, Chord, Clef, Command, Direction, DirectionKind,
-    Duration, Enclosure, Event, Fermata, Id, Lyric, LyricAlign, Note, NoteValue, Pitch, Placement,
-    Rest, Score, Spanner, SpannerKind, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo,
-    TupletRatio, Voice,
+    Duration, Enclosure, Event, Fermata, Harmony, Id, Lyric, LyricAlign, Note, NoteValue, Pitch,
+    Placement, Rest, Score, Spanner, SpannerKind, Step, Syllabic, TREMOLO_PAIR_RATIO,
+    TimeSignature, Tremolo, TupletRatio, Voice,
 };
 use otofu_session::{Caret, Entry, EntryMode, Session};
 use std::collections::BTreeSet;
@@ -3594,6 +3594,134 @@ fn score_marks_apart_a_dynamic_and_dolce_travel() {
         bar[1].directions(),
         [dynamic, dolce, pizzicato, spread, dashes]
     );
+    session.undo().expect("one undo");
+    assert_eq!(json(&session), before);
+}
+
+fn chord_name(typed: &str, offset: Beats) -> Direction {
+    let harmony = Harmony::parse(typed).expect("a chord name");
+    mark(DirectionKind::Harmony(harmony), offset)
+}
+
+#[test]
+fn chord_names_stay_when_their_note_is_pushed() {
+    let font = font_or_skip!();
+    // Two names over one note, the second on its second beat.
+    let c = chord_name("C", Beats::default());
+    let g7 = chord_name("G7", beats(1, 4));
+    let dynamic = dynamic("p", Beats::default());
+    let mut session = opened(
+        scored(vec![vec![
+            carrying(
+                note(Step::C, NoteValue::Half),
+                &[c.clone(), dynamic.clone(), g7.clone()],
+            ),
+            rest_of(NoteValue::Half),
+        ]]),
+        font,
+    );
+    let before = json(&session);
+
+    push_from_the_start(&mut session);
+
+    let bar = events(&session, 0);
+    assert_eq!(bar[0].directions(), [c, g7]);
+    assert_eq!(bar[1].directions(), [dynamic]);
+    assert_ids_unique(session.score());
+    session.undo().expect("one undo");
+    assert_eq!(json(&session), before);
+
+    // Names from two notes meet on one that covers both, in their order.
+    let font = font_or_skip!();
+    let c = chord_name("C", Beats::default());
+    let f = chord_name("F", beats(1, 4));
+    let mut session = opened(
+        scored(vec![vec![
+            carrying(quarter_at(Step::C), &[c.clone(), f.clone()]),
+            carrying(quarter_at(Step::D), &[chord_name("G7", Beats::default())]),
+            rest_of(NoteValue::Half),
+        ]]),
+        font,
+    );
+    let before = json(&session);
+
+    let entry = entering(
+        &session,
+        at(0, Beats::default()),
+        note(Step::B, NoteValue::Half),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+
+    let bar = events(&session, 0);
+    assert_eq!(bar[0].directions(), [c, f, chord_name("G7", beats(1, 4))]);
+    assert!(bar[1..].iter().all(|held| held.directions().is_empty()));
+    assert_ids_unique(session.score());
+    session.undo().expect("one undo");
+    assert_eq!(json(&session), before);
+}
+
+#[test]
+fn chord_names_stay_when_a_note_crosses_the_barline() {
+    let font = font_or_skip!();
+    // A half note that is split over the barline.
+    let am = chord_name("Am", Beats::default());
+    let e7 = chord_name("E7", beats(1, 4));
+    let f = chord_name("F", Beats::default());
+    let mut session = opened(
+        scored(vec![
+            vec![
+                quarter_at(Step::C),
+                quarter_at(Step::D),
+                carrying(note(Step::E, NoteValue::Half), &[am.clone(), e7.clone()]),
+            ],
+            vec![carrying(whole_rest(), std::slice::from_ref(&f))],
+        ]),
+        font,
+    );
+    let before = json(&session);
+
+    push_from_the_start(&mut session);
+
+    // Half a bar in, where the D now stands.
+    assert_eq!(events(&session, 0)[2].directions(), [am, e7]);
+    assert!(events(&session, 0)[3].directions().is_empty());
+    let next = events(&session, 1);
+    assert_eq!(next[0].directions(), std::slice::from_ref(&f));
+    assert!(next[1..].iter().all(|held| held.directions().is_empty()));
+    assert_ids_unique(session.score());
+    session.undo().expect("one undo");
+    assert_eq!(json(&session), before);
+
+    // A note pushed whole into the next bar leaves its name in the first.
+    let font = font_or_skip!();
+    let c7 = chord_name("C7", Beats::default());
+    let mut session = opened(
+        scored(vec![
+            vec![
+                quarter_at(Step::C),
+                quarter_at(Step::D),
+                quarter_at(Step::E),
+                carrying(quarter_at(Step::F), std::slice::from_ref(&c7)),
+            ],
+            vec![
+                carrying(quarter_at(Step::G), std::slice::from_ref(&f)),
+                rest_of(NoteValue::Quarter),
+                rest_of(NoteValue::Half),
+            ],
+        ]),
+        font,
+    );
+    let before = json(&session);
+
+    push_from_the_start(&mut session);
+
+    assert_eq!(events(&session, 0)[3].directions(), [c7]);
+    let next = events(&session, 1);
+    assert_eq!(steps_of(next)[..2], [Some(Step::F), Some(Step::G)]);
+    assert_eq!(next[0].directions(), [f]);
+    assert!(next[1].directions().is_empty());
+    assert_ids_unique(session.score());
     session.undo().expect("one undo");
     assert_eq!(json(&session), before);
 }

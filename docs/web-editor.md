@@ -437,14 +437,15 @@ same staff later by its length:
   every staff, holding whole-bar rests, and the music runs into them. A final
   barline moves to the new last bar.
 - Slurs, lyrics, clef changes and the directions of a staff travel with the
-  note they belong to. Marks for the whole score stay at their place in the bar,
-  on whatever now stands there: rehearsal marks, metronome marks, segno, coda,
-  tempo words (bold and upright, or right before their metronome mark) and tempo
-  alterations such as "rit." (italic, set above). Words that open dashes or a
-  bracket travel with their line. A dynamic on an absorbed rest stays at its
-  place too. A tie that would jump over the entered note is removed. The notes
-  of a bar in free time are not taken out to be moved, so everything on them,
-  whole-score marks included, goes with them.
+  note they belong to. Chord names stay on their beat, and marks for the whole
+  score at their place in the bar, on whatever now stands there. Those marks are
+  rehearsal marks, metronome marks, segno, coda, tempo words (bold and upright,
+  or right before their metronome mark) and tempo alterations such as "rit."
+  (italic, set above). Words that open dashes or a bracket travel with their
+  line. A dynamic on an absorbed rest stays at its place too. A tie that would
+  jump over the entered note is removed. The notes of a bar in free time are not
+  taken out to be moved, so everything on them, chord names and whole-score
+  marks included, goes with them.
 - Written beams in the bars the move touches are cleared, and the notes are
   beamed by the time signature. A bar in free time keeps its written beams,
   since nothing beams it otherwise; a group the move splits or leaves with
