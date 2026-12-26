@@ -158,9 +158,10 @@ top staff selected, and it replaces those it overlaps in its voice. With only th
 hairpin selected, the other key turns it round, the same key takes it off, and so
 does Delete.
 
-Delete takes off a selected octave line, trill line or glissando too. Taking off
-an octave line moves no note on the page: the notes that were under it change
-pitch instead, and sound as they are written.
+Delete takes off a selected octave line, trill line, glissando or pedal too; a
+pedal goes whole from any part of it. Taking off an octave line moves no note on
+the page: the notes that were under it change pitch instead, and sound as they
+are written.
 
 An octave line or trill line stays when a note it ends on is deleted, written
 over or made a rest: it runs over the notes that are left, and a note entered in

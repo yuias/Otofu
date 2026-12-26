@@ -351,7 +351,7 @@ pub(super) fn set_directions(rewritten: Rewritten) -> impl Iterator<Item = Comma
 /// An event of a bar and where it sounds.
 #[derive(Clone, Copy)]
 pub(super) struct Sounding<'a> {
-    voice: u8,
+    pub(super) voice: u8,
     pub(super) onset: Beats,
     end: Beats,
     pub(super) event: &'a Event,
@@ -728,7 +728,7 @@ impl Session {
     }
 
     /// Whether anything is sung on a staff, as the engraver reads it.
-    fn is_sung(&self, part: usize, staff: usize) -> bool {
+    pub(super) fn is_sung(&self, part: usize, staff: usize) -> bool {
         self.score.parts[part].staves[staff]
             .measures
             .iter()

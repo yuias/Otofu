@@ -6,6 +6,7 @@
 //! say what to select afterwards.
 
 use super::{BarAt, BarRange, Mint, Session};
+use crate::lines::paired_pedals;
 use otofu_model::{
     Accidental, Barline, Beats, Command, Direction, DirectionKind, Duration, Event, Id, Key,
     Measure, Placement, Rest, Score, SpannerKind, TimeSignature, Voice,
@@ -696,41 +697,17 @@ pub(super) fn separate(score: &Score, kept: impl Fn(usize, usize, usize) -> bool
             // staff. A down ends the pedal still open, unless it is written at
             // the same moment, which is one pedal written twice.
             for side in [false, true] {
-                let mut pedals: Vec<Vec<usize>> = Vec::new();
-                let mut open: Option<Vec<usize>> = None;
-                for (at, mark) in marks.iter().enumerate() {
+                let pedals = paired_pedals(marks.iter().enumerate().filter_map(|(at, mark)| {
                     let below = mark
                         .direction
                         .placement
                         .map_or(!sung, |placement| placement == Placement::Below);
-                    if below != side {
-                        continue;
-                    }
-                    match mark.direction.kind {
-                        DirectionKind::PedalDown { .. } => match &mut open {
-                            Some(pedal)
-                                if (marks[pedal[0]].measure, marks[pedal[0]].moment)
-                                    == (mark.measure, mark.moment) =>
-                            {
-                                pedal.push(at);
-                            }
-                            _ => pedals.extend(open.replace(vec![at])),
-                        },
-                        DirectionKind::PedalChange => {
-                            if let Some(pedal) = &mut open {
-                                pedal.push(at);
-                            }
-                        }
-                        DirectionKind::PedalUp => {
-                            if let Some(mut pedal) = open.take() {
-                                pedal.push(at);
-                                pedals.push(pedal);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                pedals.extend(open);
+                    (below == side).then_some((
+                        at,
+                        (mark.measure, mark.moment),
+                        &mark.direction.kind,
+                    ))
+                }));
 
                 for pedal in pedals {
                     let marks_kept: Vec<usize> =

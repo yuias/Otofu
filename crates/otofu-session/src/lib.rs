@@ -1782,9 +1782,8 @@ impl Session {
     /// `None` where any pick names the thing itself — a notehead, a rest, an
     /// accidental, a dot, a stem, a flag, a beam or a ledger line — and the
     /// caller runs [`Session::deletion`] instead. Anything else is a mark: a
-    /// pick of one this cannot take off (a pedal) answers `Some` with no
-    /// commands, so that pressing Delete over it does not delete the note it
-    /// hangs on.
+    /// pick of one this cannot take off answers `Some` with no commands, so
+    /// that pressing Delete over it does not delete the note it hangs on.
     ///
     /// Taking off an octave line moves the pitches under it, so that no note
     /// moves on the page.
@@ -1799,8 +1798,10 @@ impl Session {
     /// A syllable leaves the others where they are, and the hyphens beside it
     /// are put right.
     ///
-    /// A tie, a slur, a hairpin or a line has no owner to select next: it
-    /// hangs on two, and neither is the obvious one.
+    /// Ink of any part of a pedal takes the whole of it, changes included.
+    ///
+    /// A tie, a slur, a hairpin, a pedal or a line has no owner to select next:
+    /// it hangs on two, and neither is the obvious one.
     pub fn erasure(&self, picks: &[(Source, MarkRole)]) -> Option<Erasure> {
         #[derive(Default)]
         struct Taken {
@@ -1884,6 +1885,16 @@ impl Session {
                 .insert(end.index);
         }
 
+        for mark in self
+            .picked_pedals(picks.iter().map(|(source, _)| *source))
+            .into_iter()
+            .flatten()
+        {
+            wanted_of(&mut taken, mark.event)
+                .directions
+                .insert(mark.index);
+        }
+
         let picked: HashSet<(Id, usize)> = taken
             .iter()
             .flat_map(|(id, wanted)| wanted.directions.iter().map(|&index| (*id, index)))
@@ -1901,7 +1912,8 @@ impl Session {
         let mut owners: Vec<Id> = Vec::new();
         for (id, wanted) in &taken {
             let before = commands.len();
-            // A `SetDirections` that takes hairpin ends alone selects nothing.
+            // A `SetDirections` that takes ends of hairpins and pedals alone
+            // selects nothing.
             let mut unowned = 0;
             let mut owner_ids = vec![*id];
             if wanted.fingering {
@@ -1938,6 +1950,9 @@ impl Session {
                                     | DirectionKind::Coda
                                     | DirectionKind::HairpinStart { .. }
                                     | DirectionKind::HairpinStop { .. }
+                                    | DirectionKind::PedalDown { .. }
+                                    | DirectionKind::PedalUp
+                                    | DirectionKind::PedalChange
                                     | DirectionKind::Harmony(_)
                             ))
                     })
