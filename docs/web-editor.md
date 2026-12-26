@@ -181,6 +181,16 @@ An octave line or trill line stays when a note it ends on is deleted, written
 over or made a rest: it runs over the notes that are left, and a note entered in
 place of one joins it. It goes when none is left.
 
+The ends of a hairpin, slur, octave line, trill line or pedal can be dragged,
+while selecting and while entering alike. A slur or trill line goes to the chords
+of its voice, an octave line to the chords of its staff, and a hairpin or pedal
+to the notes and rests, or with its later end to a barline. No end passes the
+next line of its kind, slurs excepted, or leaves its staff or its page. A line
+shows where the end will stop; releasing there moves it, in one undo step, and
+selects the line, and Escape gives the drag up. A press on a line away from its
+ends selects or sweeps as usual, and one that a notehead also takes, as it can
+at a small zoom, drags the note.
+
 The context menu's Dynamic puts a dynamic on the first selected note of each
 part, again on the top staff, in place of one already there; None takes the
 dynamics off everything selected. With only a dynamic selected, it changes that

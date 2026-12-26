@@ -86,6 +86,8 @@
     type Held,
     type Leave,
     type LineKind,
+    type LineMove,
+    type LineStop,
     type MarkChange,
     type Marked,
     type PlaceMarks,
@@ -176,6 +178,17 @@
   /// What a press found, kept between `ongrab` and the drag actually
   /// starting: a click that never passes `SLIP` never needs it.
   let grabbedHit: Hit | null = null;
+  /// An end of a line a press took hold of instead: what the engine names it,
+  /// the page it was taken up on, since a drag does not go to another, whether
+  /// the pointer has gone past the slip, and where it has it now.
+  let endDrag: {
+    grip: string;
+    page: number;
+    moved: boolean;
+    stop: LineStop['drawn'] | null;
+  } | null = $state(null);
+  /// Whether the pointer rests where a press would take hold of an end.
+  let overEnd = $state(false);
   let hovered: string | undefined = $state(undefined);
   /// The bar under the pointer where it rests on a staff line.
   let hoveredBar: Bar | undefined = $state(undefined);
@@ -1180,20 +1193,27 @@
     describe();
   }
 
-  /// Whether a press landed on a note's own drawing, which is what turns the
-  /// gesture into a drag candidate rather than a marquee — the hit test uses
-  /// the same slack a pick does, and asks in both modes, since a note under the
-  /// pointer means the same thing to entry as to selecting. A mark written on
-  /// the note (a fingering, an articulation) is no candidate: marks must not
-  /// move notes.
+  /// Whether a press landed on a note's own drawing or an end of a line, which
+  /// is what turns the gesture into a drag candidate rather than a marquee —
+  /// the hit test uses the same slack a pick does, and asks in both modes,
+  /// since what is under the pointer means the same thing to entry as to
+  /// selecting. A mark written on the note (a fingering, an articulation) is no
+  /// candidate: marks must not move notes.
   function ongrab(x: number, y: number): boolean {
     if (!engine) return false;
+    grabbedHit = null;
+    endDrag = null;
     const answer = engine.hit(index, x, y, 3 / zoom);
     if (!answer) return false;
     const hit: Hit = JSON.parse(answer);
     const reading = readingOf(hit.source.id);
-    if (!reading || !isNote(reading) || engine.attached(hit.source.nth)) return false;
-    grabbedHit = hit;
+    if (reading && isNote(reading) && !engine.attached(hit.source.nth)) {
+      grabbedHit = hit;
+      return true;
+    }
+    const grip = engine.lineGrip(index, x, y, 3 / zoom);
+    if (grip === undefined) return false;
+    endDrag = { grip, page: index, moved: false, stop: null };
     return true;
   }
 
@@ -1201,8 +1221,18 @@
   /// after `SLIP` decides which notes move — the whole selection if the
   /// pressed note was part of it, otherwise just the pressed note, replacing
   /// the selection the way a plain click would — and every call after just
-  /// updates the step offset the preview is drawn at.
-  function ondrag(steps: number) {
+  /// updates the step offset the preview is drawn at. An end of a line moves
+  /// no ink: only where it would stop is shown.
+  function ondrag(steps: number, x: number, y: number) {
+    if (endDrag) {
+      // Before the drag counts as under way, since this edit would end it.
+      if (!endDrag.moved) leaveField();
+      const answer =
+        endDrag.page === index ? engine?.lineStop(endDrag.grip, index, x, y) : undefined;
+      endDrag.moved = true;
+      endDrag.stop = answer ? (JSON.parse(answer) as LineStop).drawn : null;
+      return;
+    }
     if (dragged.length === 0) {
       if (grabbedHit === null) return;
       leaveField();
@@ -1220,7 +1250,11 @@
   /// Ends a drag: an actual move if the pointer travelled anywhere
   /// pitch-wise, one batch so one undo restores it; the preview clears
   /// either way.
-  function ondrop(steps: number) {
+  function ondrop(steps: number, x: number, y: number) {
+    if (endDrag) {
+      dropEnd(endDrag, x, y);
+      return;
+    }
     const ids = dragged;
     dragged = [];
     dragSteps = 0;
@@ -1228,9 +1262,34 @@
     if (steps !== 0) move(steps, ids);
   }
 
+  /// The release of an end at a point: one batch, after which the line is
+  /// selected. Nothing is sent where the end would stay where it was.
+  function dropEnd(end: NonNullable<typeof endDrag>, x: number, y: number) {
+    endDrag = null;
+    if (!engine || end.page !== index) return;
+    const stop = engine.lineStop(end.grip, index, x, y);
+    const answer = stop && engine.lineMove(end.grip, stop);
+    if (!answer) return;
+    const { commands, line }: LineMove = JSON.parse(answer);
+    if (!edit(commands)) return;
+    // A pick needs the role of its ink, which only the pages know. The part of
+    // a hairpin after a system break goes by another name, so the page shown
+    // may not have it.
+    for (const at of [index, ...Array(pages).keys()]) {
+      const inks: Hit[] = JSON.parse(engine.within(at, -1e9, -1e9, 1e9, 1e9));
+      const ink = inks.find(({ source }) => source.id === line.id && source.nth === line.nth);
+      if (ink) {
+        picks = [held(ink.source, ink.role)];
+        describe();
+        return;
+      }
+    }
+  }
+
   /// Cancels a drag in progress without touching the engine: called by
   /// `PageView`'s own abort paths, and by Escape, which a drag hears too.
   function abortDrag() {
+    endDrag = null;
     dragged = [];
     dragSteps = 0;
     grabbedHit = null;
@@ -1757,6 +1816,11 @@
       pending = 0;
       const answer = x < 0 ? null : engine?.hit(index, x, y, 3 / zoom);
       const hit: Hit | null = answer ? JSON.parse(answer) : null;
+      // Only over a line, to spare every other frame a second hit test.
+      overEnd =
+        !!hit &&
+        ['Hairpin', 'Slur', 'OctaveLine', 'TrillLine', 'Pedal'].includes(hit.role) &&
+        engine?.lineGrip(index, x, y, 3 / zoom) !== undefined;
       // On a staff line the bar under the pointer, not the staff, whose lines
       // run the width of every system; none while entering, where a click
       // there enters a note.
@@ -1906,6 +1970,8 @@
   }
 
   function settle(changed: Changed, select?: BarRange | null) {
+    // An edit under a drag can change which ink the grip names.
+    if (endDrag?.moved) endDrag = null;
     // A re-engraving can reorder the text fonts, and a part can be renamed
     // through its header or by an undo, so both lists are read again.
     if (engine) {
@@ -2397,7 +2463,7 @@
     if (action === 'cut' || action === 'copy' || action === 'paste') return;
     // Escape's other meaning, leaving entry mode, waits for a drag to give up
     // the pointer first: the two share a key, not a moment.
-    if (action === 'select' && dragged.length > 0) {
+    if (action === 'select' && (dragged.length > 0 || endDrag?.moved)) {
       event.preventDefault();
       abortDrag();
       return;
@@ -3025,6 +3091,8 @@
                   {hoveredBar}
                   {pickedBars}
                   caret={caret?.page === index ? caret : null}
+                  endStop={endDrag?.stop?.page === index ? endDrag.stop : null}
+                  resizing={overEnd || endDrag?.moved === true}
                   {zoom}
                   dragged={draggedNotes}
                   {dragSteps}

@@ -19,6 +19,8 @@
     hoveredBar = undefined,
     pickedBars = [],
     caret = null,
+    endStop = null,
+    resizing = false,
     muted = undefined,
     zoom = 4,
     dragged = new Set<number>(),
@@ -51,6 +53,10 @@
     pickedBars?: BarBox[];
     /// Where a MIDI keyboard's next note goes, on this page.
     caret?: { x: number; top: number; bottom: number } | null;
+    /// Where a dragged end of a line would stop, on this page.
+    endStop?: { x: number; top: number; bottom: number } | null;
+    /// Whether the pointer is over, or has hold of, an end of a line.
+    resizing?: boolean;
     /// A source not to draw at all, which is the text being typed over: the
     /// editor stands where it was, and two copies of a title would show.
     muted?: string;
@@ -71,14 +77,15 @@
     /// done before bits-ui opens the menu, not after.
     oncontext?: (x: number, y: number) => void;
     /// Asked on a press without Shift, before a marquee could start: true
-    /// means the point hit a note, using the same slack a pick uses, and
-    /// turns the gesture into a drag candidate instead.
+    /// means the point hit a note or an end of a line, using the same slack a
+    /// pick uses, and turns the gesture into a drag candidate instead.
     ongrab?: (x: number, y: number) => boolean;
     /// Fired on every pointer move once a drag has passed `SLIP`, with the
-    /// step offset the pointer's vertical travel now stands for.
-    ondrag?: (steps: number) => void;
+    /// step offset the pointer's vertical travel now stands for and the point
+    /// the pointer is at.
+    ondrag?: (steps: number, x: number, y: number) => void;
     /// Fired once, on release, when a drag passed `SLIP`.
-    ondrop?: (steps: number) => void;
+    ondrop?: (steps: number, x: number, y: number) => void;
     /// Fired when a drag in progress is cut short: pointerleave or
     /// pointercancel. A click or marquee that never became a drag has
     /// nothing to abort.
@@ -120,15 +127,17 @@
   let box: Box | null = $state(null);
   let from: { x: number; y: number } | null = null;
   let swept = false;
-  // Whether the press that is down landed on a note, and whether it has since
-  // gone past `SLIP`: a drag is told apart from a marquee at the press, not
-  // at the release, so a note never grows a box under the pointer.
+  // Whether the press that is down landed on something to drag, and whether it
+  // has since gone past `SLIP`: a drag is told apart from a marquee at the
+  // press, not at the release, so a note never grows a box under the pointer.
   let grabbed = false;
   let dragging = false;
+  let svg: SVGSVGElement;
+  // Where on the screen a drag's pointer was last seen.
+  let last = { clientX: 0, clientY: 0 };
 
-  function at(event: PointerEvent): { x: number; y: number } {
-    const target = event.currentTarget as SVGSVGElement;
-    const rect = target.getBoundingClientRect();
+  function at(event: { clientX: number; clientY: number }): { x: number; y: number } {
+    const rect = svg.getBoundingClientRect();
     return {
       x: ((event.clientX - rect.left) / rect.width) * width,
       y: ((event.clientY - rect.top) / rect.height) * height,
@@ -163,7 +172,8 @@
         if (Math.hypot(point.x - from.x, point.y - from.y) * zoom < SLIP) return;
         dragging = true;
       }
-      ondrag?.(steps(point));
+      last = { clientX: event.clientX, clientY: event.clientY };
+      ondrag?.(steps(point), point.x, point.y);
       return;
     }
     if (!swept && Math.hypot(point.x - from.x, point.y - from.y) * zoom < SLIP) return;
@@ -176,12 +186,20 @@
     };
   }
 
+  // A scroll under a drag moves the page and the pointer sends nothing, so
+  // what a drop would do is shown again for where the pointer still is.
+  function scrolled() {
+    if (!dragging) return;
+    const point = at(last);
+    ondrag?.(steps(point), point.x, point.y);
+  }
+
   // A sweep and a click are one gesture told apart by how far it went, so both
   // end here rather than one of them in a `click` that would fire after this.
   function up(event: PointerEvent) {
     const point = at(event);
     if (dragging) {
-      ondrop?.(steps(point));
+      ondrop?.(steps(point), point.x, point.y);
     } else if (from && swept && box) {
       onsweep?.(box, event.shiftKey);
     } else if (from) {
@@ -230,7 +248,11 @@
   }
 </script>
 
+<svelte:window onscrollcapture={scrolled} />
+
 <svg
+  bind:this={svg}
+  class:resizing
   viewBox="0 0 {width} {height}"
   width={width * zoom}
   height={height * zoom}
@@ -351,6 +373,16 @@
       stroke-width={2 / zoom}
     />
   {/if}
+  {#if endStop}
+    <line
+      class="end-stop"
+      x1={endStop.x}
+      y1={endStop.top}
+      x2={endStop.x}
+      y2={endStop.bottom}
+      stroke-width={2 / zoom}
+    />
+  {/if}
   {#if box}
     <rect
       class="marquee"
@@ -410,12 +442,18 @@
      element before the release, and the browser would drop the double-click. */
   .bar,
   .bar-line,
-  .caret {
+  .caret,
+  .end-stop {
     pointer-events: none;
   }
 
-  .caret {
+  .caret,
+  .end-stop {
     stroke: var(--selected);
+  }
+
+  .resizing {
+    cursor: ew-resize;
   }
 
   .bar {

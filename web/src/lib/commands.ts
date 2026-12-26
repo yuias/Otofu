@@ -264,6 +264,14 @@ export type LineKind =
   | 'Pedal'
   | 'PedalLine';
 
+/// Where a dragged end of a line would stop, as far as the page reads it: the
+/// whole answer goes back to `Otofu.lineMove`.
+export type LineStop = { drawn: { page: number; x: number; top: number; bottom: number } };
+
+/// What `Otofu.lineMove` answers: one batch for `apply`, and what names the
+/// line once it is applied.
+export type LineMove = { commands: Command[]; line: { id: number; nth: number } };
+
 /// A mark on a chord as `Otofu.chordMarkToggle` takes it. `direction` is null
 /// for a roll without an arrow.
 export type ChordMark =

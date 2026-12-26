@@ -39,8 +39,8 @@ use otofu_model::{
     Accidental, Articulation, Clef, Command, Hairpin, Id, NoteValue, NoteheadShape, TupletRatio,
 };
 use otofu_session::{
-    BarChange, BarRange, ChordMark, EntryMode, KeyEntry, KeyEvent, LineKind, MarkChange,
-    NewDocument, Pressed, Session, TypePlace, View, With,
+    BarChange, BarRange, ChordMark, EntryMode, KeyEntry, KeyEvent, LineGrip, LineKind, LineStop,
+    MarkChange, NewDocument, Pressed, Session, TypePlace, View, With,
 };
 use serde::{
     Serialize,
@@ -941,6 +941,55 @@ impl Otofu {
     pub fn line_marks(&self, picks: &str) -> Result<String, JsError> {
         let picks: Vec<Source> = serde_json::from_str(picks).map_err(refused)?;
         written(self.session.line_marks(&picks))
+    }
+
+    /// The end of a line a press at a point of a page takes hold of, with
+    /// `slack` as for `hit`: what `lineStop` and `lineMove` take as `grip`.
+    #[wasm_bindgen(js_name = lineGrip)]
+    pub fn line_grip(
+        &self,
+        page: usize,
+        x: f32,
+        y: f32,
+        slack: f32,
+    ) -> Result<Option<String>, JsError> {
+        self.session
+            .line_grip(page, Point::new(x, y), slack)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// Where the end would go with the pointer at a point of a page, as
+    /// `{"measure", "onset", "drawn"}`, `drawn` being what to show as a caret.
+    #[wasm_bindgen(js_name = lineStop)]
+    pub fn line_stop(
+        &self,
+        grip: &str,
+        page: usize,
+        x: f32,
+        y: f32,
+    ) -> Result<Option<String>, JsError> {
+        let grip: LineGrip = serde_json::from_str(grip).map_err(refused)?;
+        self.session
+            .line_stop(&grip, page, Point::new(x, y))
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What dropping the end at `stop` takes, as `{"commands", "line"}`: one
+    /// batch for `apply`, and what names the line afterwards. Answers nothing
+    /// where the end would stay where it was.
+    #[wasm_bindgen(js_name = lineMove)]
+    pub fn line_move(&self, grip: &str, stop: &str) -> Result<Option<String>, JsError> {
+        let grip: LineGrip = serde_json::from_str(grip).map_err(refused)?;
+        let stop: LineStop = serde_json::from_str(stop).map_err(refused)?;
+        self.session
+            .line_move(&grip, &stop)
+            .as_ref()
+            .map(written)
+            .transpose()
     }
 
     /// What writing the dynamic `text` over what is picked takes, as one batch

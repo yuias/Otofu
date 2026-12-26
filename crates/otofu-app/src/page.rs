@@ -68,7 +68,8 @@ pub struct PageView {
     built: Option<Built>,
     /// Where the button went down on the paper, while it is down.
     press: Option<Pos2>,
-    /// Whether that press landed on a note, which makes it a drag, not a marquee.
+    /// Whether that press landed on a note or an end of a line, which makes it
+    /// a drag, not a marquee.
     grabbed: bool,
     /// Whether a grabbed press has gone past `SLIP`.
     slipped: bool,
@@ -90,6 +91,8 @@ pub struct PageView {
     painted: Option<([Pos2; 2], Stroke)>,
     /// The caret as last painted, likewise.
     painted_caret: Option<([Pos2; 2], Stroke)>,
+    /// Where a dragged end of a line would stop, as last painted.
+    painted_stop: Option<([Pos2; 2], Stroke)>,
 }
 
 /// A system shown for the playhead, and what it was shown in. The page scrolls
@@ -136,6 +139,11 @@ impl PageView {
         self.painted_caret
     }
 
+    /// Where the line showing a dragged end's stop was painted.
+    pub fn painted_stop(&self) -> Option<([Pos2; 2], Stroke)> {
+        self.painted_stop
+    }
+
     /// Fills the `Ui` with the workspace, and tells the editor how large it
     /// is so that a fitted zoom follows the window.
     ///
@@ -155,6 +163,7 @@ impl PageView {
         let p = palette_of(ui);
         self.painted = None;
         self.painted_caret = None;
+        self.painted_stop = None;
         let room = ui.available_size();
         // The web measures the content box of `main`, inside its padding, and
         // the editor's gutter comes off that again. Fitting to the same box
@@ -273,13 +282,21 @@ impl PageView {
             if let (true, Some(from), Some(here)) = (self.grabbed, self.press, here) {
                 self.slipped |= from.distance(here) >= SLIP;
                 if self.slipped {
-                    editor.drag(steps(from, here));
+                    if editor.holds_end() {
+                        editor.drag_end(to_page(here));
+                    } else {
+                        editor.drag(steps(from, here));
+                    }
                 }
             }
             // egui tells a click from a drag at its own distance, so the
             // choice is made here, at the web's.
-            let released =
-                response.clicked() || response.drag_stopped_by(egui::PointerButton::Primary);
+            // egui reports no release for a drag during which a second button
+            // was pressed, so what a grabbed press took up is dropped when the
+            // button is seen to be up.
+            let released = response.clicked()
+                || response.drag_stopped_by(egui::PointerButton::Primary)
+                || self.grabbed && self.press.is_some() && !primary;
             if let (true, Some(here)) = (released, here) {
                 let from = self.press.take().unwrap_or(here);
                 let (grabbed, slipped) = (self.grabbed, self.slipped);
@@ -287,7 +304,11 @@ impl PageView {
                 if std::mem::take(&mut self.dismissing) {
                     // The press only closed the page menu.
                 } else if grabbed && slipped {
-                    editor.drop_at(steps(from, here));
+                    if editor.holds_end() {
+                        editor.drop_end(to_page(here));
+                    } else {
+                        editor.drop_at(steps(from, here));
+                    }
                 } else if !grabbed && from.distance(here) >= SLIP {
                     let (a, b) = (to_page(from), to_page(here));
                     editor.sweep(
@@ -305,6 +326,13 @@ impl PageView {
             }
             if self.press.is_none() {
                 editor.hover(response.hovered().then(|| here.map(to_page)).flatten());
+            }
+            let resizing = match self.press {
+                Some(_) => self.grabbed && editor.holds_end(),
+                None => response.hovered() && !shift && editor.over_end(),
+            };
+            if resizing {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
             let marquee = self
                 .press
@@ -452,6 +480,12 @@ impl PageView {
                 let stroke = Stroke::new(CARET_WIDTH, p.selected);
                 painter.line_segment(ends, stroke);
                 self.painted_caret = Some((ends, stroke));
+            }
+            if let Some(stop) = editor.end_stop().filter(|stop| stop.page == index) {
+                let ends = upright(stop.x, stop.top, stop.bottom);
+                let stroke = Stroke::new(CARET_WIDTH, p.selected);
+                painter.line_segment(ends, stroke);
+                self.painted_stop = Some((ends, stroke));
             }
             if let Some(line) = line.filter(|line| line.playhead.page == index) {
                 let head = line.playhead;

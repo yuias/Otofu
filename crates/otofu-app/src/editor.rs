@@ -16,9 +16,9 @@ use otofu_model::{
 use otofu_playback::Moment;
 use otofu_session::{
     Bar, BarAt, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, EntryMode, HeldBars,
-    KeyEntry, KeyEvent, Leave as TypeLeave, LineKind, MarkChange, Marked, PlaceMarks, Pressed,
-    Reading, RhythmRefusal, StaffText, TempoText, TextKind, Toward, TypeLine, TypePlace, TypeSpot,
-    With,
+    KeyEntry, KeyEvent, Leave as TypeLeave, LineGrip, LineKind, LineStop, MarkChange, Marked,
+    PlaceMarks, Pressed, Reading, RhythmRefusal, StaffText, TempoText, TextKind, Toward, TypeLine,
+    TypePlace, TypeSpot, With,
 };
 
 use crate::{
@@ -322,6 +322,17 @@ pub enum Effect {
     },
 }
 
+/// An end of a line that a press took hold of.
+struct HeldEnd {
+    grip: LineGrip,
+    /// The page it was taken up on; a drag does not go to another.
+    page: usize,
+    /// Set once the pointer has gone past the slip, which makes it a drag.
+    moved: bool,
+    /// Where the pointer has it now.
+    stop: Option<LineStop>,
+}
+
 /// The open document and how it is being looked at.
 pub struct Editor {
     doc: Doc,
@@ -368,6 +379,10 @@ pub struct Editor {
     dragged: Vec<Id>,
     /// How far the pointer has taken them, in lines and spaces (up is positive).
     drag_steps: i32,
+    /// The end of a line under the press, instead of a note.
+    held_end: Option<HeldEnd>,
+    /// Whether the pointer rests where a press would take hold of an end.
+    over_end: bool,
     /// The text being typed into, if any.
     typing: Option<Typing>,
     /// Numbers the runs and stops of [`Along`].
@@ -415,6 +430,8 @@ impl Editor {
             grabbed: None,
             dragged: Vec::new(),
             drag_steps: 0,
+            held_end: None,
+            over_end: false,
             typing: None,
             stops: 0,
             context_text: None,
@@ -1195,6 +1212,19 @@ impl Editor {
                 .hit(self.index, point, HIT_SLACK / self.zoom)
                 .map(|target| (target, point))
         });
+        // Only over a line, to spare every other frame a second hit test.
+        self.over_end = target.is_some_and(|(target, point)| {
+            matches!(
+                target.role,
+                MarkRole::Hairpin
+                    | MarkRole::Slur
+                    | MarkRole::OctaveLine
+                    | MarkRole::TrillLine
+                    | MarkRole::Pedal
+            ) && session
+                .line_grip(self.index, point, HIT_SLACK / self.zoom)
+                .is_some()
+        });
         (self.hovered, self.hovered_bar) = match target {
             Some((target, point)) if target.role == MarkRole::StaffLine => (
                 None,
@@ -1218,10 +1248,11 @@ impl Editor {
     }
 
     /// A press at `point` on the page shown. True when it landed on a note's
-    /// own drawing, which makes the gesture a drag candidate rather than a
-    /// marquee. A mark written on the note (a fingering, an articulation) is
-    /// no candidate: marks must not move notes. It asks in both modes, since a
-    /// note under the pointer means the same to each.
+    /// own drawing or an end of a line, which makes the gesture a drag
+    /// candidate rather than a marquee. A mark written on the note (a
+    /// fingering, an articulation) is no candidate: marks must not move notes.
+    /// It asks in both modes, since what is under the pointer means the same to
+    /// each.
     pub fn grab(&mut self, point: Point) -> bool {
         let target = self
             .doc
@@ -1235,7 +1266,20 @@ impl Editor {
                     )
             });
         self.grabbed = target;
-        target.is_some()
+        self.held_end = None;
+        if target.is_none() {
+            self.held_end = self
+                .doc
+                .session()
+                .line_grip(self.index, point, HIT_SLACK / self.zoom)
+                .map(|grip| HeldEnd {
+                    grip,
+                    page: self.index,
+                    moved: false,
+                    stop: None,
+                });
+        }
+        target.is_some() || self.held_end.is_some()
     }
 
     /// The pointer has gone past the slip with a note grabbed, and stands
@@ -1273,17 +1317,89 @@ impl Editor {
         }
     }
 
+    /// Whether the press took hold of an end of a line, so that the pointer
+    /// goes to [`Editor::drag_end`] and [`Editor::drop_end`].
+    pub fn holds_end(&self) -> bool {
+        self.held_end.is_some()
+    }
+
+    pub fn over_end(&self) -> bool {
+        self.over_end
+    }
+
+    /// The pointer has gone past the slip with an end grabbed, and stands at
+    /// `point`. Nothing is edited until the drop.
+    pub fn drag_end(&mut self, point: Point) {
+        if self.held_end.as_ref().is_some_and(|held| !held.moved) {
+            // Before the drag counts as under way, since this edit would end it.
+            self.commit_text();
+        }
+        let Some(held) = &mut self.held_end else {
+            return;
+        };
+        held.moved = true;
+        held.stop = (held.page == self.index)
+            .then(|| {
+                let session = self.doc.session();
+                session.line_stop(&held.grip, self.index, point)
+            })
+            .flatten();
+    }
+
+    /// Where the end being dragged would stop, to be shown as the caret is.
+    pub fn end_stop(&self) -> Option<&CaretLine> {
+        Some(&self.held_end.as_ref()?.stop.as_ref()?.drawn)
+    }
+
+    /// The release of an end at `point`: one batch, after which the line is
+    /// selected. Nothing is sent where the end would stay where it was.
+    pub fn drop_end(&mut self, point: Point) {
+        let Some(held) = self.held_end.take() else {
+            return;
+        };
+        if held.page != self.index {
+            return;
+        }
+        let session = self.doc.session();
+        let Some(moved) = session
+            .line_stop(&held.grip, self.index, point)
+            .and_then(|stop| session.line_move(&held.grip, &stop))
+        else {
+            return;
+        };
+        let Some(changed) = self.carry_out(Some(moved.commands)) else {
+            return;
+        };
+        self.redraw |= self.settle(&changed);
+        // A pick needs the role of its ink, which only the pages know. The
+        // part of a hairpin after a system break goes by another name, so the
+        // page shown may not have it.
+        let session = self.doc.session();
+        let all = Rect::new(f32::MIN, f32::MIN, f32::MAX, f32::MAX);
+        let ink = std::iter::once(self.index)
+            .chain(0..session.page_count())
+            .find_map(|page| {
+                let targets = session.within(page, all);
+                targets.into_iter().find(|ink| ink.source == moved.line)
+            });
+        if let Some(ink) = ink {
+            self.picks = vec![self.pick(ink.source, ink.role)];
+            self.refresh_status();
+        }
+    }
+
     /// Gives up a drag without editing. A release that follows is not a drop,
     /// and a move that follows does not start another drag.
     fn abandon(&mut self) {
         self.dragged.clear();
         self.drag_steps = 0;
         self.grabbed = None;
+        self.held_end = None;
     }
 
     /// Whether a drag is under way, which Escape answers before anything else.
     pub fn dragging(&self) -> bool {
-        !self.dragged.is_empty()
+        !self.dragged.is_empty() || self.held_end.as_ref().is_some_and(|held| held.moved)
     }
 
     /// The ids of the notes a drag has lifted, as the page's drawing list
@@ -1827,6 +1943,8 @@ impl Editor {
     /// has to be drawn again.
     pub fn settle(&mut self, changed: &Changed) -> bool {
         self.line_rows.replace(None);
+        // An edit under a drag can change which ink the grip names.
+        self.held_end.take_if(|held| held.moved);
         let last = changed.pages.saturating_sub(1);
         let moved = self.index > last;
         if moved {

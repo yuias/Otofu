@@ -566,3 +566,241 @@ fn a_menu_taller_than_the_window_scrolls() {
     right_click(&mut harness, at);
     assert!(top(&harness, Msg::CtxCut) >= 0.0);
 }
+
+/// Two bars of quarters on one staff, with a crescendo under the first two
+/// notes and nothing held.
+fn hairpinned(_fonts: &Fonts) -> Harness<'static, App> {
+    let note = |step: &str, octave: u8| {
+        format!(
+            "<note><pitch><step>{step}</step><octave>{octave}</octave></pitch>\
+             <duration>1</duration><type>quarter</type></note>"
+        )
+    };
+    let first: String = ["C", "D", "E", "F"].map(|step| note(step, 5)).concat();
+    let second: String = ["G", "A", "B", "G"].map(|step| note(step, 4)).concat();
+    let score = format!(
+        "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">\
+         <part-name>Flute</part-name></score-part></part-list><part id=\"P1\">\
+         <measure number=\"1\"><attributes><divisions>1</divisions>\
+         <time><beats>4</beats><beat-type>4</beat-type></time>\
+         <clef><sign>G</sign><line>2</line></clef></attributes>{first}</measure>\
+         <measure number=\"2\">{second}</measure></part></score-partwise>"
+    );
+    // Tests run side by side, so each opens a file of its own.
+    let path = std::env::temp_dir().join(format!(
+        "otofu-app-line-end-{}-{:?}.musicxml",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::write(&path, score).unwrap();
+    let mut harness = piano(Theme::Light, _fonts);
+    harness.state_mut().open_path(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    harness.run();
+
+    let heads = noteheads(&harness.state().editor);
+    let state = harness.state_mut();
+    let first = heads[0].rect;
+    state.editor.click(
+        otofu_drawlist::Point::new(
+            (first.left + first.right) / 2.0,
+            (first.top + first.bottom) / 2.0,
+        ),
+        false,
+        false,
+    );
+    let next = heads[1].rect;
+    state.editor.click(
+        otofu_drawlist::Point::new(
+            (next.left + next.right) / 2.0,
+            (next.top + next.bottom) / 2.0,
+        ),
+        true,
+        false,
+    );
+    state.editor.perform(Action::Crescendo);
+    state.editor.perform(Action::Deselect);
+    state.page.invalidate();
+    harness.run();
+    harness
+}
+
+/// The box around the page's hairpin, or `None` where it has none.
+fn hairpin(editor: &Editor) -> Option<Rect> {
+    targets(editor)
+        .into_iter()
+        .filter(|target| target.role == MarkRole::Hairpin)
+        .map(|target| target.rect)
+        .reduce(|a, b| {
+            Rect::new(
+                a.left.min(b.left),
+                a.top.min(b.top),
+                a.right.max(b.right),
+                a.bottom.max(b.bottom),
+            )
+        })
+}
+
+/// Where the hairpin's right end is on the screen, and the point level with it
+/// over the note `nth` of the page.
+fn hairpin_end_and_over(harness: &Harness<'_, App>, nth: usize) -> (Pos2, Pos2) {
+    let editor = &harness.state().editor;
+    let line = hairpin(editor).expect("the hairpin is drawn");
+    let y = (line.top + line.bottom) / 2.0;
+    let note = noteheads(editor)[nth].rect;
+    (
+        screen(harness, line.right - 0.1, y),
+        screen(harness, (note.left + note.right) / 2.0, y),
+    )
+}
+
+#[test]
+fn line_end_drag_is_one_undo_and_selects_the_line() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = hairpinned(&fonts);
+    let before = harness.state().editor.doc().session().score().clone();
+    let was = hairpin(&harness.state().editor).unwrap();
+    let (end, to) = hairpin_end_and_over(&harness, 5);
+
+    move_to(&mut harness, end);
+    assert_eq!(
+        harness.output().platform_output.cursor_icon,
+        egui::CursorIcon::ResizeHorizontal
+    );
+    grab(&mut harness, end);
+    move_to(&mut harness, to);
+    let state = harness.state();
+    assert!(state.editor.dragging(), "the end was taken hold of");
+    assert!(state.editor.end_stop().is_some());
+    assert!(state.page.painted_stop().is_some());
+    assert!(state.editor.lifted().is_empty());
+    assert!(state.editor.doc().session().score() == &before);
+
+    release(&mut harness, to);
+    let state = harness.state();
+    assert!(!state.editor.dragging());
+    assert!(state.page.painted_stop().is_none());
+    let [pick] = state.editor.picks() else {
+        panic!("the line is the selection: {:?}", state.editor.picks())
+    };
+    assert_eq!(pick.role, MarkRole::Hairpin);
+    let moved = hairpin(&state.editor).unwrap();
+    assert!(moved.right > noteheads(&state.editor)[4].rect.left);
+    assert!(moved.right > was.right);
+
+    harness.state_mut().editor.perform(Action::Undo);
+    assert!(harness.state().editor.doc().session().score() == &before);
+    harness.state_mut().editor.perform(Action::Redo);
+    // What is selected is the line, as Delete shows.
+    harness.state_mut().editor.perform(Action::Delete);
+    assert!(hairpin(&harness.state().editor).is_none());
+}
+
+#[test]
+fn line_end_drag_is_given_up_by_escape() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = hairpinned(&fonts);
+    let before = harness.state().editor.doc().session().score().clone();
+    let (end, to) = hairpin_end_and_over(&harness, 5);
+    harness.state_mut().editor.perform(Action::Enter);
+
+    grab(&mut harness, end);
+    move_to(&mut harness, to);
+    assert!(harness.state().editor.dragging());
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    let state = harness.state();
+    assert!(!state.editor.dragging());
+    assert!(state.editor.entering(), "the key was the drag's");
+    assert!(state.editor.end_stop().is_none());
+    assert!(state.page.painted_stop().is_none());
+
+    // Moving on does not start it again, and the release neither drops nor
+    // enters a note.
+    let on = to + vec2(20.0, 0.0);
+    move_to(&mut harness, on);
+    assert!(!harness.state().editor.dragging());
+    release(&mut harness, on);
+    let editor = &harness.state().editor;
+    assert!(editor.doc().session().score() == &before);
+
+    // Dropped where it was taken up, it is no step either: the one to undo is
+    // still the crescendo.
+    grab(&mut harness, end);
+    move_to(&mut harness, to);
+    move_to(&mut harness, end);
+    release(&mut harness, end);
+    let editor = &harness.state().editor;
+    assert!(editor.doc().session().score() == &before);
+    harness.state_mut().editor.perform(Action::Undo);
+    assert!(hairpin(&harness.state().editor).is_none());
+}
+
+#[test]
+fn line_end_press_in_the_middle_still_sweeps() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = hairpinned(&fonts);
+    let before = harness.state().editor.doc().session().score().clone();
+    let line = hairpin(&harness.state().editor).unwrap();
+    let middle = otofu_drawlist::Point::new(
+        (line.left + line.right) / 2.0,
+        (line.top + line.bottom) / 2.0,
+    );
+    // The press is on the line's ink, away from its ends.
+    harness.state_mut().editor.click(middle, false, false);
+    assert_eq!(harness.state().editor.picks()[0].role, MarkRole::Hairpin);
+    harness.state_mut().editor.perform(Action::Deselect);
+    let from = screen(&harness, middle.x, middle.y);
+    let last = noteheads(&harness.state().editor)[3].rect;
+    let to = screen(&harness, last.right + 1.0, last.top - 5.0);
+
+    grab(&mut harness, from);
+    move_to(&mut harness, to);
+    assert!(!harness.state().editor.dragging());
+    assert!(harness.state().page.painted_stop().is_none());
+    release(&mut harness, to);
+    let editor = &harness.state().editor;
+    assert!(editor.doc().session().score() == &before);
+    assert!(
+        editor
+            .picks()
+            .iter()
+            .any(|pick| pick.role == MarkRole::Notehead),
+        "the box gathered notes"
+    );
+}
+
+#[test]
+fn line_end_drag_survives_a_second_button() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = hairpinned(&fonts);
+    let was = hairpin(&harness.state().editor).unwrap();
+    let (end, to) = hairpin_end_and_over(&harness, 5);
+
+    grab(&mut harness, end);
+    move_to(&mut harness, to);
+    right_click(&mut harness, to);
+    release(&mut harness, to);
+    let state = harness.state();
+    assert!(!state.editor.dragging());
+    assert!(state.page.painted_stop().is_none());
+    assert!(hairpin(&state.editor).unwrap().right > was.right + 1.0);
+
+    // A note's drag is dropped the same way, once the menu is out of the way.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    let state = harness.state();
+    let before = state.editor.doc().session().score().clone();
+    let zoom = state.editor.zoom();
+    let note = centre(&harness, &noteheads(&harness.state().editor)[6]);
+    let up = note + vec2(0.0, -zoom);
+    grab(&mut harness, note);
+    move_to(&mut harness, up);
+    assert!(harness.state().editor.dragging());
+    right_click(&mut harness, up);
+    release(&mut harness, up);
+    let editor = &harness.state().editor;
+    assert!(!editor.dragging());
+    assert!(editor.lifted().is_empty());
+    assert!(editor.doc().session().score() != &before);
+}
