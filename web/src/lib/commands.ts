@@ -456,12 +456,24 @@ export type RepeatSign =
   | 'DsAlFine'
   | 'DsAlCoda';
 
-/// What `Otofu.markSet` is asked to put on or take off.
-export type MarkChange = { Rehearsal: RehearsalStyle } | { Repeat: RepeatSign };
+/// Finale's categories for text on a staff.
+export type TextKind = 'Expressive' | 'Technique' | 'TempoAlteration';
 
-/// What the page menu ticks under Text and Signs, as `Otofu.placeMarks`
-/// answers.
-export type PlaceMarks = { rehearsal: RehearsalStyle | null; repeats: RepeatSign[] };
+export type StaffText = { text: string; kind: TextKind };
+
+/// What `Otofu.markSet` is asked to put on or take off.
+export type MarkChange =
+  | { Text: StaffText }
+  | { Rehearsal: RehearsalStyle }
+  | { Repeat: RepeatSign };
+
+/// What the page menu ticks under Text and Signs and what its dialog opens
+/// with, as `Otofu.placeMarks` answers.
+export type PlaceMarks = {
+  text: StaffText;
+  rehearsal: RehearsalStyle | null;
+  repeats: RepeatSign[];
+};
 
 /// What an edit did: how many pages there now are, which of them to draw
 /// again, and what the edit brought into being — the engine mints those ids,

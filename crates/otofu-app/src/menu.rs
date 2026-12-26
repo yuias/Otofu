@@ -456,12 +456,12 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                 (RepeatSign::DsAlFine, Msg::RepeatDsAlFine),
                 (RepeatSign::DsAlCoda, Msg::RepeatDsAlCoda),
             ];
-            let entries = styles
+            let entries = [plain(Action::Text, Msg::CtxText), Entry::Separator]
                 .into_iter()
-                .map(|(style, text)| {
+                .chain(styles.into_iter().map(|(style, text)| {
                     let ticked = there.rehearsal == Some(style);
                     choice(Action::Rehearsal(style), text, ticked)
-                })
+                }))
                 .chain([Entry::Separator])
                 .chain(repeats.into_iter().map(|(sign, text)| {
                     choice(Action::Repeat(sign), text, there.repeats.contains(&sign))

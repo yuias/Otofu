@@ -116,6 +116,8 @@ pub enum Action {
     Articulation(Articulation),
     /// The page menu's Fermata, a toggle.
     Fermata,
+    /// Asks for words on a staff: the page menu's Text….
+    Text,
     /// A rehearsal mark from the page menu's Text and Signs submenu, a toggle.
     Rehearsal(RehearsalStyle),
     /// A repeat sign from the same submenu, a toggle.

@@ -173,6 +173,7 @@
   "ctx_crescendo": "Crescendo",
   "ctx_diminuendo": "Diminuendo",
   "ctx_text_signs": "Text and Signs",
+  "ctx_text": "Text…",
   "ctx_rehearsal_letter": "Rehearsal Letter",
   "ctx_rehearsal_number": "Rehearsal Number",
   "ctx_rehearsal_measure": "Rehearsal Measure Number",
@@ -442,5 +443,9 @@
   "time_cancel": "Cancel",
   "tuplet_title": "Tuplet",
   "tuplet_actual": "Number of notes",
-  "tuplet_normal": "In the space of"
+  "tuplet_normal": "In the space of",
+  "text_title": "Text",
+  "text_expressive": "Expressive",
+  "text_technique": "Technique",
+  "text_alteration": "Tempo Alteration"
 }

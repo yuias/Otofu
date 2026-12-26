@@ -168,6 +168,16 @@ rehearsal mark replaces the one there. With only a rehearsal mark, a segno, a
 coda or the words of a repeat selected, the items of its kind act where it
 stands.
 
+Text… in the same submenu asks for words and one of three kinds. Expressive
+words ("dolce") are italic and stand below the staff, or above a staff with
+lyrics. Technique words ("pizz.") are upright, above the staff. Both go on the
+first note or rest selected in each part. A Tempo Alteration ("rit.") is
+italic, above, and goes once, on the top staff drawn there. With staff words
+selected on their own, the dialog opens with them and changes them, and leaving
+it empty takes them off; otherwise it opens empty and adds what is typed. OK is
+one step to undo, and Cancel or blank words with nothing to take off leave no
+step.
+
 A click selects staff text, a metronome mark, a rehearsal mark, a segno or a
 coda as it does a dynamic, and Delete takes it off. What it stood on is then
 selected, so a second Delete removes that. Words beside a metronome mark are a

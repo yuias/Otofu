@@ -14,6 +14,7 @@
   import ToolPalette from './components/ToolPalette.svelte';
   import TopBar, { type Fit } from './components/TopBar.svelte';
   import TimeSignatureDialog from './components/TimeSignatureDialog.svelte';
+  import TextDialog from './components/TextDialog.svelte';
   import TupletDialog from './components/TupletDialog.svelte';
   import TrackMappingDialog from './components/TrackMappingDialog.svelte';
   import VersionNoticeDialog from './components/VersionNoticeDialog.svelte';
@@ -95,6 +96,7 @@
     type RhythmRefusal,
     type ScoreInfo,
     type StaffMapping,
+    type StaffText,
     type TimeSignature,
     type View,
   } from './lib/commands';
@@ -445,6 +447,9 @@
   /// What `TupletDialog` was opened on: the selection, and the entry mode in
   /// force, which says how room is made.
   let tupletAsked: { ids: string; entering: EntryMode | undefined } | null = $state(null);
+  let textOpen = $state(false);
+  /// What `TextDialog` was opened on: the selection, and the words held there.
+  let textAsked: { sources: string; held: StaffText } | null = $state(null);
   let layoutOpen = $state(false);
   /// The settings `LayoutDialog` opens with, read fresh from the engine each
   /// time it is asked to open, the same as `editingInfo`.
@@ -1915,7 +1920,7 @@
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || timeOpen || tupletOpen || typing) return false;
+    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || timeOpen || tupletOpen || textOpen || typing) return false;
     if (!engine) return false;
     // The window hears every key, including the ones meant for the controls:
     // a field and an open menu take all of them. A selection can make a text
@@ -2238,10 +2243,24 @@
     remark(engine?.dynamicSet(sources(), chosen === 'none' ? undefined : chosen));
   }
 
-  /// Puts a rehearsal mark or a repeat sign on the bar selected, or takes it
-  /// off.
+  /// Puts words on the selection, or a rehearsal mark or a repeat sign on the
+  /// bar selected, or takes that off.
   function setMark(change: MarkChange) {
     remark(engine?.markSet(sources(), JSON.stringify(change)));
+  }
+
+  /// Opens the Text dialog on what is selected.
+  function openText() {
+    if (!placeMarks) return;
+    textAsked = { sources: sources(), held: placeMarks.text };
+    textOpen = true;
+  }
+
+  /// What the Text dialog sends on OK.
+  function applyText(text: StaffText) {
+    // A file that finished loading behind the dialog holds other notes, or none.
+    if (textAsked?.sources !== sources()) return;
+    setMark({ Text: text });
   }
 
   /// The same, for the notehead every selected note takes.
@@ -2605,6 +2624,8 @@
                         <Icon name="right" size={14} />
                       </ContextMenu.SubTrigger>
                       <ContextMenu.SubContent class="menu">
+                        {@render menuItem(m.ctx_text(), openText)}
+                        <ContextMenu.Separator class="menu-separator" />
                         {#each rehearsalChoices as [style, label] (style)}
                           {@render menuToggle(label, () => setMark({ Rehearsal: style }), placeMarks.rehearsal === style)}
                         {/each}
@@ -2738,6 +2759,7 @@
   <PdfExportDialog bind:open={pdfOpen} onexport={writePdf} />
   <TimeSignatureDialog bind:open={timeOpen} time={timeAsked?.time ?? null} onapply={applyTime} />
   <TupletDialog bind:open={tupletOpen} onapply={applyTuplet} />
+  <TextDialog bind:open={textOpen} held={textAsked?.held ?? null} onapply={applyText} />
   {#if recovering}
     <RecoveryDialog
       bind:open={recoverOpen}

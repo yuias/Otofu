@@ -1402,6 +1402,7 @@ fn signs_from_the_menu_are_ticked() {
     assert_eq!(
         actions,
         [
+            Action::Text,
             LETTER,
             NUMBER,
             Action::Rehearsal(RehearsalStyle::Measure),

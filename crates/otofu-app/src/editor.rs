@@ -15,8 +15,8 @@ use otofu_model::{
 use otofu_playback::Moment;
 use otofu_session::{
     Bar, BarAt, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, EntryMode, HeldBars,
-    KeyEntry, KeyEvent, MarkChange, Marked, PlaceMarks, Pressed, Reading, RhythmRefusal, Toward,
-    With,
+    KeyEntry, KeyEvent, MarkChange, Marked, PlaceMarks, Pressed, Reading, RhythmRefusal, StaffText,
+    Toward, With,
 };
 
 use crate::{
@@ -265,6 +265,8 @@ pub enum Effect {
     TimeSignature,
     /// Show the Tuplet dialog for the notes and rests held.
     Tuplet,
+    /// Show the Text dialog for what is held.
+    Text,
     /// Pick a file and write the PDF.
     ExportPdf,
     ExportMusicXml,
@@ -940,6 +942,22 @@ impl Editor {
     pub fn make_tuplet(&mut self, ids: &[Id], ratio: TupletRatio, entering: Option<EntryMode>) {
         let edit = self.doc.session().make_tuplet(ids, ratio, entering);
         self.redraw |= self.retupled(edit);
+    }
+
+    /// What the Text dialog is to act on and the words it opens with; `None`
+    /// where the menu does not offer it.
+    pub fn text_asked(&self) -> Option<(Vec<Source>, StaffText)> {
+        let sources = self.sources();
+        let held = self.doc.session().place_marks(&sources)?;
+        Some((sources, held.text))
+    }
+
+    /// Makes the change a dialog of marks asks for, to what it was opened on.
+    pub fn set_mark(&mut self, sources: &[Source], change: &MarkChange) {
+        let commands = self.doc.session().mark_set(sources, change);
+        if let Some(changed) = self.remark(commands) {
+            self.redraw |= self.settle(&changed);
+        }
     }
 
     /// The place navigation moved to, once: the page scrolls it into view.
@@ -1797,6 +1815,7 @@ impl Editor {
                 };
             }
             Action::TupletOther if self.tuplet_asked().is_some() => return Effect::Tuplet,
+            Action::Text if self.place_marks().is_some() => return Effect::Text,
             // The bars stay selected, as places rather than what filled them.
             Action::Delete | Action::Rest if self.bars().is_some() => {
                 let (session, ids) = (self.doc.session(), self.ids());

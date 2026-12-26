@@ -14,6 +14,7 @@ pub mod dialogs {
     pub mod preferences;
     #[cfg(feature = "midi")]
     pub mod quantisation;
+    pub mod text;
     pub mod time_signature;
     #[cfg(feature = "midi")]
     pub mod track_mapping;
@@ -48,7 +49,7 @@ use assets::Fonts;
 use dialogs::{
     file_info, layout, new_score,
     notice::{self, Answer, Notice},
-    pdf_export, preferences, time_signature, tuplet,
+    pdf_export, preferences, text, time_signature, tuplet,
 };
 use doc::{Doc, Opening};
 use editor::{Editor, Effect, Leave};
@@ -57,7 +58,7 @@ use i18n::{Msg, tr, trf};
 use menu::MenuModel;
 use otofu_audio::Output;
 use otofu_midi_input::{Heard, Input};
-use otofu_session::NewDocument;
+use otofu_session::{MarkChange, NewDocument};
 use page::PageView;
 use playback::Playback;
 use prefs::Prefs;
@@ -99,6 +100,8 @@ enum Form {
     TimeSignature(time_signature::Wanted),
     /// The page menu's Tuplet…, for what was selected when it opened.
     Tuplet(tuplet::Wanted),
+    /// The page menu's Text…, for what was selected when it opened.
+    Text(text::Wanted),
     Preferences(preferences::Wanted),
     /// File › Export › PDF…: the options of the job, before the save panel.
     PdfExport(pdf_export::Wanted),
@@ -718,6 +721,12 @@ impl App {
                     ctx.request_repaint();
                 }
             }
+            Effect::Text => {
+                if let Some((sources, held)) = self.editor.text_asked() {
+                    self.form = Some(Form::Text(text::Wanted::new(sources, held)));
+                    ctx.request_repaint();
+                }
+            }
             Effect::Leave(leave) => self.job = Some(Job::Leave(leave)),
             Effect::Unsaved(leave) => self.ask = Some(Ask::Unsaved(leave)),
             Effect::Save { as_new } => self.job = Some(Job::Save { as_new, then: None }),
@@ -997,6 +1006,18 @@ impl eframe::App for App {
                 Some(tuplet::Outcome::Cancel) => true,
                 Some(tuplet::Outcome::Apply(ratio)) => {
                     self.editor.make_tuplet(&wanted.ids, ratio, wanted.entering);
+                    if self.editor.take_redraw() {
+                        self.page.invalidate();
+                    }
+                    true
+                }
+            },
+            Some(Form::Text(wanted)) => match text::show(&ctx, wanted) {
+                None => false,
+                Some(text::Outcome::Cancel) => true,
+                Some(text::Outcome::Apply(change)) => {
+                    self.editor
+                        .set_mark(&wanted.sources, &MarkChange::Text(change));
                     if self.editor.take_redraw() {
                         self.page.invalidate();
                     }

@@ -1,5 +1,5 @@
-//! The New Score, File Info, Page Layout, Time Signature, Tuplet and Export PDF
-//! dialogs, driven through the window.
+//! The New Score, File Info, Page Layout, Time Signature, Tuplet, Text and
+//! Export PDF dialogs, driven through the window.
 
 mod reference;
 mod ui_font;
@@ -28,10 +28,11 @@ use otofu_app::{
     prefs::{PdfExport, Prefs},
     style,
 };
-use otofu_drawlist::Point;
+use otofu_drawlist::{Point, Rect};
+use otofu_engrave::layout::MarkRole;
 use otofu_model::{
-    Chord, Command, Duration, Event as Music, Instrument, MeasureAttributes, NoteValue, Pitch,
-    Step, TimeSignature, TimeSymbol, TupletRatio,
+    Chord, Command, DirectionKind, Duration, Event as Music, Instrument, MeasureAttributes,
+    NoteValue, Pitch, Placement, Step, TimeSignature, TimeSymbol, TupletRatio,
 };
 use otofu_session::{KeyEvent, NewDocument};
 use reference::HarnessExt;
@@ -1025,6 +1026,264 @@ fn tuplet_dialog_looks_right() {
         let mut harness = harness(theme, &fonts);
         strike_eighth(&mut harness);
         open(&mut harness, Action::TupletOther);
+        settle(&mut harness);
+        harness.snapshot_or_create(name);
+        results.extend(harness.take_snapshot_results());
+    }
+}
+
+const KINDS: [Msg; 3] = [Msg::TextExpressive, Msg::TextTechnique, Msg::TextAlteration];
+
+/// The words of the first bar's first voice: text, italic and side.
+fn words(harness: &Harness<'_, App>) -> Vec<(String, bool, Option<Placement>)> {
+    let score = harness.state().editor.doc().session().score();
+    score.parts[0].staves[0].measures[0].voices[0]
+        .events
+        .iter()
+        .flat_map(Music::directions)
+        .filter_map(|direction| match &direction.kind {
+            DirectionKind::Words { text, italic, .. } => {
+                Some((text.clone(), *italic, direction.placement))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn written(
+    text: &str,
+    italic: bool,
+    placement: Option<Placement>,
+) -> (String, bool, Option<Placement>) {
+    (text.to_owned(), italic, placement)
+}
+
+/// The text field's value and the one kind chosen.
+fn text_shown(harness: &Harness<'_, App>) -> (String, Msg) {
+    let chosen: Vec<Msg> = KINDS
+        .into_iter()
+        .filter(|&kind| is_on(harness, Role::RadioButton, tr(kind)))
+        .collect();
+    assert_eq!(chosen.len(), 1);
+    (
+        field(harness, tr(Msg::TextTitle)).value().unwrap(),
+        chosen[0],
+    )
+}
+
+/// Clicks the one thing drawn in `role`, which picks it alone.
+fn click_one(harness: &mut Harness<'_, App>, role: MarkRole) {
+    let editor = &harness.state().editor;
+    let page = editor.page().unwrap();
+    let whole = Rect::new(
+        0.0,
+        0.0,
+        page.size.width_mm / page.staff_space_mm,
+        page.size.height_mm / page.staff_space_mm,
+    );
+    let marks: Vec<_> = editor
+        .doc()
+        .session()
+        .within(0, whole)
+        .into_iter()
+        .filter(|target| target.role == role)
+        .collect();
+    assert_eq!(marks.len(), 1);
+    let (mark, zoom) = (marks[0].rect, editor.zoom());
+    let sheet = harness.state().page.sheet().expect("the page was drawn");
+    let at = sheet.min
+        + vec2(
+            (mark.left + mark.right) / 2.0,
+            (mark.top + mark.bottom) / 2.0,
+        ) * zoom;
+    harness.event(Event::PointerMoved(at));
+    for pressed in [true, false] {
+        harness.event(Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    harness.run();
+    let picks = harness.state().editor.picks();
+    assert_eq!(picks.len(), 1);
+    assert_eq!(picks[0].role, role);
+}
+
+#[test]
+fn text_dialog_ok_is_one_undo() {
+    let Some(fonts) = fonts() else { return };
+    for (kind, italic, placement) in [
+        (Msg::TextExpressive, true, Some(Placement::Below)),
+        (Msg::TextTechnique, false, None),
+        (Msg::TextAlteration, true, Some(Placement::Above)),
+    ] {
+        let mut harness = harness(Theme::Light, &fonts);
+        // Right after entry: the note entered is still selected.
+        strike_eighth(&mut harness);
+        let before = score_json(&harness);
+        let held = harness.state().editor.picks()[0].source;
+
+        open(&mut harness, Action::Text);
+        assert!(field(&harness, tr(Msg::TextTitle)).is_focused());
+        assert_eq!(text_shown(&harness), (String::new(), Msg::TextExpressive));
+        field(&harness, tr(Msg::TextTitle)).type_text("  dolce  ");
+        harness.run();
+        harness
+            .get_by_role_and_label(Role::RadioButton, tr(kind))
+            .click();
+        harness.run();
+        harness.get_by_label(tr(Msg::TimeOk)).click();
+        harness.run();
+
+        assert!(!harness.state().dialog_open());
+        assert_eq!(words(&harness), [written("dolce", italic, placement)]);
+        assert_eq!(harness.state().editor.picks()[0].source, held);
+        harness.state_mut().editor.perform(Action::Undo);
+        assert_eq!(score_json(&harness), before, "{kind:?}");
+    }
+}
+
+#[test]
+fn text_dialog_cancel_and_blank_change_nothing() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    // Nothing is selected, so there is nowhere for words to go.
+    open(&mut harness, Action::Text);
+    assert!(!harness.state().dialog_open());
+
+    strike_eighth(&mut harness);
+    let before = score_json(&harness);
+    let revision = harness.state().editor.doc().session().revision();
+    for answer in ["cancel", "escape", "enter", "spaces"] {
+        open(&mut harness, Action::Text);
+        // What was typed and cancelled does not come back.
+        assert_eq!(text_shown(&harness), (String::new(), Msg::TextExpressive));
+        match answer {
+            "cancel" => {
+                type_into(&mut harness, tr(Msg::TextTitle), "dolce");
+                harness.get_by_label(tr(Msg::TimeCancel)).click();
+            }
+            "escape" => {
+                type_into(&mut harness, tr(Msg::TextTitle), "dolce");
+                harness.key_press(Key::Escape);
+            }
+            "enter" => harness.key_press(Key::Enter),
+            _ => {
+                type_into(&mut harness, tr(Msg::TextTitle), "   ");
+                harness.get_by_label(tr(Msg::TimeOk)).click();
+            }
+        }
+        harness.run();
+        assert!(!harness.state().dialog_open(), "{answer}");
+        assert_eq!(score_json(&harness), before, "{answer}");
+        let now = harness.state().editor.doc().session().revision();
+        assert_eq!(now, revision, "{answer}");
+    }
+}
+
+#[test]
+fn text_dialog_opens_on_the_words_held() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    strike_eighth(&mut harness);
+    open(&mut harness, Action::Text);
+    field(&harness, tr(Msg::TextTitle)).type_text("pizz.");
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::RadioButton, tr(Msg::TextTechnique))
+        .click();
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    harness.state_mut().editor.perform(Action::Select);
+    harness.run();
+    let pizz = score_json(&harness);
+
+    click_one(&mut harness, MarkRole::Direction);
+    open(&mut harness, Action::Text);
+    assert_eq!(
+        text_shown(&harness),
+        ("pizz.".to_owned(), Msg::TextTechnique)
+    );
+    // Selected whole, so that typing replaces it.
+    field(&harness, tr(Msg::TextTitle)).type_text("arco");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(words(&harness), [written("arco", false, None)]);
+    harness.state_mut().editor.perform(Action::Undo);
+    assert_eq!(score_json(&harness), pizz);
+    harness.run();
+
+    // Emptied words are removed, and the mark let go.
+    click_one(&mut harness, MarkRole::Direction);
+    open(&mut harness, Action::Text);
+    harness.key_press(Key::Backspace);
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(words(&harness).is_empty());
+    assert!(harness.state().editor.picks().is_empty());
+    harness.state_mut().editor.perform(Action::Undo);
+    assert_eq!(score_json(&harness), pizz);
+    harness.run();
+
+    // With the note held rather than its words, more are added.
+    click_one(&mut harness, MarkRole::Notehead);
+    open(&mut harness, Action::Text);
+    assert_eq!(text_shown(&harness), (String::new(), Msg::TextExpressive));
+    field(&harness, tr(Msg::TextTitle)).type_text("dolce");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(
+        words(&harness),
+        [
+            written("pizz.", false, None),
+            written("dolce", true, Some(Placement::Below)),
+        ]
+    );
+}
+
+#[test]
+fn text_dialog_enter_while_composing_does_not_submit() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    strike_eighth(&mut harness);
+    open(&mut harness, Action::Text);
+    harness.event(Event::Ime(ImeEvent::Preedit {
+        text: "よわく".to_owned(),
+        active_range_chars: None,
+    }));
+    harness.run();
+    // An input method that passes on the Enter that picks a candidate.
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(harness.state().dialog_open());
+
+    harness.event(Event::Ime(ImeEvent::Commit("弱く".to_owned())));
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    assert_eq!(
+        words(&harness),
+        [written("弱く", true, Some(Placement::Below))]
+    );
+}
+
+#[test]
+fn text_dialog_looks_right() {
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in [(Theme::Light, "text_light"), (Theme::Dark, "text_dark")] {
+        let mut harness = harness(theme, &fonts);
+        strike_eighth(&mut harness);
+        open(&mut harness, Action::Text);
+        field(&harness, tr(Msg::TextTitle)).type_text("dolce");
+        harness.run();
         settle(&mut harness);
         harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());
