@@ -8,7 +8,7 @@ use otofu_app::{
     doc::Doc,
     editor::{Editor, Effect},
     i18n::{Msg, tr},
-    menu::{Entry, context},
+    menu::{Entry, Kind, context},
 };
 use otofu_drawlist::{Point, Rect};
 use otofu_engrave::{
@@ -16,10 +16,11 @@ use otofu_engrave::{
     layout::{Attached, MarkRole, Source},
 };
 use otofu_model::{
-    Accidental, Articulation, Beats, Command, DirectionKind, Duration, Event as Sounding,
-    Fingering, Hairpin, Id, NotePlacement, NoteValue, SpannerKind, StemDirection, TimeSignature,
+    Accidental, Articulation, Beats, Command, DirectionKind, Duration, Enclosure,
+    Event as Sounding, Fingering, Grace, Hairpin, Id, NotePlacement, NoteValue, Pitch, SpannerKind,
+    StemDirection, Step, TimeSignature,
 };
-use otofu_session::{EntryMode, KeyEvent, NewDocument, Reading};
+use otofu_session::{EntryMode, KeyEvent, NewDocument, Reading, RehearsalStyle, RepeatSign};
 
 /// A blank score with a quarter note entered into each of its first measures.
 struct Setup {
@@ -1319,4 +1320,277 @@ fn triplet_is_not_offered_for_bars() {
     assert_eq!(editor.perform(Action::Tuplet), Effect::None);
     let now = serde_json::to_string(editor.doc().session().score()).unwrap();
     assert_eq!(now, before);
+}
+
+/// The page menu's Text and Signs, as what each item does and whether it is
+/// ticked; `None` where it is not offered.
+fn signs_menu(editor: &Editor) -> Option<Vec<(Action, bool)>> {
+    context(editor).into_iter().find_map(|entry| match entry {
+        Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxTextSigns)) => Some(
+            menu.entries
+                .into_iter()
+                .filter_map(|entry| match entry {
+                    Entry::Item(item) => Some((item.action, item.checked == Some(true))),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => None,
+    })
+}
+
+fn ticked(editor: &Editor) -> Vec<Action> {
+    signs_menu(editor)
+        .expect("Text and Signs is offered")
+        .into_iter()
+        .filter_map(|(action, ticked)| ticked.then_some(action))
+        .collect()
+}
+
+/// The directions of the top staff, bar by bar.
+fn bar_directions(editor: &Editor) -> Vec<Vec<DirectionKind>> {
+    editor.doc().session().score().parts[0].staves[0]
+        .measures
+        .iter()
+        .map(|measure| {
+            measure
+                .voices
+                .iter()
+                .flat_map(|voice| &voice.events)
+                .flat_map(Sounding::directions)
+                .map(|direction| direction.kind.clone())
+                .collect()
+        })
+        .collect()
+}
+
+fn letter(text: &str) -> DirectionKind {
+    DirectionKind::Rehearsal {
+        text: text.to_owned(),
+        enclosure: Enclosure::Rectangle,
+    }
+}
+
+fn saved(editor: &Editor) -> String {
+    serde_json::to_string(editor.doc().session().score()).unwrap()
+}
+
+const LETTER: Action = Action::Rehearsal(RehearsalStyle::Letter);
+const NUMBER: Action = Action::Rehearsal(RehearsalStyle::Number);
+const SEGNO: Action = Action::Repeat(RepeatSign::Segno);
+const DS_AL_CODA: Action = Action::Repeat(RepeatSign::DsAlCoda);
+
+#[test]
+fn signs_from_the_menu_are_ticked() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    select(&mut editor, notes[0], false);
+
+    let after = context(&editor)
+        .into_iter()
+        .skip_while(
+            |entry| !matches!(entry, Entry::Item(item) if item.action == Action::Diminuendo),
+        )
+        .nth(1);
+    assert!(matches!(
+        after,
+        Some(Entry::Submenu(menu)) if matches!(menu.kind, Kind::Plain(Msg::CtxTextSigns))
+    ));
+    let offered = signs_menu(&editor).unwrap();
+    let actions: Vec<Action> = offered.iter().map(|&(action, _)| action).collect();
+    assert_eq!(
+        actions,
+        [
+            LETTER,
+            NUMBER,
+            Action::Rehearsal(RehearsalStyle::Measure),
+            SEGNO,
+            Action::Repeat(RepeatSign::Coda),
+            Action::Repeat(RepeatSign::ToCoda),
+            Action::Repeat(RepeatSign::Fine),
+            Action::Repeat(RepeatSign::DcAlFine),
+            Action::Repeat(RepeatSign::DcAlCoda),
+            Action::Repeat(RepeatSign::DsAlFine),
+            DS_AL_CODA,
+        ]
+    );
+    assert!(ticked(&editor).is_empty());
+
+    let held = editor.picks()[0].source;
+    let mut before = Vec::new();
+    for action in [LETTER, SEGNO, DS_AL_CODA] {
+        before.push(saved(&editor));
+        assert_eq!(editor.perform(action), Effect::Redraw, "{action:?}");
+    }
+    assert_eq!(ticked(&editor), [LETTER, SEGNO, DS_AL_CODA]);
+    assert_eq!(editor.picks().len(), 1);
+    assert_eq!(editor.picks()[0].source, held, "the note stays selected");
+
+    // Another kind takes the letter's place.
+    before.push(saved(&editor));
+    editor.perform(NUMBER);
+    assert_eq!(ticked(&editor), [NUMBER, SEGNO, DS_AL_CODA]);
+
+    for earlier in before.iter().rev() {
+        editor.perform(Action::Undo);
+        assert_eq!(&saved(&editor), earlier);
+    }
+    assert!(ticked(&editor).is_empty());
+}
+
+#[test]
+fn signs_are_offered_for_bars_and_rests() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    assert_eq!(signs_menu(&editor), None, "nothing is selected");
+
+    let staff = &editor.doc().session().layout().pages[0].systems[0].staves[0];
+    // The fourth line near the end of the second bar, clear of its rest.
+    let point = Point::new(staff.measures[1].right - 1.0, staff.top + 3.0);
+    editor.click(point, false, false);
+    assert!(editor.holds_bars());
+    assert!(ticked(&editor).is_empty());
+    assert_eq!(editor.perform(SEGNO), Effect::Redraw);
+    assert_eq!(bar_directions(&editor)[1], [DirectionKind::Segno]);
+    assert_eq!(ticked(&editor), [SEGNO]);
+    assert!(editor.holds_bars(), "the bars stay selected");
+
+    let rest =
+        editor.doc().session().score().parts[0].staves[0].measures[2].voices[0].events[0].id();
+    let page = editor.page().unwrap();
+    let whole = Rect::new(
+        0.0,
+        0.0,
+        page.size.width_mm / page.staff_space_mm,
+        page.size.height_mm / page.staff_space_mm,
+    );
+    let target = editor
+        .doc()
+        .session()
+        .within(0, whole)
+        .into_iter()
+        .find(|target| target.source.id == rest && target.role == MarkRole::Rest)
+        .expect("the rest is drawn");
+    editor.click(centre(target.rect), false, false);
+    assert!(!editor.holds_bars());
+    assert!(ticked(&editor).is_empty());
+    assert_eq!(editor.perform(LETTER), Effect::Redraw);
+    assert_eq!(bar_directions(&editor)[2], [letter("A")]);
+    assert_eq!(ticked(&editor), [LETTER]);
+
+    // A grace note alone takes no sign. No command mints a grace's ids, so the
+    // score is loaded again with one.
+    let mut document = editor.doc().session().document();
+    let chord = chord_of(&editor, notes[0]);
+    for event in &mut document.score.parts[0].staves[0].measures[0].voices[0].events {
+        if let Sounding::Chord(held) = event
+            && held.id == chord
+        {
+            held.graces = vec![Grace::single(Pitch::new(Step::D, 0, 5), NoteValue::Eighth)];
+        }
+    }
+    document.score.assign_ids();
+    let fonts = Fonts::load().expect("loaded before");
+    let doc = Doc::recovered(document.to_json().as_bytes(), "grace.otofu", &fonts)
+        .expect("the document opens");
+    let mut editor = Editor::new(doc);
+    let grace = editor.doc().session().score().parts[0].staves[0].measures[0].voices[0]
+        .events
+        .iter()
+        .find_map(|event| match event {
+            Sounding::Chord(chord) => chord.graces.first(),
+            _ => None,
+        })
+        .expect("the grace is read back")
+        .notes[0]
+        .id;
+    let (_, drawn) = editor.doc().session().drawn_at(grace).expect("drawn");
+    editor.sweep(drawn, false);
+    assert_eq!(editor.held().graces.len(), 1);
+    assert!(editor.held().chords.is_empty(), "got {:?}", editor.picks());
+    assert_eq!(signs_menu(&editor), None);
+}
+
+#[test]
+fn signs_right_after_entry() {
+    let Some(Setup { mut editor, .. }) = setup(&[]) else {
+        return;
+    };
+    editor.choose_value(NoteValue::Quarter);
+    editor.perform(Action::Enter);
+    editor.key(KeyEvent::Down(60), true);
+    editor.key(KeyEvent::Up(60), true);
+    let entered = editor.picks()[0].source;
+    let before = saved(&editor);
+
+    for action in [LETTER, SEGNO, DS_AL_CODA] {
+        assert_eq!(editor.perform(action), Effect::Redraw, "{action:?}");
+        assert_eq!(editor.picks()[0].source, entered, "still selected");
+    }
+    assert!(editor.entering());
+    assert_eq!(ticked(&editor), [LETTER, SEGNO, DS_AL_CODA]);
+    let first = &bar_directions(&editor)[0];
+    assert_eq!(first.len(), 3, "got {first:?}");
+    assert!(first.contains(&letter("A")) && first.contains(&DirectionKind::Segno));
+
+    for _ in 0..3 {
+        editor.perform(Action::Undo);
+    }
+    assert_eq!(saved(&editor), before);
+}
+
+#[test]
+fn signs_taken_off_are_let_go() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0, 2.0, 2.0]) else {
+        return;
+    };
+    for &note in &notes[1..] {
+        select(&mut editor, note, false);
+        editor.perform(LETTER);
+    }
+    let first_event = |editor: &Editor, bar: usize| {
+        editor.doc().session().score().parts[0].staves[0].measures[bar].voices[0].events[0].id()
+    };
+    let second = first_event(&editor, 1);
+    let third = first_event(&editor, 2);
+
+    // A later letter that is only relettered stays selected.
+    select(&mut editor, notes[0], false);
+    click_direction(&mut editor, third, 0, true);
+    let held: Vec<Source> = editor.picks().iter().map(|pick| pick.source).collect();
+    assert_eq!(held.len(), 2);
+    let now =
+        |editor: &Editor| -> Vec<Source> { editor.picks().iter().map(|p| p.source).collect() };
+    let before = saved(&editor);
+    assert_eq!(editor.perform(LETTER), Effect::Redraw);
+    assert_eq!(
+        bar_directions(&editor)[..3],
+        [[letter("A")], [letter("B")], [letter("C")]]
+    );
+    assert_eq!(now(&editor), held);
+    editor.perform(Action::Undo);
+    assert_eq!(saved(&editor), before);
+
+    // A mark that goes is let go, and the one after it moves back.
+    for (mark, action) in [(second, LETTER), (third, LETTER)] {
+        click_direction(&mut editor, mark, 0, false);
+        assert_eq!(ticked(&editor), [action]);
+        assert_eq!(editor.perform(action), Effect::Redraw);
+        assert!(editor.picks().is_empty(), "got {:?}", editor.picks());
+    }
+    assert!(bar_directions(&editor).iter().all(Vec::is_empty));
+
+    for action in [SEGNO, DS_AL_CODA] {
+        select(&mut editor, notes[0], false);
+        editor.perform(action);
+        // The words end the bar, so they are not on the event the sign is on.
+        let host = directions(&editor)[0].0;
+        click_direction(&mut editor, host, 0, false);
+        assert_eq!(ticked(&editor), [action]);
+        assert_eq!(editor.perform(action), Effect::Redraw);
+        assert!(directions(&editor).is_empty());
+        assert!(editor.picks().is_empty(), "got {:?}", editor.picks());
+    }
 }

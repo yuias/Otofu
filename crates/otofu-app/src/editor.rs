@@ -15,7 +15,8 @@ use otofu_model::{
 use otofu_playback::Moment;
 use otofu_session::{
     Bar, BarAt, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, EntryMode, HeldBars,
-    KeyEntry, KeyEvent, Marked, Pressed, Reading, RhythmRefusal, Toward, With,
+    KeyEntry, KeyEvent, MarkChange, Marked, PlaceMarks, Pressed, Reading, RhythmRefusal, Toward,
+    With,
 };
 
 use crate::{
@@ -1418,6 +1419,12 @@ impl Editor {
         self.doc.session().marked(&self.ids())
     }
 
+    /// What the page menu ticks under Text and Signs; `None` where it is not
+    /// offered.
+    pub fn place_marks(&self) -> Option<PlaceMarks> {
+        self.doc.session().place_marks(&self.sources())
+    }
+
     /// What the page menu ticks for the held bars.
     pub fn bar_marks(&self) -> Option<BarMarks> {
         self.doc.session().bar_marks(&self.bars()?.range)
@@ -1687,6 +1694,16 @@ impl Editor {
             }
             Action::Dynamic(text) => {
                 let commands = self.doc.session().dynamic_set(&self.sources(), text);
+                self.remark(commands)
+            }
+            Action::Rehearsal(style) => {
+                let change = MarkChange::Rehearsal(style);
+                let commands = self.doc.session().mark_set(&self.sources(), &change);
+                self.remark(commands)
+            }
+            Action::Repeat(sign) => {
+                let change = MarkChange::Repeat(sign);
+                let commands = self.doc.session().mark_set(&self.sources(), &change);
                 self.remark(commands)
             }
             Action::Articulation(mark) => {

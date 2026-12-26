@@ -444,6 +444,25 @@ export type MidiImportChoice = {
 /// rather than sending `null`, which is what makes that work.
 export type MidiImportOptions = MidiImportChoice & { quantisation?: QuantiseSettings };
 
+export type RehearsalStyle = 'Letter' | 'Number' | 'Measure';
+
+export type RepeatSign =
+  | 'Segno'
+  | 'Coda'
+  | 'ToCoda'
+  | 'Fine'
+  | 'DcAlFine'
+  | 'DcAlCoda'
+  | 'DsAlFine'
+  | 'DsAlCoda';
+
+/// What `Otofu.markSet` is asked to put on or take off.
+export type MarkChange = { Rehearsal: RehearsalStyle } | { Repeat: RepeatSign };
+
+/// What the page menu ticks under Text and Signs, as `Otofu.placeMarks`
+/// answers.
+export type PlaceMarks = { rehearsal: RehearsalStyle | null; repeats: RepeatSign[] };
+
 /// What an edit did: how many pages there now are, which of them to draw
 /// again, and what the edit brought into being — the engine mints those ids,
 /// so an insertion is the only way to learn them.

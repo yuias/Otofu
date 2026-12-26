@@ -153,6 +153,21 @@ one. Articulation and Fermata put their mark on every selected chord, and a
 fermata on rests too, or take it off where all have it. Staccato and
 staccatissimo, accent and marcato, and up-bow and down-bow replace each other.
 
+The context menu's Text and Signs puts a rehearsal mark or a repeat sign on a
+bar: the bar of the first note or rest selected, or the first of the selected
+bars. It goes on the top staff drawn there, whichever staff the selection is on.
+In a part view that is the part's top staff, so in the full score the mark
+stands over that part. The three rehearsal items put the next letter or number,
+or the bar's measure number, at the start of the bar. Letters and numbers that
+follow in order move on to make room, as they move back when one is taken off. A
+measure number is written once and does not follow later changes to the bars.
+Segno and Coda stand at the start of the bar; To Coda, Fine and the D.C. and
+D.S. items are words that end at its barline. What the bar already has is
+ticked, and choosing it again takes it off, while choosing another kind of
+rehearsal mark replaces the one there. With only a rehearsal mark, a segno, a
+coda or the words of a repeat selected, the items of its kind act where it
+stands.
+
 A click selects staff text, a metronome mark, a rehearsal mark, a segno or a
 coda as it does a dynamic, and Delete takes it off. What it stood on is then
 selected, so a second Delete removes that. Words beside a metronome mark are a

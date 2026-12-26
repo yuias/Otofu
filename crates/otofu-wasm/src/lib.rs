@@ -39,7 +39,8 @@ use otofu_model::{
     Accidental, Articulation, Clef, Command, Hairpin, Id, NoteValue, NoteheadShape, TupletRatio,
 };
 use otofu_session::{
-    BarChange, BarRange, EntryMode, KeyEntry, KeyEvent, NewDocument, Pressed, Session, View, With,
+    BarChange, BarRange, EntryMode, KeyEntry, KeyEvent, MarkChange, NewDocument, Pressed, Session,
+    View, With,
 };
 use serde::{
     Serialize,
@@ -861,6 +862,36 @@ impl Otofu {
         let picks: Vec<Source> = serde_json::from_str(picks).map_err(refused)?;
         self.session
             .dynamic_set(&picks, text.as_deref())
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What the page menu ticks under Text and Signs for `picks`, a JSON
+    /// array of `{id, nth}`. Answers nothing where no chord, rest or mark of
+    /// one is held.
+    #[wasm_bindgen(js_name = placeMarks)]
+    pub fn place_marks(&self, picks: &str) -> Result<Option<String>, JsError> {
+        let picks: Vec<Source> = serde_json::from_str(picks).map_err(refused)?;
+        self.session
+            .place_marks(&picks)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What making `change`, one of the session's `MarkChange`, at `picks`
+    /// takes, as one batch for `apply`. A rehearsal mark or repeat sign
+    /// already there is taken off.
+    ///
+    /// `picks` is a JSON array of `{id, nth}`. Answers nothing where nothing
+    /// would change.
+    #[wasm_bindgen(js_name = markSet)]
+    pub fn mark_set(&self, picks: &str, change: &str) -> Result<Option<String>, JsError> {
+        let picks: Vec<Source> = serde_json::from_str(picks).map_err(refused)?;
+        let change: MarkChange = serde_json::from_str(change).map_err(refused)?;
+        self.session
+            .mark_set(&picks, &change)
             .as_ref()
             .map(written)
             .transpose()

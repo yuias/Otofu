@@ -79,7 +79,11 @@
     type FileSummary,
     type FormatInfo,
     type Held,
+    type MarkChange,
     type Marked,
+    type PlaceMarks,
+    type RehearsalStyle,
+    type RepeatSign,
     type MidiImportChoice,
     type NewDocument,
     type Origin,
@@ -505,6 +509,12 @@
       dynamic: null,
     };
   });
+  /// What the page menu ticks under Text and Signs; null where it is not
+  /// offered.
+  const placeMarks: PlaceMarks | null = $derived.by(() => {
+    const answer = engine?.placeMarks(sources());
+    return answer ? JSON.parse(answer) : null;
+  });
   /// What the page menu ticks for the held bars; null without any. Names `ids`
   /// so that it is read again after an edit that keeps the same bars.
   const barMarks: BarMarks | null = $derived.by(() => {
@@ -591,6 +601,21 @@
     ['Marcato', m.articulation_marcato()],
     ['UpBow', m.articulation_up_bow()],
     ['DownBow', m.articulation_down_bow()],
+  ]);
+  const rehearsalChoices: [RehearsalStyle, string][] = $derived([
+    ['Letter', m.ctx_rehearsal_letter()],
+    ['Number', m.ctx_rehearsal_number()],
+    ['Measure', m.ctx_rehearsal_measure()],
+  ]);
+  const repeatChoices: [RepeatSign, string][] = $derived([
+    ['Segno', m.ctx_segno()],
+    ['Coda', m.ctx_coda()],
+    ['ToCoda', m.repeat_to_coda()],
+    ['Fine', m.repeat_fine()],
+    ['DcAlFine', m.repeat_dc_al_fine()],
+    ['DcAlCoda', m.repeat_dc_al_coda()],
+    ['DsAlFine', m.repeat_ds_al_fine()],
+    ['DsAlCoda', m.repeat_ds_al_coda()],
   ]);
   const fingerChoices = $derived([
     ['none', m.fingering_none()],
@@ -2213,6 +2238,12 @@
     remark(engine?.dynamicSet(sources(), chosen === 'none' ? undefined : chosen));
   }
 
+  /// Puts a rehearsal mark or a repeat sign on the bar selected, or takes it
+  /// off.
+  function setMark(change: MarkChange) {
+    remark(engine?.markSet(sources(), JSON.stringify(change)));
+  }
+
   /// The same, for the notehead every selected note takes.
   function shape() {
     const first = readingOf(notes[0]);
@@ -2566,6 +2597,23 @@
                     </ContextMenu.Sub>
                     {@render menuItem(m.ctx_crescendo(), () => hairpin('Crescendo'), keysFor('crescendo'))}
                     {@render menuItem(m.ctx_diminuendo(), () => hairpin('Diminuendo'), keysFor('diminuendo'))}
+                  {/if}
+                  {#if placeMarks}
+                    <ContextMenu.Sub>
+                      <ContextMenu.SubTrigger class="menu-item">
+                        <span>{m.ctx_text_signs()}</span>
+                        <Icon name="right" size={14} />
+                      </ContextMenu.SubTrigger>
+                      <ContextMenu.SubContent class="menu">
+                        {#each rehearsalChoices as [style, label] (style)}
+                          {@render menuToggle(label, () => setMark({ Rehearsal: style }), placeMarks.rehearsal === style)}
+                        {/each}
+                        <ContextMenu.Separator class="menu-separator" />
+                        {#each repeatChoices as [sign, label] (sign)}
+                          {@render menuToggle(label, () => setMark({ Repeat: sign }), placeMarks.repeats.includes(sign))}
+                        {/each}
+                      </ContextMenu.SubContent>
+                    </ContextMenu.Sub>
                   {/if}
                   {#if chords.length > 0}
                     <ContextMenu.Sub>

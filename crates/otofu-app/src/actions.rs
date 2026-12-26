@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, sync::LazyLock};
 
 use eframe::egui;
 use otofu_model::{Articulation, Clef, NoteValue, NoteheadShape};
-use otofu_session::{BarChange, View};
+use otofu_session::{BarChange, RehearsalStyle, RepeatSign, View};
 use serde::Deserialize;
 
 use crate::{editor::Fit, prefs::Paper};
@@ -116,6 +116,10 @@ pub enum Action {
     Articulation(Articulation),
     /// The page menu's Fermata, a toggle.
     Fermata,
+    /// A rehearsal mark from the page menu's Text and Signs submenu, a toggle.
+    Rehearsal(RehearsalStyle),
+    /// A repeat sign from the same submenu, a toggle.
+    Repeat(RepeatSign),
     /// A choice from the bar's view menu: the full score or one part.
     ShowView(View),
     /// A choice from the bar's speed menu: a percentage of the written tempo.

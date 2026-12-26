@@ -8,7 +8,7 @@
 
 use otofu_formats::Format;
 use otofu_model::{Articulation, Barline, Clef, Key, NoteheadShape};
-use otofu_session::BarChange;
+use otofu_session::{BarChange, RehearsalStyle, RepeatSign};
 
 use crate::{
     actions::{self, Action, Binding},
@@ -433,6 +433,44 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
             }));
             kinds.push(plain(Action::Crescendo, Msg::CtxCrescendo));
             kinds.push(plain(Action::Diminuendo, Msg::CtxDiminuendo));
+        }
+        if let Some(there) = editor.place_marks() {
+            let choice = |action, text, checked| {
+                Entry::Item(Item {
+                    checked: Some(checked),
+                    ..item(action, text)
+                })
+            };
+            let styles = [
+                (RehearsalStyle::Letter, Msg::CtxRehearsalLetter),
+                (RehearsalStyle::Number, Msg::CtxRehearsalNumber),
+                (RehearsalStyle::Measure, Msg::CtxRehearsalMeasure),
+            ];
+            let repeats = [
+                (RepeatSign::Segno, Msg::CtxSegno),
+                (RepeatSign::Coda, Msg::CtxCoda),
+                (RepeatSign::ToCoda, Msg::RepeatToCoda),
+                (RepeatSign::Fine, Msg::RepeatFine),
+                (RepeatSign::DcAlFine, Msg::RepeatDcAlFine),
+                (RepeatSign::DcAlCoda, Msg::RepeatDcAlCoda),
+                (RepeatSign::DsAlFine, Msg::RepeatDsAlFine),
+                (RepeatSign::DsAlCoda, Msg::RepeatDsAlCoda),
+            ];
+            let entries = styles
+                .into_iter()
+                .map(|(style, text)| {
+                    let ticked = there.rehearsal == Some(style);
+                    choice(Action::Rehearsal(style), text, ticked)
+                })
+                .chain([Entry::Separator])
+                .chain(repeats.into_iter().map(|(sign, text)| {
+                    choice(Action::Repeat(sign), text, there.repeats.contains(&sign))
+                }))
+                .collect();
+            kinds.push(Entry::Submenu(Menu {
+                kind: Kind::Plain(Msg::CtxTextSigns),
+                entries,
+            }));
         }
         if chords {
             let articulations = [
