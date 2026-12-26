@@ -1,8 +1,9 @@
 //! Hairpins. Not spanners: each is a start and a stop among the directions of
 //! two events, which nothing but their order on the staff joins.
 
-use crate::Session;
 use crate::bars::paired;
+use crate::marks::{Sounding, host};
+use crate::{GripEnd, Session};
 use otofu_engrave::layout::{Attached, Source};
 use otofu_model::{
     Beats, Command, Direction, DirectionKind, Event, EventAt, Hairpin, Id, Located, Staff,
@@ -15,8 +16,9 @@ use std::collections::BTreeMap;
 pub(super) struct End {
     pub(super) event: Id,
     pub(super) index: usize,
+    pub(super) voice: u8,
     /// The bar, and the moment in it with the direction's own offset counted.
-    at: (usize, Beats),
+    pub(super) at: (usize, Beats),
 }
 
 /// A hairpin, paired over the whole staff. `stop` is `None` for a start that
@@ -26,9 +28,9 @@ pub(super) struct Wedge {
     number: u8,
     shape: Hairpin,
     /// The voice it starts in.
-    voice: u8,
-    start: End,
-    stop: Option<End>,
+    pub(super) voice: u8,
+    pub(super) start: End,
+    pub(super) stop: Option<End>,
 }
 
 impl Wedge {
@@ -39,7 +41,7 @@ impl Wedge {
 
 /// The hairpins of a staff in order, and the stops no start takes with their
 /// numbers.
-fn wedges(staff: &Staff) -> (Vec<Wedge>, Vec<(u8, End)>) {
+pub(super) fn wedges(staff: &Staff) -> (Vec<Wedge>, Vec<(u8, End)>) {
     // In the order of the measures, voices, events and directions, which is
     // the order the engraver pairs them in.
     let mut ends = Vec::new();
@@ -60,9 +62,10 @@ fn wedges(staff: &Staff) -> (Vec<Wedge>, Vec<(u8, End)>) {
                     let end = End {
                         event: event.id(),
                         index,
+                        voice: voice.number,
                         at: (bar, onset + direction.offset),
                     };
-                    ends.push((number, shape, voice.number, end));
+                    ends.push((number, shape, end));
                 }
                 onset += event.whole_notes(&time);
             }
@@ -71,28 +74,28 @@ fn wedges(staff: &Staff) -> (Vec<Wedge>, Vec<(u8, End)>) {
 
     let lines: Vec<(u8, bool)> = ends
         .iter()
-        .map(|&(number, shape, ..)| (number, shape.is_some()))
+        .map(|&(number, shape, _)| (number, shape.is_some()))
         .collect();
     let mut lone: Vec<bool> = lines.iter().map(|&(_, opens)| !opens).collect();
     let mut wedges = Vec::new();
     for (start, stop) in paired(&lines) {
-        let (number, shape, voice, end) = ends[start];
+        let (number, shape, end) = ends[start];
         if let Some(stop) = stop {
             lone[stop] = false;
         }
         wedges.extend(shape.map(|shape| Wedge {
             number,
             shape,
-            voice,
+            voice: end.voice,
             start: end,
-            stop: stop.map(|stop| ends[stop].3),
+            stop: stop.map(|stop| ends[stop].2),
         }));
     }
     let stops = ends
         .into_iter()
         .zip(lone)
         .filter(|&(_, lone)| lone)
-        .map(|((number, .., end), _)| (number, end))
+        .map(|((number, _, end), _)| (number, end))
         .collect();
     (wedges, stops)
 }
@@ -101,6 +104,49 @@ fn wedges(staff: &Staff) -> (Vec<Wedge>, Vec<(u8, End)>) {
 /// `None`, so that the indices of the others stay what the wedges name, and
 /// each event gets one `SetDirections`.
 pub(super) type Rewritten = BTreeMap<Id, Vec<Option<Direction>>>;
+
+/// A copy of `staff` as `rewritten` leaves it, to see how its marks then pair.
+pub(super) fn rewritten_staff(staff: &Staff, rewritten: &Rewritten) -> Staff {
+    let mut staff = staff.clone();
+    let events = staff
+        .measures
+        .iter_mut()
+        .flat_map(|measure| &mut measure.voices)
+        .flat_map(|voice| &mut voice.events);
+    for event in events {
+        if let Some(slots) = rewritten.get(&event.id()) {
+            *event.directions_mut() = slots.iter().flatten().cloned().collect();
+        }
+    }
+    staff
+}
+
+/// A number no hairpin of `others`, and no stop left alone, has in the bars
+/// from `from` to `to`: `keep` where it is free, else the lowest. A number to
+/// itself over those bars, not merely a pairing that comes out right over the
+/// staff, since the engraver pairs one system at a time.
+fn free_number<'a>(
+    others: impl Iterator<Item = &'a Wedge>,
+    stops: &[(u8, End)],
+    (from, to): (usize, usize),
+    keep: Option<u8>,
+) -> Option<u8> {
+    let meets = |first: usize, last: usize| first <= to && from <= last;
+    let kept = others.filter(|wedge| {
+        meets(
+            wedge.start.at.0,
+            wedge.stop.map_or(usize::MAX, |stop| stop.at.0),
+        )
+    });
+    let lone = stops.iter().filter(|(_, stop)| meets(stop.at.0, stop.at.0));
+    let taken: Vec<u8> = kept
+        .map(|wedge| wedge.number)
+        .chain(lone.map(|&(number, _)| number))
+        .collect();
+    keep.into_iter()
+        .chain(1..=u8::MAX)
+        .find(|number| !taken.contains(number))
+}
 
 impl Session {
     pub(super) fn slots<'a>(
@@ -302,26 +348,8 @@ impl Session {
                     continue;
                 }
 
-                // A number to itself over the bars it covers, not merely a
-                // pairing that comes out right over the staff: the engraver
-                // pairs one system at a time.
-                let meets = |from: usize, to: usize| from <= aim.stop.0 && aim.start.0 <= to;
-                let kept = aim.wedges.iter().filter(|wedge| {
-                    !goes(wedge)
-                        && meets(
-                            wedge.start.at.0,
-                            wedge.stop.map_or(usize::MAX, |stop| stop.at.0),
-                        )
-                });
-                let lone = aim
-                    .stops
-                    .iter()
-                    .filter(|(_, stop)| meets(stop.at.0, stop.at.0));
-                let taken: Vec<u8> = kept
-                    .map(|wedge| wedge.number)
-                    .chain(lone.map(|&(number, _)| number))
-                    .collect();
-                let number = (1..=u8::MAX).find(|number| !taken.contains(number))?;
+                let kept = aim.wedges.iter().filter(|wedge| !goes(wedge));
+                let number = free_number(kept, &aim.stops, (aim.start.0, aim.stop.0), None)?;
                 let direction = |kind, offset| Direction {
                     kind,
                     placement: None,
@@ -351,5 +379,116 @@ impl Session {
             })
             .collect();
         (!commands.is_empty()).then_some(commands)
+    }
+
+    /// `wedge` of a staff with `end` hung at `moment`, and what its ink is
+    /// named by afterwards. `None` where no voice of that bar lets it pair.
+    pub(super) fn hairpin_moved(
+        &self,
+        part: usize,
+        staff: usize,
+        wedge: &Wedge,
+        end: GripEnd,
+        moment: (usize, Beats),
+    ) -> Option<(Rewritten, Source)> {
+        let held = &self.score.parts[part].staves[staff];
+        let (had, lone) = wedges(held);
+        let stop = wedge.stop?;
+        let (gone, kept) = match end {
+            GripEnd::From => (wedge.start, stop),
+            GripEnd::To => (stop, wedge.start),
+        };
+        let ends = match end {
+            GripEnd::From => (moment, stop.at),
+            GripEnd::To => (wedge.start.at, moment),
+        };
+        let same = |other: &Wedge| {
+            (other.start.event, other.start.index) == (wedge.start.event, wedge.start.index)
+        };
+        let number = free_number(
+            had.iter().filter(|other| !same(other)),
+            &lone,
+            (ends.0.0, ends.1.0),
+            Some(wedge.number),
+        )?;
+
+        // What the hairpins of the staff are to be, however they are written.
+        let pairing = |wedges: &[Wedge]| {
+            let mut pairs: Vec<_> = wedges
+                .iter()
+                .map(|wedge| {
+                    let stop = wedge.stop.map(|stop| stop.at);
+                    let opens = wedge.shape == Hairpin::Crescendo;
+                    (wedge.start.at, stop, wedge.number, opens)
+                })
+                .collect();
+            pairs.sort_unstable();
+            pairs
+        };
+        let mut wanted: Vec<Wedge> = had.clone();
+        for other in wanted.iter_mut().filter(|other| same(other)) {
+            other.number = number;
+            other.start.at = ends.0;
+            other.stop = Some(End { at: ends.1, ..stop });
+        }
+        let wanted = pairing(&wanted);
+
+        let (events, _) = self.sounding(part, staff, moment.0)?;
+        // In the bar of the other end, both must be in its voice to stay in
+        // order.
+        let voices = if moment.0 == kept.at.0 {
+            vec![kept.voice]
+        } else {
+            let mut others: Vec<u8> = events.iter().map(|sounding| sounding.voice).collect();
+            others.sort_unstable();
+            [wedge.voice, kept.voice]
+                .into_iter()
+                .chain(others)
+                .collect()
+        };
+        for voice in voices {
+            let in_voice: Vec<Sounding> = events
+                .iter()
+                .filter(|sounding| sounding.voice == voice)
+                .copied()
+                .collect();
+            let Some(&on) = host(&in_voice, moment.1) else {
+                continue;
+            };
+
+            let mut rewritten = Rewritten::new();
+            let mut moved = self.slots(&mut rewritten, gone.event)[gone.index].take()?;
+            moved.offset = moment.1 - on.onset;
+            // The nudge belonged to where it was.
+            moved.shift = 0;
+            let renumber = |kind: &mut DirectionKind| match kind {
+                DirectionKind::HairpinStart { number: held, .. }
+                | DirectionKind::HairpinStop { number: held } => *held = number,
+                _ => {}
+            };
+            renumber(&mut moved.kind);
+            if number != wedge.number
+                && let Some(direction) = &mut self.slots(&mut rewritten, kept.event)[kept.index]
+            {
+                renumber(&mut direction.kind);
+            }
+            let slots = self.slots(&mut rewritten, on.event.id());
+            // Where one event holds both, the start is listed first.
+            let ahead = (end == GripEnd::From && on.event.id() == kept.event).then_some(kept.index);
+            slots.insert(ahead.unwrap_or(slots.len()), Some(moved));
+
+            let (paired, left) = wedges(&rewritten_staff(held, &rewritten));
+            if left.len() != lone.len() || pairing(&paired) != wanted {
+                continue;
+            }
+            let name = paired.iter().find(|other| {
+                other.number == number
+                    && other.start.at == ends.0
+                    && other.stop.is_some_and(|stop| stop.at == ends.1)
+            })?;
+            let name = Source::attached(name.start.event, Attached::Direction, name.start.index);
+            return Some((rewritten, name));
+        }
+        None
     }
 }

@@ -8,7 +8,7 @@ use otofu_model::{
     TimeSignature, Voice,
     percussion::{DRUM_KEYS, drum},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 
 /// A place in the score to enter at, exact where a click is approximate.
@@ -22,7 +22,7 @@ pub struct Caret {
 }
 
 /// The caret as drawn, in the page's staff spaces.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CaretLine {
     pub page: usize,
     pub x: f32,

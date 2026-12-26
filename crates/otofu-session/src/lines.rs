@@ -1,17 +1,22 @@
 //! Lines over a run of notes, what an octave line does to the pitches under
-//! it, and what keeps a line over its notes.
+//! it, what keeps a line over its notes, and the moving of a line's ends.
 
-use crate::hairpins::Rewritten;
+use crate::hairpins::{Rewritten, Wedge, rewritten_staff, wedges};
 use crate::marks::{self, Sounding, host};
-use crate::{BarAt, BarRange, Session};
-use otofu_engrave::layout::{Attached, Source};
+use crate::{BarAt, BarRange, Caret, CaretLine, Session};
+use otofu_drawlist::{PathCommand, Point, Rect};
+use otofu_engrave::hit::{self, Target};
+use otofu_engrave::layout::{Attached, Mark, MarkKind, MarkRole, Source};
+use otofu_engrave::metrics::Metrics;
+use otofu_engrave::staffpos::STAFF_LINES;
 use otofu_model::{
     Beats, Chord, Command, Direction, DirectionKind, Event, EventAt, Id, Located, NotePlacement,
     Ornament, OrnamentKind, Part, Pitch, Placement, Score, Spanner, SpannerKind, Staff,
     TimeSignature,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::mem::discriminant;
 
 /// A line [`Session::line_toggle`] draws over what is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +34,84 @@ pub enum LineKind {
     /// Pedal signs.
     Pedal,
     PedalLine,
+}
+
+/// An end of a line: the earlier or the later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GripEnd {
+    From,
+    To,
+}
+
+/// An end of a line taken hold of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineGrip {
+    /// Names the line's ink, as a click on it does.
+    pub line: Source,
+    pub end: GripEnd,
+}
+
+/// Where an end can be dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LineStop {
+    /// A measure of the staff of the end.
+    pub measure: Id,
+    pub onset: Beats,
+    /// Where to show it, as a caret is shown.
+    pub drawn: CaretLine,
+}
+
+/// What dropping an end does.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LineMove {
+    pub commands: Vec<Command>,
+    /// Names the line's ink once the commands are applied.
+    pub line: Source,
+}
+
+/// An end of a gripped line, as the score has it.
+#[derive(Debug, Clone, Copy)]
+struct Tip {
+    staff: usize,
+    voice: u8,
+    /// The bar, and the moment in it with a direction's offset counted.
+    moment: Moment,
+}
+
+/// A line with two ends that can be moved. Its spanners have their ends in the
+/// order of time.
+enum Shape<'a> {
+    Slur(Spanner),
+    Octave(Spanner),
+    Trill(Spanner),
+    Hairpin(Wedge),
+    Pedal(Vec<PedalMark<'a>>),
+}
+
+struct Gripped<'a> {
+    part: usize,
+    /// The earlier end, then the later.
+    tips: [Tip; 2],
+    /// What its ink is named by, the name a click gives first.
+    names: Vec<Source>,
+    shape: Shape<'a>,
+}
+
+impl Gripped<'_> {
+    /// Hairpins, slurs and pedals keep a length; the other lines cover their
+    /// end chords, and may shrink to one.
+    fn keeps_length(&self) -> bool {
+        !matches!(self.shape, Shape::Octave(_) | Shape::Trill(_))
+    }
+}
+
+/// How far the lines of its kind before and after let a line's ends go.
+#[derive(Default)]
+struct Limits {
+    /// Where the one before ends.
+    lo: Option<Moment>,
+    /// Where the one after starts.
+    hi: Option<Moment>,
 }
 
 /// The kinds that can be turned into one another.
@@ -107,6 +190,88 @@ fn moments(chords: &[Timed]) -> HashMap<Id, Moment> {
         .iter()
         .map(|timed| (timed.chord.id, timed.moment))
         .collect()
+}
+
+/// When each note of these chords and of their graces sounds.
+fn note_moments(chords: &[Timed]) -> HashMap<Id, Moment> {
+    chords
+        .iter()
+        .flat_map(|timed| {
+            let graces = timed.chord.graces.iter().flat_map(|grace| &grace.notes);
+            graces
+                .chain(&timed.chord.notes)
+                .map(|note| (note.id, timed.moment))
+        })
+        .collect()
+}
+
+/// `from` and `to` moved out until no tie joins a note under an octave line
+/// between them to one outside it, in any voice, since the two would differ in
+/// pitch.
+fn over_ties(
+    spanners: &[Spanner],
+    notes: &HashMap<Id, Moment>,
+    (mut from, mut to): (Moment, Moment),
+) -> (Moment, Moment) {
+    loop {
+        let before = (from, to);
+        for tie in spanners {
+            if tie.kind != SpannerKind::Tie {
+                continue;
+            }
+            let (Some(&one), Some(&other)) = (notes.get(&tie.from), notes.get(&tie.to)) else {
+                continue;
+            };
+            if (from..=to).contains(&one) != (from..=to).contains(&other) {
+                from = from.min(one).min(other);
+                to = to.max(one).max(other);
+            }
+        }
+        if before == (from, to) {
+            return before;
+        }
+    }
+}
+
+/// Where each event of a staff starts, and with `ends` where each bar ends.
+fn onsets(staff: &Staff, ends: bool) -> BTreeSet<Moment> {
+    let mut moments = BTreeSet::new();
+    let mut time = TimeSignature::new(4, 4);
+    for (bar, measure) in staff.measures.iter().enumerate() {
+        if let Some(stated) = &measure.attributes.time {
+            time = stated.clone();
+        }
+        let mut longest = Beats::default();
+        let mut empty = true;
+        for voice in &measure.voices {
+            empty &= voice.events.is_empty();
+            let mut onset = Beats::default();
+            for event in &voice.events {
+                moments.insert((bar, onset));
+                onset += event.whole_notes(&time);
+            }
+            longest = longest.max(onset);
+        }
+        // A mark needs an event to hang on.
+        if ends && !empty {
+            // A free bar is as long as its longest voice.
+            let length = match time {
+                TimeSignature::Free => longest,
+                _ => time.measure_length(),
+            };
+            moments.insert((bar, length));
+        }
+    }
+    moments
+}
+
+fn widened(rect: Rect, slack: f32) -> Rect {
+    Rect::new(
+        rect.left - slack,
+        rect.top - slack,
+        rect.right + slack,
+        rect.bottom + slack,
+    )
 }
 
 /// The chords a line from `from` to `to` ends on: both in one voice where a
@@ -323,32 +488,50 @@ fn drawn_as_line(pedal: &[PedalMark]) -> bool {
 /// Puts a down or an up of a pedal in the list of an event that starts at
 /// `onset`, ahead of the marks of its side that come after it. An up goes ahead
 /// of a down at its own moment too, since marks pair in the order listed.
-fn put_pedal(
-    slots: &mut Vec<Option<Direction>>,
-    onset: Beats,
-    kind: DirectionKind,
-    offset: Beats,
-    sung: bool,
-) {
-    let up = kind == DirectionKind::PedalUp;
-    let moment = onset + offset;
+fn put_pedal(slots: &mut Vec<Option<Direction>>, onset: Beats, direction: Direction, sung: bool) {
+    let up = direction.kind == DirectionKind::PedalUp;
+    let moment = onset + direction.offset;
+    let below = is_below(&direction, sung);
     let place = slots.iter().position(|held| {
         held.as_ref().is_some_and(|held| {
             let at = onset + held.offset;
             is_pedal(&held.kind)
-                && is_below(held, sung) != sung
+                && is_below(held, sung) == below
                 && (at > moment || up && at == moment && held.kind != DirectionKind::PedalUp)
         })
     });
-    let direction = Direction {
+    slots.insert(place.unwrap_or(slots.len()), Some(direction));
+}
+
+/// A pedal mark with no side stated, `offset` into its event.
+fn unplaced(kind: DirectionKind, offset: Beats) -> Direction {
+    Direction {
         kind,
         placement: None,
         source_height: None,
         offset,
         shift: 0,
         align: None,
-    };
-    slots.insert(place.unwrap_or(slots.len()), Some(direction));
+    }
+}
+
+/// The voice a mark of a pedal is to hang in so that it keeps its place among
+/// the others of its bar: that of the one of its side before it, else of the
+/// one after. Marks in `gone` are passed over.
+fn voice_among(
+    marks: &[PedalMark],
+    (bar, onset): Moment,
+    below: bool,
+    gone: &HashSet<(Id, usize)>,
+) -> Option<u8> {
+    let kept = marks.iter().filter(|mark| {
+        mark.moment.0 == bar && mark.below == below && !gone.contains(&(mark.event, mark.index))
+    });
+    let before = kept.clone().filter(|mark| mark.moment.1 <= onset);
+    before
+        .max_by_key(|mark| mark.moment.1)
+        .or_else(|| kept.min_by_key(|mark| mark.moment.1))
+        .map(|mark| mark.voice)
 }
 
 /// What an octave line displaces: every chord from `from` to `to`, in any
@@ -631,36 +814,7 @@ impl Session {
                     continue;
                 };
 
-                // No tie may join a note under the line to one outside it, in
-                // any voice, since the two would differ in pitch.
-                let notes: HashMap<Id, Moment> = chords
-                    .iter()
-                    .flat_map(|timed| {
-                        let graces = timed.chord.graces.iter().flat_map(|grace| &grace.notes);
-                        graces
-                            .chain(&timed.chord.notes)
-                            .map(|note| (note.id, timed.moment))
-                    })
-                    .collect();
-                loop {
-                    let before = (from, to);
-                    for tie in &written.spanners {
-                        if tie.kind != SpannerKind::Tie {
-                            continue;
-                        }
-                        let (Some(&one), Some(&other)) = (notes.get(&tie.from), notes.get(&tie.to))
-                        else {
-                            continue;
-                        };
-                        if (from..=to).contains(&one) != (from..=to).contains(&other) {
-                            from = from.min(one).min(other);
-                            to = to.max(one).max(other);
-                        }
-                    }
-                    if before == (from, to) {
-                        break;
-                    }
-                }
+                (from, to) = over_ties(&written.spanners, &note_moments(&chords), (from, to));
 
                 // Even a chord not held may be an end, since either of two at a
                 // moment covers the same notes.
@@ -1021,18 +1175,7 @@ impl Session {
         // in its bar, else of the one after it, or another pedal could come to
         // stand between the two of the new one, or the new one between its two.
         let marks = pedal_marks(under, sung);
-        let voice_in = |(bar, onset): Moment| {
-            let kept = marks.iter().filter(|mark| {
-                mark.moment.0 == bar
-                    && mark.below != sung
-                    && !gone.contains(&(mark.event, mark.index))
-            });
-            let before = kept.clone().filter(|mark| mark.moment.1 <= onset);
-            before
-                .max_by_key(|mark| mark.moment.1)
-                .or_else(|| kept.min_by_key(|mark| mark.moment.1))
-                .map(|mark| mark.voice)
-        };
+        let voice_in = |moment| voice_among(&marks, moment, !sung, &gone);
         let (events, _) = self.sounding(part, staff, from.0)?;
         let of = |events: &[Sounding<'_>], voice: u8| -> Vec<usize> {
             (0..events.len())
@@ -1067,15 +1210,13 @@ impl Session {
         put_pedal(
             self.slots(rewritten, down.event.id()),
             down.onset,
-            DirectionKind::PedalDown { line },
-            from.1 - down.onset,
+            unplaced(DirectionKind::PedalDown { line }, from.1 - down.onset),
             sung,
         );
         put_pedal(
             self.slots(rewritten, up.event.id()),
             up.onset,
-            DirectionKind::PedalUp,
-            to.1 - up.onset,
+            unplaced(DirectionKind::PedalUp, to.1 - up.onset),
             sung,
         );
         Some(())
@@ -1256,5 +1397,700 @@ impl Session {
             }
         }
         commands
+    }
+
+    /// The line with ink named `source`, where it has two ends to move.
+    fn gripped(&self, source: Source) -> Option<Gripped<'_>> {
+        match source.attachment() {
+            None => self.gripped_spanner(source.id),
+            Some((Attached::Direction, _)) => {
+                if let Some(wedge) = self.picked_hairpins(std::iter::once(source)).pop() {
+                    let stop = wedge.stop?;
+                    let Some(Located::Chord(at) | Located::Rest(at)) =
+                        self.score.locate(wedge.start.event)
+                    else {
+                        return None;
+                    };
+                    let tip = |end: crate::hairpins::End| Tip {
+                        staff: at.staff,
+                        voice: end.voice,
+                        moment: end.at,
+                    };
+                    // A part of a wedge past a system break is named by its
+                    // stop.
+                    let names = [wedge.start, stop]
+                        .map(|end| Source::attached(end.event, Attached::Direction, end.index));
+                    return Some(Gripped {
+                        part: at.part,
+                        tips: [tip(wedge.start), tip(stop)],
+                        names: names.into(),
+                        shape: Shape::Hairpin(wedge),
+                    });
+                }
+                let (at, _) = self.pedal_ink(source)?;
+                let pedal = self.picked_pedals([source]).pop()?;
+                let (down, up) = (pedal[0], *pedal.last()?);
+                if *up.kind != DirectionKind::PedalUp {
+                    return None;
+                }
+                let tip = |mark: PedalMark| Tip {
+                    staff: at.staff,
+                    voice: mark.voice,
+                    moment: mark.moment,
+                };
+                let names = vec![Source::attached(
+                    down.event,
+                    Attached::Direction,
+                    down.index,
+                )];
+                Some(Gripped {
+                    part: at.part,
+                    tips: [tip(down), tip(up)],
+                    names,
+                    shape: Shape::Pedal(pedal),
+                })
+            }
+            Some(_) => None,
+        }
+    }
+
+    /// A slur, octave line or trill line with both ends on chords.
+    fn gripped_spanner(&self, id: Id) -> Option<Gripped<'_>> {
+        let (part, mut line) = self
+            .score
+            .parts
+            .iter()
+            .enumerate()
+            .find_map(|(part, held)| {
+                let line = held.spanners.iter().find(|line| line.id == id)?;
+                Some((part, *line))
+            })?;
+        // A slur from a grace note is left alone, since no command can put one
+        // back.
+        let tip = |chord: Id| {
+            let Located::Chord(at) = self.score.locate(chord)? else {
+                return None;
+            };
+            let measure = &self.score.parts[at.part].staves[at.staff].measures[at.measure];
+            Some(Tip {
+                staff: at.staff,
+                voice: measure.voices[at.voice].number,
+                moment: (at.measure, self.onset_of(at)?),
+            })
+        };
+        let mut tips = [tip(line.from)?, tip(line.to)?];
+        if tips[1].moment < tips[0].moment {
+            tips.swap(0, 1);
+            std::mem::swap(&mut line.from, &mut line.to);
+        }
+        let one_staff = tips[0].staff == tips[1].staff;
+        let shape = match line.kind {
+            SpannerKind::Slur => Shape::Slur(line),
+            SpannerKind::OctaveLine { octaves } if one_staff && octaves != 0 => Shape::Octave(line),
+            SpannerKind::TrillLine if one_staff => Shape::Trill(line),
+            _ => return None,
+        };
+        Some(Gripped {
+            part,
+            tips,
+            names: vec![Source::new(id)],
+            shape,
+        })
+    }
+
+    /// How far `point` is from an end of a line as drawn, where it is on the
+    /// line's ink in the system with that end's bar, and within the end's
+    /// reach. The second number tells apart two ends equally far, which slack
+    /// past both can make.
+    fn end_reach(
+        &self,
+        line: &Gripped,
+        end: GripEnd,
+        page: usize,
+        point: Point,
+        slack: f32,
+        metrics: &Metrics,
+    ) -> Option<(f32, f32)> {
+        let tip = line.tips[end as usize];
+        // Only the system with the end's bar: elsewhere the line is cut.
+        let (on, system, _) = self.drawn_moment(tip.moment.0, tip.moment.1)?;
+        if on != page {
+            return None;
+        }
+        let ink: Vec<&Mark> = system
+            .marks()
+            .filter(|mark| {
+                mark.source
+                    .is_some_and(|source| line.names.contains(&source))
+            })
+            .collect();
+        let under = |mark: &Mark| widened(hit::bounds(mark, metrics), slack).contains(point);
+
+        // The sign and the star of a sign pedal are its two ends, whole.
+        if let Shape::Pedal(pedal) = &line.shape
+            && !drawn_as_line(pedal)
+        {
+            let sign = match end {
+                GripEnd::From => "keyboardPedalPed",
+                GripEnd::To => "keyboardPedalUp",
+            };
+            let mark = ink.iter().find(|mark| {
+                matches!(&mark.kind, MarkKind::Glyph(glyph) if glyph.glyph == sign) && under(mark)
+            })?;
+            let rect = hit::bounds(mark, metrics);
+            return Some((0.0, (point.x - (rect.left + rect.right) * 0.5).abs()));
+        }
+        if !ink.iter().any(|mark| under(mark)) {
+            return None;
+        }
+
+        let curve = matches!(line.shape, Shape::Slur(_));
+        let points: Vec<Point> = ink
+            .iter()
+            .flat_map(|mark| match &mark.kind {
+                MarkKind::Path(shape) if curve => match shape.path.commands[..] {
+                    [
+                        PathCommand::MoveTo(from),
+                        PathCommand::CubicTo { to, .. },
+                        ..,
+                    ] => vec![from, to],
+                    _ => Vec::new(),
+                },
+                _ => {
+                    let rect = hit::bounds(mark, metrics);
+                    let y = (rect.top + rect.bottom) * 0.5;
+                    vec![Point::new(rect.left, y), Point::new(rect.right, y)]
+                }
+            })
+            .collect();
+        let first = *points.iter().min_by(|a, b| a.x.total_cmp(&b.x))?;
+        let last = *points.iter().max_by(|a, b| a.x.total_cmp(&b.x))?;
+        let true_end = match end {
+            GripEnd::From => first,
+            GripEnd::To => last,
+        };
+        let reach = ((last.x - first.x) / 3.0).min(1.0);
+        let mut away = (point.x.clamp(first.x, last.x) - true_end.x).abs();
+        // A curve rises from its ends, so height tells too. The others are
+        // level, and their ink bounds it.
+        if curve {
+            away = away.hypot(((point.y - true_end.y).abs() - slack).max(0.0));
+        }
+        (away <= reach).then_some((away, (point.x - true_end.x).abs()))
+    }
+
+    /// The end of a line that a press at `point` takes hold of: that of a
+    /// hairpin, slur, octave line, trill line or pedal within a staff space of
+    /// it, or a third of the line's length where that is less. The sign and the
+    /// star are the ends of a sign pedal. Where a line is cut at a system break
+    /// it has no end.
+    ///
+    /// `None` where a click at `point` would pick something else, or away from
+    /// every end.
+    pub fn line_grip(&self, page: usize, point: Point, slack: f32) -> Option<LineGrip> {
+        let drawn = self.layout.pages.get(page)?;
+        let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.engraved.lines);
+        let of_a_line = |target: &Target| {
+            matches!(
+                target.role,
+                MarkRole::Hairpin
+                    | MarkRole::Slur
+                    | MarkRole::OctaveLine
+                    | MarkRole::TrillLine
+                    | MarkRole::Pedal
+            )
+        };
+        let under: Vec<Target> = hit::targets(drawn, &metrics)
+            .into_iter()
+            .filter(|target| widened(target.rect, slack).contains(point))
+            .collect();
+        if !of_a_line(under.first()?) {
+            return None;
+        }
+
+        // Where lines lie over one another, the nearest end of any of them.
+        let mut seen = HashSet::new();
+        under
+            .iter()
+            .filter(|target| of_a_line(target) && seen.insert(target.source))
+            .filter_map(|target| self.gripped(target.source))
+            .flat_map(|line| {
+                [GripEnd::From, GripEnd::To]
+                    .into_iter()
+                    .filter_map(|end| {
+                        let away = self.end_reach(&line, end, page, point, slack, &metrics)?;
+                        let line = line.names[0];
+                        Some((away, LineGrip { line, end }))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .min_by(|(a, _), (b, _)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))
+            .map(|(_, grip)| grip)
+    }
+
+    /// The other lines of `line`'s kind that are before and after it on its
+    /// staff, hairpins of its voice and pedals of its side only. Slurs have no
+    /// such limit.
+    fn limits(&self, line: &Gripped) -> Limits {
+        let part = &self.score.parts[line.part];
+        let staff = &part.staves[line.tips[0].staff];
+        let lengths = bar_lengths(staff);
+        let at = |moment: Moment| barred(moment, &lengths);
+        // The others, as where each starts and ends.
+        let others: Vec<(Moment, Moment)> = match &line.shape {
+            Shape::Slur(_) => Vec::new(),
+            Shape::Octave(own) | Shape::Trill(own) => {
+                let chords = moments(&timed(staff));
+                part.spanners
+                    .iter()
+                    .filter(|other| {
+                        other.id != own.id
+                            && discriminant(&other.kind) == discriminant(&own.kind)
+                            && !matches!(other.kind, SpannerKind::OctaveLine { octaves: 0 })
+                    })
+                    .filter_map(|other| {
+                        let (&one, &two) = (chords.get(&other.from)?, chords.get(&other.to)?);
+                        Some((one.min(two), one.max(two)))
+                    })
+                    .collect()
+            }
+            Shape::Hairpin(own) => wedges(staff)
+                .0
+                .iter()
+                .filter(|other| {
+                    other.voice == own.voice
+                        && (other.start.event, other.start.index)
+                            != (own.start.event, own.start.index)
+                })
+                .map(|other| {
+                    let start = at(other.start.at);
+                    (start, other.stop.map_or(start, |stop| at(stop.at)))
+                })
+                .collect(),
+            Shape::Pedal(own) => staff_pedals(staff, self.is_sung(line.part, line.tips[0].staff))
+                .iter()
+                .filter(|other| {
+                    other[0].below == own[0].below
+                        && (other[0].event, other[0].index) != (own[0].event, own[0].index)
+                })
+                .map(|other| {
+                    let start = other[0].at;
+                    let up = other
+                        .last()
+                        .filter(|mark| *mark.kind == DirectionKind::PedalUp);
+                    (start, up.map_or(start, |mark| mark.at))
+                })
+                .collect(),
+        };
+
+        let [from, to] = line.tips.map(|tip| at(tip.moment));
+        // Two that keep a length may meet; two that cover their ends may not.
+        let meets = line.keeps_length();
+        Limits {
+            lo: others
+                .iter()
+                .map(|&(_, end)| end)
+                .filter(|&end| end < from || meets && end == from)
+                .max(),
+            hi: others
+                .iter()
+                .map(|&(start, _)| start)
+                .filter(|&start| start > to || meets && start == to)
+                .min(),
+        }
+    }
+
+    /// The moments `end` of `line` may be dropped at: chords of its voice for a
+    /// slur or a trill line, chords of its staff for an octave line, and for a
+    /// hairpin every event of its staff, for a pedal of its part, and for the
+    /// later end of either each barline. None of them passes the other end or `limits`, but for the
+    /// moment it stands at now, which may be none of these.
+    fn end_stops(&self, line: &Gripped, end: GripEnd, limits: &Limits) -> BTreeSet<Moment> {
+        let tip = line.tips[end as usize];
+        let staff = &self.score.parts[line.part].staves[tip.staff];
+        let lengths = bar_lengths(staff);
+        let candidates = match line.shape {
+            Shape::Slur(_) | Shape::Octave(_) | Shape::Trill(_) => timed(staff)
+                .iter()
+                .filter(|timed| matches!(line.shape, Shape::Octave(_)) || timed.voice == tip.voice)
+                .map(|timed| timed.moment)
+                .collect(),
+            Shape::Hairpin(_) => onsets(staff, end == GripEnd::To),
+            // Written under the lowest staff, a pedal is for all of them.
+            Shape::Pedal(_) => {
+                let staves = &self.score.parts[line.part].staves;
+                let mut moments: BTreeSet<Moment> = staves
+                    .iter()
+                    .flat_map(|staff| onsets(staff, end == GripEnd::To))
+                    .collect();
+                let empty = |bar: usize| {
+                    let voices = staff.measures.get(bar).map(|measure| &measure.voices);
+                    voices.is_none_or(|voices| voices.iter().all(|voice| voice.events.is_empty()))
+                };
+                moments.retain(|&(bar, _)| !empty(bar));
+                moments
+            }
+        };
+
+        let meets = line.keeps_length();
+        let other = barred(line.tips[1 - end as usize].moment, &lengths);
+        let mut stops: BTreeSet<Moment> = candidates
+            .into_iter()
+            .filter(|&moment| {
+                let at = barred(moment, &lengths);
+                match end {
+                    GripEnd::From => {
+                        (at < other || !meets && at == other)
+                            && limits.lo.is_none_or(|lo| at > lo || meets && at == lo)
+                    }
+                    GripEnd::To => {
+                        (at > other || !meets && at == other)
+                            && limits.hi.is_none_or(|hi| at < hi || meets && at == hi)
+                    }
+                }
+            })
+            .collect();
+        // So that an end can be let go where it was taken up.
+        stops.insert(tip.moment);
+        stops
+    }
+
+    /// Where the two ends stand once `end` is dropped at `moment`, one of its
+    /// stops. An octave line goes on over ties, as when it is drawn, and `None`
+    /// where that takes it onto the next one.
+    fn dropped(
+        &self,
+        line: &Gripped,
+        end: GripEnd,
+        moment: Moment,
+        limits: &Limits,
+    ) -> Option<[Moment; 2]> {
+        let mut ends = line.tips.map(|tip| tip.moment);
+        if ends[end as usize] == moment {
+            return Some(ends);
+        }
+        ends[end as usize] = moment;
+        if matches!(line.shape, Shape::Octave(_)) {
+            let part = &self.score.parts[line.part];
+            let notes = note_moments(&timed(&part.staves[line.tips[0].staff]));
+            let (from, to) = over_ties(&part.spanners, &notes, (ends[0], ends[1]));
+            if limits.lo.is_some_and(|lo| from <= lo) || limits.hi.is_some_and(|hi| to >= hi) {
+                return None;
+            }
+            ends = [from, to];
+        }
+        Some(ends)
+    }
+
+    /// Where the end would go with the pointer at `point`: the stop nearest by
+    /// x in the system under the pointer, or else the nearest system of the
+    /// page, always on the line's own staff. `None` where the page has nowhere
+    /// for it.
+    pub fn line_stop(&self, grip: &LineGrip, page: usize, point: Point) -> Option<LineStop> {
+        let line = self.gripped(grip.line)?;
+        let tip = line.tips[grip.end as usize];
+        let limits = self.limits(&line);
+        let stops = self.end_stops(&line, grip.end, &limits);
+
+        // Every system, with the first bar it draws.
+        let systems: Vec<_> = self
+            .layout
+            .pages
+            .iter()
+            .enumerate()
+            .flat_map(|(page, held)| held.systems.iter().map(move |system| (page, system)))
+            .filter_map(|(page, system)| {
+                Some((page, system, system.staves.first()?.measures.first()?.index))
+            })
+            .collect();
+        // Those of this page that draw the staff, the nearest first, with the
+        // bars each holds.
+        let mut near: Vec<(f32, std::ops::Range<usize>, f32)> = systems
+            .iter()
+            .enumerate()
+            .filter(|(_, (on, ..))| *on == page)
+            .filter_map(|(at, &(_, system, first))| {
+                let staff = system
+                    .staves
+                    .iter()
+                    .find(|staff| (staff.part, staff.staff) == (line.part, tip.staff))?;
+                let top = system.staves.first()?.top;
+                let bottom = system.staves.last()?.top + (STAFF_LINES - 1) as f32;
+                let away = (top - point.y).max(point.y - bottom).max(0.0);
+                let end = systems.get(at + 1).map_or(usize::MAX, |&(.., first)| first);
+                Some((away, first..end, staff.top))
+            })
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        for (_, bars, top) in near {
+            let first = (bars.start, Beats::default());
+            let past = (bars.end, Beats::default());
+            let mut here: Vec<(f32, Moment)> = stops
+                .range(first..past)
+                .filter_map(|&moment| {
+                    let drawn = self.line_drawn(&line, tip.staff, moment)?;
+                    (drawn.page == page && drawn.top == top)
+                        .then_some(((drawn.x - point.x).abs(), moment))
+                })
+                .collect();
+            here.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (_, moment) in here {
+                let Some(ends) = self.dropped(&line, grip.end, moment, &limits) else {
+                    continue;
+                };
+                let moment = ends[grip.end as usize];
+                let staff = &self.score.parts[line.part].staves[tip.staff];
+                return Some(LineStop {
+                    measure: staff.measures.get(moment.0)?.id,
+                    onset: moment.1,
+                    drawn: self.line_drawn(&line, tip.staff, moment)?,
+                });
+            }
+        }
+        None
+    }
+
+    fn line_drawn(
+        &self,
+        line: &Gripped,
+        staff: usize,
+        (measure, onset): Moment,
+    ) -> Option<CaretLine> {
+        self.caret_line(&Caret {
+            part: line.part,
+            staff,
+            measure,
+            onset,
+        })
+    }
+
+    /// Moves the end to the stop. A slur or a line over chords stays the same
+    /// spanner, and an octave line leaves every note where it stands on the
+    /// page. A hairpin or pedal hangs on the events at its new moment.
+    ///
+    /// `None` where the end stays where it was, or cannot go there.
+    pub fn line_move(&self, grip: &LineGrip, stop: &LineStop) -> Option<LineMove> {
+        let line = self.gripped(grip.line)?;
+        let at = grip.end as usize;
+        let tip = line.tips[at];
+        let staff = &self.score.parts[line.part].staves[tip.staff];
+        let bar = staff
+            .measures
+            .iter()
+            .position(|measure| measure.id == stop.measure)?;
+        let moment = (bar, stop.onset);
+        let limits = self.limits(&line);
+        if !self.end_stops(&line, grip.end, &limits).contains(&moment) {
+            return None;
+        }
+        let ends = self.dropped(&line, grip.end, moment, &limits)?;
+        if ends == line.tips.map(|tip| tip.moment) {
+            return None;
+        }
+
+        let (commands, name) = match &line.shape {
+            Shape::Hairpin(wedge) => {
+                let (rewritten, name) =
+                    self.hairpin_moved(line.part, tip.staff, wedge, grip.end, moment)?;
+                (marks::set_directions(rewritten).collect(), name)
+            }
+            Shape::Pedal(pedal) => {
+                let (rewritten, name) =
+                    self.pedal_moved(line.part, tip.staff, pedal, grip.end, moment)?;
+                (marks::set_directions(rewritten).collect(), name)
+            }
+            &Shape::Slur(own) => {
+                let chord = timed(staff)
+                    .iter()
+                    .find(|timed| timed.voice == tip.voice && timed.moment == moment)?
+                    .chord
+                    .id;
+                let mut spanner = own;
+                match grip.end {
+                    GripEnd::From => spanner.from = chord,
+                    GripEnd::To => spanner.to = chord,
+                }
+                let commands = vec![
+                    Command::RemoveSpanner { id: own.id },
+                    Command::AddSpanner { spanner },
+                ];
+                (commands, line.names[0])
+            }
+            &(Shape::Octave(own) | Shape::Trill(own)) => {
+                let trill = matches!(line.shape, Shape::Trill(_));
+                let mut chords = timed(staff);
+                chords.retain(|timed| !trill || timed.voice == tip.voice);
+                let (from, to) = end_chords(&chords, ends[0], ends[1], |timed| {
+                    let own = [own.from, own.to].contains(&timed.chord.id);
+                    (!own, timed.voice)
+                })?;
+                let spanner = Spanner { from, to, ..own };
+                let commands = if trill {
+                    let mut commands = vec![
+                        Command::RemoveSpanner { id: own.id },
+                        Command::AddSpanner { spanner },
+                    ];
+                    // The `tr` the line starts at goes where the start goes.
+                    let sign = match self.event_of(own.from) {
+                        Some(Event::Chord(chord)) => chord.ornament,
+                        _ => None,
+                    };
+                    if from != own.from
+                        && let Some(sign) = sign.filter(|sign| sign.kind == OrnamentKind::Trill)
+                    {
+                        commands.push(Command::SetOrnament {
+                            chord: own.from,
+                            ornament: None,
+                        });
+                        commands.push(Command::SetOrnament {
+                            chord: from,
+                            ornament: Some(sign),
+                        });
+                    }
+                    commands
+                } else {
+                    let had = self.octave_lines(line.part, &moments(&chords));
+                    let lines: Vec<Spanner> = had
+                        .into_iter()
+                        .map(|held| if held.id == own.id { spanner } else { held })
+                        .collect();
+                    self.with_octave_lines(line.part, tip.staff, &lines)
+                };
+                (commands, line.names[0])
+            }
+        };
+        Some(LineMove {
+            commands,
+            line: name,
+        })
+    }
+
+    /// `pedal` with `end` hung at `moment`, and what its ink is named by
+    /// afterwards. Retakes left outside it come off. `None` where no voice of
+    /// that bar lets it pair.
+    fn pedal_moved(
+        &self,
+        part: usize,
+        staff: usize,
+        pedal: &[PedalMark],
+        end: GripEnd,
+        moment: Moment,
+    ) -> Option<(Rewritten, Source)> {
+        let held = &self.score.parts[part].staves[staff];
+        let sung = self.is_sung(part, staff);
+        let lengths = bar_lengths(held);
+        let (down, up) = (pedal[0], *pedal.last()?);
+        let below = down.below;
+        let down_moves = end == GripEnd::From;
+        let (from, to) = if down_moves {
+            (moment, up.moment)
+        } else {
+            (down.moment, moment)
+        };
+        let kept = if down_moves { up } else { down };
+        let (start, stop) = (barred(from, &lengths), barred(to, &lengths));
+        let moves = |mark: &&PedalMark| match mark.kind {
+            DirectionKind::PedalDown { .. } => down_moves,
+            DirectionKind::PedalUp => !down_moves,
+            _ => false,
+        };
+        let cut = |mark: &&PedalMark| {
+            *mark.kind == DirectionKind::PedalChange && !(start < mark.at && mark.at < stop)
+        };
+        let gone: HashSet<(Id, usize)> = pedal
+            .iter()
+            .filter(|mark| moves(mark) || cut(mark))
+            .map(|mark| (mark.event, mark.index))
+            .collect();
+
+        // What the pedals of the staff are to be, however they are written.
+        let tag = |kind: &DirectionKind| match kind {
+            DirectionKind::PedalDown { line: false } => 0,
+            DirectionKind::PedalDown { line: true } => 1,
+            DirectionKind::PedalChange => 2,
+            _ => 3,
+        };
+        let shape = |pedal: &[PedalMark]| -> (bool, Vec<(Moment, u8)>) {
+            let marks = pedal.iter().map(|mark| (mark.moment, tag(mark.kind)));
+            (pedal[0].below, marks.collect())
+        };
+        let mut wanted: Vec<_> = staff_pedals(held, sung)
+            .iter()
+            .map(|other| {
+                if (other[0].event, other[0].index) != (down.event, down.index) {
+                    return shape(other);
+                }
+                let marks = other
+                    .iter()
+                    .filter(|mark| !cut(mark))
+                    .map(|mark| {
+                        let at = if moves(&mark) { moment } else { mark.moment };
+                        (at, tag(mark.kind))
+                    })
+                    .collect();
+                (below, marks)
+            })
+            .collect();
+        wanted.sort();
+
+        let (events, _) = self.sounding(part, staff, moment.0)?;
+        // In the bar of the other end, both must be in its voice to stay in
+        // order.
+        let voices: Vec<u8> = if moment.0 == kept.moment.0 {
+            vec![kept.voice]
+        } else {
+            let marks = pedal_marks(held, sung);
+            let mut others: Vec<u8> = events.iter().map(|sounding| sounding.voice).collect();
+            others.sort_unstable();
+            voice_among(&marks, moment, below, &gone)
+                .into_iter()
+                .chain([kept.voice])
+                .chain(others)
+                .collect()
+        };
+        for voice in voices {
+            let in_voice: Vec<Sounding> = events
+                .iter()
+                .filter(|sounding| sounding.voice == voice)
+                .copied()
+                .collect();
+            let Some(&on) = host(&in_voice, moment.1) else {
+                continue;
+            };
+
+            let mut rewritten = Rewritten::new();
+            for mark in pedal.iter().filter(cut) {
+                self.slots(&mut rewritten, mark.event)[mark.index] = None;
+            }
+            // All taken before any is put back, which moves the places after it.
+            let moved: Vec<Direction> = pedal
+                .iter()
+                .filter(moves)
+                .filter_map(|mark| self.slots(&mut rewritten, mark.event)[mark.index].take())
+                .collect();
+            for mut direction in moved {
+                direction.offset = moment.1 - on.onset;
+                // The nudge belonged to where it was.
+                direction.shift = 0;
+                let slots = self.slots(&mut rewritten, on.event.id());
+                put_pedal(slots, on.onset, direction, sung);
+            }
+
+            let after = rewritten_staff(held, &rewritten);
+            let pedals = staff_pedals(&after, sung);
+            let mut got: Vec<_> = pedals.iter().map(|pedal| shape(pedal)).collect();
+            got.sort();
+            if got != wanted {
+                continue;
+            }
+            let first = pedals
+                .iter()
+                .map(|pedal| pedal[0])
+                .find(|first| first.below == below && first.moment == from)?;
+            let name = Source::attached(first.event, Attached::Direction, first.index);
+            return Some((rewritten, name));
+        }
+        None
     }
 }

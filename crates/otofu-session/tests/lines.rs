@@ -1,17 +1,20 @@
 //! Octave lines, trill lines and pedals put over the held notes, turned and
-//! taken off, and lines kept over their notes through other edits.
+//! taken off, lines kept over their notes through other edits, and the ends of
+//! lines dragged to other notes.
 
 use otofu_document::Document;
 use otofu_drawlist::Point;
 use otofu_engrave::EngraveOptions;
-use otofu_engrave::layout::{Attached, MarkKind, MarkRole, Source};
+use otofu_engrave::hit;
+use otofu_engrave::layout::{Attached, MarkKind, MarkRole, PathCommand, Source};
+use otofu_engrave::metrics::Metrics;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Beats, Blank, Chord, Clef, Command, Direction, DirectionKind, Duration, Event,
-    GlissandoLine, Grace, Id, Note, NotePlacement, NoteValue, Ornament, OrnamentKind, Pitch, Rest,
-    Score, Spanner, SpannerKind, Step, TimeSignature, Transpose, Voice,
+    GlissandoLine, Grace, Hairpin, Id, Note, NotePlacement, NoteValue, Ornament, OrnamentKind,
+    Pitch, Placement, Rest, Score, Spanner, SpannerKind, Step, TimeSignature, Transpose, Voice,
 };
-use otofu_session::{EntryMode, LineKind, Session, View};
+use otofu_session::{EntryMode, GripEnd, LineGrip, LineKind, LineMove, LineStop, Session, View};
 use std::collections::{HashMap, HashSet};
 
 macro_rules! font_or_skip {
@@ -1628,4 +1631,863 @@ fn pedal_comes_back_from_musicxml() {
         };
         assert_eq!(at(&again), at(&session));
     }
+}
+
+/// The font again, for a test that has found it is there: it cannot be copied.
+fn bravura() -> SmuflFont {
+    let assets = otofu_font::assets_dir().expect("font assets");
+    SmuflFont::load_bravura(&assets).expect("unreadable assets")
+}
+
+/// How far a press may miss by in these tests.
+const SLACK: f32 = 0.1;
+
+/// The leftmost and rightmost points of the ink named `line` on the first page:
+/// the ends of a curve, else the middle of the sides of the boxes.
+fn tips(session: &Session, line: Source) -> (Point, Point) {
+    let metrics = Metrics::new(session.music_font(), &NominalText);
+    let points: Vec<Point> = session.layout().pages[0]
+        .systems
+        .iter()
+        .flat_map(|system| system.marks())
+        .filter(|mark| mark.source == Some(line))
+        .flat_map(|mark| match &mark.kind {
+            MarkKind::Path(shape) => match shape.path.commands[..] {
+                [
+                    PathCommand::MoveTo(from),
+                    PathCommand::CubicTo { to, .. },
+                    ..,
+                ] => [from, to],
+                _ => panic!("a curve"),
+            },
+            _ => {
+                let rect = hit::bounds(mark, &metrics);
+                let y = (rect.top + rect.bottom) * 0.5;
+                [Point::new(rect.left, y), Point::new(rect.right, y)]
+            }
+        })
+        .collect();
+    let by_x = |a: &&Point, b: &&Point| a.x.total_cmp(&b.x);
+    (
+        *points.iter().min_by(by_x).expect("the line is drawn"),
+        *points.iter().max_by(by_x).expect("the line is drawn"),
+    )
+}
+
+/// What names the ink of each line of `role`, in the order drawn.
+fn named(session: &Session, role: MarkRole) -> Vec<Source> {
+    let mut names = Vec::new();
+    for page in &session.layout().pages {
+        for mark in page.systems.iter().flat_map(|system| system.marks()) {
+            if mark.role() == role
+                && let Some(source) = mark.source
+                && !names.contains(&source)
+            {
+                names.push(source);
+            }
+        }
+    }
+    names
+}
+
+fn only(session: &Session, role: MarkRole) -> Source {
+    match named(session, role)[..] {
+        [source] => source,
+        ref names => panic!("one line, not {names:?}"),
+    }
+}
+
+/// A point of the pointer at the head of `note`.
+fn over(session: &Session, note: Id) -> Point {
+    beside(session, note, 0.6, 2.0)
+}
+
+fn gripped(session: &Session, at: Point) -> LineGrip {
+    session
+        .line_grip(0, at, SLACK)
+        .unwrap_or_else(|| panic!("no end at {at:?}"))
+}
+
+fn stop_at(session: &Session, grip: &LineGrip, to: Point) -> LineStop {
+    session.line_stop(grip, 0, to).expect("somewhere to stop")
+}
+
+/// Drags the end at `at` to `to`.
+fn drag(session: &mut Session, at: Point, to: Point) -> LineMove {
+    let grip = gripped(session, at);
+    let stop = stop_at(session, &grip, to);
+    let moved = session.line_move(&grip, &stop).expect("a move");
+    session
+        .apply(moved.commands.clone())
+        .expect("the batch applies");
+    moved
+}
+
+/// Drags `end` of the one line of `role` to `to`.
+fn drag_end(session: &mut Session, role: MarkRole, end: GripEnd, to: Point) -> LineMove {
+    let (left, right) = tips(session, only(session, role));
+    let at = match end {
+        GripEnd::From => left,
+        GripEnd::To => right,
+    };
+    drag(session, at, to)
+}
+
+/// Where a stop is, as a bar and a moment in quarters.
+fn at_of(session: &Session, staff: usize, stop: &LineStop) -> At {
+    let bar = session.score().parts[0].staves[staff]
+        .measures
+        .iter()
+        .position(|measure| measure.id == stop.measure)
+        .expect("a measure of the staff");
+    let quarters = stop.onset * 4;
+    assert!(quarters.is_integer());
+    (bar, quarters.to_integer())
+}
+
+/// The hairpins of the first staff, paired by number in the order the engraver
+/// collects them: the voice and moment of each end.
+fn hairpins(session: &Session) -> Vec<((u8, At), (u8, At))> {
+    let mut open: HashMap<u8, (u8, At)> = HashMap::new();
+    let mut pairs = Vec::new();
+    let measures = &session.score().parts[0].staves[0].measures;
+    for (bar, measure) in measures.iter().enumerate() {
+        for voice in &measure.voices {
+            let mut onset = Beats::default();
+            for event in &voice.events {
+                for direction in event.directions() {
+                    let quarters = (onset + direction.offset) * 4;
+                    assert!(quarters.is_integer());
+                    let end = (voice.number, (bar, quarters.to_integer()));
+                    match direction.kind {
+                        DirectionKind::HairpinStart { number, .. } => {
+                            assert!(open.insert(number, end).is_none(), "two of {number}");
+                        }
+                        DirectionKind::HairpinStop { number } => {
+                            let start = open.remove(&number).expect("a start before the stop");
+                            pairs.push((start, end));
+                        }
+                        _ => {}
+                    }
+                }
+                onset += event.whole_notes(&TimeSignature::new(4, 4));
+            }
+        }
+    }
+    assert!(open.is_empty(), "a start with no stop");
+    pairs.sort_by_key(|&((_, from), _)| from);
+    pairs
+}
+
+/// Draws a crescendo from the first note to the second.
+fn wedge(session: &mut Session, from: Id, to: Id) {
+    let commands = session
+        .hairpin_toggle(&held([from, to]), Hairpin::Crescendo)
+        .expect("a hairpin");
+    session.apply(commands).expect("the batch applies");
+}
+
+fn slur(session: &mut Session, from: Id, to: Id) {
+    let commands = session.slur_toggle(&[from, to]).expect("a slur");
+    session.apply(commands).expect("the batch applies");
+}
+
+fn slurs(session: &Session) -> Vec<Spanner> {
+    session.score().parts[0]
+        .spanners
+        .iter()
+        .filter(|line| line.kind == SpannerKind::Slur)
+        .copied()
+        .collect()
+}
+
+/// Twenty-four bars of quarters, which the page breaks into systems.
+fn long() -> Score {
+    scored(vec![quarters([Step::C, Step::D, Step::E, Step::F]); 24])
+}
+
+/// The first bar of the second system of the first page.
+fn second_system(session: &Session) -> usize {
+    let systems = &session.layout().pages[0].systems;
+    systems[1].staves[0].measures[0].index
+}
+
+#[test]
+fn end_is_gripped_only_near_a_true_end() {
+    let score = run();
+    let [c, d, e, f] = notes_at(&score, [(0, 0), (0, 1), (0, 2), (0, 3)]);
+    font_or_skip!();
+
+    let kinds = [
+        MarkRole::Hairpin,
+        MarkRole::Slur,
+        MarkRole::OctaveLine,
+        MarkRole::TrillLine,
+        MarkRole::Pedal,
+    ];
+    for role in kinds {
+        let mut session = opened(score.clone(), bravura());
+        match role {
+            MarkRole::Hairpin => wedge(&mut session, c, f),
+            MarkRole::Slur => slur(&mut session, c, f),
+            MarkRole::OctaveLine => toggle(&mut session, &held([c, f]), LineKind::OctaveUp),
+            MarkRole::TrillLine => toggle(&mut session, &held([c, f]), LineKind::Trill),
+            _ => toggle(&mut session, &held([c, f]), LineKind::PedalLine),
+        }
+        let line = only(&session, role);
+        let (left, right) = tips(&session, line);
+        let end = |point| session.line_grip(0, point, SLACK).map(|grip| grip.end);
+        assert_eq!(end(left), Some(GripEnd::From), "{role:?}");
+        assert_eq!(end(right), Some(GripEnd::To), "{role:?}");
+        assert_eq!(gripped(&session, left).line, line);
+        let middle = Point::new((left.x + right.x) * 0.5, (left.y + right.y) * 0.5);
+        assert_eq!(end(middle), None, "{role:?}");
+        // More than a staff space in from an end, on the ink of a level line.
+        if role != MarkRole::Slur {
+            assert_eq!(end(Point::new(left.x + 1.5, left.y)), None, "{role:?}");
+        }
+        // A note under the line is the note.
+        assert_eq!(end(over(&session, d)), None, "{role:?}");
+    }
+
+    // A hairpin over less than three spaces leaves its middle third alone.
+    let mut session = opened(score.clone(), bravura());
+    wedge(&mut session, c, d);
+    let (left, right) = tips(&session, only(&session, MarkRole::Hairpin));
+    let length = right.x - left.x;
+    let slack = 0.01;
+    let at = |part: f32| {
+        let point = Point::new(left.x + length * part, left.y);
+        session.line_grip(0, point, slack).map(|grip| grip.end)
+    };
+    assert_eq!(at(0.5), None);
+    assert_eq!(at(0.05), Some(GripEnd::From));
+
+    // The sign and the star are the two ends, whole.
+    let mut session = opened(score.clone(), bravura());
+    toggle(&mut session, &held([c, e]), LineKind::Pedal);
+    let glyphs = pedal_ink(&session);
+    let metrics = Metrics::new(session.music_font(), &NominalText);
+    let boxes: Vec<_> = session.layout().pages[0]
+        .systems
+        .iter()
+        .flat_map(|system| system.marks())
+        .filter(|mark| mark.role() == MarkRole::Pedal)
+        .map(|mark| hit::bounds(mark, &metrics))
+        .collect();
+    assert_eq!((glyphs.len(), boxes.len()), (2, 2));
+    for (rect, wanted) in boxes.iter().zip([GripEnd::From, GripEnd::To]) {
+        for x in [rect.left + 0.1, rect.right - 0.1] {
+            let point = Point::new(x, (rect.top + rect.bottom) * 0.5);
+            assert_eq!(gripped(&session, point).end, wanted);
+        }
+    }
+}
+
+#[test]
+fn end_is_not_the_cut_of_a_line_at_a_system_break() {
+    let score = long();
+    font_or_skip!();
+    let breaks = second_system(&opened(score.clone(), bravura()));
+    let from = note(&score, 0, breaks - 1, 0, 0);
+    let to = note(&score, 0, breaks, 0, 3);
+
+    for role in [
+        MarkRole::Hairpin,
+        MarkRole::Slur,
+        MarkRole::OctaveLine,
+        MarkRole::TrillLine,
+        MarkRole::Pedal,
+    ] {
+        let mut session = opened(score.clone(), bravura());
+        match role {
+            MarkRole::Hairpin => wedge(&mut session, from, to),
+            MarkRole::Slur => slur(&mut session, from, to),
+            MarkRole::OctaveLine => toggle(&mut session, &held([from, to]), LineKind::OctaveUp),
+            MarkRole::TrillLine => toggle(&mut session, &held([from, to]), LineKind::Trill),
+            _ => toggle(&mut session, &held([from, to]), LineKind::PedalLine),
+        }
+        // The pieces of the two systems, which a hairpin names apart.
+        let metrics = Metrics::new(session.music_font(), &NominalText);
+        let pieces: Vec<Vec<(Point, Point)>> = session.layout().pages[0].systems[..2]
+            .iter()
+            .map(|system| {
+                system
+                    .marks()
+                    .filter(|mark| mark.role() == role)
+                    .map(|mark| match &mark.kind {
+                        MarkKind::Path(shape) => match shape.path.commands[..] {
+                            [
+                                PathCommand::MoveTo(from),
+                                PathCommand::CubicTo { to, .. },
+                                ..,
+                            ] => (from, to),
+                            _ => panic!("a curve"),
+                        },
+                        _ => {
+                            let rect = hit::bounds(mark, &metrics);
+                            let y = (rect.top + rect.bottom) * 0.5;
+                            (Point::new(rect.left, y), Point::new(rect.right, y))
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let left = |system: &[(Point, Point)]| {
+            let points = system.iter().map(|piece| piece.0);
+            points.min_by(|a, b| a.x.total_cmp(&b.x)).expect("a piece")
+        };
+        let right = |system: &[(Point, Point)]| {
+            let points = system.iter().map(|piece| piece.1);
+            points.max_by(|a, b| a.x.total_cmp(&b.x)).expect("a piece")
+        };
+        let end = |point| session.line_grip(0, point, SLACK).map(|grip| grip.end);
+        assert_eq!(end(left(&pieces[0])), Some(GripEnd::From), "{role:?}");
+        assert_eq!(end(right(&pieces[0])), None, "{role:?}");
+        if role == MarkRole::Pedal {
+            // A pedal line cut by a break is drawn no further.
+            assert!(pieces[1].is_empty());
+            continue;
+        }
+        assert_eq!(end(left(&pieces[1])), None, "{role:?}");
+        assert_eq!(end(right(&pieces[1])), Some(GripEnd::To), "{role:?}");
+        // Both ends name the line as its start does.
+        assert_eq!(
+            gripped(&session, right(&pieces[1])).line,
+            gripped(&session, left(&pieces[0])).line,
+            "{role:?}"
+        );
+    }
+}
+
+#[test]
+fn end_of_a_hairpin_goes_to_a_note_and_to_the_barline() {
+    let score = run();
+    let [c, d, e, f] = notes_at(&score, [(0, 0), (0, 1), (0, 2), (0, 3)]);
+    let [g, a] = notes_at(&score, [(1, 0), (1, 1)]);
+    let mut session = opened(score, font_or_skip!());
+    wedge(&mut session, c, d);
+    let before = saved(&session);
+
+    let (_, right) = tips(&session, only(&session, MarkRole::Hairpin));
+    let grip = gripped(&session, right);
+    let stop = stop_at(&session, &grip, over(&session, a));
+    assert_eq!(at_of(&session, 0, &stop), (1, 1));
+    // The line that shows it stands where a caret would.
+    let caret = otofu_session::Caret {
+        part: 0,
+        staff: 0,
+        measure: 1,
+        onset: Beats::new(1, 4),
+    };
+    assert_eq!(Some(stop.drawn), session.caret_line(&caret));
+    let to = over(&session, a);
+    drag(&mut session, right, to);
+    assert_eq!(hairpins(&session), [((1, (0, 0)), (1, (1, 1)))]);
+    let (_, right) = tips(&session, only(&session, MarkRole::Hairpin));
+    assert!(right.x > over(&session, g).x, "drawn to the new note");
+    assert!(session.undo().is_some());
+    assert_eq!(saved(&session), before);
+    session.redo();
+
+    // The barline, just short of the next bar's first note.
+    let barline = session.layout().pages[0].systems[0].staves[0].measures[0].right;
+    drag_end(
+        &mut session,
+        MarkRole::Hairpin,
+        GripEnd::To,
+        Point::new(barline, right.y),
+    );
+    assert_eq!(hairpins(&session), [((1, (0, 0)), (1, (0, 4)))]);
+
+    // Its start goes to notes only, and keeps a length.
+    let to = over(&session, e);
+    drag_end(&mut session, MarkRole::Hairpin, GripEnd::From, to);
+    assert_eq!(hairpins(&session), [((1, (0, 2)), (1, (0, 4)))]);
+    let (left, _) = tips(&session, only(&session, MarkRole::Hairpin));
+    let grip = gripped(&session, left);
+    let stop = stop_at(&session, &grip, Point::new(barline + 20.0, left.y));
+    assert_eq!(at_of(&session, 0, &stop), (0, 3));
+    assert!(over(&session, f).x < barline);
+
+    // One over a single chord has both ends on one event.
+    let score = run();
+    let [c, e] = notes_at(&score, [(0, 0), (0, 2)]);
+    let mut session = opened(score, bravura());
+    let commands = session
+        .hairpin_toggle(&held([c]), Hairpin::Crescendo)
+        .expect("a hairpin");
+    session.apply(commands).expect("the batch applies");
+    let to = over(&session, e);
+    drag_end(&mut session, MarkRole::Hairpin, GripEnd::To, to);
+    assert_eq!(hairpins(&session), [((1, (0, 0)), (1, (0, 2)))]);
+}
+
+/// Two bars with a half note pair under the quarters, as voice 2.
+fn two_voices() -> Score {
+    let mut score = run();
+    for measure in &mut score.parts[0].staves[0].measures {
+        measure.voices.push(Voice {
+            number: 2,
+            events: [Step::C, Step::D]
+                .map(|step| Event::Chord(chord(NoteValue::Half, &[(step, 0, 4)])))
+                .into(),
+        });
+    }
+    score.assign_ids();
+    score
+}
+
+#[test]
+fn end_of_a_hairpin_in_voice_two_still_pairs() {
+    let score = two_voices();
+    let [low, mid] = [0, 1].map(|at| note(&score, 0, 0, 1, at));
+    let higher = note(&score, 0, 1, 1, 1);
+    let [d, f] = notes_at(&score, [(0, 1), (0, 3)]);
+    let [g, a] = notes_at(&score, [(1, 0), (1, 1)]);
+    let mut session = opened(score, font_or_skip!());
+    wedge(&mut session, low, mid);
+    assert_eq!(hairpins(&session), [((2, (0, 0)), (2, (0, 2)))]);
+
+    // To a note of the first voice, in the middle of the second's half note.
+    let to = over(&session, f);
+    drag_end(&mut session, MarkRole::Hairpin, GripEnd::To, to);
+    assert_eq!(hairpins(&session), [((2, (0, 0)), (2, (0, 3)))]);
+    // To the next bar, and the start into the middle of a note.
+    let to = over(&session, higher);
+    drag_end(&mut session, MarkRole::Hairpin, GripEnd::To, to);
+    assert_eq!(hairpins(&session), [((2, (0, 0)), (2, (1, 2)))]);
+    let to = over(&session, d);
+    drag_end(&mut session, MarkRole::Hairpin, GripEnd::From, to);
+    assert_eq!(hairpins(&session), [((2, (0, 1)), (2, (1, 2)))]);
+    // Into the bar of the stop, between the voices' notes.
+    let to = over(&session, a);
+    drag_end(&mut session, MarkRole::Hairpin, GripEnd::From, to);
+    assert_eq!(hairpins(&session), [((2, (1, 1)), (2, (1, 2)))]);
+    let to = over(&session, g);
+    drag_end(&mut session, MarkRole::Hairpin, GripEnd::From, to);
+    assert_eq!(hairpins(&session), [((2, (1, 0)), (2, (1, 2)))]);
+    assert_eq!(named(&session, MarkRole::Hairpin).len(), 1);
+}
+
+#[test]
+fn end_of_a_hairpin_takes_a_free_number_where_it_meets_another() {
+    let score = two_voices();
+    let [c, d] = notes_at(&score, [(0, 0), (0, 1)]);
+    let [low, mid] = [0, 1].map(|at| note(&score, 0, 1, 1, at));
+    let high = note(&score, 0, 1, 1, 1);
+    let mut session = opened(score, font_or_skip!());
+    wedge(&mut session, c, d);
+    wedge(&mut session, low, mid);
+    let numbers = |session: &Session| {
+        let measures = &session.score().parts[0].staves[0].measures;
+        let mut numbers: Vec<u8> = measures
+            .iter()
+            .flat_map(|measure| &measure.voices)
+            .flat_map(|voice| &voice.events)
+            .flat_map(Event::directions)
+            .filter_map(|direction| match direction.kind {
+                DirectionKind::HairpinStart { number, .. } => Some(number),
+                _ => None,
+            })
+            .collect();
+        numbers.sort_unstable();
+        numbers
+    };
+    assert_eq!(numbers(&session), [1, 1], "bars apart");
+
+    let to = over(&session, high);
+    let first = named(&session, MarkRole::Hairpin)[0];
+    let (_, right) = tips(&session, first);
+    drag(&mut session, right, to);
+    assert_eq!(numbers(&session), [1, 2]);
+    assert_eq!(
+        hairpins(&session),
+        [((1, (0, 0)), (1, (1, 2))), ((2, (1, 0)), (2, (1, 2)))]
+    );
+}
+
+#[test]
+fn end_does_not_pass_the_next_line() {
+    let score = run();
+    let [c, d, e, f] = notes_at(&score, [(0, 0), (0, 1), (0, 2), (0, 3)]);
+    let [g, a, high] = notes_at(&score, [(1, 0), (1, 1), (1, 3)]);
+    font_or_skip!();
+    let far = |session: &Session, end: GripEnd, role: MarkRole, nth: usize| {
+        let (left, right) = tips(session, named(session, role)[nth]);
+        let (at, x) = match end {
+            GripEnd::From => (left, 0.0),
+            GripEnd::To => (right, 1000.0),
+        };
+        let grip = gripped(session, at);
+        assert_eq!(grip.end, end);
+        let stop = stop_at(session, &grip, Point::new(x, at.y));
+        at_of(session, 0, &stop)
+    };
+
+    // Hairpins may meet.
+    let mut session = opened(score.clone(), bravura());
+    wedge(&mut session, c, d);
+    wedge(&mut session, g, a);
+    assert_eq!(far(&session, GripEnd::To, MarkRole::Hairpin, 0), (1, 0));
+    assert_eq!(far(&session, GripEnd::From, MarkRole::Hairpin, 1), (0, 1));
+
+    // Pedals may meet too.
+    let mut session = opened(score.clone(), bravura());
+    toggle(&mut session, &held([c, d]), LineKind::PedalLine);
+    toggle(&mut session, &held([g, a]), LineKind::PedalLine);
+    assert_eq!(far(&session, GripEnd::To, MarkRole::Pedal, 0), (1, 0));
+    assert_eq!(far(&session, GripEnd::From, MarkRole::Pedal, 1), (0, 2));
+
+    // Lines over chords stop one chord short.
+    for (role, kind) in [
+        (MarkRole::OctaveLine, LineKind::OctaveUp),
+        (MarkRole::TrillLine, LineKind::Trill),
+    ] {
+        let mut session = opened(score.clone(), bravura());
+        toggle(&mut session, &held([c, d]), kind);
+        toggle(&mut session, &held([g, a]), kind);
+        assert_eq!(far(&session, GripEnd::To, role, 0), (0, 3));
+        assert_eq!(far(&session, GripEnd::From, role, 1), (0, 2));
+        // Nor past the line's own other end, which it may come down to.
+        assert_eq!(far(&session, GripEnd::From, role, 0), (0, 0));
+        assert_eq!(far(&session, GripEnd::To, role, 1), (1, 3));
+    }
+
+    // Slurs have no such limit.
+    let mut session = opened(score, bravura());
+    slur(&mut session, c, d);
+    slur(&mut session, e, f);
+    let (_, right) = tips(&session, named(&session, MarkRole::Slur)[0]);
+    let grip = gripped(&session, right);
+    let stop = stop_at(&session, &grip, over(&session, high));
+    assert_eq!(at_of(&session, 0, &stop), (1, 3));
+}
+
+#[test]
+fn end_of_an_octave_line_takes_in_notes_where_they_stand() {
+    let mut score = run();
+    let [c, d, e, f] = notes_at(&score, [(0, 0), (0, 1), (0, 2), (0, 3)]);
+    let [g, a, b, high] = notes_at(&score, [(1, 0), (1, 1), (1, 2), (1, 3)]);
+    font_or_skip!();
+    let mut session = under(score.clone(), &[(c, d)], bravura());
+    let heads_before = heads(&session);
+    let written = octaves(session.score(), 0);
+    let before = saved(&session);
+    let id = session.score().parts[0].spanners[0].id;
+
+    let to = over(&session, a);
+    drag_end(&mut session, MarkRole::OctaveLine, GripEnd::To, to);
+    assert_eq!(spans(&session), [(c, a)]);
+    assert_eq!(session.score().parts[0].spanners[0].id, id);
+    assert_eq!(
+        octaves(session.score(), 0),
+        [6, 6, 6, 6, 6, 6, 5, 6],
+        "E to A are under it now"
+    );
+    assert_unmoved(&session, &heads_before);
+    assert!(session.undo().is_some());
+    assert_eq!(saved(&session), before);
+    session.redo();
+
+    // And back off them, to one chord.
+    let to = over(&session, c);
+    drag_end(&mut session, MarkRole::OctaveLine, GripEnd::To, to);
+    assert_eq!(spans(&session), [(c, c)]);
+    assert_eq!(written, [6, 6, 5, 5, 5, 5, 5, 6]);
+    assert_eq!(octaves(session.score(), 0), [6, 5, 5, 5, 5, 5, 5, 6]);
+    assert_unmoved(&session, &heads_before);
+
+    // A dragged end goes on over a tie, as a drawn line does.
+    tie(&mut score, b, high);
+    if let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[1].voices[0].events[3] {
+        chord.notes[0].placement = NotePlacement::Pitched(Pitch::new(Step::B, 0, 5));
+    }
+    let mut session = under(score, &[(e, f)], bravura());
+    let (_, right) = tips(&session, only(&session, MarkRole::OctaveLine));
+    let grip = gripped(&session, right);
+    let stop = stop_at(&session, &grip, over(&session, b));
+    assert_eq!(at_of(&session, 0, &stop), (1, 3));
+    let heads_before = heads(&session);
+    let to = over(&session, b);
+    drag(&mut session, right, to);
+    assert_eq!(spans(&session), [(e, high)]);
+    assert_unmoved(&session, &heads_before);
+    let (left, _) = tips(&session, only(&session, MarkRole::OctaveLine));
+    let to = over(&session, g);
+    drag(&mut session, left, to);
+    assert_eq!(spans(&session), [(g, high)]);
+    assert_unmoved(&session, &heads_before);
+}
+
+#[test]
+fn end_of_a_slur_and_a_pedal() {
+    let score = run();
+    let [c, d, e, f] = notes_at(&score, [(0, 0), (0, 1), (0, 2), (0, 3)]);
+    let [g, a] = notes_at(&score, [(1, 0), (1, 1)]);
+    font_or_skip!();
+
+    let mut session = opened(score.clone(), bravura());
+    slur(&mut session, c, d);
+    let [first] = slurs(&session)[..] else {
+        panic!("one slur")
+    };
+    session
+        .apply(vec![Command::SetSpannerPlacement {
+            spanner: first.id,
+            placement: Some(Placement::Above),
+        }])
+        .expect("the batch applies");
+    let (_, right) = tips(&session, Source::new(first.id));
+    let to = over(&session, g);
+    drag(&mut session, right, to);
+    let [moved] = slurs(&session)[..] else {
+        panic!("one slur")
+    };
+    assert_eq!(
+        (moved.id, moved.placement, moved.from, moved.to),
+        (
+            first.id,
+            Some(Placement::Above),
+            first.from,
+            chord_holding(&session, g)
+        )
+    );
+    // The start cannot reach the end.
+    let (left, _) = tips(&session, Source::new(first.id));
+    let grip = gripped(&session, left);
+    let stop = stop_at(&session, &grip, over(&session, a));
+    assert_eq!(at_of(&session, 0, &stop), (0, 3));
+
+    // A sign pedal, by its star and then its sign.
+    let mut session = opened(score.clone(), bravura());
+    toggle(&mut session, &held([c, d]), LineKind::Pedal);
+    let star = pedal_ink(&session)[1].1;
+    let to = over(&session, g);
+    drag(&mut session, Point::new(star.x + 0.3, star.y - 0.3), to);
+    assert_eq!(pedals(session.score(), 0), [(false, (0, 0), (1, 0))]);
+    let sign = pedal_ink(&session)[0].1;
+    let to = over(&session, e);
+    drag(&mut session, Point::new(sign.x + 0.3, sign.y - 0.3), to);
+    assert_eq!(pedals(session.score(), 0), [(false, (0, 2), (1, 0))]);
+
+    // A retake left outside the pedal comes off with the move, and a side
+    // stated is kept.
+    let mut retaken = score;
+    let mark = |kind| Direction {
+        placement: Some(Placement::Above),
+        ..unstated(kind)
+    };
+    let events = &mut retaken.parts[0].staves[0].measures[0].voices[0].events;
+    events[0]
+        .directions_mut()
+        .push(mark(DirectionKind::PedalDown { line: true }));
+    events[1]
+        .directions_mut()
+        .push(mark(DirectionKind::PedalChange));
+    events[3]
+        .directions_mut()
+        .push(mark(DirectionKind::PedalUp));
+    let mut session = opened(retaken, bravura());
+    let sides = |session: &Session| -> Vec<(Option<Placement>, DirectionKind)> {
+        let measures = &session.score().parts[0].staves[0].measures;
+        measures
+            .iter()
+            .flat_map(|measure| &measure.voices[0].events)
+            .flat_map(Event::directions)
+            .map(|direction| (direction.placement, direction.kind.clone()))
+            .collect()
+    };
+    let to = over(&session, d);
+    drag_end(&mut session, MarkRole::Pedal, GripEnd::To, to);
+    let above = Some(Placement::Above);
+    assert_eq!(
+        sides(&session),
+        [
+            (above, DirectionKind::PedalDown { line: true }),
+            (above, DirectionKind::PedalUp),
+        ]
+    );
+    assert_eq!(pedals(session.score(), 0), [(true, (0, 0), (0, 1))]);
+    let to = over(&session, f);
+    drag_end(&mut session, MarkRole::Pedal, GripEnd::To, to);
+    assert_eq!(pedals(session.score(), 0), [(true, (0, 0), (0, 3))]);
+}
+
+#[test]
+fn end_of_a_pedal_on_a_piano_stays_on_the_lower_staff() {
+    let score = piano(silent());
+    let [c, d, e, f, g, ..] = right(&score);
+    font_or_skip!();
+    let mut session = opened(score, bravura());
+    toggle(&mut session, &held([c, d]), LineKind::Pedal);
+    assert_eq!(pedals(session.score(), 1), [(false, (0, 0), (0, 2))]);
+
+    // Its up stands at no event of that staff, and let go there it stays.
+    let star = pedal_ink(&session)[1].1;
+    let at = Point::new(star.x + 0.3, star.y - 0.3);
+    let grip = gripped(&session, at);
+    let stop = stop_at(&session, &grip, over(&session, e));
+    assert_eq!(at_of(&session, 1, &stop), (0, 2));
+    assert_eq!(session.line_move(&grip, &stop), None);
+
+    // It goes to the notes of the right hand, where the left has none.
+    let to = over(&session, f);
+    drag(&mut session, at, to);
+    assert_eq!(pedals(session.score(), 1), [(false, (0, 0), (0, 3))]);
+
+    let star = pedal_ink(&session)[1].1;
+    let to = over(&session, g);
+    drag(&mut session, Point::new(star.x + 0.3, star.y - 0.3), to);
+    assert_eq!(pedals(session.score(), 1), [(false, (0, 0), (1, 0))]);
+    assert_eq!(pedals(session.score(), 0), []);
+}
+
+fn unstated(kind: DirectionKind) -> Direction {
+    Direction {
+        kind,
+        placement: None,
+        source_height: None,
+        offset: Beats::default(),
+        shift: 0,
+        align: None,
+    }
+}
+
+#[test]
+fn end_of_a_pedal_keeps_its_order_with_two_voices() {
+    let score = two_voices();
+    let low = note(&score, 0, 0, 1, 1);
+    let [c, d, f] = notes_at(&score, [(0, 0), (0, 1), (0, 3)]);
+    let [g, a] = notes_at(&score, [(1, 0), (1, 1)]);
+    let mut session = opened(score, font_or_skip!());
+    toggle(&mut session, &held([c]), LineKind::PedalLine);
+    toggle(&mut session, &held([g, a]), LineKind::PedalLine);
+    let second = named(&session, MarkRole::Pedal)[1];
+    // Back over the notes of both voices, to where the first pedal ends.
+    for (onto, at) in [(f, (0, 3)), (low, (0, 2)), (d, (0, 1))] {
+        let (left, _) = tips(&session, *named(&session, MarkRole::Pedal).last().unwrap());
+        let to = over(&session, onto);
+        drag(&mut session, left, to);
+        let drawn = pedals(session.score(), 0);
+        assert_eq!(drawn, [(true, (0, 0), (0, 1)), (true, at, (1, 2))]);
+    }
+    assert_eq!(named(&session, MarkRole::Pedal).len(), 2);
+    assert_ne!(named(&session, MarkRole::Pedal)[1], second);
+}
+
+#[test]
+fn end_of_a_trill_line_takes_its_sign() {
+    let score = run();
+    let [c, e] = notes_at(&score, [(0, 0), (0, 2)]);
+    let [g, a] = notes_at(&score, [(1, 0), (1, 1)]);
+    let mut session = opened(score, font_or_skip!());
+    toggle(&mut session, &held([c, g]), LineKind::Trill);
+    let to = over(&session, e);
+    drag_end(&mut session, MarkRole::TrillLine, GripEnd::From, to);
+    let sign = |session: &Session, event| {
+        chord_of(session.score(), 0, 0, 0, event)
+            .ornament
+            .map(|ornament| ornament.kind)
+    };
+    assert_eq!(
+        (sign(&session, 0), sign(&session, 2)),
+        (None, Some(OrnamentKind::Trill))
+    );
+    let to = over(&session, a);
+    drag_end(&mut session, MarkRole::TrillLine, GripEnd::To, to);
+    let line = session.score().parts[0].spanners[0];
+    assert_eq!(
+        (line.from, line.to),
+        (chord_holding(&session, e), chord_holding(&session, a))
+    );
+}
+
+/// Every kind of line from `from` to `to`, each on a score of its own.
+fn one_of_each(score: &Score, from: Id, to: Id) -> Vec<(MarkRole, Session)> {
+    [
+        MarkRole::Hairpin,
+        MarkRole::Slur,
+        MarkRole::OctaveLine,
+        MarkRole::TrillLine,
+        MarkRole::Pedal,
+    ]
+    .map(|role| {
+        let mut session = opened(score.clone(), bravura());
+        match role {
+            MarkRole::Hairpin => wedge(&mut session, from, to),
+            MarkRole::Slur => slur(&mut session, from, to),
+            MarkRole::OctaveLine => toggle(&mut session, &held([from, to]), LineKind::OctaveUp),
+            MarkRole::TrillLine => toggle(&mut session, &held([from, to]), LineKind::Trill),
+            _ => toggle(&mut session, &held([from, to]), LineKind::PedalLine),
+        }
+        (role, session)
+    })
+    .into()
+}
+
+#[test]
+fn end_dropped_where_it_was_is_no_step() {
+    let score = run();
+    let [c, e] = notes_at(&score, [(0, 0), (0, 2)]);
+    font_or_skip!();
+    for (role, session) in one_of_each(&score, c, e) {
+        let line = only(&session, role);
+        let (left, right) = tips(&session, line);
+        for (at, end) in [(left, GripEnd::From), (right, GripEnd::To)] {
+            let grip = gripped(&session, at);
+            // A pedal comes up where the last note ends, the others stop where
+            // it starts.
+            let held = match end {
+                GripEnd::From => over(&session, c),
+                GripEnd::To if role == MarkRole::Pedal => over(&session, note(&score, 0, 0, 0, 3)),
+                GripEnd::To => over(&session, e),
+            };
+            let stop = stop_at(&session, &grip, held);
+            assert_eq!(session.line_move(&grip, &stop), None, "{role:?} {end:?}");
+
+            // Nor does a stop that is none of the line's.
+            let elsewhere = LineStop {
+                onset: Beats::new(1, 64),
+                ..stop
+            };
+            assert_eq!(session.line_move(&grip, &elsewhere), None, "{role:?}");
+            let no_measure = LineStop { measure: c, ..stop };
+            assert_eq!(session.line_move(&grip, &no_measure), None, "{role:?}");
+        }
+        // A grip on a line that is gone takes hold of nothing.
+        let grip = gripped(&session, left);
+        let other = opened(score.clone(), bravura());
+        assert_eq!(other.line_stop(&grip, 0, left), None, "{role:?}");
+    }
+}
+
+#[test]
+fn end_moved_names_the_line() {
+    let score = run();
+    let [c, e] = notes_at(&score, [(0, 0), (0, 2)]);
+    let [g, b] = notes_at(&score, [(1, 0), (1, 2)]);
+    font_or_skip!();
+    for (role, mut session) in one_of_each(&score, c, e) {
+        for (end, onto) in [(GripEnd::To, b), (GripEnd::From, g)] {
+            let to = over(&session, onto);
+            let moved = drag_end(&mut session, role, end, to);
+            assert_eq!(moved.line, only(&session, role), "{role:?} {end:?}");
+            let (left, _) = tips(&session, moved.line);
+            assert_eq!(gripped(&session, left).line, moved.line, "{role:?} {end:?}");
+        }
+    }
+
+    // Where another mark leaves the list of the start's event with it, the
+    // name follows.
+    let mut session = opened(score, bravura());
+    wedge(&mut session, c, e);
+    wedge(&mut session, g, b);
+    let second = named(&session, MarkRole::Hairpin)[1];
+    let (left, _) = tips(&session, second);
+    let to = over(&session, e);
+    let moved = drag(&mut session, left, to);
+    assert!(named(&session, MarkRole::Hairpin).contains(&moved.line));
+    let (left, _) = tips(&session, moved.line);
+    assert_eq!(gripped(&session, left).line, moved.line);
 }

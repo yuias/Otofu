@@ -17,9 +17,10 @@ use otofu_model::{
 };
 use otofu_session::{
     BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, ChordMark,
-    Entry, Held, KeyedEntry, Leave, LineKind, MarkChange, Marked, NewDocument, PartView,
-    PlaceMarks, Pressed, Reading, RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText,
-    TempoText, TextKind, TypeLine, TypePlace, TypeRefusal, Typed, View,
+    Entry, GripEnd, Held, KeyedEntry, Leave, LineGrip, LineKind, LineMove, LineStop, MarkChange,
+    Marked, NewDocument, PartView, PlaceMarks, Pressed, Reading, RehearsalStyle, RepeatSign,
+    RhythmRefusal, Session, StaffText, TempoText, TextKind, TypeLine, TypePlace, TypeRefusal,
+    Typed, View,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -127,6 +128,58 @@ fn a_line_kind_crosses_by_name() {
     assert_eq!(
         serde_json::from_str::<[LineKind; 2]>(&json).expect("and readable"),
         kinds
+    );
+}
+
+#[test]
+fn a_dragged_end_crosses_whole() {
+    let line = Source::nth(Id::UNASSIGNED, 8192);
+    let grip = LineGrip {
+        line,
+        end: GripEnd::To,
+    };
+    let json = serde_json::to_string(&grip).expect("writable");
+    assert_eq!(json, r#"{"line":{"id":0,"nth":8192},"end":"To"}"#);
+    assert_eq!(
+        serde_json::from_str::<LineGrip>(&json).expect("and readable"),
+        grip
+    );
+
+    let stop = LineStop {
+        measure: Id::UNASSIGNED,
+        onset: Beats::new(3, 4),
+        drawn: CaretLine {
+            page: 1,
+            x: 12.5,
+            top: 8.0,
+            bottom: 12.0,
+        },
+    };
+    let json = serde_json::to_string(&stop).expect("writable");
+    assert_eq!(
+        json,
+        concat!(
+            r#"{"measure":0,"onset":[3,4],"#,
+            r#""drawn":{"page":1,"x":12.5,"top":8.0,"bottom":12.0}}"#
+        )
+    );
+    assert_eq!(
+        serde_json::from_str::<LineStop>(&json).expect("and readable"),
+        stop
+    );
+
+    let moved = LineMove {
+        commands: vec![Command::RemoveSpanner { id: Id::UNASSIGNED }],
+        line,
+    };
+    let json = serde_json::to_string(&moved).expect("writable");
+    assert_eq!(
+        json,
+        r#"{"commands":[{"RemoveSpanner":{"id":0}}],"line":{"id":0,"nth":8192}}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<LineMove>(&json).expect("and readable"),
+        moved
     );
 }
 

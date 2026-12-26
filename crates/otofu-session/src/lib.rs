@@ -63,7 +63,7 @@ use curves::places;
 pub use keys::{Caret, CaretLine, KeyEntry, KeyEvent, KeyedEntry, Pressed, With};
 use keys::{notes_of, sign_context, voice_of};
 use lines::Displacement;
-pub use lines::LineKind;
+pub use lines::{GripEnd, LineGrip, LineKind, LineMove, LineStop};
 pub use marks::{
     MarkChange, PlaceMarks, RehearsalStyle, RepeatSign, StaffText, TempoText, TextKind,
 };
