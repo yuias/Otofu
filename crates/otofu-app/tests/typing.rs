@@ -804,6 +804,87 @@ fn lyrics_kana_commit_goes_on_without_losing_focus() {
 }
 
 #[test]
+fn lyrics_backspace_takes_along_what_was_opened_and_then_edited() {
+    let Some(mut harness) = window("join", &quarters(2, None)) else {
+        return;
+    };
+    lyrics_at(&mut harness, 0);
+    type_keys(&mut harness, "Twin-kle");
+    press(&mut harness, Key::Enter);
+    let before = score_json(&harness);
+
+    // Emptied: the first Backspace takes the selected text.
+    lyrics_at(&mut harness, 1);
+    press(&mut harness, Key::Backspace);
+    assert_eq!(stands(&harness), (1, 1, String::new()));
+    press(&mut harness, Key::Backspace);
+    assert_eq!(stands(&harness), (0, 1, "Twin".to_owned()));
+    press(&mut harness, Key::Enter);
+    assert_eq!(
+        verse(&harness, 1),
+        syllables(&[(0, "Twin", Syllabic::Single)])
+    );
+    assert_eq!(steps_since(&mut harness, &before), 1);
+
+    // Retyped with what was there as its end.
+    lyrics_at(&mut harness, 1);
+    type_keys(&mut harness, "ckle");
+    press(&mut harness, Key::Home);
+    press(&mut harness, Key::Backspace);
+    assert_eq!(stands(&harness), (0, 1, "Twinckle".to_owned()));
+    press(&mut harness, Key::Enter);
+    assert_eq!(
+        verse(&harness, 1),
+        syllables(&[(0, "Twinckle", Syllabic::Single)])
+    );
+}
+
+#[test]
+fn lyrics_backspace_keeps_a_syllable_the_field_only_came_to() {
+    let Some(mut harness) = window("join-cut", &quarters(2, None)) else {
+        return;
+    };
+    lyrics_at(&mut harness, 0);
+    type_keys(&mut harness, "a i");
+    press(&mut harness, Key::Enter);
+
+    // Composed over the first note, the rest goes on to the second, where it
+    // begins as the syllable written there does.
+    lyrics_at(&mut harness, 0);
+    at_once(&mut harness, commit("ない"));
+    assert_eq!(stands(&harness), (1, 1, "い".to_owned()));
+    press(&mut harness, Key::Enter);
+    lyrics_at(&mut harness, 0);
+    at_once(&mut harness, commit("ない"));
+    press(&mut harness, Key::Home);
+    press(&mut harness, Key::Backspace);
+    assert_eq!(stands(&harness), (0, 1, "ない".to_owned()));
+    press(&mut harness, Key::Enter);
+    let expected = [(0, "ない", Syllabic::Single), (1, "い", Syllabic::Single)];
+    assert_eq!(verse(&harness, 1), syllables(&expected));
+}
+
+#[test]
+fn lyrics_paste_over_the_whole_field_skips_no_note() {
+    let Some(mut harness) = window("paste-front", &quarters(2, None)) else {
+        return;
+    };
+    lyrics_at(&mut harness, 0);
+    harness.event(egui::Event::Paste("\r\nTwin".to_owned()));
+    harness.run();
+    assert_eq!(stands(&harness), (0, 1, "Twin".to_owned()));
+    // After what is there, the space counts, also in the frame it was typed in.
+    at_once(
+        &mut harness,
+        [text("s"), egui::Event::Paste(" kle".to_owned())],
+    );
+    assert_eq!(stands(&harness), (1, 1, "kle".to_owned()));
+    press(&mut harness, Key::Enter);
+    let texts: Vec<String> = verse(&harness, 1).into_iter().map(|s| s.1).collect();
+    assert_eq!(texts, ["Twins", "kle"]);
+}
+
+#[test]
 fn lyrics_escape_drops_only_the_last() {
     let Some(mut harness) = window("escape", &quarters(2, None)) else {
         return;

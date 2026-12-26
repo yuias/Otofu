@@ -518,7 +518,7 @@ and so are tied notes without a syllable.
 | Key | What it does |
 | --- | --- |
 | Space | goes to the next note; on a note left empty, also draws the line of the syllable held before |
-| `-` | goes to the next note, and the word goes on |
+| `-` | goes to the next note, and the word goes on, without the line of a held syllable |
 | Shift+Space | goes to the previous note |
 | Tab, Shift+Tab | go to the first note of the next, the previous bar |
 | → at the end, ← at the start | go to the next, the previous note |
@@ -532,11 +532,18 @@ and so are tied notes without a syllable.
 - Each syllable goes into the score as you leave it and is one undo step. The
   page is laid out again each time, so the notes may move under the field.
 - A field left empty removes the syllable.
+- Backspace at the start takes along the syllable of the note it leaves, even
+  where it has been edited or emptied in the field. Where there is none to take,
+  a hyphen on the note gone back to is taken back, so that no word is left going
+  on.
 - Japanese is cut into one kana or kanji to a note, when a composition is
   confirmed. Small kana such as ゃ stay with the one before. To put two on one
-  note, press Backspace at the start of the field.
+  note, press Backspace at the start of the field. Only what is put in is cut
+  this way: deleting inside such a syllable leaves it on its note.
 - A pasted text is spread over the notes by the same rules, in one step. Where
-  it runs out of notes, the status line says how many syllables are left.
+  it goes into an empty field or replaces all of it, spaces, line ends and
+  hyphens at its start are dropped, so that no note is skipped. Where it runs
+  out of notes, the status line says how many syllables are left.
 - Undo and Redo in the field take back and restore what was typed on that note
   only. Undo in the top bar ends typing, then takes the last step back.
 - Clicking elsewhere, a menu, or a change of view ends typing. A click on a note

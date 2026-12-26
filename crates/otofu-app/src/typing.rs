@@ -313,6 +313,10 @@ impl Field {
         let length = along.map_or(0, |typing| typing.text.chars().count());
         let range = TextEditState::load(ui.ctx(), id).and_then(|state| state.cursor.char_range());
         let selected = range.is_some_and(|range| range.primary.index != range.secondary.index);
+        // Whether a paste takes the place of all that the field holds.
+        let replaces_all = range.map_or(0, |range| {
+            range.primary.index.0.abs_diff(range.secondary.index.0)
+        }) == length;
         // Where the cursor stands, with nothing selected.
         let cursor = range
             .filter(|_| !selected)
@@ -346,9 +350,16 @@ impl Field {
                 continue;
             }
             match event {
+                // The selection was read before the events of this frame, so
+                // what changes it has to be seen first.
+                Event::Paste(text) if dirty => {
+                    self.held.push(Event::Paste(text));
+                    self.held.extend(events.by_ref());
+                    break;
+                }
                 Event::Paste(text) => kept.push(Event::Paste(match chords {
-                    true => chord_name_paste(&text),
-                    false => lyric_paste(&text),
+                    true => chord_name_paste(&text, replaces_all),
+                    false => lyric_paste(&text, replaces_all),
                 })),
                 Event::Key {
                     key,

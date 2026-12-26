@@ -104,7 +104,11 @@ fn ended(commands: Vec<Command>, left_over: usize) -> Typed {
 
 /// A text to paste into a lyrics field: each run of spaces, line ends, hyphens
 /// and underscores becomes one hyphen where it starts with one, else one space.
-pub fn lyric_paste(text: &str) -> String {
+///
+/// `replaces_all` says that the field is empty or all of its text selected.
+/// Separators in front are then dropped, since they would skip a note and take
+/// its syllable off.
+pub fn lyric_paste(text: &str, replaces_all: bool) -> String {
     let mut pasted = String::new();
     let mut run = None;
     for c in text.chars() {
@@ -114,22 +118,28 @@ pub fn lyric_paste(text: &str) -> String {
         if hyphen || space || c == '_' {
             run.get_or_insert(if hyphen { '-' } else { ' ' });
         } else {
-            pasted.extend(run.take());
+            let before = run.take();
+            if !(replaces_all && pasted.is_empty()) {
+                pasted.extend(before);
+            }
             pasted.push(c);
         }
     }
-    pasted.extend(run);
+    if !(replaces_all && pasted.is_empty()) {
+        pasted.extend(run);
+    }
     pasted
 }
 
 /// A text to paste into a chord name field: each run of spaces and line ends
-/// becomes one space. Hyphens stay, being part of a name.
-pub fn chord_name_paste(text: &str) -> String {
+/// becomes one space. Hyphens stay, being part of a name. Where it replaces
+/// all, as in [`lyric_paste`], the space in front is dropped.
+pub fn chord_name_paste(text: &str, replaces_all: bool) -> String {
     let mut pasted = String::new();
     for c in text.chars() {
         if !c.is_whitespace() {
             pasted.push(c);
-        } else if !pasted.ends_with(' ') {
+        } else if !(pasted.ends_with(' ') || replaces_all && pasted.is_empty()) {
             pasted.push(' ');
         }
     }
@@ -373,7 +383,11 @@ impl Session {
     }
 
     /// What the field's `text` at `at` takes, and where the field goes. `was`
-    /// is the field's text at the last call, or as the session set it.
+    /// is the field's text at the last call, or as the session set it. For
+    /// [`Leave::Join`] it is instead the text the field was given at this place,
+    /// however it has been edited since: that tells whether what is written
+    /// here was opened, and so goes along. A field that came here with the rest
+    /// of a text that was cut has opened nothing, and `was` is then empty.
     ///
     /// Typing has ended where `at` names nothing any more.
     pub fn typed(
@@ -423,17 +437,26 @@ impl Session {
                     left_over: 0,
                 });
             };
-            if let Some(Event::Chord(held)) = self.score.event(place) {
-                // By its beginning, since a field that has taken a text along
-                // once holds more than what is written on the note it is at.
-                let opened = held.lyrics.iter().position(|lyric| {
+            // By its beginning, since a field that has taken a text along once
+            // holds more than what is written on the note it is at.
+            let opened = match self.score.event(place) {
+                Some(Event::Chord(held)) => held.lyrics.iter().position(|lyric| {
                     lyric.number == verse
                         && (was == lyric.text
                             || !lyric.text.is_empty() && was.starts_with(&lyric.text))
-                });
-                if let Some(index) = opened {
-                    self.remove_syllable(&mut lists, chord, index);
-                }
+                }),
+                _ => None,
+            };
+            if let Some(index) = opened {
+                self.remove_syllable(&mut lists, chord, index);
+            } else if let Some(lyrics) = self.lyrics_in(&mut lists, before.chord)
+                && let Some(index) = lyrics
+                    .iter()
+                    .position(|lyric| lyric.number == verse && goes_on(lyric.syllabic))
+            {
+                // With nothing taken off here, a hyphen on the note gone back
+                // to would be left leading nowhere.
+                self.end_word(&mut lists, Some((before.chord, index)), before.chord, verse);
             }
             let joined = self.written_in(&lists, before.chord, verse) + text;
             return Ok(Typed {
@@ -920,7 +943,7 @@ impl Session {
             Some(index) => {
                 if !unchanged {
                     lyrics[index].text = text.to_owned();
-                    lyrics[index].extend = !runs_on && (lyrics[index].extend || held);
+                    lyrics[index].extend |= held;
                 }
                 index
             }
@@ -955,6 +978,8 @@ impl Session {
         };
         if let Some(lyrics) = self.lyrics_in(lists, chord) {
             lyrics[index].syllabic = syllabic(continues, runs_on);
+            // A hyphen follows now, in place of the line.
+            lyrics[index].extend &= !runs_on;
         }
         if let Some((chord, index)) = next
             && let Some(lyrics) = self.lyrics_in(lists, chord)
@@ -1154,16 +1179,21 @@ impl Session {
                 self.lyrics_in(lists, chord)
                     .is_some_and(|lyrics| goes_on(lyrics[index].syllabic))
             });
-        if joined {
-            return;
+        if !joined {
+            self.end_word(lists, before, chord, verse);
         }
-        if let Some((chord, index)) = before
+    }
+
+    /// Ends the word at `last`, a syllable given as its chord and its place in
+    /// that chord's list, and has the next syllable after `from` start one.
+    fn end_word(&self, lists: &mut LyricLists, last: Option<(Id, usize)>, from: Id, verse: u8) {
+        if let Some((chord, index)) = last
             && let Some(lyrics) = self.lyrics_in(lists, chord)
         {
             let continues = matches!(lyrics[index].syllabic, Syllabic::Middle | Syllabic::End);
             lyrics[index].syllabic = syllabic(continues, false);
         }
-        if let Some((chord, index)) = self.syllable_beside(lists, chord, verse, true)
+        if let Some((chord, index)) = self.syllable_beside(lists, from, verse, true)
             && let Some(lyrics) = self.lyrics_in(lists, chord)
         {
             lyrics[index].syllabic = syllabic(false, goes_on(lyrics[index].syllabic));
@@ -1397,14 +1427,16 @@ fn cut<'a>(line: TypeLine, was: &str, text: &'a str) -> (Vec<(&'a str, Break)>, 
         .take_while(|(a, b)| a == b)
         .map(|(a, _)| a.len_utf8())
         .sum();
-    // Nor is what was in the field cut between its characters.
-    let whole = if text.starts_with(was) { was.len() } else { 0 };
+    // Japanese is cut only inside what was inserted and at its edges, so that
+    // deleting in a joined syllable leaves it joined.
+    let end = text.len() - tail;
+    let inserted = head < end;
 
     let mut pieces = Vec::new();
     let mut start = 0;
     let mut before = None;
     for (at, c) in text.char_indices() {
-        if cuts(line, c) && at >= head && at < text.len() - tail {
+        if cuts(line, c) && at >= head && at < end {
             let after = if is_hyphen(c) {
                 Break::Hyphen
             } else {
@@ -1414,7 +1446,8 @@ fn cut<'a>(line: TypeLine, was: &str, text: &'a str) -> (Vec<(&'a str, Break)>, 
             start = at + c.len_utf8();
         } else if line == TypeLine::Lyrics
             && at > start
-            && at >= whole
+            && inserted
+            && (head..=end).contains(&at)
             && before.is_some_and(|b| japanese_break(b, c))
         {
             pieces.push((&text[start..at], Break::Space));

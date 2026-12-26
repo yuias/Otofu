@@ -257,6 +257,10 @@ pub struct Along {
     pub at: TypePlace,
     /// The field's text at the last call to the session, or as it set it.
     pub(crate) was: String,
+    /// The text the field was given at `at`, which `Leave::Join` is told in
+    /// place of `was`. Empty where it came with the rest of a text that was cut,
+    /// since what is written there has not been opened.
+    given: String,
     /// The page `at` is drawn on.
     pub page: usize,
     /// The note selected when typing ends.
@@ -1507,7 +1511,8 @@ impl Editor {
             },
             along: Some(Along {
                 at,
-                was: text,
+                was: text.clone(),
+                given: text,
                 page: spot.page,
                 owner: spot.owner,
                 ink: spot.ink,
@@ -1554,7 +1559,11 @@ impl Editor {
         let (at, run, mut owner) = (along.at, along.run, along.owner);
         let text = typing.text.clone();
         let session = self.doc.session();
-        let Ok(typed) = session.typed(&at, &along.was, &text, leave) else {
+        let was = match leave {
+            TypeLeave::Join => &along.given,
+            _ => &along.was,
+        };
+        let Ok(typed) = session.typed(&at, was, &text, leave) else {
             // Refused, the text stays in the field. It counts as seen, or the
             // session would be asked again in every frame.
             if let Some(along) = self.typing.as_mut().and_then(|t| t.along.as_mut()) {
@@ -1617,7 +1626,14 @@ impl Editor {
             .text
             .clone()
             .filter(|_| matches!(to, TypePlace::ChordName { .. }));
-        if !self.stand(to, typed.text, run) {
+        let cut = leave != TypeLeave::Join && typed.text.is_some();
+        let stood = self.stand(to, typed.text, run);
+        if let Some(along) = self.typing.as_mut().and_then(|t| t.along.as_mut())
+            && cut
+        {
+            along.given.clear();
+        }
+        if !stood {
             self.end_typing(owner);
         } else if rest.is_some_and(|rest| {
             let session = self.doc.session();

@@ -1031,6 +1031,18 @@ fn chord_paste_keeps_hyphens() {
         ("Cm7-5\t\u{3000}F\n", "Cm7-5 F "),
         ("C G7 | Am", "C G7 | Am"),
     ] {
-        assert_eq!(chord_name_paste(text), pasted, "{text:?}");
+        assert_eq!(chord_name_paste(text, false), pasted, "{text:?}");
+    }
+}
+
+#[test]
+fn chord_paste_over_the_whole_text_skips_no_beat() {
+    for (text, pasted) in [
+        ("\r\n C  G7", "C G7"),
+        ("\u{3000}F\n", "F "),
+        (" ", ""),
+        ("-5", "-5"),
+    ] {
+        assert_eq!(chord_name_paste(text, true), pasted, "{text:?}");
     }
 }

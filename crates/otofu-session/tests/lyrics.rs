@@ -484,6 +484,9 @@ fn line(session: &Session, number: u8) -> Vec<String> {
 struct Field {
     at: TypePlace,
     held: String,
+    /// What was held when the field came to this place or text, which is what
+    /// a front end sends with Join.
+    given: String,
     /// What is held is selected whole, so typing replaces it.
     selected: bool,
     ended: bool,
@@ -497,12 +500,14 @@ impl Field {
         let mut field = Field {
             at: TypePlace::Syllable { chord, verse },
             held: String::new(),
+            given: String::new(),
             selected: true,
             ended: false,
             left_over: 0,
             steps: 0,
         };
         field.held = field.written(session);
+        field.given = field.held.clone();
         field
     }
 
@@ -529,8 +534,12 @@ impl Field {
 
     fn send(&mut self, session: &mut Session, text: &str, leave: Leave) -> Typed {
         assert!(!self.ended, "typing has ended");
+        let was = match leave {
+            Leave::Join => &self.given,
+            _ => &self.held,
+        };
         let typed = session
-            .typed(&self.at, &self.held, text, leave)
+            .typed(&self.at, was, text, leave)
             .expect("lyrics are never refused");
         let mut sent = HashSet::new();
         for command in &typed.commands {
@@ -548,12 +557,22 @@ impl Field {
         self.left_over = typed.left_over;
         match typed.to {
             Some(to) => {
+                let stayed = to == self.at && typed.text.as_deref() == Some(text);
                 self.at = to;
                 self.selected = typed.text.is_none();
                 self.held = match &typed.text {
                     Some(text) => text.clone(),
                     None => self.written(session),
                 };
+                if !stayed {
+                    // The rest of a text that was cut opens nothing here.
+                    let cut = leave != Leave::Join && typed.text.is_some();
+                    self.given = if cut {
+                        String::new()
+                    } else {
+                        self.held.clone()
+                    };
+                }
             }
             None => self.ended = true,
         }
@@ -1089,6 +1108,163 @@ fn typed_backspace_keeps_what_was_not_opened() {
 }
 
 #[test]
+fn typed_backspace_takes_an_edited_syllable_along() {
+    let score = scored(vec![vec![
+        sung(&[(1, "Twin", Begin)]),
+        sung(&[(1, "kle", End)]),
+    ]]);
+    // Emptied, and retyped with what was there as its end.
+    for (edits, joined) in [(&[""][..], "Twin"), (&["c", "ckle"][..], "Twinckle")] {
+        let mut session = opened(score.clone(), font_or_skip!());
+        let mut field = Field::start(&session, 0, 1);
+        for text in edits {
+            field.send(&mut session, text, Leave::Stay);
+        }
+        field.leave(&mut session, Leave::Join);
+        assert_eq!(field.held, joined);
+        field.leave(&mut session, Leave::End);
+        assert_eq!(line(&session, 1), [joined, "."]);
+    }
+}
+
+#[test]
+fn typed_backspace_over_a_hyphen_ends_the_word() {
+    let font = font_or_skip!();
+    let mut session = opened(scored(vec![notes(4)]), font);
+    let before = json(&session);
+    let mut field = Field::start(&session, 0, 0);
+    field.types(&mut session, "Twin-");
+    field.leave(&mut session, Leave::Join);
+    assert_eq!(field.held, "Twin");
+    field.leave(&mut session, Leave::End);
+    assert_eq!(line(&session, 1), ["Twin", ".", ".", "."]);
+    undo_all(&mut session, field.steps, &before);
+
+    // What is still in the field comes back to the word, which ends.
+    let mut field = Field::start(&session, 0, 0);
+    field.types(&mut session, "Twin-kle");
+    field.leave(&mut session, Leave::Join);
+    assert_eq!(field.held, "Twinkle");
+    field.leave(&mut session, Leave::End);
+    assert_eq!(line(&session, 1), ["Twinkle", ".", ".", "."]);
+    undo_all(&mut session, field.steps, &before);
+
+    // The syllable the hyphen led to starts a word of its own.
+    let score = scored(vec![vec![
+        sung(&[(1, "Twin", Begin)]),
+        note(),
+        sung(&[(1, "star", End)]),
+    ]]);
+    let mut session = opened(score, font_or_skip!());
+    let before = json(&session);
+    let mut field = Field::start(&session, 0, 1);
+    field.leave(&mut session, Leave::Join);
+    assert_eq!(line(&session, 1), ["Twin", ".", "star"]);
+    undo_all(&mut session, 1, &before);
+}
+
+#[test]
+fn typed_backspace_keeps_a_hyphen_from_further_back() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        sung(&[(1, "Glo", Begin)]),
+        note(),
+        note(),
+        sung(&[(1, "ri", End)]),
+    ]]);
+    let mut session = opened(score, font);
+    let before = json(&session);
+    // The note gone back to has no hyphen of its own to take.
+    let mut field = Field::start(&session, 0, 2);
+    assert!(field.leave(&mut session, Leave::Join).commands.is_empty());
+    assert_eq!(json(&session), before);
+}
+
+#[test]
+fn typed_deleting_in_a_joined_syllable_does_not_cut_it() {
+    let score = scored(vec![vec![
+        sung(&[(1, "さくら", Single)]),
+        sung(&[(1, "x", Single)]),
+        note(),
+    ]]);
+    // At the end, in the middle and at the start.
+    for text in ["さく", "さら", "くら"] {
+        let mut session = opened(score.clone(), font_or_skip!());
+        let mut field = Field::start(&session, 0, 0);
+        field.send(&mut session, text, Leave::Stay);
+        assert_eq!(field.place().0, chord(&session, 0, 0).id, "{text}");
+        assert_eq!(field.held, text);
+        field.leave(&mut session, Leave::End);
+        assert_eq!(line(&session, 1), [text, "x", "."]);
+    }
+}
+
+#[test]
+fn typed_japanese_is_cut_where_it_was_inserted() {
+    let score = scored(vec![vec![sung(&[(1, "ない", Single)]), note(), note()]]);
+    // Added at the end; all of it replaced; added at the start.
+    for (text, cut) in [
+        ("ないよ", ["ない", "よ", "."]),
+        ("さく", ["さ", "く", "."]),
+        ("よない", ["よ", "ない", "."]),
+    ] {
+        let mut session = opened(score.clone(), font_or_skip!());
+        let mut field = Field::start(&session, 0, 0);
+        field.send(&mut session, text, Leave::Stay);
+        field.leave(&mut session, Leave::End);
+        assert_eq!(line(&session, 1), cut, "{text}");
+    }
+}
+
+#[test]
+fn typed_retyping_in_a_joined_syllable_replaces_the_next_only_on_leaving() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        sung(&[(1, "ない", Single)]),
+        sung(&[(1, "x", Single)]),
+    ]]);
+    let mut session = opened(score, font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.send(&mut session, "な", Leave::Stay);
+    field.send(&mut session, "ない", Leave::Stay);
+    assert_eq!(line(&session, 1), ["な", "x"]);
+    assert_eq!(field.held, "い");
+    // Backspace takes it back, and what the next note has stays.
+    field.leave(&mut session, Leave::Join);
+    assert_eq!(line(&session, 1), ["な", "x"]);
+    assert_eq!(field.held, "ない");
+    field.leave(&mut session, Leave::End);
+    assert_eq!(line(&session, 1), ["ない", "x"]);
+    undo_all(&mut session, field.steps, &before);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.send(&mut session, "な", Leave::Stay);
+    field.send(&mut session, "ない", Leave::Stay);
+    field.leave(&mut session, Leave::End);
+    assert_eq!(line(&session, 1), ["な", "い"]);
+    undo_all(&mut session, field.steps, &before);
+}
+
+#[test]
+fn typed_hyphen_takes_the_line_off_a_held_syllable() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![notes(3)]);
+    tie(&mut score, &[[(0, 0), (0, 1)]]);
+    let mut session = opened(score, font);
+    let before = json(&session);
+
+    let mut field = Field::start(&session, 0, 0);
+    field.types(&mut session, "Twin ");
+    assert_eq!(line(&session, 1), ["Twin_", ".", "."]);
+    field.leave(&mut session, Leave::Previous);
+    field.types(&mut session, "-");
+    assert_eq!(line(&session, 1), ["Twin-", ".", "."]);
+    undo_all(&mut session, field.steps, &before);
+}
+
+#[test]
 fn typed_verse_goes_one_past_the_last() {
     let font = font_or_skip!();
     let score = scored(vec![vec![sung(&[(1, "one", Single)]), note()]]);
@@ -1340,7 +1516,7 @@ fn pasted_text_is_one_undo() {
     let before = json(&session);
 
     let mut field = Field::start(&session, 0, 0);
-    let verse = lyric_paste("Twin-kle, twin-kle,\r\nlit-tle star\n");
+    let verse = lyric_paste("Twin-kle, twin-kle,\r\nlit-tle star\n", false);
     field.send(&mut session, &verse, Leave::Stay);
     assert_eq!(
         line(&session, 1),
@@ -1365,7 +1541,21 @@ fn pasted_runs_of_separators_are_one() {
         ("1.\u{a0}a\u{2013}b\u{202f}c", "1.\u{a0}a\u{2013}b\u{202f}c"),
         ("", ""),
     ] {
-        assert_eq!(lyric_paste(text), pasted, "{text:?}");
+        assert_eq!(lyric_paste(text, false), pasted, "{text:?}");
+    }
+}
+
+#[test]
+fn pasted_over_the_whole_text_skips_no_note() {
+    for (text, pasted) in [
+        (" kle", "kle"),
+        ("\r\nTwin-kle", "Twin-kle"),
+        ("\u{3000}- _a b\n", "a b "),
+        ("-a", "a"),
+        ("\n", ""),
+        ("\u{a0}a", "\u{a0}a"),
+    ] {
+        assert_eq!(lyric_paste(text, true), pasted, "{text:?}");
     }
 }
 

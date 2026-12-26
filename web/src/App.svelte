@@ -217,6 +217,10 @@
     /// that was selected whole.
     given: string;
     whole: boolean;
+    /// What `Join` is told in place of `was`: the text given, or nothing where
+    /// that is the rest of a text that was cut, since what is written here has
+    /// not been opened.
+    opened: string;
     /// What its Undo took back, for Redo.
     undone: string | null;
   };
@@ -1386,7 +1390,7 @@
     if (!answer) return false;
     const spot: TypeSpot = JSON.parse(answer);
     const given = text ?? spot.text;
-    along = { run, at, spot, text: given, was: given, given, whole: text === null, undone: null };
+    along = { run, at, spot, text: given, was: given, given, whole: text === null, opened: given, undone: null };
     follow(spot.page);
     return true;
   }
@@ -1421,7 +1425,8 @@
     if (!engine || !along || !field) return;
     const { run, at, was, spot } = along;
     const text = field.value;
-    const answer: TypedAnswer = JSON.parse(engine.typed(JSON.stringify(at), was, text, leave));
+    const before = leave === 'Join' ? along.opened : was;
+    const answer: TypedAnswer = JSON.parse(engine.typed(JSON.stringify(at), before, text, leave));
     // Refused, the text stays in the field.
     if ('Err' in answer) {
       along.was = text;
@@ -1453,6 +1458,7 @@
       // A changed text is no longer the one that was refused.
       if (leave === 'Stay') describe();
     } else if (stand(run, to, given) && along) {
+      if (leave !== 'Join' && given !== null) along.opened = '';
       put(along.text, along.whole);
       describe();
       // Past a piece that is no chord name the field stays at it, holding the
@@ -1637,8 +1643,11 @@
 
   function alongPaste(event: ClipboardEvent) {
     event.preventDefault();
+    if (!field) return;
     const pasted = event.clipboardData?.getData('text/plain') ?? '';
-    const text = along && 'ChordName' in along.at ? chordNamePaste(pasted) : lyricPaste(pasted);
+    const replacesAll = field.selectionStart === 0 && field.selectionEnd === field.value.length;
+    const paste = along && 'ChordName' in along.at ? chordNamePaste : lyricPaste;
+    const text = paste(pasted, replacesAll);
     if (text) document.execCommand('insertText', false, text);
   }
 

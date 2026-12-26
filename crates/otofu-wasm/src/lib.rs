@@ -1254,14 +1254,14 @@ struct FormatInfo {
 /// A text to paste into a lyrics field, its line ends and runs of separators
 /// made into single ones.
 #[wasm_bindgen(js_name = lyricPaste)]
-pub fn lyric_paste(text: &str) -> String {
-    otofu_session::lyric_paste(text)
+pub fn lyric_paste(text: &str, replaces_all: bool) -> String {
+    otofu_session::lyric_paste(text, replaces_all)
 }
 
 /// The session's `chord_name_paste`.
 #[wasm_bindgen(js_name = chordNamePaste)]
-pub fn chord_name_paste(text: &str) -> String {
-    otofu_session::chord_name_paste(text)
+pub fn chord_name_paste(text: &str, replaces_all: bool) -> String {
+    otofu_session::chord_name_paste(text, replaces_all)
 }
 
 /// The formats this build reads and writes, as JSON:
