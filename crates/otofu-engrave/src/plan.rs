@@ -1445,6 +1445,136 @@ struct MeasurePlan {
     /// The measure's chord names in the order they sound, which
     /// [`place_columns`] keeps apart from each other and from the barline.
     names: Vec<NameRoom>,
+    /// The measure's pedal signs, which [`place_columns`] keeps apart.
+    pedals: PedalRooms,
+}
+
+/// The sign pedals that claim width in one measure.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct PedalRooms {
+    /// Each "Ped." of the measure, in the order they are set.
+    words: Vec<PedalRoom>,
+    /// The first "Ped." of each row of the measure that follows.
+    next: Vec<PedalRoom>,
+}
+
+/// One "Ped."'s claim on the width around it. Like a chord name it is drawn
+/// from the x of its moment, which is often between columns.
+#[derive(Debug, Clone, PartialEq)]
+struct PedalRoom {
+    /// The staff and side whose row the sign is set on.
+    row: (usize, bool),
+    moment: Beats,
+    /// Room needed before the word for the star of the pedal it follows.
+    lead: f32,
+    /// How far the word reaches to the right of its position.
+    width: f32,
+    /// Room needed after the word, before the barline, for its own star:
+    /// none where the pedal is not released in this measure.
+    star: f32,
+}
+
+/// Every sign pedal's room, by measure of the score. A release claims nothing
+/// of its own: its star slides between the word before and the word after (see
+/// [`emit_pedals`]).
+fn pedal_rooms(
+    score: &Score,
+    staves: &[StaffKey],
+    attributes: &[Vec<StaffAttributes>],
+    metrics: &Metrics,
+) -> Vec<Vec<PedalRoom>> {
+    let word = pedal_glyph_bounds(metrics, "keyboardPedalPed");
+    let star = pedal_glyph_bounds(metrics, "keyboardPedalUp").width();
+    let mut rooms: Vec<Vec<PedalRoom>> = vec![Vec::new(); score.measure_count()];
+    for (staff_index, key) in staves.iter().enumerate() {
+        let sung = staff_is_sung(score, *key);
+        // Indexed by `below`: whether the last pedal to go down was a sign,
+        // whose star has to stand before the next word.
+        let mut signed = [false; 2];
+        for (measure_index, rooms) in rooms.iter_mut().enumerate() {
+            let (Some(measure), Some(attributes)) = (
+                measure_of(score, *key, measure_index),
+                attributes[staff_index].get(measure_index),
+            ) else {
+                continue;
+            };
+            let mut marks: Vec<(Beats, bool, &Direction)> = Vec::new();
+            for voice in &measure.voices {
+                let mut onset = Beats::from_integer(0);
+                for event in &voice.events {
+                    let directions = match event {
+                        Event::Chord(chord) => &chord.directions,
+                        Event::Rest(rest) => &rest.directions,
+                    };
+                    for direction in directions {
+                        if is_pedal(&direction.kind) {
+                            let below = direction
+                                .placement
+                                .map_or(!sung, |placement| placement == Placement::Below);
+                            let moment = (onset + direction.offset).max(Beats::from_integer(0));
+                            marks.push((moment, below, direction));
+                        }
+                    }
+                    onset += event.whole_notes(&attributes.time);
+                }
+            }
+            marks.sort_by_key(|&(moment, ..)| moment);
+            let mut down_at = [None; 2];
+            for (moment, below, direction) in marks {
+                let row = (staff_index, below);
+                let side = usize::from(below);
+                let shift = direction.shift as f32 / 10.0;
+                let last = rooms.iter_mut().rev().find(|room| room.row == row);
+                match direction.kind {
+                    DirectionKind::PedalDown { line } => {
+                        // A second down at the moment of the first is one
+                        // pedal written twice, as in `emit_pedals`.
+                        if down_at[side].replace(moment) == Some(moment) {
+                            continue;
+                        }
+                        if !line {
+                            rooms.push(PedalRoom {
+                                row,
+                                moment,
+                                lead: if signed[side] {
+                                    star + PEDAL_STAR_GAP - shift
+                                } else {
+                                    0.0
+                                },
+                                width: word.right + shift,
+                                star: 0.0,
+                            });
+                        }
+                        signed[side] = !line;
+                    }
+                    DirectionKind::PedalUp => {
+                        if let Some(last) = last.filter(|_| signed[side]) {
+                            last.star = star;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    for rooms in &mut rooms {
+        rooms.sort_by_key(|room| room.moment);
+    }
+    rooms
+}
+
+/// The ink of a pedal glyph set at the origin.
+fn pedal_glyph_bounds(metrics: &Metrics, glyph: &'static str) -> Rect {
+    hit::glyph_bounds(
+        &GlyphMark {
+            role: MarkRole::Pedal,
+            glyph,
+            position: Point::new(0.0, 0.0),
+            scale: 1.0,
+            rotation: 0,
+        },
+        metrics,
+    )
 }
 
 /// A chord name's claim on its measure's width.
@@ -4672,6 +4802,20 @@ fn plan_measures(
         ));
         index += span;
     }
+    let rooms = pedal_rooms(score, staves, attributes, metrics);
+    for plan in &mut plans {
+        // A run of rests keeps the width of its bar whatever it holds.
+        if plan.span > 1 {
+            continue;
+        }
+        let next = &mut plan.pedals.next;
+        for room in rooms.get(plan.index + 1).into_iter().flatten() {
+            if !next.iter().any(|seen| seen.row == room.row) {
+                next.push(room.clone());
+            }
+        }
+        plan.pedals.words.clone_from(&rooms[plan.index]);
+    }
     plans
 }
 
@@ -5555,6 +5699,7 @@ fn plan_measure(
         } else {
             name_rooms(score, staves, attributes, index, metrics)
         },
+        pedals: PedalRooms::default(),
     }
 }
 
@@ -6844,10 +6989,12 @@ fn place_columns(
     // so this is always the immediately preceding column.
     let mut last: FxHashMap<Track, (f32, f32, Option<FloorSource>)> = FxHashMap::default();
     let mut names = NameRows::default();
+    let mut pedals = PedalRows::default();
     for (index, column) in plan.columns.iter().enumerate() {
         if index == 0 {
             x = column.first_lead();
             names.start(x, column.onset, &plan.names);
+            pedals.start(x, column.onset, &plan.pedals.words);
         } else {
             let previous = &plan.columns[index - 1];
             let duration = column.onset - previous.onset;
@@ -6911,15 +7058,18 @@ fn place_columns(
             // against the measure's width below.
             if index + 1 < plan.columns.len() {
                 let start = positions[index - 1];
-                x = start
-                    + names.place(
-                        start,
-                        x - start,
-                        previous.onset,
-                        column.onset,
-                        &plan.names,
-                        false,
-                    );
+                let words = &plan.pedals.words;
+                let apart = pedals.need(start, x - start, previous.onset, column.onset, words);
+                let distance = names.place(
+                    start,
+                    apart,
+                    previous.onset,
+                    column.onset,
+                    &plan.names,
+                    false,
+                );
+                pedals.record(start, distance, previous.onset, column.onset, words);
+                x = start + distance;
             }
             let floor_excess = (x - (positions[index - 1] + ideal + column.grace_room)).max(0.0);
             steps.push(StepReport {
@@ -6948,15 +7098,14 @@ fn place_columns(
     let mut width = width + MEASURE_END_PADDING;
     if let [.., before, end] = plan.columns.as_slice() {
         let start = positions[positions.len() - 2];
-        width = start
-            + names.place(
-                start,
-                width - start,
-                before.onset,
-                end.onset,
-                &plan.names,
-                true,
-            );
+        let words = &plan.pedals.words;
+        let apart = pedals.need(start, width - start, before.onset, end.onset, words);
+        let distance = names.place(start, apart, before.onset, end.onset, &plan.names, true);
+        pedals.record(start, distance, before.onset, end.onset, words);
+        width = start + distance;
+        // After the last step, since what follows the barline is measured
+        // from it.
+        width = width.max(pedals.end_reach(&plan.pedals, spacing));
     }
     (positions, width.max(names.end_reach()), steps)
 }
@@ -7049,6 +7198,97 @@ impl NameRows {
             .values()
             .map(|end| end - NAME_GAP + NAME_END_GAP)
             .fold(0.0, f32::max)
+    }
+}
+
+/// Where each row's last "Ped." of a measure ends, as [`place_columns`] sets
+/// its columns left to right.
+#[derive(Default)]
+struct PedalRows {
+    /// Per row, the right edge of the last word set.
+    ends: FxHashMap<(usize, bool), f32>,
+}
+
+impl PedalRows {
+    /// Records the words at or before the measure's first column, at `x`.
+    fn start(&mut self, x: f32, onset: Beats, words: &[PedalRoom]) {
+        for word in words.iter().filter(|word| word.moment <= onset) {
+            self.ends.insert(word.row, x + word.width);
+        }
+    }
+
+    /// The least distance from the column at `start` (onset `from`) to the
+    /// next one (onset `to`) that keeps each word between them clear of the
+    /// word before it and of the star between the two, given at least `span`.
+    fn need(&self, start: f32, span: f32, from: Beats, to: Beats, words: &[PedalRoom]) -> f32 {
+        let length = beats_to_f32(to - from);
+        if length <= 0.0 {
+            return span;
+        }
+        // A row's reach while this step is open: `base + share * distance`.
+        let mut open: FxHashMap<(usize, bool), (f32, f32)> = FxHashMap::default();
+        let mut distance = span;
+        for word in words
+            .iter()
+            .filter(|word| from < word.moment && word.moment <= to)
+        {
+            let share = beats_to_f32(word.moment - from) / length;
+            let before = open
+                .get(&word.row)
+                .copied()
+                .or_else(|| self.ends.get(&word.row).map(|&end| (end, 0.0)));
+            if let Some((base, slope)) = before
+                && share > slope
+            {
+                distance =
+                    distance.max((base + PEDAL_STAR_GAP + word.lead - start) / (share - slope));
+            }
+            open.insert(word.row, (start + word.width, share));
+        }
+        distance
+    }
+
+    /// Records the words of the step [`Self::need`] measured, at the distance
+    /// the step was given.
+    fn record(&mut self, start: f32, distance: f32, from: Beats, to: Beats, words: &[PedalRoom]) {
+        let length = beats_to_f32(to - from);
+        for word in words
+            .iter()
+            .filter(|word| from < word.moment && word.moment <= to)
+        {
+            let share = beats_to_f32(word.moment - from) / length;
+            self.ends
+                .insert(word.row, start + share * distance + word.width);
+        }
+    }
+
+    /// How far the measure must reach for each row's last word to leave room
+    /// for the star after it, whether that stands before the barline or waits
+    /// for the next measure's word.
+    fn end_reach(&self, rooms: &PedalRooms, spacing: &Spacing) -> f32 {
+        let mut reach = 0.0f32;
+        for (row, &end) in &self.ends {
+            let released = rooms
+                .words
+                .iter()
+                .rev()
+                .find(|word| word.row == *row)
+                .map_or(0.0, |word| word.star);
+            if released > 0.0 {
+                reach = reach.max(end + PEDAL_STAR_GAP + released);
+            }
+            if let Some(next) = rooms.next.iter().find(|next| next.row == *row) {
+                // How far the next word stands past this measure's barline.
+                let past = MEASURE_START_PADDING
+                    + if next.moment > Beats::from_integer(0) {
+                        spacing.ideal_width(next.moment)
+                    } else {
+                        0.0
+                    };
+                reach = reach.max(end + PEDAL_STAR_GAP + next.lead - past);
+            }
+        }
+        reach
     }
 }
 
@@ -16792,33 +17032,32 @@ fn emit_pedals(
     // Still down at the end of the system: it carries on onto the next one.
     close(&mut pedals, &mut open, right, &mut notches, true);
 
-    let star = hit::glyph_bounds(
-        &GlyphMark {
-            role: MarkRole::Pedal,
-            glyph: "keyboardPedalUp",
-            position: Point::new(0.0, 0.0),
-            scale: 1.0,
-            rotation: 0,
-        },
-        metrics,
-    );
+    let word = pedal_glyph_bounds(metrics, "keyboardPedalPed");
+    let star = pedal_glyph_bounds(metrics, "keyboardPedalUp");
     for (index, pedal) in pedals.iter().enumerate() {
         // A star is set at its own left edge, as the word is, so a release at
         // the barline where the next word goes down would stand on it. It
         // keeps its gap from the word instead; `to` is the end of the system
         // when nothing follows, so only a following word moves it. It also
         // keeps inside the barline, which a release written at the barline
-        // would otherwise stand past.
-        let to = match pedals.get(index + 1) {
-            Some(next) if !pedal.line && !next.line => {
-                pedal.to.min(next.from - PEDAL_STAR_GAP - star.width())
-            }
-            _ => pedal.to,
-        };
+        // would otherwise stand past. Where that, or a release written soon
+        // after the down, would put it on its own word, it moves right, as
+        // far as the next word and the barline allow.
         let to = if pedal.line {
-            to
+            pedal.to
         } else {
-            to.min(right - star.right)
+            let latest = match pedals.get(index + 1) {
+                Some(next) if !next.line => next.from - PEDAL_STAR_GAP - star.width(),
+                _ => f32::INFINITY,
+            }
+            .min(right - star.right);
+            let to = pedal.to.min(latest);
+            let touching = pedal.from + word.right - star.left;
+            if pedal.ped && to < touching {
+                to.max((touching + PEDAL_STAR_GAP).min(latest))
+            } else {
+                to
+            }
         };
         push_pedal(
             &mut marks.on(pedal.source),
@@ -21653,6 +21892,7 @@ mod tests {
             closing_clef: 0.0,
             courtesy: 0.0,
             names: Vec::new(),
+            pedals: PedalRooms::default(),
         }
     }
 
@@ -21681,6 +21921,7 @@ mod tests {
             closing_clef: 0.0,
             courtesy: 0.0,
             names: Vec::new(),
+            pedals: PedalRooms::default(),
         }
     }
 
@@ -21929,6 +22170,7 @@ mod tests {
             closing_clef: 0.0,
             courtesy: 0.0,
             names: Vec::new(),
+            pedals: PedalRooms::default(),
         };
         let (natural, _) = column_positions(&plan, &spacing, 1.0);
         let (compressed, _) = column_positions(&plan, &spacing, 0.5);
@@ -32814,7 +33056,7 @@ mod tests {
             &font,
             vec![
                 quarter_bar(1, [vec![], vec![pedal_down()], vec![], vec![]]),
-                system_bar(2, [vec![], vec![pedal_up()], vec![], vec![]]),
+                system_bar(2, [vec![], vec![], vec![pedal_up()], vec![]]),
             ],
         );
         let (second, lines) = system_pedals(&carried, 1);
@@ -32824,12 +33066,13 @@ mod tests {
             "the star alone, with no Ped. on this system"
         );
         assert!(lines.is_empty());
-        // It stands where it would had the pedal gone down in this system.
+        // It stands where it would had the pedal gone down in this system, far
+        // enough back for the word not to be in its way.
         let within = engrave_bars(
             &font,
             vec![
                 quarter_bar(1, NONE),
-                system_bar(2, [vec![pedal_down()], vec![pedal_up()], vec![], vec![]]),
+                system_bar(2, [vec![pedal_down()], vec![], vec![pedal_up()], vec![]]),
             ],
         );
         let (second_within, _) = system_pedals(&within, 1);

@@ -16214,3 +16214,183 @@ fn an_ornament_of_an_inner_note_goes_outside_a_slur_passing_well_over_it() {
         assert!(point.x < slurred.left || point.x > slurred.right || point.y > slurred.bottom);
     }
 }
+
+/// Bars of quarter notes, each beat carrying the sign-pedal marks `pedals`
+/// gives it as (kind, offset from the beat).
+fn sign_pedal_score(bars: &[[Vec<(DirectionKind, Beats)>; 4]]) -> Score {
+    let measures = bars
+        .iter()
+        .enumerate()
+        .map(|(index, beats)| {
+            let mut measure = Measure::new(index as u32 + 1);
+            if index == 0 {
+                measure.attributes.clef = Some(Clef::BASS);
+                measure.attributes.time = Some(TimeSignature::new(4, 4));
+            }
+            let mut voice = Voice::new(1);
+            for pedals in beats {
+                let mut chord =
+                    Chord::single(Pitch::new(Step::C, 0, 3), Duration::new(NoteValue::Quarter));
+                chord.directions = pedals
+                    .iter()
+                    .map(|(kind, offset)| Direction {
+                        kind: kind.clone(),
+                        placement: Some(Placement::Below),
+                        source_height: None,
+                        offset: *offset,
+                        shift: 0,
+                        align: None,
+                    })
+                    .collect();
+                voice.events.push(Event::Chord(chord));
+            }
+            measure.voices.push(voice);
+            measure
+        })
+        .collect();
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(measures)],
+        ..Score::default()
+    }
+}
+
+/// The boxes of every pedal sign of each system, left to right.
+fn pedal_signs(layout: &Layout, metrics: &Metrics) -> Vec<(&'static str, Rect)> {
+    layout
+        .pages
+        .iter()
+        .flat_map(|page| &page.systems)
+        .flat_map(|system| {
+            let mut signs: Vec<(&'static str, Rect)> = system.staves[0]
+                .marks
+                .iter()
+                .filter(|mark| mark.role() == MarkRole::Pedal)
+                .map(|mark| (glyph_name(mark), bounds(mark, metrics)))
+                .collect();
+            signs.sort_by(|a, b| a.1.left.total_cmp(&b.1.left));
+            signs
+        })
+        .collect()
+}
+
+/// Every sign stands clear of the one before it on its system.
+fn assert_signs_apart(signs: &[(&'static str, Rect)]) {
+    for pair in signs.windows(2) {
+        let (before, after) = (&pair[0], &pair[1]);
+        // Signs of different rows share no height.
+        let one_row = before.1.top < after.1.bottom && after.1.top < before.1.bottom;
+        assert!(
+            !one_row || before.1.right <= after.1.left,
+            "{before:?} is printed over {after:?}"
+        );
+    }
+}
+
+fn down(offset: Beats) -> (DirectionKind, Beats) {
+    (DirectionKind::PedalDown { line: false }, offset)
+}
+
+fn up(offset: Beats) -> (DirectionKind, Beats) {
+    (DirectionKind::PedalUp, offset)
+}
+
+/// Pedals retaken on every beat are spaced so that each star and word stand
+/// clear of their neighbours, over the barlines and between columns too.
+#[test]
+fn pedals_changed_on_every_beat_get_room() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let on = Beats::from_integer(0);
+    let beat = || vec![down(on)];
+    let bar = || [beat(), beat(), beat(), beat()];
+    // Changes half way through a note fall between two columns.
+    let between = || {
+        [
+            vec![down(on), down(Beats::new(1, 8))],
+            beat(),
+            beat(),
+            vec![down(on), down(Beats::new(1, 8))],
+        ]
+    };
+    for bars in [
+        [bar(), bar(), bar(), bar(), bar(), bar()],
+        [between(), between(), bar(), between(), bar(), between()],
+    ] {
+        let score = sign_pedal_score(&bars);
+        let layout = engrave(&score, &font, &NominalText, &options());
+        let signs = pedal_signs(&layout, &metrics);
+        let downs = bars.iter().flatten().flatten().count();
+        let words = signs
+            .iter()
+            .filter(|(glyph, _)| *glyph == "keyboardPedalPed")
+            .count();
+        assert_eq!(words, downs);
+        assert_signs_apart(&signs);
+    }
+}
+
+/// A release written soon after its pedal goes down moves its star off the
+/// word, without widening the bar.
+#[test]
+fn a_star_released_soon_after_its_pedal_moves_off_the_word() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let on = Beats::from_integer(0);
+    let score = sign_pedal_score(&[
+        [
+            vec![down(on), up(Beats::new(1, 16))],
+            vec![],
+            vec![],
+            vec![],
+        ],
+        [
+            vec![down(on), up(Beats::new(1, 16))],
+            vec![],
+            vec![],
+            vec![],
+        ],
+    ]);
+    let layout = engrave(&score, &font, &NominalText, &options());
+    assert_signs_apart(&pedal_signs(&layout, &metrics));
+    assert_eq!(
+        column_places(&layout),
+        column_places(&engrave(
+            &sign_pedal_score(&[Default::default(), Default::default()]),
+            &font,
+            &NominalText,
+            &options(),
+        ))
+    );
+}
+
+/// One pedal to a bar already has room, and moves no note.
+#[test]
+fn a_pedal_a_bar_leaves_the_spacing_alone() {
+    let font = font_or_skip!();
+    let on = Beats::from_integer(0);
+    let bar = || [vec![down(on)], vec![], vec![], vec![up(Beats::new(1, 4))]];
+    let options = EngraveOptions {
+        system: SystemStyle {
+            justify_last: false,
+            ..options().system
+        },
+        ..options()
+    };
+    let pedalled = sign_pedal_score(&[bar(), bar(), bar()]);
+    let plain = sign_pedal_score(&[Default::default(), Default::default(), Default::default()]);
+    assert_eq!(
+        column_places(&engrave(&pedalled, &font, &NominalText, &options)),
+        column_places(&engrave(&plain, &font, &NominalText, &options))
+    );
+}
+
+fn column_places(layout: &Layout) -> Vec<f32> {
+    layout
+        .pages
+        .iter()
+        .flat_map(|page| &page.systems)
+        .flat_map(|system| &system.staves[0].measures)
+        .flat_map(|measure| measure.columns.iter().map(|column| column.x))
+        .collect()
+}
