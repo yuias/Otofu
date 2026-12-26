@@ -4226,6 +4226,46 @@ fn a_held_line_stops_at_the_end_of_its_melisma() {
     );
 }
 
+/// A line much shorter than a letter reads as a full stop.
+#[test]
+fn a_held_line_too_short_to_read_is_left_out() {
+    let font = font_or_skip!();
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.time = Some(TimeSignature::new(1, 4));
+    let mut voice = Voice::new(1);
+    let sixteenth = Duration::new(NoteValue::Sixteenth);
+    let mut held = Chord::single(Pitch::new(Step::C, 0, 5), sixteenth);
+    held.lyrics.push(Lyric {
+        number: 1,
+        text: "lala".into(),
+        syllabic: Syllabic::Single,
+        extend: true,
+        align: LyricAlign::Center,
+    });
+    voice.events.push(Event::Chord(held));
+    voice.events.push(note(Step::D, 5, NoteValue::Sixteenth));
+    let rest = Rest::new(Duration::new(NoteValue::Eighth));
+    voice.events.push(Event::Rest(rest));
+    measure.voices.push(voice);
+    // Enough bars to fill the line, so that the notes are not spread.
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure; 12])],
+        ..Score::default()
+    };
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let lengths: Vec<f32> = layout.pages[0].systems[0]
+        .marks()
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Line(line) if line.role == MarkRole::Lyric => Some(line.to.x - line.from.x),
+            _ => None,
+        })
+        .collect();
+    assert!(lengths.iter().all(|&length| length >= 1.0), "{lengths:?}");
+}
+
 /// The golden pins where the spanners land; this pins what they mean, since a
 /// break moving one measure would otherwise quietly change which case is under
 /// test.

@@ -9192,6 +9192,10 @@ fn emit_lyrics(
     }
 }
 
+/// The shortest line drawn after a held syllable, in staff spaces. A shorter
+/// one reads as a full stop.
+const SHORTEST_HELD_LINE: f32 = 1.0;
+
 /// Writes one verse of a staff on `baseline`.
 ///
 /// `footprint`, where given, gets the columns the verse's syllables, hyphens
@@ -9244,7 +9248,7 @@ fn emit_verse(
                     None => right,
                 };
                 let to = held_to.get(source).map_or(to, |end| to.min(*end));
-                if to > music_left {
+                if to - music_left >= SHORTEST_HELD_LINE {
                     marks.on(*source).push(LineMark {
                         role: MarkRole::Lyric,
                         from: Point::new(music_left, baseline),
@@ -9330,7 +9334,7 @@ fn emit_verse(
                 None => right,
             };
             let to = held_to.get(&anchor.source).map_or(to, |end| to.min(*end));
-            if to > from {
+            if to - from >= SHORTEST_HELD_LINE {
                 marks.push(LineMark {
                     role: MarkRole::Lyric,
                     from: Point::new(from, baseline),
