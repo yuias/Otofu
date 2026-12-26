@@ -8,7 +8,7 @@
 
 use otofu_formats::Format;
 use otofu_model::{Articulation, Barline, Clef, Key, NoteheadShape};
-use otofu_session::{BarChange, RehearsalStyle, RepeatSign};
+use otofu_session::{BarChange, RehearsalStyle, RepeatSign, TypeLine};
 
 use crate::{
     actions::{self, Action, Binding},
@@ -456,13 +456,16 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                 (RepeatSign::DsAlFine, Msg::RepeatDsAlFine),
                 (RepeatSign::DsAlCoda, Msg::RepeatDsAlCoda),
             ];
-            let lyrics = editor
-                .takes_lyrics()
-                .then(|| plain(Action::Lyrics, Msg::CtxLyrics));
+            let [lyrics, chord_names] = [
+                (TypeLine::Lyrics, Action::Lyrics, Msg::CtxLyrics),
+                (TypeLine::ChordNames, Action::ChordNames, Msg::CtxChordNames),
+            ]
+            .map(|(line, action, text)| editor.type_start(line).map(|_| plain(action, text)));
             let words = [
                 Some(plain(Action::Text, Msg::CtxText)),
                 Some(plain(Action::Tempo, Msg::CtxTempo)),
                 lyrics,
+                chord_names,
                 Some(Entry::Separator),
             ];
             let entries = words

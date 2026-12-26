@@ -104,6 +104,10 @@
     "why": "V for verse, since L turns stems. Only the bare key, so primary+V stays Paste.",
     "bindings": [{ "code": "KeyV" }]
   },
+  "chordNames": {
+    "why": "K for chord. Only the bare key, so primary+K stays File Info.",
+    "bindings": [{ "code": "KeyK" }]
+  },
   "select": { "bindings": [{ "code": "Escape" }] },
   "enter": { "bindings": [{ "code": "KeyE" }] },
   "entryMode": {

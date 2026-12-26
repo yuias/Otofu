@@ -46,6 +46,7 @@ export type Action =
   | 'text'
   | 'tempo'
   | 'lyrics'
+  | 'chordNames'
   | 'select'
   | 'enter'
   | 'entryMode'

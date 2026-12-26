@@ -33,6 +33,7 @@
     formats,
     importFile,
     importMidi,
+    chordNamePaste,
     lyricPaste,
     midiSummary,
     open,
@@ -1188,9 +1189,9 @@
     const answer = engine.hit(index, x, y, 3 / zoom);
     if (!answer) return;
     const hit: Hit = JSON.parse(answer);
-    const syllable = syllableAt(hit);
-    if (syllable) {
-      typeAlong(syllable);
+    const place = placeAt(hit);
+    if (place) {
+      typeAlong(place);
       return;
     }
     const text = engine.wording(hit.source.id, hit.source.nth, hit.role);
@@ -1270,7 +1271,7 @@
     // place a note is not a click that would open one for typing.
     contextTextHit =
       !entering &&
-      (syllableAt(hit) !== null || engine.wording(hit.source.id, hit.source.nth, hit.role) !== undefined);
+      (placeAt(hit) !== null || engine.wording(hit.source.id, hit.source.nth, hit.role) !== undefined);
     const found = heldAt(hit, x, y);
     if (found && !holds(found, hit)) {
       picks = [found];
@@ -1303,7 +1304,10 @@
     if (along) {
       typeOn('End');
       // Refused text has nowhere to go once the field is left.
-      if (along) abandon();
+      if (along) {
+        abandon();
+        status = m.status_not_chord();
+      }
       return;
     }
     const at = typing;
@@ -1355,17 +1359,22 @@
     }
   }
 
-  /// The syllable a hit opens for typing. A chord name is not typed yet.
-  function syllableAt(hit: Hit): TypePlace | null {
+  /// Where a hit on a syllable or a chord name opens the field.
+  function placeAt(hit: Hit): TypePlace | null {
     const answer = engine?.typeAt(JSON.stringify(hit.source), hit.role);
-    const at: TypePlace | null = answer ? JSON.parse(answer) : null;
-    return at && 'Syllable' in at ? at : null;
+    return answer ? JSON.parse(answer) : null;
   }
 
   /// Where the page menu's Lyrics would start, or nothing where it is not
   /// offered.
   const lyricsStart: TypePlace | null = $derived.by(() => {
     const answer = engine?.typeStart(sources(), 'Lyrics');
+    return answer ? JSON.parse(answer) : null;
+  });
+
+  /// The same, for Chord Names.
+  const chordNamesStart: TypePlace | null = $derived.by(() => {
+    const answer = engine?.typeStart(sources(), 'ChordNames');
     return answer ? JSON.parse(answer) : null;
   });
 
@@ -1414,12 +1423,20 @@
     const text = field.value;
     const answer: TypedAnswer = JSON.parse(engine.typed(JSON.stringify(at), was, text, leave));
     // Refused, the text stays in the field.
-    if ('Err' in answer) return;
+    if ('Err' in answer) {
+      along.was = text;
+      status = m.status_not_chord();
+      return;
+    }
     const { commands, to, text: given, left_over } = answer.Ok;
-    // A pasted text that ends the typing leaves the last note it reached
+    // A pasted text that ends the typing leaves the last place it reached
     // selected, not the one it started on.
     const owner =
-      leave === 'Stay' && !to && 'Syllable' in at ? lastReached(commands, at.Syllable) : spot.owner;
+      leave !== 'Stay' || to
+        ? spot.owner
+        : 'Syllable' in at
+          ? lastReached(commands, at.Syllable)
+          : (lastNamed(commands) ?? spot.owner);
     // An empty batch would still be a step to undo.
     if (commands.length > 0 && !remark(JSON.stringify(commands))) {
       along = null;
@@ -1433,9 +1450,20 @@
     // Left where it was, the field keeps its cursor and its own Undo.
     if (along && JSON.stringify(to) === JSON.stringify(at) && given === text) {
       along.was = text;
+      // A changed text is no longer the one that was refused.
+      if (leave === 'Stay') describe();
     } else if (stand(run, to, given) && along) {
       put(along.text, along.whole);
       describe();
+      // Past a piece that is no chord name the field stays at it, holding the
+      // text from it on, which the engine would refuse as it stands.
+      if (
+        'ChordName' in to &&
+        given !== null &&
+        'Err' in JSON.parse(engine.typed(JSON.stringify(to), given, given, 'End'))
+      ) {
+        status = m.status_not_chord();
+      }
     } else {
       endTyping(owner);
     }
@@ -1458,6 +1486,26 @@
     }
     const spot = engine!.typeSpot(JSON.stringify({ Syllable: { chord, verse: start.verse } }));
     return spot ? (JSON.parse(spot) as TypeSpot).owner : along!.spot.owner;
+  }
+
+  /// The note or rest to select for the last chord name a batch writes.
+  function lastNamed(commands: Command[]): number | null {
+    let last: { measure: number; onset: number; place: string } | null = null;
+    for (const command of commands) {
+      if (!('SetDirections' in command)) continue;
+      const id = command.SetDirections.event;
+      const { Chord, Rest } = JSON.parse(engine!.locate(id)!);
+      const place = engine!.typeStart(JSON.stringify([{ id, nth: 0 }]), 'ChordNames');
+      if (!place) continue;
+      const { measure } = Chord ?? Rest;
+      const [beats, of] = JSON.parse(place).ChordName.onset;
+      const onset = beats / of;
+      if (!last || measure > last.measure || (measure === last.measure && onset > last.onset)) {
+        last = { measure, onset, place };
+      }
+    }
+    const spot = last && engine!.typeSpot(last.place);
+    return spot ? (JSON.parse(spot) as TypeSpot).owner : null;
   }
 
   /// Closes the field along the notes and selects `owner`, the note it was at,
@@ -1523,8 +1571,9 @@
     const inside = insideSyllable(event);
     if (inside) {
       event.preventDefault();
-      // Through the field, so that it is typed as any text is.
-      document.execCommand('insertText', false, inside);
+      // Through the field, so that it is typed as any text is. A chord name
+      // has nothing to keep together.
+      if (along && 'Syllable' in along.at) document.execCommand('insertText', false, inside);
       return;
     }
     if (event.key === 'Escape') {
@@ -1562,6 +1611,7 @@
     along.undone = undo ? field.value : null;
     along.text = along.was = text;
     put(text, undo && along.whole);
+    describe();
   }
 
   /// The browser's Undo and Redo asked for other than by their keys.
@@ -1587,7 +1637,8 @@
 
   function alongPaste(event: ClipboardEvent) {
     event.preventDefault();
-    const text = lyricPaste(event.clipboardData?.getData('text/plain') ?? '');
+    const pasted = event.clipboardData?.getData('text/plain') ?? '';
+    const text = along && 'ChordName' in along.at ? chordNamePaste(pasted) : lyricPaste(pasted);
     if (text) document.execCommand('insertText', false, text);
   }
 
@@ -2408,13 +2459,14 @@
       if (!event.repeat) openTuplet();
       return;
     }
-    if (action === 'lyrics') {
-      if (!placeMarks || !lyricsStart) return;
+    if (action === 'lyrics' || action === 'chordNames') {
+      const at = action === 'lyrics' ? lyricsStart : chordNamesStart;
+      if (!placeMarks || !at) return;
       // Or the field would get the character.
       event.preventDefault();
       if (event.repeat) return;
       openingKey = event.code;
-      typeAlong(lyricsStart);
+      typeAlong(at);
       return;
     }
     if (action === 'text' || action === 'tempo') {
@@ -2638,7 +2690,8 @@
   }
 
   /// The code of the key that opened the Text or Tempo Mark dialog, or the field
-  /// that goes along the notes, while it is still down. Held, it repeats into the field, over the words selected there.
+  /// that goes along the notes, while it is still down. Held, it repeats into the
+  /// field, over the words selected there.
   /// An input method may compose a repeat all the same; a field locked until
   /// the release would risk the input method staying off after every tap.
   let openingKey: string | null = null;
@@ -3062,6 +3115,11 @@
                             if (lyricsStart) typeAlong(lyricsStart);
                           }, keysFor('lyrics'))}
                         {/if}
+                        {#if chordNamesStart}
+                          {@render menuItem(m.ctx_chord_names(), () => {
+                            if (chordNamesStart) typeAlong(chordNamesStart);
+                          }, keysFor('chordNames'))}
+                        {/if}
                         <ContextMenu.Separator class="menu-separator" />
                         {#each rehearsalChoices as [style, label] (style)}
                           {@render menuToggle(label, () => setMark({ Rehearsal: style }), placeMarks.rehearsal === style)}
@@ -3159,7 +3217,7 @@
             <input
               bind:this={field}
               class="typing along"
-              aria-label={m.ctx_lyrics()}
+              aria-label={'Syllable' in along.at ? m.ctx_lyrics() : m.ctx_chord_names()}
               spellcheck="false"
               autocomplete="off"
               autocapitalize="off"

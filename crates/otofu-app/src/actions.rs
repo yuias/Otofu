@@ -122,6 +122,8 @@ pub enum Action {
     Tempo,
     /// The page menu's Lyrics, which opens the field that goes along the notes.
     Lyrics,
+    /// The page menu's Chord Names, which opens that field over the staff.
+    ChordNames,
     /// A rehearsal mark from the page menu's Text and Signs submenu, a toggle.
     Rehearsal(RehearsalStyle),
     /// A repeat sign from the same submenu, a toggle.
@@ -170,6 +172,7 @@ impl Action {
             "text" => Action::Text,
             "tempo" => Action::Tempo,
             "lyrics" => Action::Lyrics,
+            "chordNames" => Action::ChordNames,
             "deselect" => Action::Deselect,
             "delete" => Action::Delete,
             "insertBars" => Action::InsertBarsAfter,
@@ -327,8 +330,8 @@ pub fn table() -> impl Iterator<Item = (Action, &'static [Binding])> {
 /// milliseconds, so a repeated key gives neither play action. Nor does it give
 /// a rest, which a key held a moment too long would enter several of, or a
 /// tuplet, which it would make and take off in turn, or the Tuplet, Text or
-/// Tempo Mark dialog, which would open again once dismissed, or the Lyrics
-/// field, which would start over before it has the focus.
+/// Tempo Mark dialog, which would open again once dismissed, or the field for
+/// lyrics or chord names, which would start over before it has the focus.
 ///
 /// egui-winit turns primary+X, C and V into `Event::Cut`, `Event::Copy` and
 /// `Event::Paste` and sends no key, so the events are what arrives. A key for
@@ -395,6 +398,7 @@ pub fn pressed(events: &[egui::Event], mac: bool, native_menu: bool) -> Vec<Acti
                         | Action::Text
                         | Action::Tempo
                         | Action::Lyrics
+                        | Action::ChordNames
                 ))
         {
             actions.push(action);

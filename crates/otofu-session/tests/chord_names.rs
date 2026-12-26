@@ -10,7 +10,9 @@ use otofu_model::{
     Event, Harmony, HarmonyNote, Id, Measure, NoteValue, Part, Pitch, Rest, Score, Staff, Step,
     TimeSignature, Transpose, Voice,
 };
-use otofu_session::{Leave, Session, TypeLine, TypePlace, TypeRefusal, TypeSpot, Typed, View};
+use otofu_session::{
+    Leave, Session, TypeLine, TypePlace, TypeRefusal, TypeSpot, Typed, View, chord_name_paste,
+};
 use std::collections::HashSet;
 
 fn font() -> Option<SmuflFont> {
@@ -1020,4 +1022,15 @@ fn chord_place_that_is_gone_ends() {
     let typed = session.typed(&at, "", "C", Leave::Next).expect("ended");
     assert_eq!((typed.to, typed.commands), (None, Vec::new()));
     assert_eq!(session.type_spot(&at), None);
+}
+
+#[test]
+fn chord_paste_keeps_hyphens() {
+    for (text, pasted) in [
+        ("C  G7\r\nAm", "C G7 Am"),
+        ("Cm7-5\t\u{3000}F\n", "Cm7-5 F "),
+        ("C G7 | Am", "C G7 | Am"),
+    ] {
+        assert_eq!(chord_name_paste(text), pasted, "{text:?}");
+    }
 }

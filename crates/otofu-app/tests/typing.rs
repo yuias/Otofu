@@ -25,6 +25,7 @@ use otofu_drawlist::{Point, Rect, TextAlign};
 use otofu_engrave::{Target, layout::MarkRole};
 use otofu_model::{
     Beats, Chord, Command, Direction, DirectionKind, Enclosure, Event, Id, ScoreInfo, Syllabic,
+    TimeSignature,
 };
 use otofu_session::{NewDocument, TypePlace, View};
 
@@ -1179,4 +1180,313 @@ fn opening_key_types_nothing_into_the_lyrics() {
     strike(&mut harness, Key::V, Key::V, true, "v");
     assert_eq!(stands(&harness), (2, 1, String::new()));
     assert!(harness.state().editor.entering());
+}
+
+// Chord names, in the same field.
+
+/// The first staff's chord names: the bar, the moment in it and what to type
+/// for the name.
+fn names(harness: &Harness<'_, App>) -> Vec<(usize, Beats, String)> {
+    let staff = &harness.state().editor.doc().session().score().parts[0].staves[0];
+    let mut names = Vec::new();
+    for (bar, measure) in staff.measures.iter().enumerate() {
+        let mut onset = Beats::default();
+        for event in &measure.voices[0].events {
+            for direction in event.directions() {
+                if let DirectionKind::Harmony(name) = &direction.kind {
+                    names.push((bar, onset + direction.offset, name.typed()));
+                }
+            }
+            onset += event.whole_notes(&TimeSignature::new(4, 4));
+        }
+    }
+    names
+}
+
+fn named(list: &[(usize, i64, &str)]) -> Vec<(usize, Beats, String)> {
+    list.iter()
+        .map(|&(bar, quarter, name)| (bar, Beats::new(quarter, 4), name.to_owned()))
+        .collect()
+}
+
+/// The bar and quarter the field stands at, and what it holds.
+fn chord_stands(harness: &Harness<'_, App>) -> (usize, i64, String) {
+    let typing = harness.state().editor.typing().expect("typing");
+    let Some(TypePlace::ChordName { measure, onset }) = typing.along.as_ref().map(|along| along.at)
+    else {
+        panic!("not typing chord names: {typing:?}");
+    };
+    let staff = &harness.state().editor.doc().session().score().parts[0].staves[0];
+    let bar = staff
+        .measures
+        .iter()
+        .position(|each| each.id == measure)
+        .expect("the field stands at a bar");
+    (bar, (onset * 4).to_integer(), typing.text.clone())
+}
+
+fn chords_at(harness: &mut Harness<'_, App>, note: usize) {
+    let at = on_note(harness, note);
+    click(harness, at);
+    perform(harness, Action::ChordNames);
+    focused(harness);
+}
+
+/// Where the ink of the chord name at `note` is, and where it is on the screen.
+fn on_name(harness: &Harness<'_, App>, note: usize) -> (Target, Pos2) {
+    let id = chords(harness)[note].id;
+    let name = everything(&harness.state().editor)
+        .into_iter()
+        .find(|target| target.role == MarkRole::ChordSymbol && target.source.id == id)
+        .expect("the chord name is drawn");
+    let at = screen(harness, centre(&name));
+    (name, at)
+}
+
+fn double_click(harness: &mut Harness<'_, App>, at: Pos2) {
+    // Past the time in which a click before would count towards it.
+    harness.run_steps(10);
+    harness.event(egui::Event::PointerMoved(at));
+    harness.run();
+    for pressed in [true, false, true, false] {
+        button(harness, at, PointerButton::Primary, pressed);
+    }
+    harness.run();
+}
+
+#[test]
+fn chords_are_typed_along_the_beats() {
+    let Some(mut harness) = window("chords", &quarters(2, None)) else {
+        return;
+    };
+    let before = score_json(&harness);
+    let at = on_note(&harness, 0);
+    click(&mut harness, at);
+    strike(&mut harness, Key::K, Key::K, false, "k");
+    let_go(&mut harness, Key::K);
+    focused(&harness);
+    assert_eq!(chord_stands(&harness), (0, 0, String::new()));
+    harness.get_by_role_and_label(Role::TextInput, tr(Msg::CtxChordNames));
+    assert_eq!(
+        harness.state().editor.status(),
+        trf(Msg::StatusTyping, &[("role", "chord name")])
+    );
+
+    type_keys(&mut harness, "Cm7 F7");
+    assert_eq!(chord_stands(&harness), (0, 1, "F7".to_owned()));
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(names(&harness), named(&[(0, 0, "Cm7"), (0, 1, "F7")]));
+    assert_eq!(picked(&harness), [head(&harness, 1)]);
+    assert_eq!(steps_since(&mut harness, &before), 2);
+
+    // Counting the steps left the staff bare. Tab and Shift+Tab go by the bar, the arrows by the beat; the keys of
+    // verses and of pulling a syllable back do nothing.
+    chords_at(&mut harness, 2);
+    press(&mut harness, Key::Tab);
+    assert_eq!(chord_stands(&harness), (1, 0, String::new()));
+    press_with(&mut harness, Key::Tab, Modifiers::SHIFT);
+    assert_eq!(chord_stands(&harness), (0, 0, String::new()));
+    type_keys(&mut harness, "G");
+    for key in [Key::ArrowDown, Key::ArrowUp] {
+        press(&mut harness, key);
+        assert_eq!(chord_stands(&harness), (0, 0, "G".to_owned()), "{key:?}");
+    }
+    press(&mut harness, Key::ArrowRight);
+    assert_eq!(chord_stands(&harness), (0, 1, String::new()));
+    press(&mut harness, Key::Backspace);
+    assert_eq!(chord_stands(&harness), (0, 1, String::new()));
+    press(&mut harness, Key::ArrowLeft);
+    assert_eq!(chord_stands(&harness), (0, 0, "G".to_owned()));
+    press(&mut harness, Key::Escape);
+
+    // A hyphen is part of a name, and a pasted text is spread over the beats.
+    chords_at(&mut harness, 4);
+    harness.event(egui::Event::Paste("Cm7-5\r\nBbmaj7/D  N.C.".to_owned()));
+    harness.run();
+    press(&mut harness, Key::Enter);
+    assert_eq!(
+        names(&harness)[1..],
+        named(&[(1, 0, "Cm7(b5)"), (1, 1, "Bbmaj7/D"), (1, 2, "N.C.")])
+    );
+
+    // A pasted text with no beat left ends the typing on the last one it
+    // reached.
+    chords_at(&mut harness, 6);
+    harness.event(egui::Event::Paste("Dm Em F".to_owned()));
+    harness.run();
+    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(picked(&harness), [head(&harness, 7)]);
+
+    // While entering, the field leaves the selection alone.
+    let at = on_note(&harness, 2);
+    click(&mut harness, at);
+    let held = picked(&harness);
+    perform(&mut harness, Action::Enter);
+    harness.event(egui::Event::PointerMoved(at));
+    button(&harness, at, PointerButton::Secondary, true);
+    button(&harness, at, PointerButton::Secondary, false);
+    harness.run();
+    press(&mut harness, Key::Escape);
+    strike(&mut harness, Key::K, Key::K, false, "k");
+    let_go(&mut harness, Key::K);
+    type_keys(&mut harness, "A");
+    press(&mut harness, Key::Enter);
+    assert_eq!(picked(&harness), held);
+    assert!(harness.state().editor.entering());
+    assert!(names(&harness).contains(&named(&[(0, 2, "A")])[0]));
+}
+
+#[test]
+fn chords_refused_text_stays_and_says_why() {
+    let Some(mut harness) = window("refused", &quarters(2, None)) else {
+        return;
+    };
+    let before = score_json(&harness);
+    let refused = tr(Msg::StatusNotChord);
+    let typing = trf(Msg::StatusTyping, &[("role", "chord name")]);
+
+    // With a key the text stays in the field.
+    chords_at(&mut harness, 0);
+    type_keys(&mut harness, "Hm");
+    assert_eq!(harness.state().editor.status(), typing);
+    for (key, modifiers) in [
+        (Key::Enter, Modifiers::NONE),
+        (Key::Tab, Modifiers::NONE),
+        (Key::Space, Modifiers::SHIFT),
+    ] {
+        press_with(&mut harness, key, modifiers);
+        assert_eq!(chord_stands(&harness), (0, 0, "Hm".to_owned()), "{key:?}");
+        assert_eq!(harness.state().editor.status(), refused, "{key:?}");
+    }
+    // A space says so at once, and a change takes the message back.
+    press(&mut harness, Key::Backspace);
+    assert_eq!(harness.state().editor.status(), typing);
+    type_keys(&mut harness, "m ");
+    assert_eq!(chord_stands(&harness), (0, 0, "Hm ".to_owned()));
+    assert_eq!(harness.state().editor.status(), refused);
+    assert_eq!(score_json(&harness), before);
+    press(&mut harness, Key::Escape);
+    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(score_json(&harness), before);
+
+    // In the middle of a text, what went before is in and the field stays.
+    chords_at(&mut harness, 0);
+    harness.event(egui::Event::Paste("C G7 | Am".to_owned()));
+    harness.run();
+    assert_eq!(names(&harness), named(&[(0, 0, "C"), (0, 1, "G7")]));
+    assert_eq!(chord_stands(&harness), (0, 2, "| Am".to_owned()));
+    assert_eq!(harness.state().editor.status(), refused);
+    // A click elsewhere drops it.
+    let at = on_note(&harness, 5);
+    click(&mut harness, at);
+    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(names(&harness).len(), 2);
+    assert_eq!(picked(&harness), [head(&harness, 5)]);
+    assert_eq!(harness.state().editor.status(), refused);
+
+    // So does a menu command.
+    chords_at(&mut harness, 6);
+    type_keys(&mut harness, "x");
+    perform(&mut harness, Action::Undo);
+    assert!(harness.state().editor.typing().is_none());
+    // The undo took back the paste, one step; the refused text was never one.
+    assert!(names(&harness).is_empty());
+}
+
+#[test]
+fn chords_double_click_opens() {
+    let Some(mut harness) = window("chord-double", &quarters(2, None)) else {
+        return;
+    };
+    chords_at(&mut harness, 0);
+    type_keys(&mut harness, "C G7");
+    press(&mut harness, Key::Enter);
+    let before = score_json(&harness);
+    let away = screen(&harness, Point::new(4.0, 4.0));
+    click(&mut harness, away);
+
+    let (name, at) = on_name(&harness, 1);
+    double_click(&mut harness, at);
+    focused(&harness);
+    assert_eq!(chord_stands(&harness), (0, 1, "G7".to_owned()));
+    assert_eq!(harness.state().editor.muted(), Some(drawn(name.source)));
+    // The field stands over the name, set from its left edge.
+    let field = harness.get_by_role(Role::TextInput).rect();
+    let left = screen(&harness, Point::new(name.rect.left, name.rect.top)).x;
+    assert!((field.left() - left).abs() < 3.0, "{field:?} at {left}");
+    assert!(field.contains(at), "{field:?} over {at:?}");
+
+    // A space over an unchanged name only moves on.
+    type_keys(&mut harness, " ");
+    assert_eq!(chord_stands(&harness), (0, 2, String::new()));
+    assert_eq!(score_json(&harness), before);
+    press(&mut harness, Key::Escape);
+
+    // Edit Text in the page menu opens the same field.
+    harness.run_steps(10);
+    harness.event(egui::Event::PointerMoved(at));
+    button(&harness, at, PointerButton::Secondary, true);
+    button(&harness, at, PointerButton::Secondary, false);
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::MenuItem, tr(Msg::CtxEditText))
+        .click();
+    harness.run();
+    focused(&harness);
+    assert_eq!(chord_stands(&harness), (0, 1, "G7".to_owned()));
+    // Typing over it changes it, and emptying takes it off.
+    type_keys(&mut harness, "F#7(b9)");
+    press(&mut harness, Key::Enter);
+    assert_eq!(names(&harness), named(&[(0, 0, "C"), (0, 1, "F#7(b9)")]));
+    let (_, at) = on_name(&harness, 1);
+    double_click(&mut harness, at);
+    press(&mut harness, Key::Backspace);
+    press(&mut harness, Key::Enter);
+    assert_eq!(names(&harness), named(&[(0, 0, "C")]));
+}
+
+#[test]
+fn chords_full_width_from_an_input_method() {
+    let Some(mut harness) = window("full-width", &quarters(2, None)) else {
+        return;
+    };
+    chords_at(&mut harness, 0);
+    for event in [preedit("Ｃｍ"), preedit("Ｃｍ７")] {
+        harness.event(event);
+        harness.run();
+    }
+    assert!(names(&harness).is_empty(), "nothing while composing");
+    at_once(&mut harness, commit("Ｃｍ７"));
+    // The Space key of a Japanese input method.
+    at_once(&mut harness, commit("\u{3000}"));
+    assert_eq!(names(&harness), named(&[(0, 0, "Cm7")]));
+    assert_eq!(chord_stands(&harness), (0, 1, String::new()));
+}
+
+#[test]
+fn chords_opening_key_types_nothing() {
+    let Some(mut harness) = window("chord-opening", &quarters(2, None)) else {
+        return;
+    };
+    let at = on_note(&harness, 0);
+    click(&mut harness, at);
+    strike(&mut harness, Key::K, Key::K, false, "k");
+    focused(&harness);
+    for _ in 0..3 {
+        strike(&mut harness, Key::K, Key::K, true, "k");
+    }
+    assert_eq!(chord_stands(&harness), (0, 0, String::new()));
+    assert!(harness.output().platform_output.ime.is_none());
+    let_go(&mut harness, Key::K);
+    assert!(harness.output().platform_output.ime.is_some());
+    strike(&mut harness, Key::K, Key::K, false, "k");
+    let_go(&mut harness, Key::K);
+    assert_eq!(chord_stands(&harness).2, "k");
+    press(&mut harness, Key::Escape);
+
+    // Tapped, with an input method making something else of the logical key.
+    strike(&mut harness, Key::A, Key::K, false, "ｋ");
+    let_go(&mut harness, Key::K);
+    assert_eq!(chord_stands(&harness).2, "");
 }

@@ -122,6 +122,20 @@ pub fn lyric_paste(text: &str) -> String {
     pasted
 }
 
+/// A text to paste into a chord name field: each run of spaces and line ends
+/// becomes one space. Hyphens stay, being part of a name.
+pub fn chord_name_paste(text: &str) -> String {
+    let mut pasted = String::new();
+    for c in text.chars() {
+        if !c.is_whitespace() {
+            pasted.push(c);
+        } else if !pasted.ends_with(' ') {
+            pasted.push(' ');
+        }
+    }
+    pasted
+}
+
 /// What stands after a piece of a cut text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Break {

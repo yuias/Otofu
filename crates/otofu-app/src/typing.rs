@@ -14,7 +14,7 @@ use eframe::egui::{
 use otofu_drawlist::TextAlign;
 use otofu_engrave::layout::Source;
 use otofu_font::FontLibrary;
-use otofu_session::{Leave, lyric_paste};
+use otofu_session::{Leave, TypePlace, chord_name_paste, lyric_paste};
 
 use crate::{
     dialogs::text::drop_opening_key,
@@ -111,11 +111,15 @@ impl Field {
             Some(along) => Edit::Along(along.run),
             None => Edit::Text(typing.source),
         };
-        if typing.along.is_some() {
+        if let Some(along) = &typing.along {
+            let opener = match along.at {
+                TypePlace::Syllable { .. } => Key::V,
+                TypePlace::ChordName { .. } => Key::K,
+            };
             // Read before anything can end the frame early: the first frame of
             // a field holds the press that asked for it.
             let opening = self.session != Some(edit);
-            drop_opening_key(ui.ctx(), Key::V, &mut self.key_down, opening);
+            drop_opening_key(ui.ctx(), opener, &mut self.key_down, opening);
         }
         // The faces reach egui a frame after they are asked for. A field in
         // use is drawn meanwhile, or it would lose the focus.
@@ -152,9 +156,13 @@ impl Field {
         }
         self.follow(ui.ctx(), id, editor);
 
-        let lyrics = editor.typing().is_some_and(|typing| typing.along.is_some());
+        let place = editor
+            .typing()
+            .and_then(|typing| typing.along.as_ref())
+            .map(|along| along.at);
+        let moving = place.is_some();
         let asked = self.take_keys(ui, id, editor);
-        if !lyrics {
+        if !moving {
             if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.end(ui, editor, Editor::abandon_text);
                 return;
@@ -162,7 +170,6 @@ impl Field {
         } else if let Some(asked) = asked {
             match asked {
                 Asked::Abandon => editor.abandon_text(),
-                Asked::Leave(Leave::End) => editor.commit_text(),
                 Asked::Leave(leave) => editor.type_on(leave),
             }
             self.follow(ui.ctx(), id, editor);
@@ -220,7 +227,7 @@ impl Field {
                     .text_color(p.selected)
                     .frame(egui::Frame::NONE)
                     .margin(Margin::ZERO);
-                if lyrics {
+                if moving {
                     // A field is wider than a short syllable, so the text is
                     // set in it as the syllable is, not from its left edge.
                     field = field.align(Align2([align, Align::Min]));
@@ -236,10 +243,10 @@ impl Field {
                 ui.put(rect, field)
             })
             .inner;
-        let name = if lyrics {
-            Msg::CtxLyrics
-        } else {
-            Msg::CtxEditText
+        let name = match place {
+            Some(TypePlace::Syllable { .. }) => Msg::CtxLyrics,
+            Some(TypePlace::ChordName { .. }) => Msg::CtxChordNames,
+            None => Msg::CtxEditText,
         };
         response.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, tr(name)));
         // An input method would take the repeats as a composition, and the
@@ -266,7 +273,7 @@ impl Field {
         if changed {
             editor.type_on(Leave::Stay);
             match editor.typing().and_then(|typing| typing.along.as_ref()) {
-                Some(along) if along.stop == self.stop => {}
+                // The status line, drawn already, may have changed too.
                 Some(_) => ui.ctx().request_repaint(),
                 None => self.end(ui, editor, |_| {}),
             }
@@ -299,6 +306,10 @@ impl Field {
     /// of a composition, and in a field along the notes the keys that move it.
     fn take_keys(&mut self, ui: &Ui, id: egui::Id, editor: &Editor) -> Option<Asked> {
         let along = editor.typing().filter(|typing| typing.along.is_some());
+        let chords = matches!(
+            along.and_then(|typing| typing.along.as_ref()),
+            Some(found) if matches!(found.at, TypePlace::ChordName { .. })
+        );
         let length = along.map_or(0, |typing| typing.text.chars().count());
         let range = TextEditState::load(ui.ctx(), id).and_then(|state| state.cursor.char_range());
         let selected = range.is_some_and(|range| range.primary.index != range.secondary.index);
@@ -335,7 +346,10 @@ impl Field {
                 continue;
             }
             match event {
-                Event::Paste(text) => kept.push(Event::Paste(lyric_paste(&text))),
+                Event::Paste(text) => kept.push(Event::Paste(match chords {
+                    true => chord_name_paste(&text),
+                    false => lyric_paste(&text),
+                })),
                 Event::Key {
                     key,
                     physical_key,
@@ -349,7 +363,10 @@ impl Field {
                         // In place of the text the system makes of the press,
                         // where it makes one.
                         events.next_if(|next| matches!(next, Event::Text(_)));
-                        kept.push(Event::Text(inside.to_owned()));
+                        // A chord name has nothing to keep together.
+                        if !chords {
+                            kept.push(Event::Text(inside.to_owned()));
+                        }
                     } else {
                         let found = match pressed {
                             Key::Escape => Some((Asked::Abandon, None)),

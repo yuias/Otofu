@@ -121,6 +121,8 @@ enum Status {
     },
     Typing(MarkRole),
     TypingVerse(u8),
+    /// The field along the notes holds what is no chord name.
+    NotChord,
     /// Syllables that had no note left.
     LeftOver(usize),
     Cleared,
@@ -259,7 +261,7 @@ pub struct Along {
     pub page: usize,
     /// The note selected when typing ends.
     owner: Id,
-    /// The syllable's ink, where one is written.
+    /// The ink of the syllable or chord name, where one is written.
     ink: Option<Source>,
     /// Which typing this is, so that the field tells a new one from a move.
     pub(crate) run: u64,
@@ -267,6 +269,14 @@ pub struct Along {
     pub(crate) stop: u64,
     /// Whether the text given is to be selected whole.
     pub(crate) whole: bool,
+}
+
+/// What the status line says while the field along the notes stands at `at`.
+fn typing_status(at: TypePlace) -> Status {
+    match at {
+        TypePlace::Syllable { verse, .. } => Status::TypingVerse(verse),
+        TypePlace::ChordName { .. } => Status::Typing(MarkRole::ChordSymbol),
+    }
 }
 
 /// What the app has to do once the editor has acted.
@@ -570,6 +580,7 @@ impl Editor {
                 ],
             ),
             Status::Typing(role) => trf(Msg::StatusTyping, &[("role", &status::role_name(*role))]),
+            Status::NotChord => tr(Msg::StatusNotChord).to_owned(),
             Status::TypingVerse(number) => {
                 trf(Msg::StatusVerse, &[("number", &number.to_string())])
             }
@@ -1452,15 +1463,10 @@ impl Editor {
         self.typing.as_ref()?.along.as_ref()
     }
 
-    /// Whether the page menu's Lyrics applies to the selection.
-    pub fn takes_lyrics(&self) -> bool {
-        self.lyrics_start().is_some()
-    }
-
-    fn lyrics_start(&self) -> Option<TypePlace> {
-        self.doc
-            .session()
-            .type_start(&self.sources(), TypeLine::Lyrics)
+    /// Where typing `line` would start on the selection; `None` where the page
+    /// menu does not offer it.
+    pub fn type_start(&self, line: TypeLine) -> Option<TypePlace> {
+        self.doc.session().type_start(&self.sources(), line)
     }
 
     /// Opens the field that goes along the notes at `at`. Whether it did.
@@ -1485,7 +1491,10 @@ impl Editor {
         let text = text.unwrap_or_else(|| spot.text.clone());
         self.typing = Some(Typing {
             source: Source::new(spot.owner),
-            role: MarkRole::Lyric,
+            role: match at {
+                TypePlace::Syllable { .. } => MarkRole::Lyric,
+                TypePlace::ChordName { .. } => MarkRole::ChordSymbol,
+            },
             text: text.clone(),
             // The rest is filled in by `place_field`.
             rect: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -1522,14 +1531,12 @@ impl Editor {
         along.page = spot.page;
         along.owner = spot.owner;
         along.ink = spot.ink;
-        let TypePlace::Syllable { verse, .. } = along.at else {
-            return;
-        };
+        let at = along.at;
         typing.rect = Rect::new(spot.x, spot.baseline - spot.size, spot.x, spot.baseline);
         typing.size = spot.size;
         typing.align = spot.align;
         typing.font.family = spot.family.unwrap_or_else(|| TEXT_FONT_FAMILY.to_owned());
-        self.status = Status::TypingVerse(verse);
+        self.status = typing_status(at);
         self.show(spot.page);
         self.reveal = Some(Rect::new(
             spot.x - 2.0 * spot.size,
@@ -1547,25 +1554,34 @@ impl Editor {
         let (at, run, mut owner) = (along.at, along.run, along.owner);
         let text = typing.text.clone();
         let session = self.doc.session();
-        // Lyrics are never refused.
         let Ok(typed) = session.typed(&at, &along.was, &text, leave) else {
+            // Refused, the text stays in the field. It counts as seen, or the
+            // session would be asked again in every frame.
+            if let Some(along) = self.typing.as_mut().and_then(|t| t.along.as_mut()) {
+                along.was = text;
+            }
+            self.status = Status::NotChord;
             return;
         };
-        // A pasted text that ends the typing leaves the last note it reached
+        // A pasted text that ends the typing leaves the last place it reached
         // selected, not the one it started on.
-        if let (TypeLeave::Stay, None, TypePlace::Syllable { chord, verse }) = (leave, typed.to, at)
-        {
-            let last = typed
-                .commands
-                .iter()
-                .filter_map(|command| match command {
-                    Command::SetLyrics { chord, .. } => Some(*chord),
-                    _ => None,
-                })
-                .chain([chord])
-                .max_by_key(|&chord| session.moment(chord))
-                .unwrap_or(chord);
-            if let Some(spot) = session.type_spot(&TypePlace::Syllable { chord: last, verse }) {
+        if let (TypeLeave::Stay, None) = (leave, typed.to) {
+            let reached = typed.commands.iter().filter_map(|command| match command {
+                Command::SetLyrics { chord: id, .. } | Command::SetDirections { event: id, .. } => {
+                    Some(*id)
+                }
+                _ => None,
+            });
+            let last = match at {
+                TypePlace::Syllable { chord, verse } => reached
+                    .chain([chord])
+                    .max_by_key(|&id| session.moment(id))
+                    .map(|chord| TypePlace::Syllable { chord, verse }),
+                TypePlace::ChordName { .. } => reached
+                    .max_by_key(|&id| session.moment(id))
+                    .and_then(|id| session.type_start(&[Source::new(id)], TypeLine::ChordNames)),
+            };
+            if let Some(spot) = last.and_then(|last| session.type_spot(&last)) {
                 owner = spot.owner;
             }
         }
@@ -1588,9 +1604,26 @@ impl Editor {
         if to == at && typed.text.as_deref() == Some(text.as_str()) {
             if let Some(along) = self.typing.as_mut().and_then(|t| t.along.as_mut()) {
                 along.was = text;
+                // A changed text is no longer the one that was refused.
+                if leave == TypeLeave::Stay {
+                    self.status = typing_status(at);
+                }
             }
-        } else if !self.stand(to, typed.text, run) {
+            return;
+        }
+        // Past a piece that is no chord name the field stays at it, holding
+        // the text from it on, which the session would refuse as it stands.
+        let rest = typed
+            .text
+            .clone()
+            .filter(|_| matches!(to, TypePlace::ChordName { .. }));
+        if !self.stand(to, typed.text, run) {
             self.end_typing(owner);
+        } else if rest.is_some_and(|rest| {
+            let session = self.doc.session();
+            session.typed(&to, &rest, &rest, TypeLeave::End).is_err()
+        }) {
+            self.status = Status::NotChord;
         }
     }
 
@@ -1609,6 +1642,12 @@ impl Editor {
     pub fn commit_text(&mut self) {
         if self.along().is_some() {
             self.type_on(TypeLeave::End);
+            // Still up, the field holds what is no chord name, which has
+            // nowhere to go once the field is left.
+            if let Some(owner) = self.along().map(|along| along.owner) {
+                self.end_typing(owner);
+                self.status = Status::NotChord;
+            }
             return;
         }
         let Some(at) = self.typing.take() else { return };
@@ -2012,8 +2051,12 @@ impl Editor {
                 }
                 None
             }
-            Action::Lyrics => {
-                return match self.lyrics_start() {
+            Action::Lyrics | Action::ChordNames => {
+                let line = match action {
+                    Action::Lyrics => TypeLine::Lyrics,
+                    _ => TypeLine::ChordNames,
+                };
+                return match self.type_start(line) {
                     Some(at) if self.type_along(at) => Effect::Redraw,
                     _ => Effect::None,
                 };

@@ -241,6 +241,39 @@ fn v_opens_lyrics() {
 }
 
 #[test]
+fn k_opens_chord_names() {
+    let k = |modifiers| [press(Key::K, Some(Key::K), modifiers)];
+    for (mac, primary) in [(false, CTRL), (true, CMD)] {
+        assert_eq!(
+            pressed(&k(Modifiers::NONE), mac, true),
+            [Action::ChordNames]
+        );
+        assert!(pressed(&k(SHIFT), mac, true).is_empty());
+        // primary+K stays File Info, which a native menu takes itself.
+        assert_eq!(pressed(&k(primary), mac, false), [Action::FileInfo]);
+        assert!(pressed(&k(primary), mac, true).is_empty());
+    }
+    // With an input method on, the logical key can be anything.
+    assert_eq!(
+        pressed(
+            &[press(Key::A, Some(Key::K), Modifiers::NONE)],
+            false,
+            false
+        ),
+        [Action::ChordNames]
+    );
+    let held = Event::Key {
+        key: Key::K,
+        physical_key: Some(Key::K),
+        pressed: true,
+        repeat: true,
+        modifiers: Modifiers::NONE,
+    };
+    assert!(pressed(&[held], false, false).is_empty());
+    assert_eq!(Action::ChordNames.keys(true), ["K"]);
+}
+
+#[test]
 fn alt_nine_is_not_nine() {
     let alt = Modifiers {
         alt: true,

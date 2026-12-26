@@ -1258,6 +1258,12 @@ pub fn lyric_paste(text: &str) -> String {
     otofu_session::lyric_paste(text)
 }
 
+/// The session's `chord_name_paste`.
+#[wasm_bindgen(js_name = chordNamePaste)]
+pub fn chord_name_paste(text: &str) -> String {
+    otofu_session::chord_name_paste(text)
+}
+
 /// The formats this build reads and writes, as JSON:
 /// `[{"id","name","reads":[…],"writes":[…]}]`.
 ///

@@ -63,7 +63,9 @@ use keys::{notes_of, sign_context, voice_of};
 pub use marks::{
     MarkChange, PlaceMarks, RehearsalStyle, RepeatSign, StaffText, TempoText, TextKind,
 };
-pub use typing::{Leave, TypeLine, TypePlace, TypeRefusal, TypeSpot, Typed, lyric_paste};
+pub use typing::{
+    Leave, TypeLine, TypePlace, TypeRefusal, TypeSpot, Typed, chord_name_paste, lyric_paste,
+};
 
 /// A drawn bar of a [`BarRange`], and the score's measures it stands for:
 /// several for a gathered rest.

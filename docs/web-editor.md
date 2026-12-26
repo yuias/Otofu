@@ -492,12 +492,12 @@ none.
 
 ## Editing text
 
-Double-clicking written text (title, credit, lyric, part name, staff text,
-rehearsal mark) opens it for typing in place, in the font it is drawn in; Edit
-Text in the page menu does the same. The engine says whether there is editable
-text at the point; measure numbers, dynamics and metronome marks are not
-editable text. A double-click on a metronome mark opens the Tempo Mark dialog
-instead.
+Double-clicking written text (title, credit, lyric, chord name, part name, staff
+text, rehearsal mark) opens it for typing in place, in the font it is drawn in;
+Edit Text in the page menu does the same. The engine says whether there is
+editable text at the point; measure numbers, dynamics and metronome marks are
+not editable text. A double-click on a metronome mark opens the Tempo Mark
+dialog instead.
 
 - Enter or clicking elsewhere commits; Escape cancels.
 - Emptying a title or a name removes it. Staff text or a rehearsal mark left
@@ -545,6 +545,32 @@ and so are tied notes without a syllable.
   selection is not changed by typing.
 - Switching to another window and back leaves the field as it was, for a text
   copied from elsewhere.
+
+### Chord names
+
+Select a note, a rest or bars, and press `k` or choose Text and Signs, Chord
+Names. A field opens over the staff and moves along its notes, rests, beats and
+chord names, so two names can stand over one whole note. A double-click on a
+chord name opens the same field there.
+
+| Key | What it does |
+| --- | --- |
+| Space, → at the end | goes to the next note, rest or beat |
+| Shift+Space, ← at the start | goes to the previous one |
+| Tab, Shift+Tab | go to the start of the next, the previous bar |
+| Enter | puts the name in and ends |
+| Escape | drops what is in the field and ends |
+
+- Type a name as it is read: `Cm7`, `Bbmaj7/D`, `F#7(b9)`, `N.C.`. It starts
+  with A to G, in either case, or is N.C.; full-width letters are read too.
+- Flats and sharps are printed as signs, alterations in parentheses, `o` as °,
+  `%` as ø, and a half-diminished chord typed with a 5 as m7(♭5). A suffix
+  Otofu does not know is printed as typed.
+- What cannot be read stays in the field, and the status line says why.
+  Clicking elsewhere drops it.
+- Undo, the opening key, an emptied field and ending are as for lyrics.
+- A name belongs to its staff and is not shown in the other parts. On a
+  transposing staff it is typed as it is printed there.
 
 ## Text fonts
 
