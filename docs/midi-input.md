@@ -48,7 +48,10 @@ controllers are ignored.
   selected it starts from the caret. Right at the end of the music puts the
   caret after the last note.
 - After an undo, a deletion or a change of length, the caret stands after the
-  last entered note that still exists.
+  last entered note that still exists. An arrow forgets what was entered before
+  it.
+- A note that was waiting to be a grace waits again when an undo takes out the
+  note that took it, and the caret stands at its start.
 - In a part view, the caret stays if its part is shown.
 
 ## What a key is written as

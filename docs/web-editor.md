@@ -118,7 +118,9 @@ document colours.
   (Cmd on macOS) they move by a bar, onto its first note or rest, and Up and
   Down walk a chord, a grace chord included, then cross to the staff above or
   below.
-- The selection is view state, kept in the front end as a list.
+- The selection is view state, kept in the front end as a list. Undo and redo
+  drop from it what they removed. While entering, if nothing of it is left, the
+  last entry that still stands is selected instead.
 
 ## Editing the selection
 
@@ -322,7 +324,10 @@ While entering, the key works on the note just entered. With a note after it,
 that note becomes the grace and the rest of the music is as it was before the
 entry. With none, the note waits, still at full size, the caret at its start,
 and the next note entered there takes it as its grace note. The key again, a
-rest or an arrow leaves it a note.
+rest, an arrow, a note entered elsewhere or in another voice, or leaving entry
+mode leaves it a note. An undo that takes the main note out again leaves the
+note waiting and selected, one note of a run at a time, and a redo brings the
+main note back with its grace.
 
 The context menu has Grace Note under Ornaments and Tremolos for notes. With
 only grace notes selected it stands at the top level, ticked, beside Slash, which

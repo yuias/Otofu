@@ -2068,8 +2068,8 @@ impl Editor {
             self.index = last;
         }
         self.refit();
-        // The ids survive an edit and an undo alike, so the selection stands;
-        // what they now read as does not.
+        // What is still there stays picked, `history` having dropped what an
+        // undo removed, but may now read as something else.
         let session = self.doc.session();
         self.keys.refresh(session, self.index);
         self.picks.retain_mut(|pick| {
@@ -2185,8 +2185,8 @@ impl Editor {
     /// nothing.
     pub fn perform(&mut self, action: Action) -> Effect {
         let changed = match action {
-            Action::Undo if self.doc.session().can_undo() => self.doc.session_mut().undo(),
-            Action::Redo if self.doc.session().can_redo() => self.doc.session_mut().redo(),
+            Action::Undo => return self.history(false),
+            Action::Redo => return self.history(true),
             Action::Enter => {
                 self.set_mode(true);
                 None
@@ -2580,6 +2580,41 @@ impl Editor {
             self.announce();
         }
         effect
+    }
+
+    /// Undoes or redoes, keeping the selection to what still exists. While
+    /// entering, a note that waits again is selected, and so is the last entry
+    /// standing where the whole selection went.
+    fn history(&mut self, redo: bool) -> Effect {
+        // Selected bars are a range, which `settle` reads again.
+        let ids = if self.bars().is_some() {
+            Vec::new()
+        } else {
+            self.ids()
+        };
+        let Some(history) = self.doc.history(&mut self.keys, redo, &ids, self.entering) else {
+            return Effect::None;
+        };
+        if history.select.is_empty() {
+            self.picks
+                .retain(|pick| !history.gone.contains(&pick.source.id));
+        } else {
+            self.picks = history
+                .select
+                .iter()
+                .filter_map(|&id| self.owner_pick(id))
+                .collect();
+        }
+        let redraw = self.settle(&history.changed);
+        if history.waiting {
+            self.status = Status::GraceWaiting;
+        } else if self.entering && !history.gone.is_empty() && self.picks.is_empty() {
+            self.announce();
+        }
+        if let Some(&first) = history.select.first() {
+            self.follow_caret(first);
+        }
+        if redraw { Effect::Redraw } else { Effect::None }
     }
 
     /// The window title: the file's name, marked while it has unsaved edits.

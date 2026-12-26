@@ -92,6 +92,19 @@ pub enum Pressed {
     Entered(KeyedEntry),
 }
 
+/// What [`KeyEntry::history`] did, and what it leaves to select.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct History {
+    pub changed: Changed,
+    /// Those of the selection that it removed.
+    pub gone: Vec<Id>,
+    /// What to select in place of the whole selection; empty to keep what is
+    /// left of it.
+    pub select: Vec<Id>,
+    /// Whether a note waits to be a grace of the next one entered.
+    pub waiting: bool,
+}
+
 /// What [`KeyEntry::grace`] did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Graced {
@@ -144,38 +157,43 @@ pub(crate) struct ChordAddition {
 pub struct KeyEntry {
     /// A measure and an onset in it: the place while no entered event exists.
     origin: Option<(Id, Beats)>,
-    /// The events of each entry, latest last, tied pieces in score order. Ids
-    /// that no longer exist stay, since a redo brings them back.
-    trail: Vec<Vec<Id>>,
+    /// Each entry, latest last. Those whose events no longer exist stay, since
+    /// a redo brings them back.
+    trail: Vec<Trailed>,
     /// The keys of the last entered chord that are still down.
     held: BTreeSet<u8>,
-    /// The events whose notes wait to be graces of the next one entered. They
-    /// wait only while they are the latest entry.
-    waiting: Option<Vec<Id>>,
     /// The revision the latest entry left the document at, and how many undo
     /// records it and the keys joining it made.
     made: Option<(u64, usize)>,
 }
 
+#[derive(Debug)]
+struct Trailed {
+    /// Tied pieces in score order.
+    events: Vec<Id>,
+    /// Whether their notes wait to be graces of the next one entered, which
+    /// counts only while this is the latest entry that stands. It stays set
+    /// once a note has taken them, so that they wait again when an undo brings
+    /// them back.
+    waits: bool,
+}
+
 impl KeyEntry {
     /// Entry mode was switched on with this selection, `page` shown.
     pub fn start(&mut self, session: &Session, ids: &[Id], bars: Option<&BarRange>, page: usize) {
-        self.waiting = None;
+        for entry in &mut self.trail {
+            entry.waits = false;
+        }
         let taken = bars.and_then(|range| session.bars_taken(range));
         // Selected bars are a place of their own, even where they hold just
         // what was entered last.
         if taken.is_none() && !ids.is_empty() {
-            let last = self
-                .trail
-                .iter()
-                .rev()
-                .find(|entry| entry.iter().any(|&id| session.entry_position(id).is_some()));
-            let kept = last.is_some_and(|entry| {
+            let kept = self.standing(session).is_some_and(|last| {
                 ids.iter().all(|&id| {
                     session
                         .entry_position(id)
                         .and_then(|(at, _)| session.score.event(at))
-                        .is_some_and(|event| entry.contains(&event.id()))
+                        .is_some_and(|event| self.trail[last].events.contains(&event.id()))
                 })
             });
             if kept {
@@ -216,7 +234,7 @@ impl KeyEntry {
     /// of several tied pieces must not put the next key between them.
     pub fn entered(&mut self, session: &Session, ids: &[Id]) {
         self.held.clear();
-        self.waiting = None;
+        self.stop_waiting(session);
         // Ordered by position, which is score order for tied pieces.
         let mut places: BTreeSet<EventAt> = BTreeSet::new();
         let mut reached: Vec<EventAt> = ids
@@ -249,7 +267,10 @@ impl KeyEntry {
             .collect();
         self.made = (!events.is_empty()).then(|| (session.revision(), 1));
         if !events.is_empty() {
-            self.trail.push(events);
+            self.trail.push(Trailed {
+                events,
+                waits: false,
+            });
         }
     }
 
@@ -262,7 +283,7 @@ impl KeyEntry {
         voice: Option<u8>,
     ) -> Option<Id> {
         self.held.clear();
-        self.waiting = None;
+        self.stop_waiting(session);
         let caret = self.caret(session, voice);
         let anchor = match selected {
             Some(id) => id,
@@ -412,7 +433,7 @@ impl KeyEntry {
     /// Enters a rest of `with.value` at the caret and moves past it.
     pub fn rest(&mut self, session: &mut Session, with: With) -> Result<Pressed, EditError> {
         // The rest goes in after a waiting note, not in its place.
-        self.waiting = None;
+        self.stop_waiting(session);
         let Some(caret) = self.caret(session, with.voice) else {
             return Ok(Pressed::Ignored);
         };
@@ -440,16 +461,22 @@ impl KeyEntry {
         entering: bool,
     ) -> Result<Graced, EditError> {
         let chords: BTreeSet<Id> = session.held(ids).chords.into_iter().collect();
-        let just_entered = entering
-            && !chords.is_empty()
-            && self
-                .trail
-                .last()
-                .is_some_and(|last| last.iter().copied().collect::<BTreeSet<_>>() == chords);
+        let just_entered = self.standing(session).filter(|&last| {
+            entering
+                && !chords.is_empty()
+                && self.trail[last]
+                    .events
+                    .iter()
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+                    == chords
+        });
         let mut instead = None;
-        if just_entered && let Some(entered) = self.last_entry(session) {
-            if self.waiting(session).is_some() {
-                self.waiting = None;
+        if let Some(last) = just_entered
+            && let Some(entered) = chords_of(session, &self.trail[last].events)
+        {
+            if self.trail[last].waits {
+                self.trail[last].waits = false;
                 return Ok(Graced::Dropped);
             }
             let next = entered
@@ -461,24 +488,82 @@ impl KeyEntry {
                     instead = self.taken_back(session, &entered, main);
                 }
                 _ => {
-                    self.waiting = self.trail.last().cloned();
+                    self.trail[last].waits = true;
                     self.held.clear();
                     return Ok(Graced::Waiting);
                 }
             }
         }
+        let took_back = instead.is_some();
         let entry = match instead.map_or_else(|| session.grace_toggle(ids), Ok) {
             Ok(entry) => entry,
             Err(refusal) => return Ok(Graced::Refused(refusal)),
         };
         let changed = session.apply(entry.commands)?;
         self.entered(session, &entry.entered);
+        // Undos bring back the note taken in, and then those that waited for
+        // it, all entered after the one they now lead to: that one goes below.
+        if took_back {
+            let taken_in = self.trail.len() - 2;
+            let from = self.trail[..taken_in]
+                .iter()
+                .rposition(|entry| !entry.waits)
+                .map_or(0, |index| index + 1);
+            self.trail[from..].rotate_right(1);
+        }
         Ok(Graced::Entered(KeyedEntry {
             changed,
             entered: entry.entered,
             onset: entry.onset,
             heard: Vec::new(),
         }))
+    }
+
+    /// Undoes the last step, or redoes with `redo`, with `ids` selected.
+    /// `None` where there is nothing to do.
+    pub fn history(
+        &mut self,
+        session: &mut Session,
+        redo: bool,
+        ids: &[Id],
+        entering: bool,
+    ) -> Option<History> {
+        let had: Vec<Id> = ids
+            .iter()
+            .copied()
+            .filter(|&id| session.score.locate(id).is_some())
+            .collect();
+        let waited = self.waiting(session).is_some();
+        let changed = if redo { session.redo() } else { session.undo() }?;
+        let gone: Vec<Id> = had
+            .iter()
+            .copied()
+            .filter(|&id| session.score.locate(id).is_none())
+            .collect();
+        let waiting = entering && self.waiting(session).is_some();
+        let lost = !had.is_empty() && gone.len() == had.len();
+        // A waiting note is what the next gesture is about. A redo that makes it
+        // a grace again keeps its ids, but the note that takes it is the one to
+        // select.
+        let select = match self.standing(session) {
+            Some(last) if entering && (waited || waiting || lost) => self.trail[last]
+                .events
+                .iter()
+                .filter_map(|&id| session.entry_position(id))
+                .filter_map(|(at, _)| session.score.event(at))
+                .flat_map(|event| match event {
+                    Event::Chord(chord) => chord.notes.iter().map(|note| note.id).collect(),
+                    Event::Rest(rest) => vec![rest.id],
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        Some(History {
+            changed,
+            gone,
+            select,
+            waiting,
+        })
     }
 
     /// The latest entry taken back and its note made a grace of `main`, so
@@ -651,29 +736,32 @@ impl KeyEntry {
         session.joined(&waiting, Struck::Click(spot.position), with)
     }
 
-    /// The chords of the latest entry, while all of it still stands. An undo
-    /// takes it away and a redo brings it back.
-    fn last_entry(&self, session: &Session) -> Option<Vec<(EventAt, Chord)>> {
-        self.trail
-            .last()?
-            .iter()
-            .map(|&id| {
-                let (at, _) = session.entry_position(id)?;
-                match session.score.event(at)? {
-                    Event::Chord(chord) => Some((at, chord.clone())),
-                    Event::Rest(_) => None,
-                }
-            })
-            .collect()
+    /// The latest entry any of which still exists, as an index in the trail: the
+    /// one the caret is after. An undo takes it away and a redo brings it back.
+    fn standing(&self, session: &Session) -> Option<usize> {
+        self.trail.iter().rposition(|entry| {
+            entry
+                .events
+                .iter()
+                .any(|&id| session.entry_position(id).is_some())
+        })
     }
 
     /// The chords that wait to be graces of the next note.
     fn waiting(&self, session: &Session) -> Option<Vec<(EventAt, Chord)>> {
-        let waiting = self.waiting.as_ref()?;
-        if self.trail.last() != Some(waiting) {
+        let last = &self.trail[self.standing(session)?];
+        if !last.waits {
             return None;
         }
-        self.last_entry(session)
+        chords_of(session, &last.events)
+    }
+
+    /// Ends the waiting of every note still in the score. One already taken as
+    /// a grace keeps it for the undo that brings it back.
+    fn stop_waiting(&mut self, session: &Session) {
+        for entry in &mut self.trail {
+            entry.waits = entry.waits && chords_of(session, &entry.events).is_none();
+        }
     }
 
     /// Forgets which keys are held: mode left, sources changed.
@@ -687,7 +775,9 @@ impl KeyEntry {
         if self.held.is_empty() {
             return None;
         }
-        let pieces = self.last_entry(session)?;
+        // Not the latest that stands: a held key joins no chord an undo has
+        // come back to.
+        let pieces = chords_of(session, &self.trail.last()?.events)?;
         let start = session.caret_at(pieces.first()?.0)?;
         Some((start, pieces.into_iter().map(|(_, chord)| chord).collect()))
     }
@@ -745,7 +835,7 @@ impl KeyEntry {
             .trail
             .iter()
             .rev()
-            .flat_map(|entry| entry.iter().rev())
+            .flat_map(|entry| entry.events.iter().rev())
             .find_map(|&id| {
                 let (at, _) = session.entry_position(id)?;
                 let time = session.in_force(at.part, at.staff, at.measure)?.time;
@@ -773,6 +863,20 @@ impl KeyEntry {
             }
         })
     }
+}
+
+/// The chords `events` name, while all of them exist.
+fn chords_of(session: &Session, events: &[Id]) -> Option<Vec<(EventAt, Chord)>> {
+    events
+        .iter()
+        .map(|&id| {
+            let (at, _) = session.entry_position(id)?;
+            match session.score.event(at)? {
+                Event::Chord(chord) => Some((at, chord.clone())),
+                Event::Rest(_) => None,
+            }
+        })
+        .collect()
 }
 
 /// Moves the notes of `graces` by `by` octaves, which keeps them in place on

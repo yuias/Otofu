@@ -2456,6 +2456,213 @@ fn grace_waits_and_says_so() {
     assert_eq!(editor.doc().session().score(), &empty);
 }
 
+/// An editor entering into a blank score, and the point on the third space, C,
+/// near the start of its first bar.
+fn entering_at_c() -> Option<(Editor, Point)> {
+    let editor = struck(&[])?;
+    let staff = &editor.doc().session().layout().pages[0].systems[0].staves[0];
+    let at = Point::new(staff.measures[0].left + 2.0, staff.top + 1.5);
+    Some((editor, at))
+}
+
+/// Just right of the head of `id`, on the line or space `steps` above it.
+fn beside(editor: &Editor, id: Id, steps: i8) -> Point {
+    let head = notehead(editor, id).rect;
+    Point::new(head.right + 1.0, centre(head).y - 0.5 * f32::from(steps))
+}
+
+fn picked_ids(editor: &Editor) -> Vec<Id> {
+    editor.picks().iter().map(|pick| pick.source.id).collect()
+}
+
+fn caret_x(editor: &Editor) -> f32 {
+    editor.caret_line().expect("entering shows a caret").x
+}
+
+#[test]
+fn grace_waits_again_when_the_wrong_main_note_is_undone() {
+    let Some((mut editor, at_c)) = entering_at_c() else {
+        return;
+    };
+    editor.click(at_c, false, false);
+    let full_size = editor.doc().session().score().clone();
+    let c = picked_ids(&editor)[0];
+    alt_g(&mut editor);
+    let start = caret_x(&editor);
+
+    editor.click(beside(&editor, c, 1), false, false);
+    let wrong = editor.doc().session().score().clone();
+    let d = picked_ids(&editor)[0];
+    editor.perform(Action::Undo);
+
+    assert_eq!(editor.doc().session().score(), &full_size);
+    assert_eq!(picked_ids(&editor), [c]);
+    assert_eq!(editor.status(), tr(Msg::StatusGraceWaiting));
+    assert_eq!(caret_x(&editor), start);
+
+    editor.perform(Action::Redo);
+    assert_eq!(editor.doc().session().score(), &wrong);
+    assert_eq!(picked_ids(&editor), [d], "the main note, not its grace");
+    assert_ne!(editor.status(), tr(Msg::StatusGraceWaiting));
+    editor.perform(Action::Undo);
+
+    // Alt+G acts on the selected note again.
+    alt_g(&mut editor);
+    assert_ne!(editor.status(), tr(Msg::StatusGraceWaiting));
+    assert!(caret_x(&editor) > start);
+    alt_g(&mut editor);
+    assert_eq!(editor.status(), tr(Msg::StatusGraceWaiting));
+    assert_eq!(caret_x(&editor), start);
+
+    editor.click(beside(&editor, c, -1), false, false);
+    assert_eq!(graced_bar(&editor), [(Step::B, vec![(Step::C, true)])]);
+}
+
+#[test]
+fn grace_waits_again_when_a_main_note_of_a_midi_key_is_undone() {
+    let Some(mut editor) = struck(&[60]) else {
+        return;
+    };
+    let c = picked_ids(&editor)[0];
+    alt_g(&mut editor);
+    let start = caret_x(&editor);
+    editor.key(KeyEvent::Down(62), true);
+    editor.key(KeyEvent::Up(62), true);
+
+    editor.perform(Action::Undo);
+
+    assert_eq!(picked_ids(&editor), [c]);
+    assert_eq!(editor.status(), tr(Msg::StatusGraceWaiting));
+    assert_eq!(caret_x(&editor), start);
+    editor.key(KeyEvent::Down(64), true);
+    assert_eq!(graced_bar(&editor), [(Step::E, vec![(Step::C, true)])]);
+}
+
+#[test]
+fn grace_waits_again_one_note_of_a_run_at_a_time() {
+    let Some(mut editor) = struck(&[60]) else {
+        return;
+    };
+    let tap = |editor: &mut Editor, key| {
+        editor.key(KeyEvent::Down(key), true);
+        editor.key(KeyEvent::Up(key), true);
+    };
+    let c = picked_ids(&editor)[0];
+    alt_g(&mut editor);
+    tap(&mut editor, 62);
+    let d = picked_ids(&editor)[0];
+    alt_g(&mut editor);
+    tap(&mut editor, 64);
+    let e = picked_ids(&editor)[0];
+
+    for note in [d, c] {
+        editor.perform(Action::Undo);
+        assert_eq!(picked_ids(&editor), [note]);
+        assert_eq!(editor.status(), tr(Msg::StatusGraceWaiting));
+    }
+    editor.perform(Action::Undo);
+    assert!(picked_ids(&editor).is_empty());
+    assert_ne!(editor.status(), tr(Msg::StatusGraceWaiting));
+    assert!(graced_bar(&editor).is_empty());
+
+    for note in [c, d] {
+        editor.perform(Action::Redo);
+        assert_eq!(picked_ids(&editor), [note]);
+        assert_eq!(editor.status(), tr(Msg::StatusGraceWaiting));
+    }
+    editor.perform(Action::Redo);
+    assert_eq!(picked_ids(&editor), [e]);
+    assert_eq!(
+        graced_bar(&editor),
+        [(Step::E, vec![(Step::C, false), (Step::D, false)])]
+    );
+}
+
+#[test]
+fn grace_instead_undone_leaves_the_full_note_selected_and_not_waiting() {
+    // E, then D clicked in before it.
+    let Some((mut editor, at_c)) = entering_at_c() else {
+        return;
+    };
+    editor.click(Point::new(at_c.x, at_c.y - 1.0), false, false);
+    let e = picked_ids(&editor)[0];
+    let head = notehead(&editor, e).rect;
+    editor.click(
+        Point::new(centre(head).x, centre(head).y + 0.5),
+        false,
+        false,
+    );
+    let d = picked_ids(&editor)[0];
+    let typed = editor.doc().session().score().clone();
+    let after = caret_x(&editor);
+    alt_g(&mut editor);
+    assert_eq!(graced_bar(&editor), [(Step::E, vec![(Step::D, true)])]);
+
+    editor.perform(Action::Undo);
+
+    assert_eq!(editor.doc().session().score(), &typed);
+    assert_eq!(picked_ids(&editor), [d]);
+    assert_ne!(editor.status(), tr(Msg::StatusGraceWaiting));
+    assert_eq!(caret_x(&editor), after);
+}
+
+#[test]
+fn an_undo_while_entering_selects_the_entry_that_still_stands() {
+    let Some(mut editor) = struck(&[60, 62]) else {
+        return;
+    };
+    let c = {
+        let bar = &editor.doc().session().score().parts[0].staves[0].measures[0];
+        bar.voices[0].events[0].ids()[1]
+    };
+    let d = picked_ids(&editor)[0];
+
+    editor.perform(Action::Undo);
+    assert_eq!(picked_ids(&editor), [c]);
+    assert!(
+        editor.status().starts_with(tr(Msg::RoleNotehead)),
+        "{}",
+        editor.status()
+    );
+    editor.perform(Action::Redo);
+    // Nothing removed, so the selection stays.
+    assert_eq!(picked_ids(&editor), [c]);
+    // The arrows move from it.
+    editor.perform(Action::Next);
+    assert_eq!(picked_ids(&editor), [d]);
+
+    let Some(mut editor) = struck(&[60, 62]) else {
+        return;
+    };
+    editor.perform(Action::Undo);
+    editor.perform(Action::Delete);
+    assert!(graced_bar(&editor).is_empty(), "Delete took C");
+}
+
+#[test]
+fn an_undo_while_selecting_drops_what_it_removed() {
+    let Some(mut editor) = struck(&[60, 62]) else {
+        return;
+    };
+    let c = {
+        let bar = &editor.doc().session().score().parts[0].staves[0].measures[0];
+        bar.voices[0].events[0].ids()[1]
+    };
+    let d = picked_ids(&editor)[0];
+    editor.perform(Action::Select);
+    select(&mut editor, c, false);
+    select(&mut editor, d, true);
+
+    editor.perform(Action::Undo);
+    assert_eq!(picked_ids(&editor), [c], "what is left stays");
+    editor.perform(Action::Redo);
+    assert_eq!(picked_ids(&editor), [c]);
+    editor.perform(Action::Undo);
+    editor.perform(Action::Undo);
+    assert!(picked_ids(&editor).is_empty());
+    assert_eq!(editor.status(), tr(Msg::StatusNothing));
+}
+
 #[test]
 fn grace_without_a_note_says_why() {
     let Some(mut editor) = struck(&[60]) else {

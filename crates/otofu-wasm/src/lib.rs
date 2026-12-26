@@ -248,16 +248,6 @@ impl Otofu {
         self.session.revision() as f64
     }
 
-    /// Undoes the last batch, answering nothing where there is nothing to undo.
-    pub fn undo(&mut self) -> Result<Option<String>, JsError> {
-        self.session.undo().as_ref().map(written).transpose()
-    }
-
-    /// Redoes the last undone batch.
-    pub fn redo(&mut self) -> Result<Option<String>, JsError> {
-        self.session.redo().as_ref().map(written).transpose()
-    }
-
     #[wasm_bindgen(js_name = canUndo)]
     pub fn can_undo(&self) -> bool {
         self.session.can_undo()
@@ -1359,6 +1349,26 @@ impl Otofu {
             self.session
                 .gracing(page, Point::new(x, y), value, voice, join),
         )
+    }
+
+    /// Undoes the last batch, or redoes with `redo`, `ids` being selected, as
+    /// a JSON array. Answers `{changed, gone, select, waiting}`: the ids of the
+    /// selection that no longer exist, what to select in place of all of it if
+    /// anything, and whether a note waits for the one it leads to. Answers
+    /// nothing where there is nothing to do.
+    #[wasm_bindgen(js_name = keysHistory)]
+    pub fn keys_history(
+        &mut self,
+        redo: bool,
+        ids: &str,
+        entering: bool,
+    ) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.keys
+            .history(&mut self.session, redo, &ids, entering)
+            .as_ref()
+            .map(written)
+            .transpose()
     }
 
     /// Alt+G: turns the held chords into grace notes, or grace notes back, or

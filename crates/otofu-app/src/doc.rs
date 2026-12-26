@@ -14,7 +14,7 @@ use otofu_engrave::EngraveOptions;
 use otofu_font::FontLibrary;
 use otofu_model::{EditError, Id};
 use otofu_session::{
-    Changed, Entry, Graced, KeyEntry, KeyEvent, NewDocument, Pressed, Session, View, With,
+    Changed, Entry, Graced, History, KeyEntry, KeyEvent, NewDocument, Pressed, Session, View, With,
 };
 
 use crate::{
@@ -226,6 +226,19 @@ impl Doc {
         let pressed = keys.rest(&mut self.session, with)?;
         self.unsaved |= matches!(pressed, Pressed::Entered(_));
         Ok(pressed)
+    }
+
+    /// Undoes or redoes; like [`Doc::key`], unsaved only if it did.
+    pub fn history(
+        &mut self,
+        keys: &mut KeyEntry,
+        redo: bool,
+        ids: &[Id],
+        entering: bool,
+    ) -> Option<History> {
+        let history = keys.history(&mut self.session, redo, ids, entering);
+        self.unsaved |= history.is_some();
+        history
     }
 
     /// Alt+G on `ids`; like [`Doc::key`], unsaved only if something was

@@ -2718,12 +2718,287 @@ fn waiting_makes_one_undo_step() {
     tap(&mut session, &mut keys, D, overwriting());
     one_step(&mut session, &before);
 
-    // Undoing the main note brings the full-size one back, no longer waiting.
+    // Undoing the main note brings the full-size one back, waiting again.
     session.undo().expect("the main note");
     assert_eq!(saved(&session), before);
-    assert_ne!(keys.caret(&session, None), at(0, zero()));
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
     session.undo().expect("the waiting note");
     assert!(!session.can_undo());
+}
+
+#[test]
+fn waiting_again_after_the_main_note_of_a_key_is_undone() {
+    for mode in MODES {
+        let mut session = opened(treble(1), font_or_skip!());
+        let mut keys = started(&session);
+        let c = tapped(&mut session, &mut keys, C, quarters(mode));
+        wait(&mut session, &mut keys, &c);
+        tap(&mut session, &mut keys, D, quarters(mode));
+
+        session.undo().expect("the main note");
+        assert_eq!(keys.caret(&session, None), at(0, zero()), "{mode:?}");
+        session.redo().expect("the main note");
+        assert_eq!(keys.caret(&session, None), at(0, beats(1, 4)));
+        assert_eq!(run(chord(&session, 0, 0)), [slashed(Step::C)]);
+
+        session.undo().expect("the main note");
+        // Asked again it no longer waits, as before the main note went in.
+        assert_eq!(alt_g(&mut session, &mut keys, &c), Graced::Dropped);
+        wait(&mut session, &mut keys, &c);
+        tap(&mut session, &mut keys, E, quarters(mode));
+        assert_eq!(shape(&session, 0)[0], pitched(Step::E, NoteValue::Quarter));
+        assert_eq!(run(chord(&session, 0, 0)), [slashed(Step::C)]);
+        assert_ids_unique(&session);
+    }
+}
+
+#[test]
+fn waiting_again_after_a_clicked_main_note_is_undone() {
+    for mode in MODES {
+        let mut session = opened(treble(1), font_or_skip!());
+        let mut keys = started(&session);
+        let c = tapped(&mut session, &mut keys, C, quarters(mode));
+        wait(&mut session, &mut keys, &c);
+        let head = point_of(&session, c[0]);
+        let beside = Point::new(head.x + 2.0, head.y);
+        click(&mut session, &mut keys, beside, quarters(mode));
+        assert_eq!(chord(&session, 0, 0).graces.len(), 1, "{mode:?}");
+
+        session.undo().expect("the main note");
+
+        assert_eq!(keys.caret(&session, None), at(0, zero()), "{mode:?}");
+        let head = point_of(&session, c[0]);
+        click(
+            &mut session,
+            &mut keys,
+            Point::new(head.x + 2.0, head.y),
+            quarters(mode),
+        );
+        assert_eq!(run(chord(&session, 0, 0)), [slashed(Step::C)], "{mode:?}");
+    }
+}
+
+#[test]
+fn waiting_again_one_note_of_a_run_at_a_time() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let empty = saved(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    wait(&mut session, &mut keys, &c);
+    let d = tapped(&mut session, &mut keys, D, overwriting());
+    wait(&mut session, &mut keys, &d);
+    tap(&mut session, &mut keys, E, overwriting());
+
+    // D waits with C before it.
+    session.undo().expect("E");
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+    assert_eq!(run(chord(&session, 0, 0)), [slashed(Step::C)]);
+    assert_eq!(alt_g(&mut session, &mut keys, &d), Graced::Dropped);
+    wait(&mut session, &mut keys, &d);
+    // Then C.
+    session.undo().expect("D");
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+    assert_eq!(chord(&session, 0, 0).notes[0].id, c[0]);
+    assert!(chord(&session, 0, 0).graces.is_empty());
+    session.undo().expect("C");
+    assert_eq!(saved(&session), empty);
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+
+    // And back: C, then D with C before it, then E with both.
+    session.redo().expect("C");
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+    session.redo().expect("D");
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+    session.redo().expect("E");
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 4)));
+    assert_eq!(
+        run(chord(&session, 0, 0)),
+        [beamed(Step::C, 4), beamed(Step::D, 4)]
+    );
+}
+
+#[test]
+fn waiting_again_after_a_change_of_pitch() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    wait(&mut session, &mut keys, &c);
+    let up = session.moving(&c, 1).expect("a note moves");
+    session.apply(up).expect("a good batch");
+    let d = tapped(&mut session, &mut keys, E, overwriting());
+    let up = session.moving(&d, 1).expect("a note moves");
+    session.apply(up).expect("a good batch");
+
+    session.undo().expect("the main note's pitch");
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 4)));
+    session.undo().expect("the main note");
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+    assert_eq!(shape(&session, 0)[0], pitched(Step::D, NoteValue::Quarter));
+}
+
+#[test]
+fn waiting_again_after_its_note_is_made_a_rest_and_undone() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    wait(&mut session, &mut keys, &c);
+    let commands = session.rest_toggle(&c).expect("a rest");
+    let changed = session.apply(commands).expect("a good batch");
+    keys.entered(&session, &changed.added);
+
+    session.undo().expect("the rest");
+
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+}
+
+#[test]
+fn waiting_stays_ended_by_what_did_not_take_the_note() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+
+    // A rest, a note in another voice, and switching entry on again.
+    wait(&mut session, &mut keys, &c);
+    keys.rest(&mut session, overwriting())
+        .expect("a good batch");
+    session.undo().expect("the rest");
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 4)));
+
+    wait(&mut session, &mut keys, &c);
+    let second = With {
+        voice: Some(2),
+        ..overwriting()
+    };
+    tap(&mut session, &mut keys, E, second);
+    session.undo().expect("the other voice");
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 4)));
+
+    wait(&mut session, &mut keys, &c);
+    tap(&mut session, &mut keys, D, overwriting());
+    keys.start(&session, &[], None, 0);
+    session.undo().expect("the main note");
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+    tap(&mut session, &mut keys, D, overwriting());
+    assert!(chord(&session, 0, 0).graces.is_empty());
+
+    // With the main note still selected, which keeps the entries.
+    let mut session = opened(treble(1), font_or_skip!());
+    let mut keys = started(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    wait(&mut session, &mut keys, &c);
+    let d = tapped(&mut session, &mut keys, D, overwriting());
+    keys.start(&session, &d, None, 0);
+    session.undo().expect("the main note");
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 4)));
+}
+
+#[test]
+fn waiting_can_be_asked_of_the_note_an_undo_comes_back_to() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    tap(&mut session, &mut keys, D, overwriting());
+    session.undo().expect("D");
+
+    wait(&mut session, &mut keys, &c);
+
+    tap(&mut session, &mut keys, E, overwriting());
+    assert_eq!(run(chord(&session, 0, 0)), [slashed(Step::C)]);
+}
+
+/// An undo, or a redo, of the entry mode with `ids` selected.
+fn history(
+    session: &mut Session,
+    keys: &mut KeyEntry,
+    redo: bool,
+    ids: &[Id],
+) -> (Vec<Id>, Vec<Id>, bool) {
+    let history = keys
+        .history(session, redo, ids, true)
+        .expect("a step to take");
+    (history.gone, history.select, history.waiting)
+}
+
+#[test]
+fn history_selects_a_note_that_waits_again_and_the_one_that_takes_it() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    assert_eq!(keys.history(&mut session, false, &[], true), None);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    wait(&mut session, &mut keys, &c);
+    let d = tapped(&mut session, &mut keys, D, overwriting());
+
+    assert_eq!(
+        history(&mut session, &mut keys, false, &d),
+        (d.clone(), c.clone(), true)
+    );
+    // C's id lives on as the grace note's, but D is what took it.
+    assert_eq!(
+        history(&mut session, &mut keys, true, &c),
+        (vec![], d.clone(), false)
+    );
+    history(&mut session, &mut keys, false, &d);
+    assert_eq!(
+        history(&mut session, &mut keys, false, &c),
+        (c.clone(), vec![], false)
+    );
+    assert_eq!(
+        history(&mut session, &mut keys, true, &[]),
+        (vec![], c.clone(), true)
+    );
+}
+
+#[test]
+fn history_selects_the_entry_standing_only_where_the_selection_went() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    let d = tapped(&mut session, &mut keys, D, overwriting());
+
+    assert_eq!(
+        history(&mut session, &mut keys, false, &d),
+        (d.clone(), c.clone(), false)
+    );
+    assert_eq!(
+        history(&mut session, &mut keys, true, &c),
+        (vec![], vec![], false)
+    );
+    // Part of the selection is left.
+    let both = [c.clone(), d.clone()].concat();
+    assert_eq!(
+        history(&mut session, &mut keys, false, &both),
+        (d.clone(), vec![], false)
+    );
+    // Nothing was selected to lose.
+    assert_eq!(
+        history(&mut session, &mut keys, true, &[]),
+        (vec![], vec![], false)
+    );
+}
+
+#[test]
+fn history_while_selecting_only_names_what_it_removed() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(1), font);
+    let mut keys = started(&session);
+    let c = tapped(&mut session, &mut keys, C, overwriting());
+    wait(&mut session, &mut keys, &c);
+    let d = tapped(&mut session, &mut keys, D, overwriting());
+
+    let history = keys
+        .history(&mut session, false, &d, false)
+        .expect("a step to undo");
+
+    assert_eq!(history.gone, d);
+    assert!(history.select.is_empty());
+    assert!(!history.waiting);
 }
 
 #[test]
@@ -2953,6 +3228,39 @@ fn instead_of_an_overwritten_note_it_comes_back() {
 }
 
 #[test]
+fn instead_undone_the_full_note_is_back_and_does_not_wait() {
+    let font = font_or_skip!();
+    let mut score = treble(1);
+    write(
+        &mut score,
+        0,
+        0,
+        vec![
+            note(Step::C, NoteValue::Quarter),
+            rest_of(NoteValue::Quarter),
+            note(Step::E, NoteValue::Half),
+        ],
+    );
+    let mut session = opened(score, font);
+    let mut keys = started(&session);
+    let c = picked(&session, 0, 0, 0);
+    keys.step(&session, Some(c), Toward::Next, None);
+    let d = tapped(&mut session, &mut keys, D, overwriting());
+    let typed = saved(&session);
+    alt_g(&mut session, &mut keys, &d);
+    let after_e = at(0, beats(1, 1));
+    assert_eq!(keys.caret(&session, None), after_e);
+
+    session.undo().expect("the one step");
+
+    assert_eq!(saved(&session), typed);
+    // After the note, as before Alt+G, not at its start and not after E.
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 2)));
+    session.redo().expect("the one step");
+    assert_eq!(keys.caret(&session, None), after_e);
+}
+
+#[test]
 fn instead_of_a_chord_of_held_keys() {
     let font = font_or_skip!();
     let mut score = treble(1);
@@ -3009,6 +3317,14 @@ fn instead_of_an_entry_that_took_in_a_waiting_note() {
         [beamed(Step::C, 4), beamed(Step::D, 4)]
     );
     one_step(&mut session, &typed);
+
+    // The first undo gives D back with C, and the next takes D out as any
+    // main note.
+    session.undo().expect("Alt+G");
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 2)));
+    session.undo().expect("D");
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+    assert_eq!(alt_g(&mut session, &mut keys, &c), Graced::Dropped);
 }
 
 #[test]

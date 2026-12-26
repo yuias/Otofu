@@ -154,6 +154,8 @@
     | 'Ignored'
     | 'Refused'
     | { Entered: { changed: Changed; entered: number[]; onset: Entry['onset'] } };
+  /// What an undo or redo did, and what it leaves to select (`History`).
+  type Undone = { changed: Changed; gone: number[]; select: number[]; waiting: boolean };
 
   type Box = { left: number; top: number; right: number; bottom: number };
 
@@ -555,9 +557,10 @@
   // because its value is set by a different command: a grace takes no dots and
   // joins no tuplet.
   //
-  // Reads `ids` rather than `pickedIds`: an undo leaves the same ids picked
-  // but may have removed what they name, and an unchanged string would not
-  // ask the engine again. `settle` assigns `picks` after every edit.
+  // Reads `ids` rather than `pickedIds`: an undo can leave the same ids picked
+  // and change what they name, a grace note turned back into a note, and an
+  // unchanged string would not ask the engine again. `settle` assigns `picks`
+  // after every edit.
   const holding: Held = $derived.by(() => {
     const answer = engine?.held(JSON.stringify(ids));
     return answer
@@ -2065,8 +2068,9 @@
     if (select !== undefined && heldBars) {
       picks = select ? [{ ...picks[0], bars: { ...heldBars, range: select } }] : [];
     }
-    // The ids survive an edit and an undo alike, so the selection stands; what
-    // they now read as does not, and an undone step has to say so.
+    // What is still there stays picked, `history` having dropped what an undo
+    // removed, but may now read as something else, and an undone step has to
+    // say so.
     picks = picks.flatMap((pick) => {
       if (!pick.bars) return [{ ...pick, reading: readingOf(pick.id) }];
       // An undo can take away the bars an entry appended.
@@ -2414,15 +2418,29 @@
   }
 
   function undo() {
-    commit();
-    const changed = engine?.undo();
-    if (changed) settle(JSON.parse(changed));
+    history(false);
   }
 
   function redo() {
+    history(true);
+  }
+
+  /// Undoes or redoes, keeping the selection to what still exists. While
+  /// entering, a note that waits again is selected, and so is the last entry
+  /// standing where the whole selection went.
+  function history(again: boolean) {
     commit();
-    const changed = engine?.redo();
-    if (changed) settle(JSON.parse(changed));
+    if (!engine) return;
+    // Selected bars are a range, which `settle` reads again.
+    const answer = engine.keysHistory(again, heldBars ? '[]' : pickedIds, entering);
+    if (!answer) return;
+    const { changed, gone, select, waiting }: Undone = JSON.parse(answer);
+    if (select.length > 0) pickNotes(select);
+    else picks = picks.filter((pick) => pick.bars || !gone.includes(pick.id));
+    settle(changed);
+    if (waiting) status = m.status_grace_waiting();
+    else if (entering && gone.length > 0 && picks.length === 0) announce();
+    if (select.length > 0) followCaret(select[0]);
   }
 
   /// Hands the document to the reader as a file.
