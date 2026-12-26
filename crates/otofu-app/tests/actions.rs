@@ -172,6 +172,43 @@ fn keys_match_by_physical_key() {
 }
 
 #[test]
+fn x_opens_text_and_shift_x_tempo() {
+    let x = |modifiers| [press(Key::X, Some(Key::X), modifiers)];
+    for (mac, primary) in [(false, CTRL), (true, CMD)] {
+        assert_eq!(pressed(&x(Modifiers::NONE), mac, true), [Action::Text]);
+        assert_eq!(pressed(&x(SHIFT), mac, true), [Action::Tempo]);
+        // primary+X stays Cut, as a key or as egui's own event for it.
+        assert_eq!(pressed(&x(primary), mac, true), [Action::Cut]);
+        assert_eq!(pressed(&[Event::Cut], mac, true), [Action::Cut]);
+    }
+    // With an input method on, the logical key can be anything.
+    assert_eq!(
+        pressed(
+            &[press(Key::A, Some(Key::X), Modifiers::NONE)],
+            false,
+            false
+        ),
+        [Action::Text]
+    );
+    // Held, it would ask again once the dialog is dismissed.
+    for shift in [false, true] {
+        let held = Event::Key {
+            key: Key::X,
+            physical_key: Some(Key::X),
+            pressed: true,
+            repeat: true,
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::NONE
+            },
+        };
+        assert!(pressed(&[held], false, false).is_empty());
+    }
+    assert_eq!(Action::Text.keys(true), ["X"]);
+    assert_eq!(Action::Tempo.keys(true), ["Shift", "X"]);
+}
+
+#[test]
 fn alt_nine_is_not_nine() {
     let alt = Modifiers {
         alt: true,

@@ -1692,3 +1692,130 @@ fn tempo_looks_right() {
         results.extend(harness.take_snapshot_results());
     }
 }
+
+/// A key going down with what it types, both in one frame as the window
+/// delivers them. A key still down from before arrives as a repeat.
+fn strike(
+    harness: &mut Harness<'_, App>,
+    (key, physical): (Key, Key),
+    modifiers: Modifiers,
+    typed: &str,
+) {
+    let press = Event::Key {
+        key,
+        physical_key: Some(physical),
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    harness
+        .input_mut()
+        .events
+        .extend([press, Event::Text(typed.to_owned())]);
+    harness.run();
+}
+
+fn let_go(harness: &mut Harness<'_, App>, key: Key) {
+    harness.input_mut().events.push(Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: false,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.run();
+}
+
+fn words_typed(harness: &Harness<'_, App>) -> String {
+    field(harness, tr(Msg::TextTitle)).value().unwrap()
+}
+
+#[test]
+fn opening_key_types_nothing_and_capitals_still_do() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::NONE
+    };
+    let x = (Key::X, Key::X);
+    // Nothing is selected, so there is nowhere for either to go.
+    strike(&mut harness, x, Modifiers::NONE, "x");
+    assert!(!harness.state().dialog_open());
+    let_go(&mut harness, Key::X);
+
+    strike_eighth(&mut harness);
+    for (modifiers, typed, tempo) in [(Modifiers::NONE, "x", false), (shift, "X", true)] {
+        strike(&mut harness, x, modifiers, typed);
+        // Only the Tempo Mark dialog has a rate.
+        let rate = harness.query_by_label(tr(Msg::TempoRate));
+        assert_eq!(rate.is_some(), tempo);
+        assert!(field(&harness, tr(Msg::TextTitle)).is_focused());
+        // Held down.
+        for _ in 0..2 {
+            strike(&mut harness, x, modifiers, typed);
+        }
+        assert_eq!(words_typed(&harness), "");
+        // No composition can begin while it is.
+        assert!(harness.output().platform_output.ime.is_none());
+        // Another key is not affected, nor is Shift with it.
+        strike(&mut harness, (Key::A, Key::A), shift, "A");
+        strike(&mut harness, x, shift, "X");
+        assert_eq!(words_typed(&harness), "A");
+        let_go(&mut harness, Key::A);
+        let_go(&mut harness, Key::X);
+        assert!(harness.output().platform_output.ime.is_some());
+        strike(&mut harness, x, Modifiers::NONE, "x");
+        assert_eq!(words_typed(&harness), "Ax");
+        let_go(&mut harness, Key::X);
+        harness.key_press(Key::Escape);
+        harness.run();
+        assert!(!harness.state().dialog_open());
+
+        // The release can be lost to another window.
+        strike(&mut harness, x, modifiers, typed);
+        harness.input_mut().events.push(Event::WindowFocused(false));
+        harness.run();
+        assert!(harness.output().platform_output.ime.is_some());
+        strike(&mut harness, x, Modifiers::NONE, "x");
+        assert_eq!(words_typed(&harness), "x");
+        let_go(&mut harness, Key::X);
+        harness.key_press(Key::Escape);
+        harness.run();
+    }
+
+    // An input method can make anything of the logical key.
+    strike(&mut harness, (Key::Y, Key::X), Modifiers::NONE, "ｘ");
+    assert_eq!(words_typed(&harness), "");
+    let_go(&mut harness, Key::X);
+    harness.key_press(Key::Escape);
+    harness.run();
+
+    // Opened from the menu, no key is held back.
+    open(&mut harness, Action::Text);
+    strike(&mut harness, x, Modifiers::NONE, "x");
+    assert_eq!(words_typed(&harness), "x");
+    let_go(&mut harness, Key::X);
+    harness.key_press(Key::Enter);
+    harness.run();
+
+    // Nor do the repeats replace the words the dialog opens with, selected.
+    harness.state_mut().editor.perform(Action::Select);
+    harness.run();
+    click_one(&mut harness, MarkRole::Direction);
+    strike(&mut harness, x, Modifiers::NONE, "x");
+    strike(&mut harness, x, Modifiers::NONE, "x");
+    assert_eq!(words_typed(&harness), "x");
+    assert_eq!(text_shown(&harness).0, "x");
+}
+
+#[test]
+fn opening_key_works_while_entering() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    strike_eighth(&mut harness);
+    assert!(harness.state().editor.entering());
+    let x = (Key::X, Key::X);
+    strike(&mut harness, x, Modifiers::NONE, "x");
+    assert_eq!(words_typed(&harness), "");
+}

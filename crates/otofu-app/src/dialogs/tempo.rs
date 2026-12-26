@@ -10,6 +10,7 @@ use otofu_engrave::layout::Source;
 use otofu_model::{Duration, NoteValue};
 use otofu_session::TempoText;
 
+use super::text::drop_opening_key;
 use crate::{
     i18n::{Msg, tr},
     status::duration_name,
@@ -43,6 +44,8 @@ pub struct Wanted {
     parentheses: bool,
     focused: bool,
     composing: bool,
+    /// Whether the key that opened the dialog is still down.
+    key_down: bool,
 }
 
 /// How the dialog was answered. An emptied half is sent too: it removes that
@@ -64,6 +67,7 @@ impl Wanted {
             parentheses: held.parentheses,
             focused: false,
             composing: false,
+            key_down: false,
         }
     }
 
@@ -94,6 +98,7 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
         cancel: tr(Msg::TimeCancel),
         submit: tr(Msg::TimeOk),
     };
+    drop_opening_key(ctx, &mut wanted.key_down, !wanted.focused);
     let mut composing = wanted.composing;
     let Sheet {
         cancelled,
@@ -147,6 +152,10 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
         });
     });
     wanted.composing = composing;
+    // As in the Text dialog.
+    if wanted.key_down {
+        ctx.output_mut(|output| output.ime = None);
+    }
     if cancelled {
         Some(Outcome::Cancel)
     } else if submitted {

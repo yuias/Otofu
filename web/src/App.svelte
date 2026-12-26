@@ -2047,6 +2047,14 @@
       if (!event.repeat) openTuplet();
       return;
     }
+    if (action === 'text' || action === 'tempo') {
+      if (!placeMarks) return;
+      // Or the dialog's field would get the character.
+      event.preventDefault();
+      // A held key would ask again once the dialog was dismissed.
+      if (!event.repeat) (action === 'text' ? openText : openTempo)(event.code);
+      return;
+    }
     const toward = TOWARD[action];
     if (toward) {
       event.preventDefault();
@@ -2259,9 +2267,27 @@
     remark(engine?.markSet(sources(), JSON.stringify(change)));
   }
 
-  /// Opens the Text dialog on what is selected.
-  function openText() {
+  /// The code of the key that opened the Text or Tempo Mark dialog, while it is
+  /// still down. Held, it repeats into the field, over the words selected there.
+  /// An input method may compose a repeat all the same; a field locked until
+  /// the release would risk the input method staying off after every tap.
+  let openingKey: string | null = null;
+
+  function keyDownAfterOpening(event: KeyboardEvent) {
+    if (event.code !== openingKey) return;
+    if (event.repeat) event.preventDefault();
+    // A fresh press means the release was lost, to another window say.
+    else openingKey = null;
+  }
+
+  function keyUpAfterOpening(event: KeyboardEvent) {
+    if (event.code === openingKey) openingKey = null;
+  }
+
+  /// Opens the Text dialog on what is selected. `code` is the key that asked.
+  function openText(code: string | null = null) {
     if (!placeMarks) return;
+    openingKey = code;
     textAsked = { sources: sources(), held: placeMarks.text };
     textOpen = true;
   }
@@ -2273,9 +2299,10 @@
     setMark({ Text: text });
   }
 
-  /// Opens the Tempo Mark dialog on what is selected.
-  function openTempo() {
+  /// The same, for the Tempo Mark dialog.
+  function openTempo(code: string | null = null) {
     if (!placeMarks) return;
+    openingKey = code;
     tempoAsked = { sources: sources(), held: placeMarks.tempo };
     tempoOpen = true;
   }
@@ -2355,7 +2382,15 @@
   }
 </script>
 
-<svelte:window onkeydown={typed} oncopy={clipped} oncut={clipped} onpaste={clipped} />
+<!-- Capturing, so that a dialog holding the focus cannot keep the keys from it. -->
+<svelte:window
+  onkeydowncapture={keyDownAfterOpening}
+  onkeyupcapture={keyUpAfterOpening}
+  onkeydown={typed}
+  oncopy={clipped}
+  oncut={clipped}
+  onpaste={clipped}
+/>
 
 {#snippet menuItem(label: string, run: () => void, keys: string[] = [])}
   <!-- Run once the menu has closed and handed focus back, the same as
@@ -2647,8 +2682,8 @@
                         <Icon name="right" size={14} />
                       </ContextMenu.SubTrigger>
                       <ContextMenu.SubContent class="menu">
-                        {@render menuItem(m.ctx_text(), openText)}
-                        {@render menuItem(m.ctx_tempo(), openTempo)}
+                        {@render menuItem(m.ctx_text(), openText, keysFor('text'))}
+                        {@render menuItem(m.ctx_tempo(), openTempo, keysFor('tempo'))}
                         <ContextMenu.Separator class="menu-separator" />
                         {#each rehearsalChoices as [style, label] (style)}
                           {@render menuToggle(label, () => setMark({ Rehearsal: style }), placeMarks.rehearsal === style)}

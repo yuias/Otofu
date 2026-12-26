@@ -43,6 +43,8 @@ export type Action =
   | 'slur'
   | 'crescendo'
   | 'diminuendo'
+  | 'text'
+  | 'tempo'
   | 'select'
   | 'enter'
   | 'entryMode'

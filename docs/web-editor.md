@@ -188,6 +188,10 @@ either half takes that half off. OK is one step to undo, and Cancel or an
 unchanged tempo leaves none. A double-click on a metronome mark opens the same
 dialog, but not while entering.
 
+`x` opens Text… and Shift+X the Tempo Mark dialog, while selecting and while
+entering, wherever the menu offers them. The press that opens a dialog types
+nothing into it, however long the key is held.
+
 A click selects staff text, a metronome mark, a rehearsal mark, a segno or a
 coda as it does a dynamic, and Delete takes it off. What it stood on is then
 selected, so a second Delete removes that. Words beside a metronome mark are a

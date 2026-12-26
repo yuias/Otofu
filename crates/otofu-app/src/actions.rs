@@ -165,6 +165,8 @@ impl Action {
             "slur" => Action::Slur,
             "crescendo" => Action::Crescendo,
             "diminuendo" => Action::Diminuendo,
+            "text" => Action::Text,
+            "tempo" => Action::Tempo,
             "deselect" => Action::Deselect,
             "delete" => Action::Delete,
             "insertBars" => Action::InsertBarsAfter,
@@ -321,7 +323,8 @@ pub fn table() -> impl Iterator<Item = (Action, &'static [Binding])> {
 /// Holding Space sends repeats, which would toggle playback every few
 /// milliseconds, so a repeated key gives neither play action. Nor does it give
 /// a rest, which a key held a moment too long would enter several of, or a
-/// tuplet, which it would make and take off in turn, or the Tuplet dialog.
+/// tuplet, which it would make and take off in turn, or the Tuplet, Text or
+/// Tempo Mark dialog, which would open again once dismissed.
 ///
 /// egui-winit turns primary+X, C and V into `Event::Cut`, `Event::Copy` and
 /// `Event::Paste` and sends no key, so the events are what arrives. A key for
@@ -385,6 +388,8 @@ pub fn pressed(events: &[egui::Event], mac: bool, native_menu: bool) -> Vec<Acti
                         | Action::EnterRest
                         | Action::Tuplet
                         | Action::TupletOther
+                        | Action::Text
+                        | Action::Tempo
                 ))
         {
             actions.push(action);

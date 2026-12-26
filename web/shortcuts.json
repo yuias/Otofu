@@ -92,6 +92,14 @@
     "why": "The key that prints >. The bare key stays the dot.",
     "bindings": [{ "code": "Period", "shift": true }]
   },
+  "text": {
+    "why": "Finale's Simple Entry key for an expression. Only the bare key, so primary+X stays Cut.",
+    "bindings": [{ "code": "KeyX" }]
+  },
+  "tempo": {
+    "why": "The text key with Shift, since a tempo mark is words too, for the whole score.",
+    "bindings": [{ "code": "KeyX", "shift": true }]
+  },
   "select": { "bindings": [{ "code": "Escape" }] },
   "enter": { "bindings": [{ "code": "KeyE" }] },
   "entryMode": {

@@ -1,7 +1,7 @@
 //! The Text dialog: words for a staff, and which of Finale's kinds they are.
 
 use eframe::egui::{
-    self,
+    self, Event, Key,
     text::{CCursor, CCursorRange},
     text_edit::TextEditState,
 };
@@ -21,6 +21,45 @@ pub struct Wanted {
     kind: TextKind,
     focused: bool,
     composing: bool,
+    /// Whether the key that opened the dialog is still down.
+    key_down: bool,
+}
+
+/// Drops what X types while it is still down from opening a dialog, since held
+/// it repeats into the field, over the words selected there. `opening` is set
+/// in the dialog's first frame, which still holds the press that asked for it.
+pub(super) fn drop_opening_key(ctx: &egui::Context, down: &mut bool, opening: bool) {
+    ctx.input_mut(|input| {
+        // The text of a press is the event right after it.
+        let mut typing = false;
+        input.events.retain(|event| match event {
+            Event::Key {
+                key,
+                physical_key,
+                pressed,
+                repeat,
+                ..
+            } => {
+                typing = false;
+                if physical_key.unwrap_or(*key) == Key::X {
+                    if !*pressed {
+                        *down = false;
+                    } else if opening && !*repeat {
+                        *down = true;
+                    }
+                    typing = *down && *pressed;
+                }
+                true
+            }
+            // The release goes to the other window.
+            Event::WindowFocused(false) => {
+                *down = false;
+                true
+            }
+            Event::Text(_) => !std::mem::take(&mut typing),
+            _ => true,
+        });
+    });
 }
 
 /// How the dialog was answered. Blank words are sent too: they remove words
@@ -39,6 +78,7 @@ impl Wanted {
             kind: held.kind,
             focused: false,
             composing: false,
+            key_down: false,
         }
     }
 
@@ -58,6 +98,7 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
         cancel: tr(Msg::TimeCancel),
         submit: tr(Msg::TimeOk),
     };
+    drop_opening_key(ctx, &mut wanted.key_down, !wanted.focused);
     let mut composing = wanted.composing;
     let Sheet {
         cancelled,
@@ -90,6 +131,11 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
         );
     });
     wanted.composing = composing;
+    // An input method would take the repeats as a composition, and the release
+    // with them, so it stays off until the key is up.
+    if wanted.key_down {
+        ctx.output_mut(|output| output.ime = None);
+    }
     if cancelled {
         Some(Outcome::Cancel)
     } else if submitted {
