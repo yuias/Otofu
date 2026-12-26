@@ -11,7 +11,7 @@ use otofu_app::{
 };
 use otofu_drawlist::{Point, Rect, TextAlign};
 use otofu_engrave::{Target, layout::MarkRole};
-use otofu_model::{Command, ScoreInfo};
+use otofu_model::{Beats, Command, Direction, DirectionKind, Enclosure, Event, ScoreInfo};
 use otofu_session::NewDocument;
 
 /// A blank score with the title "Before" over its first system.
@@ -238,4 +238,53 @@ fn abandoning_leaves_the_text_as_it_was() {
     assert_eq!(title_text(&editor).as_deref(), Some("Before"));
     assert!(!editor.take_redraw());
     assert!(history_holds_only_the_title(&mut editor));
+}
+
+#[test]
+fn a_rehearsal_mark_is_retyped_in_place() {
+    let Some(mut editor) = titled() else { return };
+    let mark = |text: &str| DirectionKind::Rehearsal {
+        text: text.to_owned(),
+        enclosure: Enclosure::Rectangle,
+    };
+    let first = |editor: &Editor| {
+        let score = editor.doc().session().score();
+        score.parts[0].staves[0].measures[0].voices[0].events[0].clone()
+    };
+    let event = match first(&editor) {
+        Event::Chord(chord) => chord.id,
+        Event::Rest(rest) => rest.id,
+    };
+    let changed = editor
+        .doc_mut()
+        .session_mut()
+        .apply(vec![Command::SetDirections {
+            event,
+            directions: vec![Direction {
+                kind: mark("A"),
+                placement: None,
+                source_height: None,
+                offset: Beats::from_integer(0),
+                shift: 0,
+                align: None,
+            }],
+        }])
+        .expect("a mark can be added");
+    editor.settle(&changed);
+    let target = everything(&editor)
+        .into_iter()
+        .find(|target| target.role == MarkRole::Direction)
+        .expect("the mark is drawn");
+
+    editor.open_text(centre(&target));
+    let typing = editor.typing().expect("the mark opened");
+    assert_eq!(typing.text, "A");
+    assert_eq!(editor.muted(), Some(drawn(target.source)));
+    editor.typing_mut().unwrap().text = "B".to_owned();
+    editor.commit_text();
+
+    assert_eq!(first(&editor).directions()[0].kind, mark("B"));
+    // One undo puts the old letter back.
+    editor.doc_mut().session_mut().undo().expect("undoable");
+    assert_eq!(first(&editor).directions()[0].kind, mark("A"));
 }

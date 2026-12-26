@@ -1404,7 +1404,8 @@ impl Session {
     /// what goes in it.
     ///
     /// Empty text clears a credit or a name, which stops it being drawn at all.
-    /// A lyric and a written direction keep it: neither is optional, and a
+    /// Blank words or rehearsal mark take the direction off, since kept they
+    /// would be a mark nobody can see or click. A lyric keeps empty text: a
     /// blank syllable is a real thing to have typed.
     pub fn rewording(&self, id: Id, nth: u16, role: MarkRole, text: &str) -> Option<Vec<Command>> {
         let blank = |text: &str| (!text.is_empty()).then(|| text.to_owned());
@@ -1449,13 +1450,18 @@ impl Session {
             }
             Written::Said(_) => {
                 let mut directions = self.event_of(id)?.directions().to_vec();
-                let DirectionKind::Words { text: said, .. } = &mut directions
-                    .get_mut(listed(id, nth, Attached::Direction)?)?
-                    .kind
-                else {
-                    return None;
-                };
-                *said = text.to_owned();
+                let at = listed(id, nth, Attached::Direction)?;
+                if text.trim().is_empty() {
+                    directions.remove(at);
+                } else {
+                    let (DirectionKind::Words { text: said, .. }
+                    | DirectionKind::Rehearsal { text: said, .. }) =
+                        &mut directions.get_mut(at)?.kind
+                    else {
+                        return None;
+                    };
+                    *said = text.to_owned();
+                }
                 Command::SetDirections {
                     event: id,
                     directions,
@@ -1860,6 +1866,10 @@ impl Session {
                                 direction.kind,
                                 DirectionKind::Dynamic(_)
                                     | DirectionKind::Words { .. }
+                                    | DirectionKind::Metronome { .. }
+                                    | DirectionKind::Rehearsal { .. }
+                                    | DirectionKind::Segno
+                                    | DirectionKind::Coda
                                     | DirectionKind::HairpinStart { .. }
                                     | DirectionKind::HairpinStop { .. }
                             ))
@@ -1871,7 +1881,12 @@ impl Session {
                         wanted.directions.contains(&index)
                             && matches!(
                                 held.kind,
-                                DirectionKind::Dynamic(_) | DirectionKind::Words { .. }
+                                DirectionKind::Dynamic(_)
+                                    | DirectionKind::Words { .. }
+                                    | DirectionKind::Metronome { .. }
+                                    | DirectionKind::Rehearsal { .. }
+                                    | DirectionKind::Segno
+                                    | DirectionKind::Coda
                             )
                     });
                     unowned = usize::from(!written);
@@ -2665,7 +2680,9 @@ impl Session {
             {
                 // A dynamic is drawn from the music font, one glyph a letter,
                 // so it is not a string anybody typed into the score.
-                DirectionKind::Words { text, .. } => Written::Said(text),
+                DirectionKind::Words { text, .. } | DirectionKind::Rehearsal { text, .. } => {
+                    Written::Said(text)
+                }
                 _ => return None,
             },
             _ => return None,

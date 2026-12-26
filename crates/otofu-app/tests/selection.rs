@@ -11,6 +11,7 @@ use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Theme, accesskit
 use egui_kittest::{Harness, SnapshotResults, kittest::Queryable};
 use otofu_app::{
     App,
+    actions::Action,
     assets::Fonts,
     doc::Doc,
     editor::Editor,
@@ -20,7 +21,7 @@ use otofu_app::{
 };
 use otofu_drawlist::Rect;
 use otofu_engrave::{Target, layout::MarkRole};
-use otofu_model::{NotePlacement, Step};
+use otofu_model::{DirectionKind, NotePlacement, Step};
 use otofu_session::{NewDocument, Reading};
 use reference::HarnessExt;
 
@@ -181,6 +182,48 @@ fn a_click_on_a_notehead_selects_its_note() {
     harness.key_press(egui::Key::Backspace);
     harness.run();
     assert!(harness.state().editor.picks().is_empty());
+}
+
+#[test]
+fn a_clicked_segno_is_deleted() {
+    let Some(fonts) = fonts() else { return };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../otofu-musicxml/tests/fixtures/segno_coda.musicxml");
+    let mut harness = harness(Theme::Light, &fonts, |app| app.open_path(&path).unwrap());
+    let segnos = |harness: &Harness<'_, App>| {
+        let score = harness.state().editor.doc().session().score();
+        score.parts[0].staves[0].measures[0].voices[0].events[0]
+            .directions()
+            .iter()
+            .filter(|direction| direction.kind == DirectionKind::Segno)
+            .count()
+    };
+    assert_eq!(segnos(&harness), 1);
+    // The segno is the first mark written against the music.
+    let segno = targets(&harness.state().editor)
+        .into_iter()
+        .filter(|target| target.role == MarkRole::Direction)
+        .min_by(|a, b| a.rect.left.total_cmp(&b.rect.left))
+        .expect("the segno is drawn");
+
+    click_on(&mut harness, &segno, false);
+    let picks = harness.state().editor.picks();
+    assert_eq!(picks.len(), 1);
+    assert_eq!(picks[0].source, segno.source);
+
+    harness.key_press(egui::Key::Delete);
+    harness.run();
+    assert_eq!(segnos(&harness), 0);
+    // What it stood on is selected, as after any mark is taken off.
+    let picks = harness.state().editor.picks();
+    assert_eq!(picks.len(), 1);
+    assert_eq!(picks[0].role, MarkRole::Notehead);
+
+    // A native menu takes the undo key itself, so the action is performed.
+    let ctx = harness.ctx.clone();
+    harness.state_mut().perform(&ctx, Action::Undo);
+    harness.run();
+    assert_eq!(segnos(&harness), 1);
 }
 
 #[test]

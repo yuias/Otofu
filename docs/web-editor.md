@@ -153,6 +153,11 @@ one. Articulation and Fermata put their mark on every selected chord, and a
 fermata on rests too, or take it off where all have it. Staccato and
 staccatissimo, accent and marcato, and up-bow and down-bow replace each other.
 
+A click selects staff text, a metronome mark, a rehearsal mark, a segno or a
+coda as it does a dynamic, and Delete takes it off. What it stood on is then
+selected, so a second Delete removes that. Words beside a metronome mark are a
+mark of their own: taking one off leaves the other.
+
 A grace note selects its whole grace group; a digit sets the group's value, and
 grace notes take no dot.
 
@@ -407,13 +412,14 @@ none.
 
 ## Editing text
 
-Double-clicking written text (title, credit, lyric, part name, staff text)
-opens it for typing in place, in the font it is drawn in. The engine says
-whether there is editable text at the point; measure numbers and dynamics are
-not editable text.
+Double-clicking written text (title, credit, lyric, part name, staff text,
+rehearsal mark) opens it for typing in place, in the font it is drawn in. The
+engine says whether there is editable text at the point; measure numbers,
+dynamics and metronome marks are not editable text.
 
 - Enter or clicking elsewhere commits; Escape cancels.
-- Emptying a title or a name removes it. An emptied lyric stays as an empty
+- Emptying a title or a name removes it. Staff text or a rehearsal mark left
+  empty, or with only spaces, is taken off. An emptied lyric stays as an empty
   syllable.
 - Enter commits only when no input-method composition is in progress, so
   Japanese input works in the ordinary `<input>` field.

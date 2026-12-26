@@ -9,12 +9,12 @@ use otofu_engrave::{Clearance, EngraveOptions, HideEmptyStaves, Layout, Parts, S
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, BreathShape,
-    CaesuraShape, Chord, ChordKind, Clef, Command, Direction, DirectionKind, Duration, Event,
-    Fermata, FermataShape, Fingering, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key,
-    Located, Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Ornament,
-    OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind,
-    Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio,
-    Voice, VoiceRef,
+    CaesuraShape, Chord, ChordKind, Clef, Command, Direction, DirectionKind, Duration, Enclosure,
+    Event, Fermata, FermataShape, Fingering, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id,
+    Key, Located, Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue, NoteheadShape,
+    Ornament, OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Spanner,
+    SpannerKind, Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo,
+    TupletRatio, Voice, VoiceRef,
 };
 use otofu_session::{
     BarAt, BarRange, BarsTaken, Caret, Entry, EntryMode, Erasure, Marked, PartView, Reading,
@@ -7032,6 +7032,222 @@ fn erasure_takes_off_every_kind_of_mark() {
     assert_eq!(first_chord(&session).notes[1].fingering, None);
     session.undo().expect("undoable");
     assert_eq!(session.score(), &before);
+}
+
+type Wanted = fn(&DirectionKind) -> bool;
+
+/// The first event carrying a direction that `wanted` takes, and the
+/// direction's place in its list.
+fn placed(score: &Score, wanted: Wanted) -> (Id, u16) {
+    score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .flat_map(|staff| &staff.measures)
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .find_map(|event| {
+            let at = event
+                .directions()
+                .iter()
+                .position(|direction| wanted(&direction.kind))?;
+            let id = match event {
+                Event::Chord(chord) => chord.id,
+                Event::Rest(rest) => rest.id,
+            };
+            Some((id, at as u16))
+        })
+        .expect("the fixture has the mark")
+}
+
+/// The kinds of the directions on the event `id` names.
+fn placed_kinds(session: &Session, id: Id) -> Vec<DirectionKind> {
+    let score = session.score();
+    let Some(Located::Chord(at) | Located::Rest(at)) = score.locate(id) else {
+        panic!("the event is still there")
+    };
+    let directions = score.event(at).expect("located").directions();
+    directions.iter().map(|d| d.kind.clone()).collect()
+}
+
+/// The pick a click on each piece of that direction's ink makes.
+fn placed_pick(session: &Session, (id, at): (Id, u16)) -> (Source, MarkRole) {
+    let source = Source::attached(id, Attached::Direction, usize::from(at));
+    let ink: Vec<_> = session
+        .within(0, Rect::new(-1e4, -1e4, 1e4, 1e4))
+        .into_iter()
+        .filter(|target| target.source == source)
+        .collect();
+    assert!(!ink.is_empty(), "the mark is drawn");
+    for target in &ink {
+        let centre = Point::new(
+            (target.rect.left + target.rect.right) / 2.0,
+            (target.rect.top + target.rect.bottom) / 2.0,
+        );
+        let hit = session.hit(0, centre, 0.0).expect("a click lands on it");
+        assert_eq!((hit.source, hit.role), (source, MarkRole::Direction));
+    }
+    (source, MarkRole::Direction)
+}
+
+#[test]
+fn placed_marks_are_hit_and_erased() {
+    let cases: [(&str, &str, Wanted); 4] = [
+        (
+            "metronome",
+            include_str!("../../otofu-musicxml/tests/fixtures/metronome.musicxml"),
+            |kind| matches!(kind, DirectionKind::Metronome { .. }),
+        ),
+        (
+            "rehearsal",
+            include_str!("../../otofu-musicxml/tests/fixtures/rehearsal.musicxml"),
+            |kind| matches!(kind, DirectionKind::Rehearsal { .. }),
+        ),
+        (
+            "segno",
+            include_str!("../../otofu-musicxml/tests/fixtures/segno_coda.musicxml"),
+            |kind| matches!(kind, DirectionKind::Segno),
+        ),
+        (
+            "coda",
+            include_str!("../../otofu-musicxml/tests/fixtures/segno_coda.musicxml"),
+            |kind| matches!(kind, DirectionKind::Coda),
+        ),
+    ];
+
+    for (name, source, wanted) in cases {
+        let mut session = opened(fixture(source), font_or_skip!());
+        let before = serde_json::to_string(session.score()).unwrap();
+        let mark = placed(session.score(), wanted);
+        let held = placed_kinds(&session, mark.0);
+        let notes: Vec<Id> = match session.score().locate(mark.0) {
+            Some(Located::Chord(at)) => match session.score().event(at) {
+                Some(Event::Chord(chord)) => chord.notes.iter().map(|note| note.id).collect(),
+                _ => panic!("{name} stands on a note"),
+            },
+            _ => panic!("{name} stands on a note"),
+        };
+
+        let pick = placed_pick(&session, mark);
+        let erasure = session.erasure(&[pick]).expect("marks are erasable");
+        assert_eq!(erasure.owners, notes, "{name}");
+        session.apply(erasure.commands).expect("the batch applies");
+        let mut left = held;
+        left.remove(usize::from(mark.1));
+        assert_eq!(placed_kinds(&session, mark.0), left, "{name}");
+
+        session.undo().expect("undoable");
+        assert!(!session.can_undo(), "{name} is one step");
+        assert_eq!(serde_json::to_string(session.score()).unwrap(), before);
+    }
+}
+
+fn placed_words() -> DirectionKind {
+    DirectionKind::Words {
+        text: "Allegro".into(),
+        italic: false,
+        bold: true,
+        size: None,
+    }
+}
+
+#[test]
+fn placed_metronome_goes_without_its_words() {
+    let metronome = DirectionKind::Metronome {
+        beat: NoteValue::Quarter,
+        dots: 0,
+        per_minute: "120".into(),
+        parentheses: false,
+    };
+    let score = marked_bar(|chord| {
+        chord.directions = vec![direction(placed_words()), direction(metronome.clone())];
+    });
+    let chord = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font_or_skip!());
+    let before = serde_json::to_string(session.score()).unwrap();
+
+    for (at, left) in [(1, placed_words()), (0, metronome)] {
+        let pick = placed_pick(&session, (chord, at));
+        let erasure = session.erasure(&[pick]).expect("marks are erasable");
+        session.apply(erasure.commands).expect("the batch applies");
+        assert_eq!(placed_kinds(&session, chord), [left]);
+        session.undo().expect("undoable");
+        assert_eq!(serde_json::to_string(session.score()).unwrap(), before);
+    }
+}
+
+#[test]
+fn placed_words_emptied_are_gone() {
+    let dynamic = DirectionKind::Dynamic("mf".into());
+    let score = marked_bar(|chord| {
+        chord.directions = vec![direction(dynamic.clone()), direction(placed_words())];
+    });
+    let chord = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font_or_skip!());
+    let before = serde_json::to_string(session.score()).unwrap();
+    let nth = Source::attached(chord, Attached::Direction, 1).nth;
+
+    for blank in ["", "  "] {
+        let commands = session
+            .rewording(chord, nth, MarkRole::Direction, blank)
+            .expect("words are text");
+        session.apply(commands).expect("the batch applies");
+        assert_eq!(
+            placed_kinds(&session, chord),
+            std::slice::from_ref(&dynamic)
+        );
+        session.undo().expect("undoable");
+        assert!(!session.can_undo());
+        assert_eq!(serde_json::to_string(session.score()).unwrap(), before);
+    }
+}
+
+/// The imported fixture's first rehearsal mark, "A" in a square.
+fn placed_rehearsal(font: SmuflFont) -> (Session, Id, u16) {
+    let source = include_str!("../../otofu-musicxml/tests/fixtures/rehearsal.musicxml");
+    let session = opened(fixture(source), font);
+    let mark = placed(session.score(), |kind| {
+        matches!(kind, DirectionKind::Rehearsal { .. })
+    });
+    let (source, _) = placed_pick(&session, mark);
+    (session, mark.0, source.nth)
+}
+
+#[test]
+fn placed_rehearsal_text_is_retyped() {
+    let (mut session, event, nth) = placed_rehearsal(font_or_skip!());
+    let before = serde_json::to_string(session.score()).unwrap();
+    assert_eq!(session.wording(event, nth, MarkRole::Direction), Some("A"));
+
+    let commands = session
+        .rewording(event, nth, MarkRole::Direction, "Z")
+        .expect("a rehearsal mark is text");
+    session.apply(commands).expect("the batch applies");
+    assert_eq!(
+        placed_kinds(&session, event),
+        [DirectionKind::Rehearsal {
+            text: "Z".into(),
+            enclosure: Enclosure::Rectangle,
+        }]
+    );
+    session.undo().expect("undoable");
+    assert!(!session.can_undo());
+    assert_eq!(serde_json::to_string(session.score()).unwrap(), before);
+}
+
+#[test]
+fn placed_rehearsal_emptied_is_gone() {
+    let (mut session, event, nth) = placed_rehearsal(font_or_skip!());
+    let before = serde_json::to_string(session.score()).unwrap();
+
+    let commands = session
+        .rewording(event, nth, MarkRole::Direction, "")
+        .expect("a rehearsal mark is text");
+    session.apply(commands).expect("the batch applies");
+    assert_eq!(placed_kinds(&session, event), []);
+    session.undo().expect("undoable");
+    assert!(!session.can_undo());
+    assert_eq!(serde_json::to_string(session.score()).unwrap(), before);
 }
 
 #[test]
