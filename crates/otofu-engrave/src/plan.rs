@@ -5691,7 +5691,7 @@ fn lyric_reach(width: f32, head: f32, align: LyricAlign) -> LyricReach {
 /// The family lyrics are measured and drawn in: the one the settings name,
 /// where the text metrics hold it, else `None` (the document's own stack).
 /// Checked here so a mark never names a family its width was not measured in.
-fn lyric_family<'o>(metrics: &Metrics, options: &'o EngraveOptions) -> Option<&'o str> {
+pub(crate) fn lyric_family<'o>(metrics: &Metrics, options: &'o EngraveOptions) -> Option<&'o str> {
     options
         .lyrics
         .family
@@ -18474,7 +18474,7 @@ fn dynamic_glyph(letter: char) -> Option<&'static str> {
 /// placed through [`staff_ink`], stand against the curve too. `hit::bounds`
 /// keeps the hull, which is what a click should hit and what the dodges
 /// read.
-fn mark_extent(mark: &Mark, metrics: &Metrics) -> (f32, f32) {
+pub(crate) fn mark_extent(mark: &Mark, metrics: &Metrics) -> (f32, f32) {
     if let MarkKind::Path(shape) = &mark.kind {
         let mut top = f32::MAX;
         let mut bottom = f32::MIN;

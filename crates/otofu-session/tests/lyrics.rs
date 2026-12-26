@@ -2,17 +2,19 @@
 //! lines beside them.
 
 use otofu_document::Document;
-use otofu_drawlist::{Point, Rect};
+use otofu_drawlist::{Point, Rect, TextAlign};
 use otofu_engrave::EngraveOptions;
-use otofu_engrave::layout::{Attached, MarkRole, Source};
-use otofu_font::{NominalText, SmuflFont};
+use otofu_engrave::layout::{Attached, MarkKind, MarkRole, Source, StaffLayout};
+use otofu_font::{NominalText, SmuflFont, TextMetrics};
 use otofu_model::Syllabic::{Begin, End, Middle, Single};
 use otofu_model::{
     Beats, Blank, Chord, Command, Direction, DirectionKind, Duration, Enclosure, Event, Fingering,
     Grace, Id, Located, Lyric, LyricAlign, Note, NoteValue, Part, Pitch, Rest, Score, Spanner,
     SpannerKind, Step, Syllabic, Voice,
 };
-use otofu_session::{Erasure, Leave, Session, TypeLine, TypePlace, Typed, View, lyric_paste};
+use otofu_session::{
+    Erasure, Leave, Session, TypeLine, TypePlace, TypeSpot, Typed, View, lyric_paste,
+};
 use std::collections::HashSet;
 
 fn font() -> Option<SmuflFont> {
@@ -1219,6 +1221,11 @@ fn typed_stays_in_what_the_view_draws() {
             .type_start(&held(&session, 1), TypeLine::Lyrics)
             .is_none()
     );
+    let other = TypePlace::Syllable {
+        chord: held(&session, 1)[0].id,
+        verse: 1,
+    };
+    assert_eq!(session.type_spot(&other), None);
 
     let mut field = Field::start(&session, 0, 0);
     field.send(&mut session, "a b", Leave::End);
@@ -1505,4 +1512,299 @@ fn typed_lyrics_come_back_from_musicxml() {
             .collect::<Vec<_>>()
     };
     assert_eq!(lyrics(&back), lyrics(session.score()));
+}
+
+/// The spot of a verse on a chord.
+fn spot(session: &Session, chord: Id, verse: u8) -> TypeSpot {
+    session
+        .type_spot(&TypePlace::Syllable { chord, verse })
+        .expect("the place is drawn")
+}
+
+/// Types one syllable and leaves the field.
+fn put(session: &mut Session, chord: Id, verse: u8, text: &str) {
+    let at = TypePlace::Syllable { chord, verse };
+    let typed = session
+        .typed(&at, "", text, Leave::End)
+        .expect("lyrics take any text");
+    session.apply(typed.commands).expect("the edit applies");
+}
+
+/// The page, middle and baseline of a syllable's letters as drawn.
+fn inked(session: &Session, chord: Id, index: usize) -> (usize, f32, f32) {
+    let source = Source::attached(chord, Attached::Lyric, index);
+    let mut found = Vec::new();
+    for (page, sheet) in session.layout().pages.iter().enumerate() {
+        for staff in sheet.systems.iter().flat_map(|system| &system.staves) {
+            for mark in &staff.marks {
+                // A hyphen is centred or ends at its place.
+                if let MarkKind::Text(text) = &mark.kind
+                    && mark.source == Some(source)
+                    && text.align == TextAlign::Start
+                {
+                    let width = NominalText.width(&text.content, false, false) * text.size;
+                    let middle = text.position.x + width * 0.5;
+                    found.push((page, middle, text.position.y));
+                }
+            }
+        }
+    }
+    assert_eq!(found.len(), 1, "drawn once");
+    found[0]
+}
+
+/// The first staff of the first system.
+fn top_staff(session: &Session) -> &StaffLayout {
+    &session.layout().pages[0].systems[0].staves[0]
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-3
+}
+
+#[test]
+fn spot_is_the_ink_of_a_syllable() {
+    let font = font_or_skip!();
+    // A hyphen and a held line carry their syllable's source too. The line
+    // needs a note after "star" to run to.
+    let mut score = scored(vec![
+        vec![
+            sung(&[(1, "Twin", Begin)]),
+            sung(&[(1, "kle", Middle)]),
+            sung(&[(1, "y", End)]),
+            sung(&[(1, "star", Single)]),
+        ],
+        notes(1),
+    ]);
+    let Event::Chord(last) = &mut score.parts[0].staves[0].measures[0].voices[0].events[3] else {
+        unreachable!()
+    };
+    last.lyrics[0].extend = true;
+    last.notes.push(Note::new(Pitch::new(Step::E, 0, 5)));
+    let mut session = opened(score, font);
+
+    let held = Source::attached(chord(&session, 0, 3).id, Attached::Lyric, 0);
+    assert!(
+        top_staff(&session)
+            .marks
+            .iter()
+            .any(|mark| mark.source == Some(held) && matches!(mark.kind, MarkKind::Line(_))),
+        "the line is drawn"
+    );
+    for index in [0, 3] {
+        let held = chord(&session, 0, index);
+        let (id, text) = (held.id, held.lyrics[0].text.clone());
+        let owner = held.notes.last().expect("a note").id;
+        let found = spot(&session, id, 1);
+        let (page, middle, baseline) = inked(&session, id, 0);
+        assert_eq!(found.page, page);
+        assert!(close(found.x, middle), "{} against {middle}", found.x);
+        assert!(close(found.baseline, baseline));
+        assert_eq!(found.size, session.options().lyrics.size);
+        assert_eq!(found.align, TextAlign::Center);
+        assert_eq!(found.text, text);
+        assert_eq!(found.ink, Some(Source::attached(id, Attached::Lyric, 0)));
+        assert_eq!(found.owner, owner);
+    }
+
+    // As the pages are now.
+    let first = chord(&session, 0, 0).id;
+    put(&mut session, first, 1, "Twinkling");
+    let found = spot(&session, first, 1);
+    assert_eq!(found.text, "Twinkling");
+    assert!(close(found.x, inked(&session, first, 0).1));
+
+    // A syllable justified to an edge is anchored by it.
+    let mut score = twinkley();
+    let Event::Chord(left) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        unreachable!()
+    };
+    left.lyrics[0].align = LyricAlign::Left;
+    let session = opened(score, font_or_skip!());
+    let found = spot(&session, chord(&session, 0, 0).id, 1);
+    assert_eq!(found.align, TextAlign::Start);
+    let width = NominalText.width("Twin", false, false) * found.size;
+    let (_, middle, _) = inked(&session, chord(&session, 0, 0).id, 0);
+    assert!(close(found.x, middle - width * 0.5));
+}
+
+#[test]
+fn spot_of_the_next_note_is_on_the_same_row() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![sung(&[(1, "Twin", Single)]), note()]]);
+    let mut session = opened(score, font);
+    let second = chord(&session, 0, 1).id;
+
+    let forecast = spot(&session, second, 1);
+    assert_eq!(forecast.text, "");
+    assert_eq!(forecast.ink, None);
+    // Narrow enough to leave the bar spaced as it was.
+    put(&mut session, second, 1, "a");
+    let (_, middle, baseline) = inked(&session, second, 0);
+    assert!(close(forecast.x, middle), "{} against {middle}", forecast.x);
+    assert!(close(forecast.baseline, baseline));
+}
+
+#[test]
+fn spot_of_a_second_verse_is_a_row_lower() {
+    let font = font_or_skip!();
+    let mut session = opened(twinkley(), font);
+    let first = chord(&session, 0, 0).id;
+    let above = spot(&session, first, 1).baseline;
+
+    let forecast = spot(&session, first, 2);
+    assert!(close(
+        forecast.baseline,
+        above + session.options().lyrics.verse_gap
+    ));
+    put(&mut session, first, 2, "How");
+    assert!(close(forecast.baseline, inked(&session, first, 1).2));
+
+    // A verse before all others takes the first one's row.
+    let score = scored(vec![vec![sung(&[(2, "How", Single)]), note()]]);
+    let mut session = opened(score, font_or_skip!());
+    let second = chord(&session, 0, 1).id;
+    let row = spot(&session, chord(&session, 0, 0).id, 2).baseline;
+    let forecast = spot(&session, second, 1);
+    assert!(close(forecast.baseline, row));
+    put(&mut session, second, 1, "a");
+    assert!(close(forecast.baseline, inked(&session, second, 0).2));
+}
+
+#[test]
+fn spot_at_a_fixed_depth() {
+    let font = font_or_skip!();
+    let mut options = EngraveOptions::default();
+    options.lyrics.verse_baselines = vec![9.0, 11.5];
+    let mut session = Session::open(
+        Document::new(scored(vec![notes(2)]), options),
+        font,
+        Box::new(NominalText),
+    );
+    let first = chord(&session, 0, 0).id;
+
+    for (verse, depth) in [(1, 9.0), (2, 11.5)] {
+        let forecast = spot(&session, first, verse);
+        assert!(close(forecast.baseline, top_staff(&session).top + depth));
+    }
+    let forecast = spot(&session, first, 1);
+    put(&mut session, first, 1, "a");
+    assert!(close(forecast.baseline, inked(&session, first, 0).2));
+}
+
+#[test]
+fn spot_at_a_fixed_depth_goes_down_with_the_verses_above() {
+    let font = font_or_skip!();
+    let mut options = EngraveOptions::default();
+    options.lyrics.verse_baselines = vec![9.0, 11.5];
+    let low = Event::Chord(Chord::single(
+        Pitch::new(Step::C, 0, 3),
+        Duration::new(NoteValue::Quarter),
+    ));
+    let mut session = Session::open(
+        Document::new(scored(vec![vec![low]]), options),
+        font,
+        Box::new(NominalText),
+    );
+    let first = chord(&session, 0, 0).id;
+    put(&mut session, first, 1, "a");
+    let pushed = inked(&session, first, 0).2 - top_staff(&session).top;
+    assert!(pushed > 9.5, "premise: {pushed}");
+
+    let forecast = spot(&session, first, 2);
+    put(&mut session, first, 2, "b");
+    assert!(close(forecast.baseline, inked(&session, first, 1).2));
+}
+
+#[test]
+fn spot_on_a_bare_staff_is_below_the_notes() {
+    let font = font_or_skip!();
+    let low = || {
+        Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 4),
+            Duration::new(NoteValue::Quarter),
+        ))
+    };
+    let mut score = scored(vec![vec![low(), low()]]);
+    let Event::Chord(first) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        unreachable!()
+    };
+    // A dynamic goes above once the staff is sung on, so its row does not count.
+    first.directions.push(Direction {
+        kind: DirectionKind::Dynamic("f".into()),
+        placement: None,
+        source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
+    });
+    score.assign_ids();
+    let mut session = opened(score, font);
+    let first = chord(&session, 0, 0).id;
+
+    let forecast = spot(&session, first, 1);
+    // Middle C hangs a ledger line below the staff.
+    assert!(forecast.baseline > top_staff(&session).top + 5.0 + session.options().lyrics.gap);
+    put(&mut session, first, 1, "a");
+    let (_, _, baseline) = inked(&session, first, 0);
+    assert!(
+        close(forecast.baseline, baseline),
+        "{} against {baseline}",
+        forecast.baseline
+    );
+}
+
+/// [`NominalText`] that also holds one family.
+struct Holding;
+
+impl TextMetrics for Holding {
+    fn width(&self, text: &str, italic: bool, bold: bool) -> f32 {
+        NominalText.width(text, italic, bold)
+    }
+
+    fn descent(&self) -> f32 {
+        NominalText.descent()
+    }
+
+    fn has_family(&self, family: &str) -> bool {
+        family == "Held"
+    }
+}
+
+#[test]
+fn spot_names_the_page_and_family() {
+    let font = font_or_skip!();
+    let mut options = EngraveOptions::default();
+    options.lyrics.family = Some("Held".into());
+    let score = scored((0..200).map(|_| notes(4)).collect());
+    let session = Session::open(Document::new(score, options), font, Box::new(Holding));
+    assert!(session.layout().pages.len() > 1);
+    let first = chord(&session, 0, 0).id;
+    let last = chord(&session, 199, 0).id;
+
+    assert_eq!(spot(&session, first, 1).page, 0);
+    let found = spot(&session, last, 1);
+    assert_eq!(found.page, session.layout().pages.len() - 1);
+    assert_eq!(found.family.as_deref(), Some("Held"));
+
+    // A family the faces do not hold is not named.
+    let mut options = EngraveOptions::default();
+    options.lyrics.family = Some("Absent".into());
+    let score = scored(vec![notes(1)]);
+    let session = Session::open(
+        Document::new(score, options),
+        font_or_skip!(),
+        Box::new(Holding),
+    );
+    assert_eq!(spot(&session, chord(&session, 0, 0).id, 1).family, None);
+
+    // Nor is a chord that is gone.
+    assert!(
+        session
+            .type_spot(&TypePlace::Syllable {
+                chord: Id::UNASSIGNED,
+                verse: 1
+            })
+            .is_none()
+    );
 }

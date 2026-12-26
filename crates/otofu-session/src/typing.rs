@@ -1,9 +1,12 @@
 //! Lyrics typed along the notes, and what writing or taking out a syllable
 //! does to those beside it.
 
-use super::Session;
 use super::curves::{following, places, preceding};
-use otofu_engrave::layout::{Attached, MarkRole, Source};
+use super::{Session, highest};
+use otofu_drawlist::TextAlign;
+use otofu_engrave::layout::{Attached, MarkKind, MarkRole, Source};
+use otofu_engrave::metrics::Metrics;
+use otofu_engrave::{bounds, verse_line};
 use otofu_model::{
     Beats, Chord, Command, Event, EventAt, Id, Located, Lyric, LyricAlign, Measure, SpannerKind,
     Syllabic,
@@ -31,6 +34,25 @@ pub enum TypePlace {
         measure: Id,
         onset: Beats,
     },
+}
+
+/// How to draw the field, in the page's staff spaces.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TypeSpot {
+    pub page: usize,
+    pub x: f32,
+    pub baseline: f32,
+    /// Cap height.
+    pub size: f32,
+    pub align: TextAlign,
+    /// Ahead of the document's text fonts, as in `TextMark::family`.
+    pub family: Option<String>,
+    /// What is written there; empty where nothing is.
+    pub text: String,
+    /// The ink the field covers.
+    pub ink: Option<Source>,
+    /// The note or rest to select when typing ends.
+    pub owner: Id,
 }
 
 /// How the field is left.
@@ -186,6 +208,128 @@ impl Session {
             chord: chord.id,
             verse: chord.lyrics.get(index)?.number,
         })
+    }
+
+    /// Where the field stands on the pages as they are now. `None` where the
+    /// place is not drawn.
+    pub fn type_spot(&self, at: &TypePlace) -> Option<TypeSpot> {
+        let TypePlace::Syllable { chord, verse } = *at else {
+            return None;
+        };
+        let Some(Located::Chord(place)) = self.score.locate(chord) else {
+            return None;
+        };
+        let Some(Event::Chord(held)) = self.score.event(place) else {
+            return None;
+        };
+        let mut drawn = self
+            .layout
+            .pages
+            .iter()
+            .enumerate()
+            .flat_map(|(page, sheet)| sheet.systems.iter().map(move |system| (page, system)))
+            .flat_map(|(page, system)| system.staves.iter().map(move |staff| (page, system, staff)))
+            .filter(|(_, _, staff)| {
+                (staff.part, staff.staff) == (place.part, place.staff)
+                    && staff
+                        .measures
+                        .iter()
+                        .any(|measure| measure.index == place.measure)
+            });
+        let (Some((page, system, staff)), None) = (drawn.next(), drawn.next()) else {
+            return None;
+        };
+
+        let metrics = Metrics::new(&self.font, self.text.as_ref());
+        let lyric = held.lyrics.iter().position(|lyric| lyric.number == verse);
+        let source = lyric.map(|index| Source::attached(chord, Attached::Lyric, index));
+        // The letters, set from their left edge: the hyphen and the line after
+        // a syllable carry its source too.
+        let letters = staff.marks.iter().find_map(|mark| match &mark.kind {
+            MarkKind::Text(text)
+                if text.role == MarkRole::Lyric
+                    && text.align == TextAlign::Start
+                    && mark.source == source =>
+            {
+                Some((text, bounds(mark, &metrics)))
+            }
+            _ => None,
+        });
+        // The field grows as it is typed in, so it is anchored as the syllable
+        // is: by its middle, or the edge the source justified it to.
+        let align = match lyric.map_or(LyricAlign::Center, |index| held.lyrics[index].align) {
+            LyricAlign::Left => TextAlign::Start,
+            LyricAlign::Center => TextAlign::Center,
+            LyricAlign::Right => TextAlign::End,
+        };
+        let spot = |x, baseline, size, family, ink| TypeSpot {
+            page,
+            x,
+            baseline,
+            size,
+            align,
+            family,
+            text: lyric.map_or_else(String::new, |index| held.lyrics[index].text.clone()),
+            ink,
+            owner: highest(held).id,
+        };
+
+        if let Some((text, ink)) = letters {
+            let x = match align {
+                TextAlign::Start => ink.left,
+                TextAlign::Center => (ink.left + ink.right) * 0.5,
+                TextAlign::End => ink.right,
+            };
+            return Some(spot(
+                x,
+                text.position.y,
+                text.size,
+                text.family.clone(),
+                source,
+            ));
+        }
+        // Over all staves, since the chord may be drawn on another than its own.
+        let notes: Vec<Source> = held.notes.iter().map(|note| Source::new(note.id)).collect();
+        let (_, centre) = system
+            .staves
+            .iter()
+            .flat_map(|drawn| &drawn.measures)
+            .flat_map(|measure| {
+                measure.marks.iter().filter_map(|mark| match &mark.kind {
+                    MarkKind::Glyph(head)
+                        if head.role == MarkRole::Notehead
+                            && mark.source.is_some_and(|source| notes.contains(&source)) =>
+                    {
+                        let left = head.position.x;
+                        // A head moved aside for a second stands off the column
+                        // the syllable is set by.
+                        let off = measure
+                            .columns
+                            .iter()
+                            .map(|column| (column.x - left).abs())
+                            .fold(f32::MAX, f32::min);
+                        Some((off, left + metrics.width(head.glyph) * head.scale * 0.5))
+                    }
+                    _ => None,
+                })
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let line = verse_line(
+            staff,
+            verse,
+            |source| {
+                let (Attached::Lyric, index) = source.attachment()? else {
+                    return None;
+                };
+                let Event::Chord(chord) = self.event_of(source.id)? else {
+                    return None;
+                };
+                Some(chord.lyrics.get(index)?.number)
+            },
+            &self.engraved,
+            &metrics,
+        );
+        Some(spot(centre, line.baseline, line.size, line.family, None))
     }
 
     /// What the field's `text` at `at` takes, and where the field goes. `was`

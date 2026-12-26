@@ -45,6 +45,7 @@
 //! stubs pointing at nothing.
 
 pub mod beam;
+pub mod field;
 mod harmony;
 pub mod hit;
 pub mod key;
@@ -59,6 +60,7 @@ pub mod spacing;
 pub mod staffpos;
 pub mod tuplet;
 
+pub use field::{FieldLine, verse_line};
 pub use hit::{Target, at, bounds, targets};
 pub use layout::{
     Attached, Layout, Mark, MarkKind, MarkRole, Marks, MeasureLayout, PageLayout, PathMark, Source,
