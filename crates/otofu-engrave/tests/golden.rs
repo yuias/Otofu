@@ -4031,6 +4031,48 @@ fn measure_numbers_engrave_as_expected() {
 }
 
 #[test]
+fn a_measure_number_moves_left_of_a_chord_name() {
+    let font = font_or_skip!();
+    let mut score = many_measure_score();
+    for (index, measure) in score.parts[0].staves[0].measures.iter_mut().enumerate() {
+        measure.number = index as u32 + 101;
+        let event = &mut measure.voices[0].events[0];
+        let Event::Chord(chord) = event else { continue };
+        chord.directions.push(Direction {
+            kind: DirectionKind::Harmony(Harmony::parse("Dm7").expect("a chord name")),
+            placement: None,
+            source_height: None,
+            shift: 0,
+            offset: Beats::default(),
+            align: None,
+        });
+    }
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut seen = 0;
+    for system in layout.pages.iter().flat_map(|page| &page.systems) {
+        let of = |role: MarkRole| -> Vec<Rect> {
+            let marks = system.marks().filter(|mark| mark.role() == role);
+            marks.map(|mark| bounds(mark, &metrics)).collect()
+        };
+        let name = of(MarkRole::ChordSymbol)
+            .into_iter()
+            .map(|ink| ink.left)
+            .fold(f32::MAX, f32::min);
+        for number in of(MarkRole::MeasureNumber) {
+            seen += 1;
+            assert!(number.left >= system.left - 0.01);
+            assert!(
+                name - number.right >= 1.4,
+                "{} before the name",
+                name - number.right
+            );
+        }
+    }
+    assert!(seen > 0, "premise: a numbered system");
+}
+
+#[test]
 fn a_measure_number_rises_only_over_music_that_reaches_it() {
     let font = font_or_skip!();
     let mut score = many_measure_score();

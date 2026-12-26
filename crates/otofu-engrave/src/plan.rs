@@ -9756,6 +9756,10 @@ const BRACE_DESIGN_HEIGHT: f32 = 4.0;
 /// Between a raised measure number and the ink under it, in staff spaces.
 const MEASURE_NUMBER_CLEARANCE: f32 = 0.3;
 
+/// Between the number opening a system and text to its right at the same
+/// height, in staff spaces. Closer, "13 Dm7" reads as one text.
+const MEASURE_NUMBER_TEXT_GAP: f32 = 1.5;
+
 /// Numbers the measures of a system.
 ///
 /// The numbers sit above the topmost staff, on the system rather than on a
@@ -9793,7 +9797,7 @@ fn emit_measure_numbers(
         // The number opening a system is set over the clef that system
         // reprints, and high enough to clear it — which is what keeps a number
         // of any width off the music, since it never grows downwards.
-        let x = edges[index] + if index == 0 { style.indent } else { 0.0 };
+        let mut x = edges[index] + if index == 0 { style.indent } else { 0.0 };
         // `plan.id` is the topmost staff of the whole score, which a system
         // may have left out; the mark instead belongs to whatever measure is
         // actually drawn at this system's own first staff, so a click on the
@@ -9812,6 +9816,28 @@ fn emit_measure_numbers(
             family: None,
         };
         let width = metrics.text.width(&number.content, false, false) * number.size;
+        // It moves left over the clef before a chord name or words, as far as
+        // the system reaches.
+        if index == 0 {
+            let beside = system
+                .staves
+                .first()
+                .into_iter()
+                .flat_map(|staff| &staff.marks)
+                .filter(|mark| matches!(mark.kind, MarkKind::Text(_)))
+                .map(|mark| hit::bounds(mark, metrics))
+                .filter(|ink| {
+                    ink.left > x
+                        && ink.top < number.position.y
+                        && ink.bottom > number.position.y - number.size
+                })
+                .map(|ink| ink.left)
+                .reduce(f32::min);
+            if let Some(left) = beside {
+                x = x.min(left - MEASURE_NUMBER_TEXT_GAP - width).max(edges[0]);
+                number.position.x = x;
+            }
+        }
         let under: Vec<(f32, f32)> = system
             .staves
             .first()
