@@ -7451,32 +7451,39 @@ fn breath_toggle_adds_a_comma_then_takes_it_off() {
 }
 
 #[test]
-fn breath_toggle_leaves_a_caesura_alone() {
+fn breath_toggle_takes_the_place_of_a_caesura() {
     let font = font_or_skip!();
+    let caesura = Articulation::Caesura(CaesuraShape::Normal);
     let mut stopped = Chord::single(Pitch::new(Step::E, 0, 4), Duration::new(NoteValue::Quarter));
-    stopped.articulations = vec![Articulation::Caesura(CaesuraShape::Normal)];
+    stopped.articulations = vec![Articulation::Staccato, caesura];
     let score = scored(vec![vec![quarter_at(Step::C), Event::Chord(stopped)]]);
     let ids = bar_ids(&score, 2);
+    let before = serde_json::to_string(&score).expect("a score");
     let mut session = opened(score, font);
 
-    let commands = session
-        .breath_toggle(&ids)
-        .expect("the first takes a comma");
-    assert_eq!(commands.len(), 1, "the caesura's chord is skipped");
+    let commands = session.breath_toggle(&ids).expect("both take a comma");
+    assert_eq!(commands.len(), 2);
+    session.apply(commands).expect("the batch applies");
+    let comma = Articulation::BreathMark(BreathShape::Comma);
+    assert_eq!(chord_at(&session, 0).articulations, [comma]);
+    assert_eq!(
+        chord_at(&session, 1).articulations,
+        [Articulation::Staccato, comma]
+    );
+
+    // Taking the comma off does not bring the caesura back; undo does.
+    let commands = session.breath_toggle(&ids).expect("both have one");
     session.apply(commands).expect("the batch applies");
     assert_eq!(
         chord_at(&session, 1).articulations,
-        vec![Articulation::Caesura(CaesuraShape::Normal)]
+        [Articulation::Staccato]
     );
-
-    // The caesura alone is neither added to nor taken off.
-    assert_eq!(session.breath_toggle(&ids[1..]), None);
-    // Taking off removes the comma and keeps the caesura.
-    let commands = session
-        .breath_toggle(&ids[..1])
-        .expect("the comma comes off");
-    session.apply(commands).expect("the batch applies");
-    assert!(chord_at(&session, 0).articulations.is_empty());
+    session.undo().expect("one step");
+    session.undo().expect("one step");
+    assert_eq!(
+        serde_json::to_string(session.score()).expect("a score"),
+        before
+    );
 }
 
 #[test]

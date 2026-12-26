@@ -11,15 +11,15 @@ use otofu_engrave::layout::Source;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Articulation, Barline, Beats, Chord, Clef, Command, Duration, Event, Id,
-    Instrument, Key, Measure, NotePlacement, NoteValue, Part, Pitch, Score, Staff, Step,
-    TimeSignature, Voice,
+    Accidental, Arpeggio, Articulation, Barline, Beats, Chord, Clef, Command, Duration, Event, Id,
+    Instrument, Key, Measure, NotePlacement, NoteValue, OrnamentKind, Part, Pitch, RollDirection,
+    Score, Staff, Step, TimeSignature, Voice,
 };
 use otofu_session::{
-    BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, Entry, Held,
-    KeyedEntry, Leave, MarkChange, Marked, NewDocument, PartView, PlaceMarks, Pressed, Reading,
-    RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText, TempoText, TextKind, TypeLine,
-    TypePlace, TypeRefusal, Typed, View,
+    BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, ChordMark,
+    Entry, Held, KeyedEntry, Leave, MarkChange, Marked, NewDocument, PartView, PlaceMarks, Pressed,
+    Reading, RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText, TempoText, TextKind,
+    TypeLine, TypePlace, TypeRefusal, Typed, View,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -136,6 +136,77 @@ fn what_the_menu_ticks_crosses_whole() {
     assert!(json.contains(r#""double_dot":true"#), "{json}");
     assert!(json.contains(r#""tuplet":true"#), "{json}");
     assert!(json.contains(r#""dynamic":"mf""#), "{json}");
+    assert_eq!(
+        serde_json::from_str::<Marked>(&json).expect("and readable"),
+        marked
+    );
+}
+
+#[test]
+fn a_chord_mark_crosses() {
+    let rolled = |direction| ChordMark::Arpeggio(Arpeggio::Rolled { direction });
+    let marks = [
+        (ChordMark::Caesura, r#""Caesura""#),
+        (
+            ChordMark::Ornament(OrnamentKind::Trill),
+            r#"{"Ornament":"Trill"}"#,
+        ),
+        (
+            ChordMark::Ornament(OrnamentKind::InvertedMordent),
+            r#"{"Ornament":"InvertedMordent"}"#,
+        ),
+        (
+            ChordMark::Ornament(OrnamentKind::Mordent),
+            r#"{"Ornament":"Mordent"}"#,
+        ),
+        (
+            ChordMark::Ornament(OrnamentKind::Turn),
+            r#"{"Ornament":"Turn"}"#,
+        ),
+        (
+            ChordMark::Ornament(OrnamentKind::InvertedTurn),
+            r#"{"Ornament":"InvertedTurn"}"#,
+        ),
+        (
+            ChordMark::Ornament(OrnamentKind::DelayedTurn),
+            r#"{"Ornament":"DelayedTurn"}"#,
+        ),
+        (
+            rolled(None),
+            r#"{"Arpeggio":{"Rolled":{"direction":null}}}"#,
+        ),
+        (
+            rolled(Some(RollDirection::Up)),
+            r#"{"Arpeggio":{"Rolled":{"direction":"Up"}}}"#,
+        ),
+        (
+            rolled(Some(RollDirection::Down)),
+            r#"{"Arpeggio":{"Rolled":{"direction":"Down"}}}"#,
+        ),
+        (
+            ChordMark::Arpeggio(Arpeggio::Together),
+            r#"{"Arpeggio":"Together"}"#,
+        ),
+        (ChordMark::Tremolo(3), r#"{"Tremolo":3}"#),
+    ];
+    for (mark, written) in marks {
+        assert_eq!(serde_json::to_string(&mark).expect("writable"), written);
+        assert_eq!(
+            serde_json::from_str::<ChordMark>(written).expect("readable"),
+            mark
+        );
+    }
+
+    let marked = Marked {
+        chord_marks: vec![ChordMark::Caesura, ChordMark::Tremolo(1)],
+        arpeggio: true,
+        ..Marked::default()
+    };
+    let json = serde_json::to_string(&marked).expect("serialisable");
+    assert!(
+        json.contains(r#""chord_marks":["Caesura",{"Tremolo":1}],"arpeggio":true"#),
+        "{json}"
+    );
     assert_eq!(
         serde_json::from_str::<Marked>(&json).expect("and readable"),
         marked

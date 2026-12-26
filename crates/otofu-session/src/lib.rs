@@ -32,11 +32,12 @@ use otofu_engrave::staffpos;
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, Parts, RestStyle, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Articulation, BeamAction, Beats, Blank, BreathShape, Chord, Clef, ClefShape,
-    Command, Direction, DirectionKind, Duration, EditError, Event, EventAt, Fermata, Fingering,
-    Grace, Id, Instrument, Key, Located, Measure, MeasureAttributes, Note, NotePlacement,
-    NoteValue, NoteheadShape, Part, Pitch, Rest, Score, ScoreInfo, SpannerKind, StemDirection,
-    Step, TREMOLO_PAIR_RATIO, TimeSignature, TupletRatio, VoiceRef,
+    Accidental, Arpeggio, Articulation, BeamAction, Beats, Blank, BreathShape, CaesuraShape, Chord,
+    Clef, ClefShape, Command, Direction, DirectionKind, Duration, EditError, Event, EventAt,
+    Fermata, Fingering, Grace, Id, Instrument, Key, Located, Measure, MeasureAttributes, Note,
+    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Rest,
+    RollDirection, Score, ScoreInfo, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
+    TimeSignature, Tremolo, TupletRatio, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -399,6 +400,67 @@ pub struct Marked {
     /// The dynamic a choice would replace: the first there is where
     /// [`Session::dynamic_set`] would write, part by part.
     pub dynamic: Option<String>,
+    /// The marks every held chord that can have them has.
+    pub chord_marks: Vec<ChordMark>,
+    /// Some held chord has two notes or more, which an arpeggio needs.
+    pub arpeggio: bool,
+}
+
+/// A mark that stands on a chord and that [`Session::chord_mark_toggle`] puts
+/// on or takes off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChordMark {
+    /// A caesura of any shape; one put on here is the normal one.
+    Caesura,
+    Ornament(OrnamentKind),
+    Arpeggio(Arpeggio),
+    /// Strokes through one chord's stem, not those between two chords.
+    Tremolo(u8),
+}
+
+impl ChordMark {
+    /// What the page menu offers, which is all it can tick.
+    const OFFERED: [Self; 14] = {
+        use OrnamentKind as O;
+        const fn rolled(direction: Option<RollDirection>) -> ChordMark {
+            ChordMark::Arpeggio(Arpeggio::Rolled { direction })
+        }
+        [
+            Self::Caesura,
+            Self::Ornament(O::Trill),
+            Self::Ornament(O::InvertedMordent),
+            Self::Ornament(O::Mordent),
+            Self::Ornament(O::Turn),
+            Self::Ornament(O::InvertedTurn),
+            Self::Ornament(O::DelayedTurn),
+            rolled(None),
+            rolled(Some(RollDirection::Up)),
+            rolled(Some(RollDirection::Down)),
+            Self::Arpeggio(Arpeggio::Together),
+            Self::Tremolo(1),
+            Self::Tremolo(2),
+            Self::Tremolo(3),
+        ]
+    };
+
+    /// Whether `chord` has the mark, or `None` where it cannot have it.
+    /// `paired` says it is one of a two-note tremolo.
+    fn on(self, chord: &Chord, paired: bool) -> Option<bool> {
+        match self {
+            Self::Caesura => Some(chord.articulations.iter().any(is_caesura)),
+            Self::Ornament(kind) => Some(chord.ornament.is_some_and(|had| had.kind == kind)),
+            Self::Arpeggio(arpeggio) => {
+                (chord.notes.len() > 1).then(|| chord.arpeggio == Some(arpeggio))
+            }
+            Self::Tremolo(strokes) => {
+                (!paired).then(|| chord.tremolo.is_some_and(|had| had.strokes == strokes))
+            }
+        }
+    }
+}
+
+fn is_caesura(mark: &Articulation) -> bool {
+    matches!(mark, Articulation::Caesura(_))
 }
 
 /// What Delete takes when the selection holds marks and nothing that names a
@@ -3330,11 +3392,9 @@ impl Session {
         })
     }
 
-    /// Puts a comma after every held chord that has no breath mark or
-    /// caesura, or takes the breath marks off where every held chord has one.
-    /// A caesura is left alone either way: the engraver draws only the first
-    /// mark that follows a note, so adding a comma beside one would draw
-    /// nothing new.
+    /// Puts a comma after every held chord that has no breath mark, in place
+    /// of a caesura, since the engraver draws only the first mark that follows
+    /// a note. Takes the breath marks off where every held chord has one.
     ///
     /// `None` where nothing would change.
     pub fn breath_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
@@ -3357,9 +3417,10 @@ impl Session {
                 let mut articulations = chord.articulations.clone();
                 if take_off {
                     articulations.retain(|mark| !is_breath(mark));
-                } else if articulations.iter().any(|mark| mark.follows_the_note()) {
+                } else if articulations.iter().any(is_breath) {
                     return None;
                 } else {
+                    articulations.retain(|mark| !mark.follows_the_note());
                     articulations.push(Articulation::BreathMark(BreathShape::Comma));
                 }
                 Some(Command::SetArticulations {
@@ -3537,6 +3598,108 @@ impl Session {
         (!commands.is_empty()).then_some(commands)
     }
 
+    /// The chords at `places`, each with whether it is one of a two-note
+    /// tremolo.
+    fn chords_at<'a>(
+        &'a self,
+        places: &'a BTreeSet<EventAt>,
+    ) -> impl Iterator<Item = (&'a Chord, bool)> {
+        places.iter().filter_map(|&at| {
+            let Event::Chord(chord) = self.score.event(at)? else {
+                return None;
+            };
+            let voice =
+                &self.score.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice];
+            Some((chord, voice.tremolo_pair_of(at.event).is_some()))
+        })
+    }
+
+    /// Puts `mark` on every held chord that can have it, or takes it off where
+    /// all have it. It takes the place of the mark it cannot stand with: a
+    /// caesura that of a breath mark, an ornament, arpeggio or tremolo that of
+    /// another. An ornament changed to another kind keeps its side and signs.
+    ///
+    /// `None` where nothing would change.
+    pub fn chord_mark_toggle(&self, ids: &[Id], mark: ChordMark) -> Option<Vec<Command>> {
+        let places = self.held_places(ids);
+        let chords: Vec<(&Chord, bool)> = self
+            .chords_at(&places)
+            .filter_map(|(chord, paired)| Some((chord, mark.on(chord, paired)?)))
+            .collect();
+        let take_off = chords.iter().all(|&(_, has)| has);
+        let commands: Vec<Command> = chords
+            .into_iter()
+            .filter(|&(_, has)| take_off || !has)
+            .map(|(chord, _)| match mark {
+                ChordMark::Caesura => {
+                    let mut articulations = chord.articulations.clone();
+                    if take_off {
+                        articulations.retain(|held| !is_caesura(held));
+                    } else {
+                        articulations.retain(|held| !held.follows_the_note());
+                        articulations.push(Articulation::Caesura(CaesuraShape::Normal));
+                    }
+                    Command::SetArticulations {
+                        chord: chord.id,
+                        articulations,
+                    }
+                }
+                ChordMark::Ornament(kind) => Command::SetOrnament {
+                    chord: chord.id,
+                    ornament: (!take_off).then(|| Ornament {
+                        kind,
+                        ..chord.ornament.unwrap_or(Ornament::new(kind))
+                    }),
+                },
+                ChordMark::Arpeggio(arpeggio) => Command::SetArpeggio {
+                    chord: chord.id,
+                    arpeggio: (!take_off).then_some(arpeggio),
+                },
+                ChordMark::Tremolo(strokes) => Command::SetTremolo {
+                    chord: chord.id,
+                    tremolo: (!take_off).then(|| Tremolo::single(strokes)),
+                },
+            })
+            .collect();
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// Puts `sign` over every held ornament, or takes it off where all have it.
+    ///
+    /// `None` where anything but ornaments is held, or nothing would change.
+    pub fn ornament_sign(&self, held: &[Source], sign: Accidental) -> Option<Vec<Command>> {
+        // A set, since a chord may have one command only.
+        let chords: BTreeSet<Id> = held
+            .iter()
+            .map(|source| {
+                matches!(source.attachment(), Some((Attached::Ornament, _))).then_some(source.id)
+            })
+            .collect::<Option<_>>()?;
+        let ornaments: Vec<(Id, Ornament)> = chords
+            .into_iter()
+            .filter_map(|id| match self.event_of(id)? {
+                Event::Chord(chord) => Some((id, chord.ornament?)),
+                Event::Rest(_) => None,
+            })
+            .collect();
+        let take_off = ornaments
+            .iter()
+            .all(|(_, ornament)| ornament.accidental_above == Some(sign));
+        let accidental_above = (!take_off).then_some(sign);
+        let commands: Vec<Command> = ornaments
+            .into_iter()
+            .filter(|(_, ornament)| ornament.accidental_above != accidental_above)
+            .map(|(chord, ornament)| Command::SetOrnament {
+                chord,
+                ornament: Some(Ornament {
+                    accidental_above,
+                    ..ornament
+                }),
+            })
+            .collect();
+        (!commands.is_empty()).then_some(commands)
+    }
+
     /// Puts a fermata over every held chord and rest that has none, or takes
     /// them off where every one has one. One already there keeps its shape.
     ///
@@ -3610,6 +3773,21 @@ impl Session {
                     if kind == Attached::Fermata && *event == source.id =>
                 {
                     fermata.is_some()
+                }
+                Command::SetOrnament { chord, ornament }
+                    if kind == Attached::Ornament && *chord == source.id =>
+                {
+                    ornament.is_some()
+                }
+                Command::SetArpeggio { chord, arpeggio }
+                    if kind == Attached::Arpeggio && *chord == source.id =>
+                {
+                    arpeggio.is_some()
+                }
+                Command::SetTremolo { chord, tremolo }
+                    if kind == Attached::Tremolo && *chord == source.id =>
+                {
+                    tremolo.is_some()
                 }
                 // By verse, since removing a syllable beside this one changes
                 // how it is hyphenated.
@@ -3703,6 +3881,7 @@ impl Session {
             })
             .collect();
         let places = self.held_places(ids);
+        let placed: Vec<(&Chord, bool)> = self.chords_at(&places).collect();
         Marked {
             tuplet: !places.is_empty() && places.iter().all(|&at| self.in_tuplet(at)),
             breath: !chords.is_empty()
@@ -3750,6 +3929,17 @@ impl Session {
                         _ => None,
                     }
                 }),
+            chord_marks: ChordMark::OFFERED
+                .into_iter()
+                .filter(|mark| {
+                    let mut held = placed
+                        .iter()
+                        .filter_map(|&(chord, paired)| mark.on(chord, paired))
+                        .peekable();
+                    held.peek().is_some() && held.all(|has| has)
+                })
+                .collect(),
+            arpeggio: chords.iter().any(|chord| chord.notes.len() > 1),
         }
     }
 

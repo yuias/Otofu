@@ -954,7 +954,7 @@ impl Otofu {
 
     /// What putting a breath mark after every held chord takes, as one batch
     /// for `apply`, or taking the breath marks off where every held chord has
-    /// one. A caesura is left alone.
+    /// one. A comma takes the place of a caesura.
     ///
     /// Answers nothing where nothing would change.
     #[wasm_bindgen(js_name = breathToggle)]
@@ -1026,9 +1026,10 @@ impl Otofu {
     }
 
     /// What the page menu ticks for a selection: `{"breath", "articulations",
-    /// "fermata", "cue", "double_dot", "tuplet", "fingering", "dynamic"}`,
-    /// `fingering` the first held note's finger as written and `dynamic` the
-    /// one a choice would replace, each `null` where there is none.
+    /// "fermata", "cue", "double_dot", "tuplet", "fingering", "dynamic",
+    /// "chord_marks", "arpeggio"}`, `fingering` the first held note's finger as
+    /// written and `dynamic` the one a choice would replace, each `null` where
+    /// there is none.
     pub fn marked(&self, ids: &str) -> Result<String, JsError> {
         let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
         written(self.session.marked(&ids))
