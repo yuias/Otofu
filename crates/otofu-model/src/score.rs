@@ -889,6 +889,42 @@ pub struct Direction {
     pub align: Option<DirectionAlign>,
 }
 
+/// Whether `directions[index]` is for every player rather than for its staff.
+///
+/// The model has no category for words, so they are told by what is printed:
+/// tempo words are bold and upright or stand right before their metronome
+/// mark, and an alteration such as "rit." is italic and set above. Words that
+/// open a line of dashes or a bracket belong to that line.
+pub fn is_for_the_score(directions: &[Direction], index: usize) -> bool {
+    let Some(direction) = directions.get(index) else {
+        return false;
+    };
+    let next = directions.get(index + 1);
+    match direction.kind {
+        DirectionKind::Rehearsal { .. }
+        | DirectionKind::Metronome { .. }
+        | DirectionKind::Segno
+        | DirectionKind::Coda => true,
+        DirectionKind::Words { italic, bold, .. } => {
+            if matches!(
+                next.map(|next| &next.kind),
+                Some(DirectionKind::DashesStart { .. } | DirectionKind::BracketStart { .. })
+            ) {
+                return false;
+            }
+            let beside_metronome = next.is_some_and(|next| {
+                matches!(next.kind, DirectionKind::Metronome { .. })
+                    && next.offset == direction.offset
+                    && next.align.is_none()
+            });
+            let tempo = bold && !italic;
+            let alteration = italic && !bold && direction.placement == Some(Placement::Above);
+            tempo || alteration || beside_metronome
+        }
+        _ => false,
+    }
+}
+
 /// Which part of a direction's box stands at its position along the bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DirectionAlign {
@@ -3025,6 +3061,92 @@ mod tests {
         attributes.remove("time_hidden");
         let read: Measure = serde_json::from_value(json).expect("an older measure reads");
         assert_eq!(read, shown);
+    }
+
+    #[test]
+    fn words_for_the_score_are_told_by_style_side_and_neighbour() {
+        let mark = |kind| Direction {
+            kind,
+            placement: None,
+            source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
+        };
+        let words = |italic, bold, placement| Direction {
+            placement,
+            ..mark(DirectionKind::Words {
+                text: "x".to_owned(),
+                italic,
+                bold,
+                size: None,
+            })
+        };
+        let metronome = mark(DirectionKind::Metronome {
+            beat: NoteValue::Quarter,
+            dots: 0,
+            per_minute: "96".to_owned(),
+            parentheses: false,
+        });
+        let alone = |direction: Direction| is_for_the_score(&[direction], 0);
+        let before = |first: &Direction, next: &Direction| {
+            is_for_the_score(&[first.clone(), next.clone()], 0)
+        };
+        let plain = words(false, false, None);
+        let tempo = words(false, true, None);
+        let alteration = words(true, false, Some(Placement::Above));
+
+        assert!(alone(tempo.clone()));
+        assert!(alone(words(false, true, Some(Placement::Below))));
+        assert!(alone(alteration.clone()));
+        assert!(!alone(plain.clone()));
+        assert!(!alone(words(false, false, Some(Placement::Above))));
+        assert!(!alone(words(true, false, None)));
+        assert!(!alone(words(true, false, Some(Placement::Below))));
+        assert!(!alone(words(true, true, Some(Placement::Above))));
+
+        assert!(before(&plain, &metronome));
+        let moved = Direction {
+            offset: Beats::new(1, 4),
+            ..metronome.clone()
+        };
+        assert!(!before(&plain, &moved));
+        let placed = Direction {
+            align: Some(DirectionAlign::Left),
+            ..metronome.clone()
+        };
+        assert!(!before(&plain, &placed));
+        // Right before, not anywhere before.
+        let dynamic = mark(DirectionKind::Dynamic("p".to_owned()));
+        assert!(!is_for_the_score(
+            &[plain.clone(), dynamic.clone(), metronome.clone()],
+            0
+        ));
+
+        for line in [
+            DirectionKind::DashesStart { number: 1 },
+            DirectionKind::BracketStart {
+                number: 1,
+                end: LineEnd::Down,
+            },
+        ] {
+            assert!(!before(&tempo, &mark(line.clone())));
+            assert!(!before(&alteration, &mark(line)));
+        }
+
+        for kind in [
+            DirectionKind::Rehearsal {
+                text: "A".to_owned(),
+                enclosure: Enclosure::Rectangle,
+            },
+            DirectionKind::Segno,
+            DirectionKind::Coda,
+        ] {
+            assert!(alone(mark(kind)));
+        }
+        assert!(alone(metronome));
+        assert!(!alone(dynamic));
+        assert!(!is_for_the_score(&[tempo], 1));
     }
 
     #[test]

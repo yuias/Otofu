@@ -247,8 +247,10 @@ run out. The pasted bars are selected, and one undo reverses the paste. To
 insert a copy rather than replace, insert empty bars and paste into them.
 
 What belongs to the place stays: barlines, repeats, endings, key, metre, bar
-numbers, rehearsal marks, metronome marks, segno and coda are neither copied
-nor replaced. Clef changes inside the copied bars come along; the clef the copy
+numbers, rehearsal marks, metronome marks, tempo words (bold and upright, or
+right before their metronome mark), segno and coda are neither copied nor
+replaced. Other words are copied with the bars, tempo alterations such as "rit."
+among them. Clef changes inside the copied bars come along; the clef the copy
 opens in does not. Slurs, hairpins and other lines are copied only where both
 ends are in the copied bars. Accidentals are written again where the key
 differs or the part transposes differently, and a note keeps its sound between
@@ -369,9 +371,15 @@ same staff later by its length:
 - When the rests run out before the end of the score, bars are appended to
   every staff, holding whole-bar rests, and the music runs into them. A final
   barline moves to the new last bar.
-- Slurs, lyrics, directions and clef changes travel with the note they belong
-  to. A dynamic on an absorbed rest stays at its place in the bar, on whatever
-  now stands there. A tie that would jump over the entered note is removed.
+- Slurs, lyrics, clef changes and the directions of a staff travel with the
+  note they belong to. Marks for the whole score stay at their place in the bar,
+  on whatever now stands there: rehearsal marks, metronome marks, segno, coda,
+  tempo words (bold and upright, or right before their metronome mark) and tempo
+  alterations such as "rit." (italic, set above). Words that open dashes or a
+  bracket travel with their line. A dynamic on an absorbed rest stays at its
+  place too. A tie that would jump over the entered note is removed. The notes
+  of a bar in free time are not taken out to be moved, so everything on them,
+  whole-score marks included, goes with them.
 - Written beams in the bars the move touches are cleared, and the notes are
   beamed by the time signature. A bar in free time keeps its written beams,
   since nothing beams it otherwise; a group the move splits or leaves with

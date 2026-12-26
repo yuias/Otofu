@@ -6,8 +6,8 @@ use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, ChordKind, Clef, Direction, DirectionKind, Duration,
     Enclosure, Event, Grace, Hairpin, Harmony, HarmonyNote, Id, Key, Measure, Note, NotePlacement,
-    NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, TimeSignature,
-    Transpose, Voice,
+    NoteValue, Part, Pitch, Placement, Rest, Score, Spanner, SpannerKind, Staff, Step,
+    TimeSignature, Transpose, Voice,
 };
 use otofu_session::{BarAt, BarEdit, BarRange, BarRefusal, Session, View};
 use std::collections::{BTreeSet, HashSet};
@@ -660,6 +660,75 @@ fn paste_keeps_the_rehearsal_mark() {
         ]
     );
     assert_ne!(bar(score, 0, 2), bar(&before, 0, 2));
+}
+
+#[test]
+fn tempo_words_stay_with_their_place_and_a_rit_is_copied() {
+    assets_or_skip!();
+    let zero = Beats::from_integer(0);
+    let words = |text: &str, italic, bold, placement| Direction {
+        placement,
+        ..mark(
+            DirectionKind::Words {
+                text: text.to_owned(),
+                italic,
+                bold,
+                size: None,
+            },
+            zero,
+        )
+    };
+    let tempo = |text| words(text, false, true, None);
+    let slowing = |text| words(text, true, false, Some(Placement::Above));
+    let metronome = mark(
+        DirectionKind::Metronome {
+            beat: NoteValue::Quarter,
+            dots: 0,
+            per_minute: "96".to_owned(),
+            parentheses: false,
+        },
+        zero,
+    );
+    // Italic and set above, yet part of the mark it stands before.
+    let tempo_primo = slowing("Tempo I");
+    // Bold, but it opens a line, which the copy cuts.
+    let spread = tempo("cresc.");
+
+    let mut copied = numbered(2);
+    copied[0].voices[0].events[0].directions_mut().extend([
+        tempo("Allegro"),
+        tempo_primo.clone(),
+        metronome.clone(),
+        slowing("rit."),
+        spread.clone(),
+        mark(DirectionKind::DashesStart { number: 1 }, zero),
+    ]);
+    copied[1].voices[0].events[0]
+        .directions_mut()
+        .push(mark(DirectionKind::DashesStop { number: 1 }, zero));
+    let mut bars = numbered(2);
+    bars[0].voices[0].events[0]
+        .directions_mut()
+        .extend([tempo("Adagio"), slowing("accel.")]);
+    let text = opened(score_of(vec![copied]))
+        .copy_bars(&range(0, 0, 0))
+        .expect("bars are drawn");
+    let mut session = opened(score_of(vec![bars]));
+    let before = serde_json::to_string(session.score()).expect("a score is plain data");
+
+    pasted(&mut session, &range(0, 0, 0), &text);
+
+    // The place keeps its tempo, not its "accel.", and takes the passage's
+    // "rit." and the words whose line was cut.
+    assert_eq!(
+        events(bar(session.score(), 0, 0))[0].directions(),
+        [tempo("Adagio"), slowing("rit."), spread]
+    );
+    session.undo().expect("one undo");
+    assert_eq!(
+        serde_json::to_string(session.score()).expect("a score is plain data"),
+        before
+    );
 }
 
 #[test]

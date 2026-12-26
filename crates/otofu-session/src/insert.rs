@@ -10,7 +10,8 @@
 //! enough, the voice followed by its number and each bar read under its own
 //! metre. Events are moved by being removed and inserted again with their
 //! ids, which is what keeps their curves, and what lets an undo put back the
-//! same things. What would cross a barline is written as one piece in each
+//! same things. Their marks for the whole score stay at their place in the bar
+//! they stood in. What would cross a barline is written as one piece in each
 //! bar, tied where it is a chord. Where the staff ends before the push is
 //! absorbed, bars are appended to every staff of the score.
 //!
@@ -28,6 +29,7 @@ use super::{
     is_tuplet_member, mended_beams, rehomed, silence_rest,
 };
 use otofu_engrave::place::Spot;
+use otofu_model::score::is_for_the_score;
 use otofu_model::{
     Barline, Beats, Command, Direction, Duration, Event, Id, Measure, NoteValue, Rest, Spanner,
     SpannerKind, TimeSignature, Voice, VoiceRef,
@@ -269,7 +271,9 @@ struct Stretch<'a> {
     /// The events from `first` up to `end` are the ones the push takes out.
     first: usize,
     end: usize,
-    /// Each absorbed rest's directions, with where the rest stood in the bar.
+    /// The directions that stay at their place in the bar, each with where
+    /// their event stood: all of an absorbed rest's, and a pushed event's
+    /// marks for the whole score.
     spent: Vec<(Beats, Vec<Direction>)>,
 }
 
@@ -641,7 +645,19 @@ impl Session {
                         }
                         blocks
                     });
-                    moved.push((held.clone(), held.whole_notes(&bar.time), block));
+                    let directions = held.directions();
+                    let (mut stays, mut travels) = (Vec::new(), Vec::new());
+                    for (index, direction) in directions.iter().enumerate() {
+                        if is_for_the_score(directions, index) {
+                            stays.push(direction.clone());
+                        } else {
+                            travels.push(direction.clone());
+                        }
+                    }
+                    let mut pushed = held.clone();
+                    *pushed.directions_mut() = travels;
+                    bar.spent.push((bar.onsets[at], stays));
+                    moved.push((pushed, held.whole_notes(&bar.time), block));
                     continue;
                 }
                 let start = if cut { onset } else { bar.onsets[at] };
@@ -875,7 +891,7 @@ impl Session {
 
         // A direction keeps the bar position it was written at, on whatever
         // now stands there. They go in back to front so that those of
-        // earlier rests end up first.
+        // earlier events end up first.
         for (bar, laid) in bars.iter().zip(&mut laid) {
             for (was, directions) in bar.spent.iter().rev() {
                 if directions.is_empty() {

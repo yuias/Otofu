@@ -8,8 +8,9 @@ use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Barline, BeamAction, Beats, Blank, Chord, Clef, Command, Direction, DirectionKind,
-    Duration, Event, Fermata, Id, Lyric, LyricAlign, Note, NoteValue, Pitch, Rest, Score, Spanner,
-    SpannerKind, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
+    Duration, Enclosure, Event, Fermata, Id, Lyric, LyricAlign, Note, NoteValue, Pitch, Placement,
+    Rest, Score, Spanner, SpannerKind, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo,
+    TupletRatio, Voice,
 };
 use otofu_session::{Caret, Entry, EntryMode, Session};
 use std::collections::BTreeSet;
@@ -3353,4 +3354,246 @@ fn exact_onset_no_rest_can_reach_takes_nothing() {
 
         assert_eq!(entry, None, "{mode:?}");
     }
+}
+
+fn mark(kind: DirectionKind, offset: Beats) -> Direction {
+    Direction {
+        kind,
+        placement: None,
+        source_height: None,
+        offset,
+        shift: 0,
+        align: None,
+    }
+}
+
+fn words(text: &str, italic: bool, bold: bool, placement: Option<Placement>) -> Direction {
+    Direction {
+        placement,
+        ..mark(
+            DirectionKind::Words {
+                text: text.to_owned(),
+                italic,
+                bold,
+                size: None,
+            },
+            Beats::from_integer(0),
+        )
+    }
+}
+
+fn rehearsal(text: &str) -> Direction {
+    mark(
+        DirectionKind::Rehearsal {
+            text: text.to_owned(),
+            enclosure: Enclosure::Rectangle,
+        },
+        Beats::from_integer(0),
+    )
+}
+
+fn metronome() -> Direction {
+    mark(
+        DirectionKind::Metronome {
+            beat: NoteValue::Quarter,
+            dots: 0,
+            per_minute: "120".to_owned(),
+            parentheses: false,
+        },
+        Beats::from_integer(0),
+    )
+}
+
+fn carrying(mut event: Event, directions: &[Direction]) -> Event {
+    event.directions_mut().extend_from_slice(directions);
+    event
+}
+
+fn json(session: &Session) -> String {
+    serde_json::to_string(session.score()).expect("a score is plain data")
+}
+
+/// Inserts a quarter B at the start of the first bar.
+fn push_from_the_start(session: &mut Session) {
+    let entry = entering(
+        session,
+        at(0, Beats::default()),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+}
+
+#[test]
+fn score_marks_stay_when_their_note_is_pushed() {
+    let font = font_or_skip!();
+    let segno = mark(DirectionKind::Segno, Beats::default());
+    // Written a quarter after its note, so its moment is the third beat.
+    let coda = mark(DirectionKind::Coda, beats(1, 4));
+    let mut session = opened(
+        scored(vec![vec![
+            carrying(quarter_at(Step::C), &[rehearsal("A"), segno.clone()]),
+            carrying(quarter_at(Step::D), std::slice::from_ref(&coda)),
+            rest_of(NoteValue::Half),
+        ]]),
+        font,
+    );
+    let before = json(&session);
+
+    push_from_the_start(&mut session);
+
+    let bar = events(&session, 0);
+    assert_eq!(bar[0].directions(), [rehearsal("A"), segno]);
+    // The D stood a quarter in, where the C now is.
+    assert_eq!(bar[1].directions(), [coda]);
+    assert!(bar[2].directions().is_empty());
+    assert_ids_unique(session.score());
+
+    session.undo().expect("one undo");
+    assert_eq!(json(&session), before);
+}
+
+#[test]
+fn score_marks_stay_when_a_note_crosses_the_barline() {
+    let font = font_or_skip!();
+    // A half note that is split over the barline.
+    let mut session = opened(
+        scored(vec![
+            vec![
+                quarter_at(Step::C),
+                quarter_at(Step::D),
+                carrying(note(Step::E, NoteValue::Half), &[rehearsal("A")]),
+            ],
+            vec![carrying(whole_rest(), &[rehearsal("B")])],
+        ]),
+        font,
+    );
+    let before = json(&session);
+
+    push_from_the_start(&mut session);
+
+    // Half a bar in, where the D now stands.
+    assert_eq!(events(&session, 0)[2].directions(), [rehearsal("A")]);
+    assert!(events(&session, 0)[3].directions().is_empty());
+    let next = events(&session, 1);
+    assert_eq!(
+        next[0].directions(),
+        [rehearsal("B")],
+        "the next bar's own mark stays at its start"
+    );
+    assert!(next[1..].iter().all(|held| held.directions().is_empty()));
+    session.undo().expect("one undo");
+    assert_eq!(json(&session), before);
+
+    // A note pushed whole into the next bar leaves its mark in the first, and
+    // the mark on the first note there is pushed past in turn.
+    let font = font_or_skip!();
+    let mut session = opened(
+        scored(vec![
+            vec![
+                quarter_at(Step::C),
+                quarter_at(Step::D),
+                quarter_at(Step::E),
+                carrying(quarter_at(Step::F), &[rehearsal("A")]),
+            ],
+            vec![
+                carrying(quarter_at(Step::G), &[rehearsal("B")]),
+                rest_of(NoteValue::Quarter),
+                rest_of(NoteValue::Half),
+            ],
+        ]),
+        font,
+    );
+    let before = json(&session);
+
+    push_from_the_start(&mut session);
+
+    assert_eq!(events(&session, 0)[3].directions(), [rehearsal("A")]);
+    let next = events(&session, 1);
+    assert_eq!(steps_of(next)[..2], [Some(Step::F), Some(Step::G)]);
+    assert_eq!(next[0].directions(), [rehearsal("B")]);
+    assert!(next[1].directions().is_empty());
+    assert_ids_unique(session.score());
+    session.undo().expect("one undo");
+    assert_eq!(json(&session), before);
+}
+
+#[test]
+fn score_marks_keep_words_and_metronome_together() {
+    let font = font_or_skip!();
+    // Plain words are tempo words only by standing before the metronome.
+    let allegro = words("Allegro", false, false, None);
+    let dynamic = dynamic("p", Beats::default());
+    let mut session = opened(
+        scored(vec![vec![
+            carrying(
+                quarter_at(Step::C),
+                &[
+                    dynamic.clone(),
+                    allegro.clone(),
+                    metronome(),
+                    rehearsal("A"),
+                ],
+            ),
+            rest_of(NoteValue::Quarter),
+            rest_of(NoteValue::Half),
+        ]]),
+        font,
+    );
+    let before = json(&session);
+
+    push_from_the_start(&mut session);
+
+    let bar = events(&session, 0);
+    assert_eq!(
+        bar[0].directions(),
+        [allegro, metronome(), rehearsal("A")],
+        "in the order they were written"
+    );
+    assert_eq!(bar[1].directions(), [dynamic]);
+    session.undo().expect("one undo");
+    assert_eq!(json(&session), before);
+}
+
+#[test]
+fn score_marks_apart_a_dynamic_and_dolce_travel() {
+    let font = font_or_skip!();
+    let dolce = words("dolce", true, false, Some(Placement::Below));
+    let pizzicato = words("pizz.", false, false, None);
+    let tempo = words("Adagio", false, true, None);
+    let slowing = words("rit.", true, false, Some(Placement::Above));
+    let spread = words("cresc.", false, true, None);
+    let dashes = mark(DirectionKind::DashesStart { number: 1 }, Beats::default());
+    let dynamic = dynamic("p", Beats::default());
+    let mut session = opened(
+        scored(vec![vec![
+            carrying(
+                quarter_at(Step::C),
+                &[
+                    dynamic.clone(),
+                    tempo.clone(),
+                    dolce.clone(),
+                    slowing.clone(),
+                    pizzicato.clone(),
+                    spread.clone(),
+                    dashes.clone(),
+                ],
+            ),
+            rest_of(NoteValue::Quarter),
+            rest_of(NoteValue::Half),
+        ]]),
+        font,
+    );
+    let before = json(&session);
+
+    push_from_the_start(&mut session);
+
+    let bar = events(&session, 0);
+    assert_eq!(bar[0].directions(), [tempo, slowing]);
+    assert_eq!(
+        bar[1].directions(),
+        [dynamic, dolce, pizzicato, spread, dashes]
+    );
+    session.undo().expect("one undo");
+    assert_eq!(json(&session), before);
 }

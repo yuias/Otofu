@@ -7,6 +7,7 @@
 use super::bars::separate;
 use super::{BarAt, BarRange, Mint, Session, prepend_directions, rehomed};
 use otofu_document::{VERSION, repair};
+use otofu_model::score::is_for_the_score;
 use otofu_model::{
     Accidental, Beats, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Key, Measure,
     MeasureAttributes, NotePlacement, Part, Rest, Score, Spanner, SpannerKind, Staff,
@@ -29,15 +30,30 @@ struct Clip {
 }
 
 /// Marks that belong to where they were written, so a paste leaves the ones
-/// already there.
-fn of_the_place(kind: &DirectionKind) -> bool {
-    matches!(
-        kind,
-        DirectionKind::Rehearsal { .. }
-            | DirectionKind::Metronome { .. }
-            | DirectionKind::Segno
-            | DirectionKind::Coda
-    )
+/// already there: those for the whole score, but for an alteration such as
+/// "rit.", which is copied with the passage.
+fn of_the_place(directions: &[Direction]) -> Vec<Direction> {
+    directions
+        .iter()
+        .enumerate()
+        .filter(|&(index, direction)| {
+            // Italic words right before their metronome mark are part of it.
+            let alteration = matches!(
+                direction.kind,
+                DirectionKind::Words {
+                    italic: true,
+                    bold: false,
+                    ..
+                }
+            ) && !directions.get(index + 1).is_some_and(|next| {
+                matches!(next.kind, DirectionKind::Metronome { .. })
+                    && next.offset == direction.offset
+                    && next.align.is_none()
+            });
+            !alteration && is_for_the_score(directions, index)
+        })
+        .map(|(_, direction)| direction.clone())
+        .collect()
 }
 
 impl Clip {
@@ -153,12 +169,15 @@ impl Session {
                         let mut onset = Beats::from_integer(0);
                         for event in &mut voice.events {
                             let length = event.whole_notes(&time);
+                            // Told before the cut lines go: words that opened
+                            // one are not to be taken for tempo words.
+                            let stays = of_the_place(event.directions());
                             if let Some(written) = directions.get(&event.id()) {
                                 *event.directions_mut() = written.clone();
                             }
                             event
                                 .directions_mut()
-                                .retain(|direction| !of_the_place(&direction.kind));
+                                .retain(|direction| !stays.contains(direction));
                             if let Some(change) = event.clef_change()
                                 && repeated.contains(&(onset, change))
                             {
@@ -368,12 +387,7 @@ impl Session {
                 for voice in &old.voices {
                     let mut onset = Beats::from_integer(0);
                     for event in &voice.events {
-                        let here = event
-                            .directions()
-                            .iter()
-                            .filter(|direction| of_the_place(&direction.kind))
-                            .cloned()
-                            .collect();
+                        let here = of_the_place(event.directions());
                         marks.extend(rehomed(here, onset, Beats::from_integer(0)));
                         onset += event.whole_notes(&times[nth]);
                     }
