@@ -892,37 +892,48 @@ pub struct Direction {
 /// Whether `directions[index]` is for every player rather than for its staff.
 ///
 /// The model has no category for words, so they are told by what is printed:
-/// tempo words are bold and upright or stand right before their metronome
-/// mark, and an alteration such as "rit." is italic and set above. Words that
-/// open a line of dashes or a bracket belong to that line.
+/// tempo words are as [`is_tempo_words`] has them, and an alteration such as
+/// "rit." is italic and set above. Words that open a line of dashes or a
+/// bracket belong to that line.
 pub fn is_for_the_score(directions: &[Direction], index: usize) -> bool {
     let Some(direction) = directions.get(index) else {
         return false;
     };
-    let next = directions.get(index + 1);
     match direction.kind {
         DirectionKind::Rehearsal { .. }
         | DirectionKind::Metronome { .. }
         | DirectionKind::Segno
         | DirectionKind::Coda => true,
         DirectionKind::Words { italic, bold, .. } => {
-            if matches!(
-                next.map(|next| &next.kind),
-                Some(DirectionKind::DashesStart { .. } | DirectionKind::BracketStart { .. })
-            ) {
-                return false;
-            }
-            let beside_metronome = next.is_some_and(|next| {
-                matches!(next.kind, DirectionKind::Metronome { .. })
-                    && next.offset == direction.offset
-                    && next.align.is_none()
-            });
-            let tempo = bold && !italic;
             let alteration = italic && !bold && direction.placement == Some(Placement::Above);
-            tempo || alteration || beside_metronome
+            is_tempo_words(directions, index) || alteration && !opens_a_line(directions, index)
         }
         _ => false,
     }
+}
+
+/// Whether `directions[index]` is the words of a tempo: bold and upright, or
+/// right before their metronome mark.
+pub fn is_tempo_words(directions: &[Direction], index: usize) -> bool {
+    let Some(direction) = directions.get(index) else {
+        return false;
+    };
+    let DirectionKind::Words { italic, bold, .. } = direction.kind else {
+        return false;
+    };
+    let beside_metronome = directions.get(index + 1).is_some_and(|next| {
+        matches!(next.kind, DirectionKind::Metronome { .. })
+            && next.offset == direction.offset
+            && next.align.is_none()
+    });
+    (bold && !italic || beside_metronome) && !opens_a_line(directions, index)
+}
+
+fn opens_a_line(directions: &[Direction], index: usize) -> bool {
+    matches!(
+        directions.get(index + 1).map(|next| &next.kind),
+        Some(DirectionKind::DashesStart { .. } | DirectionKind::BracketStart { .. })
+    )
 }
 
 /// Which part of a direction's box stands at its position along the bar.

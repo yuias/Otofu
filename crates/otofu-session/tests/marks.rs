@@ -1,16 +1,20 @@
-//! Rehearsal marks and repeat signs, put on and taken off.
+//! Staff text, tempo marks, rehearsal marks and repeat signs, put on, changed
+//! and taken off.
 
 use otofu_document::Document;
 use otofu_drawlist::Rect;
 use otofu_engrave::EngraveOptions;
-use otofu_engrave::layout::{Attached, MarkRole, Source};
+use otofu_engrave::layout::{Attached, Layout, MarkKind, MarkRole, Source};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Beats, Chord, Command, Direction, DirectionAlign, DirectionKind, Duration, Enclosure, Event,
-    Grace, Id, Located, Measure, NoteValue, Part, Pitch, Rest, Score, Staff, Step, TimeSignature,
-    Voice,
+    Grace, Id, Located, Lyric, LyricAlign, Measure, NoteValue, Part, Pitch, Placement, Rest, Score,
+    Staff, Step, Syllabic, TimeSignature, Voice,
 };
-use otofu_session::{BarAt, BarRange, MarkChange, RehearsalStyle, RepeatSign, Session, View};
+use otofu_session::{
+    BarAt, BarRange, MarkChange, RehearsalStyle, RepeatSign, Session, StaffText, TempoText,
+    TextKind, View,
+};
 use std::collections::HashSet;
 
 fn font() -> Option<SmuflFont> {
@@ -921,4 +925,819 @@ fn rehearsal_read_as_another_style_still_comes_off() {
     rehearse(&mut session, 0, RehearsalStyle::Measure);
     rehearse(&mut session, 0, RehearsalStyle::Measure);
     assert_eq!(saved(&session), empty);
+}
+
+fn text(said: &str, kind: TextKind) -> MarkChange {
+    MarkChange::Text(StaffText {
+        text: said.to_owned(),
+        kind,
+    })
+}
+
+fn pace(said: &str, per_minute: &str) -> TempoText {
+    TempoText {
+        text: said.to_owned(),
+        beat: NoteValue::Quarter,
+        dots: 0,
+        per_minute: per_minute.to_owned(),
+        parentheses: false,
+    }
+}
+
+fn tempo(said: &str, per_minute: &str) -> MarkChange {
+    MarkChange::Tempo(pace(said, per_minute))
+}
+
+/// Staff text as it is written: italic or not, and its side.
+fn styled(said: &str, italic: bool, placement: Option<Placement>) -> Direction {
+    Direction {
+        placement,
+        ..direction(DirectionKind::Words {
+            text: said.to_owned(),
+            italic,
+            bold: false,
+            size: None,
+        })
+    }
+}
+
+fn bold(said: &str) -> Direction {
+    words(said, true)
+}
+
+/// A metronome mark beside its words.
+fn beside(per_minute: &str) -> Direction {
+    direction(DirectionKind::Metronome {
+        beat: NoteValue::Quarter,
+        dots: 0,
+        per_minute: per_minute.to_owned(),
+        parentheses: false,
+    })
+}
+
+fn alone(per_minute: &str) -> Direction {
+    Direction {
+        align: Some(DirectionAlign::Left),
+        ..beside(per_minute)
+    }
+}
+
+/// The left and right edges of a mark's ink.
+fn across(session: &Session, source: Source) -> (f32, f32) {
+    let rects = ink(session, source);
+    assert!(!rects.is_empty(), "the mark is drawn");
+    (
+        rects.iter().map(|rect| rect.left).fold(f32::MAX, f32::min),
+        rects.iter().map(|rect| rect.right).fold(f32::MIN, f32::max),
+    )
+}
+
+/// The heights the text and glyphs of a mark are set on.
+fn baselines(session: &Session, source: Source) -> Vec<f32> {
+    session
+        .layout()
+        .pages
+        .iter()
+        .flat_map(Layout::page_marks)
+        .filter(|mark| mark.source == Some(source))
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Text(text) => Some(text.position.y),
+            MarkKind::Glyph(glyph) => Some(glyph.position.y),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the metronome mark at `metronome` of an event is drawn after the
+/// words at `said`, on their baseline.
+fn follows(session: &Session, id: Id, said: usize, metronome: usize) -> bool {
+    let (_, end) = across(session, mark(id, said));
+    let (start, _) = across(session, mark(id, metronome));
+    let line = baselines(session, mark(id, said))[0];
+    start >= end
+        && baselines(session, mark(id, metronome))
+            .iter()
+            .all(|y| (y - line).abs() < 0.01)
+}
+
+fn opens_with(session: &Session, held: &[Source]) -> TempoText {
+    session.place_marks(held).expect("offered").tempo
+}
+
+fn retype(session: &mut Session, id: Id, at: usize, said: &str) {
+    let commands = session
+        .rewording(id, mark(id, at).nth, MarkRole::Direction, said)
+        .expect("words are retyped");
+    applied(session, commands);
+}
+
+#[test]
+fn text_expressive_goes_below_in_each_part() {
+    let mut score = scored(vec![
+        vec![quarters(), quarters()],
+        vec![quarters(), quarters()],
+    ]);
+    let second = Staff::new(vec![Measure {
+        voices: vec![Voice {
+            number: 1,
+            events: quarters(),
+        }],
+        ..Measure::new(1)
+    }]);
+    score.parts[0].staves.push(second);
+    score.assign_ids();
+    let mut session = opened(score, font_or_skip!());
+    let below = session.score().parts[0].staves[1].measures[0].voices[0].events[0].id();
+    // The later note of the top staff, one on the staff under it, and two bars
+    // of the second part.
+    let picks = [
+        Source::new(event(&session, 0, 0, 2)),
+        Source::new(below),
+        Source::new(event(&session, 1, 1, 0)),
+        Source::new(event(&session, 1, 0, 3)),
+    ];
+    let offered = session.place_marks(&picks).expect("offered");
+    assert_eq!(offered.text.kind, TextKind::Expressive);
+    assert_eq!(offered.text.text, "");
+
+    set(&mut session, &picks, text(" dolce ", TextKind::Expressive));
+    let dolce = styled("dolce", true, Some(Placement::Below));
+    assert_eq!(directions(&session, 0, 0, 2), std::slice::from_ref(&dolce));
+    assert_eq!(directions(&session, 1, 0, 3), std::slice::from_ref(&dolce));
+    assert!(directions(&session, 1, 1, 0).is_empty());
+    let lower = &session.score().parts[0].staves[1].measures[0].voices[0].events[0];
+    assert!(lower.directions().is_empty());
+
+    // More of it is added, on the note of the voice that is held.
+    let mut score = plain(1);
+    let mut events = whole();
+    events[0].directions_mut().push(dolce.clone());
+    score.parts[0].staves[0].measures[0]
+        .voices
+        .push(Voice { number: 2, events });
+    score.assign_ids();
+    let mut session = opened(score, font_or_skip!());
+    let voice = |session: &Session| {
+        session.score().parts[0].staves[0].measures[0].voices[1].events[0].clone()
+    };
+    let at = [Source::new(voice(&session).id())];
+    set(&mut session, &at, text("dolce", TextKind::Expressive));
+    assert_eq!(voice(&session).directions(), [dolce.clone(), dolce]);
+}
+
+#[test]
+fn text_expressive_goes_above_lyrics() {
+    let mut score = scored(vec![
+        vec![quarters(), quarters()],
+        vec![quarters(), quarters()],
+    ]);
+    // Sung in another bar than the one written on.
+    if let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[1].voices[0].events[0] {
+        chord.lyrics = vec![Lyric {
+            number: 1,
+            text: "la".into(),
+            syllabic: Syllabic::Single,
+            extend: false,
+            align: LyricAlign::Center,
+        }];
+    }
+    let mut session = opened(score, font_or_skip!());
+    let picks = [
+        Source::new(event(&session, 0, 0, 1)),
+        Source::new(event(&session, 1, 0, 1)),
+    ];
+    set(&mut session, &picks, text("dolce", TextKind::Expressive));
+
+    let sung = event(&session, 0, 0, 1);
+    let unsung = event(&session, 1, 0, 1);
+    assert_eq!(directions(&session, 0, 0, 1), [styled("dolce", true, None)]);
+    assert_eq!(
+        directions(&session, 1, 0, 1),
+        [styled("dolce", true, Some(Placement::Below))]
+    );
+    let note = |id| {
+        let Some(Located::Chord(at)) = session.score().locate(id) else {
+            panic!("a chord");
+        };
+        let Some(Event::Chord(chord)) = session.score().event(at) else {
+            panic!("a chord");
+        };
+        ink(&session, Source::new(chord.notes[0].id))[0]
+    };
+    assert!(ink(&session, mark(sung, 0))[0].bottom < note(sung).top);
+    assert!(ink(&session, mark(unsung, 0))[0].top > note(unsung).bottom);
+}
+
+#[test]
+fn text_technique_is_upright_above() {
+    let mut session = opened(plain(1), font_or_skip!());
+    let at = held(&session, 0, 0, 1);
+    set(&mut session, &at, text("pizz.", TextKind::Technique));
+    set(&mut session, &at, text("arco", TextKind::Technique));
+    assert_eq!(
+        directions(&session, 0, 0, 1),
+        [styled("pizz.", false, None), styled("arco", false, None)]
+    );
+    let id = event(&session, 0, 0, 1);
+    let Event::Chord(chord) = &session.score().parts[0].staves[0].measures[0].voices[0].events[1]
+    else {
+        panic!("a chord");
+    };
+    let note = ink(&session, Source::new(chord.notes[0].id))[0];
+    assert!(ink(&session, mark(id, 0))[0].bottom < note.top);
+}
+
+#[test]
+fn text_alteration_goes_on_the_top_staff() {
+    let score = scored(vec![vec![whole()], vec![quarters()]]);
+    let mut session = opened(score, font_or_skip!());
+    // The earliest held, at the third beat, under a whole note.
+    let picks = [
+        Source::new(event(&session, 1, 0, 3)),
+        Source::new(event(&session, 1, 0, 2)),
+    ];
+    set(
+        &mut session,
+        &picks,
+        text("rit.", TextKind::TempoAlteration),
+    );
+    assert_eq!(
+        directions(&session, 0, 0, 0),
+        [Direction {
+            offset: Beats::new(1, 2),
+            ..styled("rit.", true, Some(Placement::Above))
+        }]
+    );
+    assert!((0..4).all(|index| directions(&session, 1, 0, index).is_empty()));
+}
+
+#[test]
+fn text_held_alone_is_changed_and_keeps_its_size() {
+    let sized = Direction {
+        kind: DirectionKind::Words {
+            text: "dolce".into(),
+            italic: true,
+            bold: false,
+            size: Some(1400),
+        },
+        placement: Some(Placement::Below),
+        source_height: Some(-60),
+        offset: Beats::new(1, 8),
+        shift: 5,
+        align: None,
+    };
+    let said = |said: &str, italic, placement, source_height| Direction {
+        kind: DirectionKind::Words {
+            text: said.into(),
+            italic,
+            bold: false,
+            size: Some(1400),
+        },
+        placement,
+        source_height,
+        ..sized.clone()
+    };
+    let mut score = scored(vec![vec![quarters()], vec![quarters()]]);
+    put(&mut score, 1, 0, 2, sized.clone());
+    let mut session = opened(score, font_or_skip!());
+    let at = [mark(event(&session, 1, 0, 2), 0)];
+    let offered = |session: &Session| session.place_marks(&at).expect("offered").text;
+
+    assert_eq!(
+        offered(&session),
+        StaffText {
+            text: "dolce".into(),
+            kind: TextKind::Expressive,
+        }
+    );
+    assert_eq!(
+        session.mark_set(&at, &text(" dolce", TextKind::Expressive)),
+        None
+    );
+    // Only the text, with the file's side and height.
+    set(&mut session, &at, text("con moto", TextKind::Expressive));
+    assert_eq!(
+        directions(&session, 1, 0, 2),
+        [said("con moto", true, Some(Placement::Below), Some(-60))]
+    );
+    assert_eq!(session.still_picked(&at, &[]), at);
+
+    for (kind, italic, placement) in [
+        (TextKind::Technique, false, None),
+        (TextKind::TempoAlteration, true, Some(Placement::Above)),
+        (TextKind::Expressive, true, Some(Placement::Below)),
+    ] {
+        set(&mut session, &at, text("con moto", kind));
+        assert_eq!(
+            directions(&session, 1, 0, 2),
+            [said("con moto", italic, placement, None)]
+        );
+        assert_eq!(offered(&session).kind, kind);
+    }
+
+    // Emptied, it goes.
+    set(&mut session, &at, text("  ", TextKind::Expressive));
+    assert!(directions(&session, 1, 0, 2).is_empty());
+    assert!(directions(&session, 0, 0, 0).is_empty());
+
+    // Tempo words and "Fine" held are not changed: the text is added where
+    // they stand.
+    let mut score = scored(vec![vec![quarters()], vec![quarters()]]);
+    put(&mut score, 1, 0, 2, bold("Allegro"));
+    put(&mut score, 1, 0, 1, bold("Fine"));
+    let mut session = opened(score, font_or_skip!());
+    for (index, was) in [(2, bold("Allegro")), (1, bold("Fine"))] {
+        let at = [mark(event(&session, 1, 0, index), 0)];
+        let offered = session.place_marks(&at).expect("offered").text;
+        assert_eq!(offered.text, "");
+        assert_eq!(offered.kind, TextKind::Expressive);
+        set(&mut session, &at, text("pizz.", TextKind::Technique));
+        assert_eq!(
+            directions(&session, 1, 0, index),
+            [was, styled("pizz.", false, None)]
+        );
+    }
+}
+
+#[test]
+fn text_blank_adds_nothing() {
+    let mut score = plain(1);
+    put(&mut score, 0, 0, 1, beside("120"));
+    let session = opened(score, font_or_skip!());
+    let note = held(&session, 0, 0, 0);
+    let metronome = [mark(event(&session, 0, 0, 1), 0)];
+    for kind in [
+        TextKind::Expressive,
+        TextKind::Technique,
+        TextKind::TempoAlteration,
+    ] {
+        for held in [&note[..], &metronome] {
+            assert_eq!(session.mark_set(held, &text("", kind)), None);
+            assert_eq!(session.mark_set(held, &text("  ", kind)), None);
+        }
+        assert_eq!(session.mark_set(&[], &text("dolce", kind)), None);
+    }
+}
+
+#[test]
+fn text_does_not_join_a_metronome() {
+    let mut score = scored(vec![
+        vec![quarters(), quarters(), quarters()],
+        vec![quarters(), quarters(), quarters()],
+    ]);
+    put(&mut score, 0, 0, 1, beside("120"));
+    // With words of its own.
+    put(&mut score, 0, 1, 0, bold("Allegro"));
+    put(&mut score, 0, 1, 0, beside("96"));
+    // On another voice than the text goes to.
+    let mut events = whole();
+    events[0].directions_mut().push(beside("72"));
+    score.parts[0].staves[0].measures[2]
+        .voices
+        .push(Voice { number: 2, events });
+    score.assign_ids();
+    let mut session = opened(score, font_or_skip!());
+
+    // The metronome mark held is its own place, and stays held.
+    let id = event(&session, 0, 0, 1);
+    let at = [mark(id, 0)];
+    let change = text("pizz.", TextKind::Technique);
+    let commands = session.mark_set(&at, &change).expect("something changes");
+    assert_eq!(session.still_picked(&at, &commands), at);
+    applied(&mut session, commands);
+    assert_eq!(
+        directions(&session, 0, 0, 1),
+        [alone("120"), styled("pizz.", false, None)]
+    );
+    assert!(!follows(&session, id, 1, 0));
+
+    let first = held(&session, 0, 1, 0);
+    set(&mut session, &first, change.clone());
+    assert_eq!(
+        directions(&session, 0, 1, 0),
+        [bold("Allegro"), beside("96"), styled("pizz.", false, None)]
+    );
+
+    let third = held(&session, 0, 2, 0);
+    set(&mut session, &third, change.clone());
+    let voice = &session.score().parts[0].staves[0].measures[2].voices[1];
+    assert_eq!(voice.events[0].directions(), [alone("72")]);
+
+    // Words turned to the metronome's side do not join it either.
+    let mut score = plain(1);
+    put(&mut score, 0, 0, 0, beside("120"));
+    put(
+        &mut score,
+        0,
+        0,
+        0,
+        styled("dolce", true, Some(Placement::Below)),
+    );
+    let mut session = opened(score, font_or_skip!());
+    let id = event(&session, 0, 0, 0);
+    set(&mut session, &[mark(id, 1)], change);
+    assert_eq!(
+        directions(&session, 0, 0, 0),
+        [alone("120"), styled("pizz.", false, None)]
+    );
+
+    // A metronome mark on a lower staff takes the text to its own staff.
+    let mut score = scored(vec![vec![quarters()], vec![quarters()]]);
+    put(&mut score, 1, 0, 2, alone("60"));
+    let mut session = opened(score, font_or_skip!());
+    let at = [mark(event(&session, 1, 0, 2), 0)];
+    set(&mut session, &at, text("dolce", TextKind::Expressive));
+    assert_eq!(directions(&session, 1, 0, 2).len(), 2);
+    assert!(directions(&session, 0, 0, 2).is_empty());
+}
+
+#[test]
+fn tempo_words_stand_before_the_metronome() {
+    let score = scored(vec![
+        vec![quarters(), quarters()],
+        vec![quarters(), quarters()],
+    ]);
+    let mut session = opened(score, font_or_skip!());
+    let lower = held(&session, 1, 0, 2);
+    set(&mut session, &lower, tempo("Allegro", "120"));
+    assert_eq!(
+        directions(&session, 0, 0, 2),
+        [bold("Allegro"), beside("120")]
+    );
+    assert!(directions(&session, 1, 0, 2).is_empty());
+    assert!(follows(&session, event(&session, 0, 0, 2), 0, 1));
+
+    // Alone, the metronome mark stays at its note, after "dolce" as well.
+    let at = held(&session, 0, 1, 0);
+    set(&mut session, &at, text("dolce", TextKind::Technique));
+    set(&mut session, &at, tempo("", "60"));
+    assert_eq!(
+        directions(&session, 0, 1, 0),
+        [styled("dolce", false, None), alone("60")]
+    );
+    assert!(!follows(&session, event(&session, 0, 1, 0), 0, 1));
+
+    let words_only = held(&session, 0, 1, 2);
+    set(&mut session, &words_only, tempo("Largo", ""));
+    assert_eq!(directions(&session, 0, 1, 2), [bold("Largo")]);
+}
+
+#[test]
+fn tempo_words_added_to_a_metronome_go_before_it() {
+    let moved = Direction {
+        placement: Some(Placement::Below),
+        offset: Beats::new(1, 8),
+        shift: 30,
+        ..alone("120")
+    };
+    let mut score = plain(2);
+    put(&mut score, 0, 0, 0, styled("dolce", false, None));
+    put(&mut score, 0, 0, 0, alone("96"));
+    put(&mut score, 0, 1, 0, moved.clone());
+    let mut session = opened(score, font_or_skip!());
+
+    let first = held(&session, 0, 0, 0);
+    set(&mut session, &first, tempo("Allegro", "96"));
+    assert_eq!(
+        directions(&session, 0, 0, 0),
+        [styled("dolce", false, None), bold("Allegro"), beside("96")]
+    );
+    assert!(follows(&session, event(&session, 0, 0, 0), 1, 2));
+
+    let held_mark = [mark(event(&session, 0, 1, 0), 0)];
+    set(&mut session, &held_mark, tempo("Allegro", "120"));
+    let words = Direction {
+        placement: moved.placement,
+        offset: moved.offset,
+        ..bold("Allegro")
+    };
+    let metronome = Direction {
+        shift: 0,
+        align: None,
+        ..moved
+    };
+    assert_eq!(directions(&session, 0, 1, 0), [words, metronome]);
+    assert!(follows(&session, event(&session, 0, 1, 0), 0, 1));
+
+    // And a metronome mark added to words goes right after them.
+    let mut score = plain(1);
+    put(
+        &mut score,
+        0,
+        0,
+        0,
+        Direction {
+            align: Some(DirectionAlign::Center),
+            ..bold("Allegro")
+        },
+    );
+    put(&mut score, 0, 0, 0, styled("dolce", false, None));
+    let mut session = opened(score, font_or_skip!());
+    let at = held(&session, 0, 0, 0);
+    set(&mut session, &at, tempo("Allegro", "120"));
+    assert_eq!(
+        directions(&session, 0, 0, 0),
+        [bold("Allegro"), beside("120"), styled("dolce", false, None)]
+    );
+    assert!(follows(&session, event(&session, 0, 0, 0), 0, 1));
+}
+
+#[test]
+fn tempo_opens_with_what_is_there() {
+    let full = TempoText {
+        text: "Andante".into(),
+        beat: NoteValue::Half,
+        dots: 1,
+        per_minute: "c. 40".into(),
+        parentheses: true,
+    };
+    let metronome = DirectionKind::Metronome {
+        beat: full.beat,
+        dots: full.dots,
+        per_minute: full.per_minute.clone(),
+        parentheses: full.parentheses,
+    };
+    let mut score = scored(vec![
+        vec![quarters(), quarters(), quarters(), quarters()],
+        vec![quarters(), quarters(), quarters(), quarters()],
+    ]);
+    // As a file may order them: the metronome first, or a dynamic between.
+    put(&mut score, 0, 0, 0, direction(metronome.clone()));
+    put(&mut score, 0, 0, 0, bold("Andante"));
+    put(&mut score, 0, 1, 0, bold("Andante"));
+    put(
+        &mut score,
+        0,
+        1,
+        0,
+        direction(DirectionKind::Dynamic("p".into())),
+    );
+    put(&mut score, 0, 1, 0, direction(metronome.clone()));
+    // Words that are not bold are its words where they are right before it.
+    put(&mut score, 0, 2, 0, styled("Andante", false, None));
+    put(&mut score, 0, 2, 0, direction(metronome));
+    put(&mut score, 0, 3, 0, bold("Andante"));
+    put(
+        &mut score,
+        1,
+        3,
+        2,
+        styled("dolce", true, Some(Placement::Below)),
+    );
+    put(&mut score, 1, 3, 3, alone("50"));
+    let mut session = opened(score, font_or_skip!());
+
+    for bar in 0..3 {
+        let at = held(&session, 1, bar, 0);
+        assert_eq!(opens_with(&session, &at), full, "bar {bar}");
+        assert!(!session.place_marks(&at).expect("offered").metronome);
+    }
+    let words_only = held(&session, 0, 3, 0);
+    assert_eq!(opens_with(&session, &words_only), pace("Andante", ""));
+    let empty = held(&session, 0, 0, 1);
+    assert_eq!(opens_with(&session, &empty), pace("", ""));
+
+    // A metronome mark held on a lower staff is its own place.
+    let lower = [mark(event(&session, 1, 3, 3), 0)];
+    assert_eq!(opens_with(&session, &lower), pace("", "50"));
+    assert!(session.place_marks(&lower).expect("offered").metronome);
+    set(&mut session, &lower, tempo("", "52"));
+    assert_eq!(directions(&session, 1, 3, 3), [alone("52")]);
+
+    // "dolce" held is no tempo mark: its note counts as held.
+    let dolce = [mark(event(&session, 1, 3, 2), 0)];
+    assert_eq!(opens_with(&session, &dolce), pace("", ""));
+    set(&mut session, &dolce, tempo("Meno", ""));
+    assert_eq!(directions(&session, 0, 3, 2), [bold("Meno")]);
+    assert_eq!(directions(&session, 1, 3, 2).len(), 1);
+
+    // "D.C. al Fine" is as bold, at the barline or where a file left it.
+    for offset in [Beats::from_integer(1), Beats::default()] {
+        let sign = Direction {
+            offset,
+            align: Some(DirectionAlign::Right),
+            ..bold("D.C. al Fine")
+        };
+        let mut score = scored(vec![vec![whole()]]);
+        put(&mut score, 0, 0, 0, sign.clone());
+        let mut session = opened(score, font_or_skip!());
+        let note = held(&session, 0, 0, 0);
+        let held_sign = [mark(event(&session, 0, 0, 0), 0)];
+        for at in [note, held_sign] {
+            assert_eq!(opens_with(&session, &at), pace("", ""));
+        }
+        assert_eq!(session.mark_set(&note, &tempo("", "")), None);
+        set(&mut session, &held_sign, tempo("Allegro", ""));
+        assert_eq!(directions(&session, 0, 0, 0), [sign, bold("Allegro")]);
+    }
+}
+
+#[test]
+fn tempo_emptied_halves_go() {
+    let mut score = plain(1);
+    put(&mut score, 0, 0, 0, bold("Allegro"));
+    put(&mut score, 0, 0, 0, beside("120"));
+    put(&mut score, 0, 0, 0, letter("A"));
+    let mut session = opened(score, font_or_skip!());
+    let at = held(&session, 0, 0, 0);
+    for (change, left) in [
+        (tempo("  ", "120"), vec![alone("120"), letter("A")]),
+        (tempo("Allegro", " "), vec![bold("Allegro"), letter("A")]),
+        (tempo("", ""), vec![letter("A")]),
+    ] {
+        set(&mut session, &at, change);
+        assert_eq!(directions(&session, 0, 0, 0), left);
+        session.undo().expect("undoable");
+    }
+
+    // One half for the other.
+    set(&mut session, &at, tempo("Allegro", ""));
+    set(&mut session, &at, tempo("", "120"));
+    assert_eq!(directions(&session, 0, 0, 0), [alone("120"), letter("A")]);
+    set(&mut session, &at, tempo("Presto", ""));
+    assert_eq!(directions(&session, 0, 0, 0), [bold("Presto"), letter("A")]);
+}
+
+#[test]
+fn tempo_unchanged_is_no_step() {
+    let dynamic = direction(DirectionKind::Dynamic("p".into()));
+    let mut score = plain(4);
+    // With the spaces a file may leave.
+    put(&mut score, 0, 0, 0, bold("Allegro "));
+    put(&mut score, 0, 0, 0, beside(" 120"));
+    put(&mut score, 0, 1, 0, beside("96"));
+    put(&mut score, 0, 2, 0, bold("Largo"));
+    put(&mut score, 0, 3, 0, bold("Allegro"));
+    put(&mut score, 0, 3, 0, dynamic.clone());
+    put(&mut score, 0, 3, 0, beside("120"));
+    let mut session = opened(score, font_or_skip!());
+    for bar in 0..4 {
+        let at = held(&session, 0, bar, 0);
+        let same = MarkChange::Tempo(opens_with(&session, &at));
+        assert_eq!(session.mark_set(&at, &same), None, "bar {bar}");
+    }
+    let empty = held(&session, 0, 0, 1);
+    assert_eq!(session.mark_set(&empty, &tempo(" ", "")), None);
+
+    // A rate alone leaves the two as they stand, words apart or not.
+    let apart = held(&session, 0, 3, 0);
+    set(&mut session, &apart, tempo("Allegro", "132"));
+    assert_eq!(
+        directions(&session, 0, 3, 0),
+        [bold("Allegro"), dynamic, beside("132")]
+    );
+}
+
+#[test]
+fn tempo_beat_comes_from_the_metre() {
+    for (beats, beat_type, beat, dots) in [
+        (4, 4, NoteValue::Quarter, 0),
+        (2, 2, NoteValue::Half, 0),
+        (6, 8, NoteValue::Quarter, 1),
+        (5, 8, NoteValue::Eighth, 0),
+    ] {
+        let mut score = scored(vec![vec![silent(), silent()]]);
+        score.parts[0].staves[0].measures[0].attributes.time =
+            Some(TimeSignature::new(beats, beat_type));
+        let session = opened(score, font_or_skip!());
+        // Read on from the bar that states it.
+        let opened = opens_with(&session, &held(&session, 0, 1, 0));
+        assert_eq!(
+            (opened.beat, opened.dots),
+            (beat, dots),
+            "{beats}/{beat_type}"
+        );
+    }
+}
+
+#[test]
+fn tempo_keeps_free_text() {
+    let mut session = opened(plain(1), font_or_skip!());
+    let at = held(&session, 0, 0, 0);
+    for rate in ["c. 120", "120-132"] {
+        set(
+            &mut session,
+            &at,
+            tempo("  Tempo I, ma non troppo ", &format!(" {rate} ")),
+        );
+        assert_eq!(
+            directions(&session, 0, 0, 0),
+            [bold("Tempo I, ma non troppo"), beside(rate)]
+        );
+        assert_eq!(opens_with(&session, &at).per_minute, rate);
+    }
+}
+
+#[test]
+fn tempo_stands_under_the_rehearsal_mark() {
+    let mut session = opened(plain(2), font_or_skip!());
+    let first = held(&session, 0, 0, 0);
+    rehearse(&mut session, 0, RehearsalStyle::Letter);
+    set(&mut session, &first, tempo("Allegro", "120"));
+    assert_eq!(
+        directions(&session, 0, 0, 0),
+        [bold("Allegro"), beside("120"), letter("A")]
+    );
+    let second = held(&session, 0, 1, 0);
+    set(&mut session, &second, tempo("Presto", ""));
+    rehearse(&mut session, 1, RehearsalStyle::Letter);
+    assert_eq!(directions(&session, 0, 1, 0), [bold("Presto"), letter("B")]);
+
+    let id = event(&session, 0, 0, 0);
+    let top = |index| {
+        ink(&session, mark(id, index))
+            .iter()
+            .map(|rect| rect.top)
+            .fold(f32::MAX, f32::min)
+    };
+    let enclosed = ink(&session, mark(id, 2))
+        .iter()
+        .map(|rect| rect.bottom)
+        .fold(f32::MIN, f32::max);
+    assert!(enclosed <= top(0).min(top(1)));
+}
+
+#[test]
+fn tempo_comes_back_from_musicxml() {
+    let mut session = opened(plain(3), font_or_skip!());
+    let first = held(&session, 0, 0, 0);
+    set(&mut session, &first, text("dolce", TextKind::Technique));
+    set(&mut session, &first, tempo("Allegro", "120"));
+    let second = held(&session, 0, 1, 0);
+    set(&mut session, &second, text("pizz.", TextKind::Technique));
+    set(
+        &mut session,
+        &second,
+        MarkChange::Tempo(TempoText {
+            beat: NoteValue::Half,
+            dots: 1,
+            parentheses: true,
+            ..pace("", "c. 60")
+        }),
+    );
+    let third = held(&session, 0, 2, 2);
+    set(
+        &mut session,
+        &third,
+        text("rit.", TextKind::TempoAlteration),
+    );
+    set(&mut session, &third, tempo("Meno mosso", ""));
+
+    let xml = otofu_musicxml::write_score(session.score(), &Default::default());
+    let back = otofu_musicxml::parse_score(&xml).expect("what was written reads");
+    for (bar, index) in [(0, 0), (1, 0), (2, 2)] {
+        assert_eq!(
+            back.parts[0].staves[0].measures[bar].voices[0].events[index].directions(),
+            directions(&session, 0, bar, index),
+            "bar {bar}"
+        );
+    }
+}
+
+#[test]
+fn tempo_words_deleted_leave_the_metronome_alone() {
+    let dolce = styled("dolce", false, None);
+    let andante = styled("Andante", false, None);
+    for own in [bold("Allegro"), andante.clone()] {
+        let mut score = plain(1);
+        put(&mut score, 0, 0, 0, dolce.clone());
+        put(&mut score, 0, 0, 0, own);
+        put(&mut score, 0, 0, 0, beside("120"));
+        let mut session = opened(score, font_or_skip!());
+        let id = event(&session, 0, 0, 0);
+        assert!(follows(&session, id, 1, 2));
+        let left = [dolce.clone(), alone("120")];
+        let undone = |session: &mut Session| {
+            assert_eq!(directions(session, 0, 0, 0), left);
+            assert!(!follows(session, id, 0, 1));
+            session.undo().expect("undoable");
+        };
+
+        erase(&mut session, &[mark(id, 1)]);
+        undone(&mut session);
+        retype(&mut session, id, 1, " ");
+        undone(&mut session);
+        set(&mut session, &[mark(id, 2)], tempo("", "120"));
+        undone(&mut session);
+    }
+
+    // Without the words right before it, it stands alone, whatever words are
+    // further off. Deleting others leaves it beside its own.
+    let mut score = plain(1);
+    put(&mut score, 0, 0, 0, bold("Allegro"));
+    put(&mut score, 0, 0, 0, dolce);
+    put(&mut score, 0, 0, 0, beside("120"));
+    let mut session = opened(score, font_or_skip!());
+    let id = event(&session, 0, 0, 0);
+    erase(&mut session, &[mark(id, 0)]);
+    assert_eq!(
+        directions(&session, 0, 0, 0),
+        [styled("dolce", false, None), alone("120")]
+    );
+    session.undo().expect("undoable");
+    retype(&mut session, id, 1, "");
+    assert_eq!(
+        directions(&session, 0, 0, 0),
+        [bold("Allegro"), beside("120")]
+    );
 }

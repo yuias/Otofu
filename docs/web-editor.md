@@ -171,7 +171,8 @@ stands.
 A click selects staff text, a metronome mark, a rehearsal mark, a segno or a
 coda as it does a dynamic, and Delete takes it off. What it stood on is then
 selected, so a second Delete removes that. Words beside a metronome mark are a
-mark of their own: taking one off leaves the other. A rehearsal mark is taken
+mark of their own: taking one off leaves the other, and a metronome mark that
+loses its words stays at its note. A rehearsal mark is taken
 off every staff that holds it in its bar, and the letters or numbers that
 followed it in order move back.
 

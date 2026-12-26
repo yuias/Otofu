@@ -1464,7 +1464,9 @@ impl Session {
                 }
                 let mut directions = self.event_of(id)?.directions().to_vec();
                 if text.trim().is_empty() {
+                    let had = self.event_of(id)?.directions();
                     directions.remove(at);
+                    marks::left_alone(had, [at], &mut directions);
                 } else {
                     let (DirectionKind::Words { text: said, .. }
                     | DirectionKind::Rehearsal { text: said, .. }) =
@@ -1879,7 +1881,7 @@ impl Session {
             } else if let Some(event) = self.event_of(*id) {
                 // One list for the event, with what the rehearsal marks did.
                 let rehearsed = rehearsals.remove(id);
-                let directions: Vec<Direction> = event
+                let mut directions: Vec<Direction> = event
                     .directions()
                     .iter()
                     .enumerate()
@@ -1903,6 +1905,11 @@ impl Session {
                     })
                     .map(|(_, direction)| direction.clone())
                     .collect();
+                marks::left_alone(
+                    event.directions(),
+                    wanted.directions.iter().copied(),
+                    &mut directions,
+                );
                 if directions != event.directions() {
                     let written = event.directions().iter().enumerate().any(|(index, held)| {
                         wanted.directions.contains(&index)
@@ -3556,6 +3563,13 @@ impl Session {
                 {
                     let had = self.event_of(*event).map_or(&[][..], Event::directions);
                     directions.get(..=at) == had.get(..=at)
+                        // The same words or sign, with words added after it.
+                        || directions.len() > had.len()
+                            && directions.get(..at) == had.get(..at)
+                            && matches!(
+                                (directions.get(at), had.get(at)),
+                                (Some(new), Some(old)) if new.kind == old.kind
+                            )
                         || directions.len() == had.len()
                             && discriminant(&directions[at].kind) == discriminant(&had[at].kind)
                 }

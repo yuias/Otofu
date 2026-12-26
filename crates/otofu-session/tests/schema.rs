@@ -693,10 +693,10 @@ fn a_mark_change_and_place_marks_cross() {
             r#"{"Repeat":"DsAlCoda"}"#,
         ),
     ];
-    for (change, json) in changes {
-        assert_eq!(serde_json::to_string(&change).expect("writable"), json);
+    for (change, json) in &changes {
+        assert_eq!(serde_json::to_string(change).expect("writable"), *json);
         assert_eq!(
-            serde_json::from_str::<MarkChange>(json).expect("and readable"),
+            &serde_json::from_str::<MarkChange>(json).expect("and readable"),
             change
         );
     }
@@ -727,4 +727,16 @@ fn a_mark_change_and_place_marks_cross() {
         serde_json::from_str::<PlaceMarks>(&json).expect("and readable"),
         place
     );
+
+    for change in &changes[..2] {
+        let commands = session.mark_set(&held, &change.0).expect("words go on");
+        let before = saved(&session);
+        session.apply(commands).expect("the batch applies");
+        session.undo().expect("there is something to undo");
+        assert_eq!(saved(&session), before);
+        session.redo().expect("there is something to redo");
+    }
+    let place = session.place_marks(&held).expect("offered");
+    assert_eq!(place.tempo.text, "Allegro");
+    assert_eq!(place.tempo.per_minute, "c. 120");
 }

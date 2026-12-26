@@ -1,12 +1,13 @@
-//! Marks over the staff that are entered from a menu: rehearsal marks and
-//! repeat signs, with the types for staff text and tempo marks.
+//! Marks over the staff that are entered from a menu: staff text, tempo marks,
+//! rehearsal marks and repeat signs.
 
 use crate::hairpins::Rewritten;
 use crate::{BarAt, BarRange, Session, filled_value};
 use otofu_engrave::layout::{Attached, Source};
+use otofu_model::score::is_tempo_words;
 use otofu_model::{
     Beats, Command, Direction, DirectionAlign, DirectionKind, Enclosure, Event, Id, Located,
-    NoteValue, TimeSignature,
+    NoteValue, Placement, TimeSignature,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -114,12 +115,119 @@ impl RepeatSign {
     }
 }
 
-fn is_rehearsal(kind: &DirectionKind) -> bool {
-    matches!(kind, DirectionKind::Rehearsal { .. })
+fn is_rehearsal(directions: &[Direction], index: usize) -> bool {
+    matches!(directions[index].kind, DirectionKind::Rehearsal { .. })
 }
 
-fn is_repeat_sign(kind: &DirectionKind) -> bool {
-    RepeatSign::ALL.iter().any(|sign| sign.is(kind))
+fn is_repeat_sign(directions: &[Direction], index: usize) -> bool {
+    RepeatSign::ALL
+        .iter()
+        .any(|sign| sign.is(&directions[index].kind))
+}
+
+fn is_metronome(directions: &[Direction], index: usize) -> bool {
+    matches!(directions[index].kind, DirectionKind::Metronome { .. })
+}
+
+/// Tempo words other than "Fine" and the like, which are as bold.
+fn is_tempo(directions: &[Direction], index: usize) -> bool {
+    is_tempo_words(directions, index) && !is_repeat_sign(directions, index)
+}
+
+/// The marks that are their own place for a tempo mark.
+fn is_tempo_mark(directions: &[Direction], index: usize) -> bool {
+    is_metronome(directions, index) || is_tempo(directions, index)
+}
+
+/// And for staff text. Tempo words are among them, though they are not
+/// rewritten: the text is added where they stand.
+fn is_text_mark(directions: &[Direction], index: usize) -> bool {
+    is_metronome(directions, index)
+        || matches!(directions[index].kind, DirectionKind::Words { .. })
+            && !is_repeat_sign(directions, index)
+}
+
+/// The words at `directions[index]` that a change of staff text rewrites.
+fn staff_words(directions: &[Direction], index: usize) -> Option<StaffText> {
+    let direction = &directions[index];
+    let DirectionKind::Words {
+        text, italic, bold, ..
+    } = &direction.kind
+    else {
+        return None;
+    };
+    if is_tempo_words(directions, index) || is_repeat_sign(directions, index) {
+        return None;
+    }
+    let kind = if *italic && !bold && direction.placement == Some(Placement::Above) {
+        TextKind::TempoAlteration
+    } else if *italic {
+        TextKind::Expressive
+    } else {
+        TextKind::Technique
+    };
+    Some(StaffText {
+        text: text.clone(),
+        kind,
+    })
+}
+
+/// How `kind` is set, on a staff with lyrics or without: italic, and its side.
+fn style_for(kind: TextKind, sung: bool) -> (bool, Option<Placement>) {
+    match kind {
+        // Under a sung staff are the lyrics.
+        TextKind::Expressive => (true, (!sung).then_some(Placement::Below)),
+        TextKind::Technique => (false, None),
+        TextKind::TempoAlteration => (true, Some(Placement::Above)),
+    }
+}
+
+fn plain_mark(kind: DirectionKind) -> Direction {
+    Direction {
+        kind,
+        placement: None,
+        source_height: None,
+        offset: Beats::default(),
+        shift: 0,
+        align: None,
+    }
+}
+
+/// Stands alone each metronome mark of `left` whose words are among the `gone`
+/// places of `had`: the engraver would otherwise set it after whatever words
+/// are left, "dolce" as well.
+pub(super) fn left_alone(
+    had: &[Direction],
+    gone: impl IntoIterator<Item = usize>,
+    left: &mut [Direction],
+) {
+    let offsets: Vec<Beats> = gone
+        .into_iter()
+        .filter(|&index| index < had.len() && is_tempo(had, index))
+        .map(|index| had[index].offset)
+        .collect();
+    for at in 0..left.len() {
+        // Other bold words right before it are its words now.
+        let keeps_words = at.checked_sub(1).is_some_and(|before| {
+            left[before].offset == left[at].offset
+                && matches!(
+                    left[before].kind,
+                    DirectionKind::Words {
+                        bold: true,
+                        italic: false,
+                        ..
+                    }
+                )
+                && !is_repeat_sign(left, before)
+        });
+        if is_metronome(left, at)
+            && left[at].align.is_none()
+            && offsets.contains(&left[at].offset)
+            && !keeps_words
+        {
+            left[at].align = Some(DirectionAlign::Left);
+        }
+    }
 }
 
 /// The style a rehearsal mark reads as, in a bar printed as `number`.
@@ -237,8 +345,82 @@ struct MarkPlace {
     part: usize,
     staff: usize,
     measure: usize,
+    /// When the earliest held event starts, or where the mark held alone
+    /// stands.
+    moment: Beats,
     /// The moment of a mark held alone, which is its own place.
     alone: Option<Beats>,
+}
+
+/// The first of the events that starts at `moment`, else the one sounding
+/// there, else the last to start before; lowest voice first.
+fn host<'a, 'b>(events: &'a [Sounding<'b>], moment: Beats) -> Option<&'a Sounding<'b>> {
+    events.iter().min_by_key(|sounding| {
+        let (class, away) = if sounding.onset == moment {
+            (0, Beats::default())
+        } else if sounding.onset < moment && moment < sounding.end {
+            (1, Beats::default())
+        } else if sounding.onset < moment {
+            (2, moment - sounding.onset)
+        } else {
+            (3, sounding.onset - moment)
+        };
+        (class, away, sounding.voice)
+    })
+}
+
+/// Every direction standing at `moment`, in any voice, with its event and its
+/// place there.
+fn standing_at<'a>(
+    events: &'a [Sounding<'a>],
+    moment: Beats,
+) -> impl Iterator<Item = (&'a Event, usize)> {
+    events.iter().flat_map(move |sounding| {
+        sounding
+            .event
+            .directions()
+            .iter()
+            .enumerate()
+            .filter(move |(_, direction)| sounding.onset + direction.offset == moment)
+            .map(|(index, _)| (sounding.event, index))
+    })
+}
+
+/// The tempo mark standing at a moment: the first metronome mark and its own
+/// words, else the first tempo words. All are places in one event's list.
+struct Tempo<'a> {
+    event: &'a Event,
+    words: Option<usize>,
+    metronome: Option<usize>,
+}
+
+fn tempo_at<'a>(events: &'a [Sounding<'a>], moment: Beats) -> Option<Tempo<'a>> {
+    if let Some((event, metronome)) =
+        standing_at(events, moment).find(|(event, index)| is_metronome(event.directions(), *index))
+    {
+        let directions = event.directions();
+        let own = |index: usize| {
+            is_tempo(directions, index) && directions[index].offset == directions[metronome].offset
+        };
+        // The engraver sets a metronome mark beside words that are not right
+        // before it too, so those are looked for after.
+        let words = metronome
+            .checked_sub(1)
+            .filter(|&before| own(before))
+            .or_else(|| (0..directions.len()).find(|&index| own(index)));
+        return Some(Tempo {
+            event,
+            words,
+            metronome: Some(metronome),
+        });
+    }
+    standing_at(events, moment)
+        .find(|(event, index)| is_tempo(event.directions(), *index))
+        .map(|(event, index)| Tempo {
+            event,
+            words: Some(index),
+            metronome: None,
+        })
 }
 
 impl Session {
@@ -251,23 +433,14 @@ impl Session {
         let number =
             self.score.parts[place.part].staves[place.staff].measures[place.measure].number;
         let moment = place.alone.unwrap_or_default();
-        let rehearsal = events
-            .iter()
-            .flat_map(|sounding| {
-                sounding
-                    .event
-                    .directions()
-                    .iter()
-                    .map(move |direction| (sounding.onset + direction.offset, &direction.kind))
-            })
-            .find_map(|(at, kind)| match kind {
-                DirectionKind::Rehearsal { text, enclosure } if at == moment => {
-                    style_of(text, number, *enclosure)
-                }
+        let rehearsal = standing_at(&events, moment).find_map(|(event, index)| {
+            match &event.directions()[index].kind {
+                DirectionKind::Rehearsal { text, enclosure } => style_of(text, number, *enclosure),
                 _ => None,
-            });
+            }
+        });
         let place = self.mark_place(held, is_repeat_sign)?;
-        let (events, time) = self.sounding(place.part, place.staff, place.measure)?;
+        let (events, _) = self.sounding(place.part, place.staff, place.measure)?;
         let repeats = RepeatSign::ALL
             .into_iter()
             .filter(|sign| {
@@ -277,183 +450,469 @@ impl Session {
                     .any(|direction| sign.is(&direction.kind))
             })
             .collect();
-        let beat = filled_value(time.beat_length(), &time);
-        Some(PlaceMarks {
-            text: StaffText {
+
+        let alone = self.held_alone(held);
+        let text = alone
+            .as_ref()
+            .and_then(|(directions, index, _)| staff_words(directions, *index))
+            .unwrap_or(StaffText {
                 text: String::new(),
                 kind: TextKind::Expressive,
-            },
-            tempo: TempoText {
-                text: String::new(),
-                beat: beat
-                    .and_then(|beat| beat.value())
-                    .unwrap_or(NoteValue::Quarter),
-                dots: beat.map_or(0, |beat| beat.dots()),
-                per_minute: String::new(),
-                parentheses: false,
-            },
+            });
+
+        let place = self.mark_place(held, is_tempo_mark)?;
+        let (events, time) = self.sounding(place.part, place.staff, place.measure)?;
+        let beat = filled_value(time.beat_length(), &time);
+        let mut tempo = TempoText {
+            text: String::new(),
+            beat: beat
+                .and_then(|beat| beat.value())
+                .unwrap_or(NoteValue::Quarter),
+            dots: beat.map_or(0, |beat| beat.dots()),
+            per_minute: String::new(),
+            parentheses: false,
+        };
+        if let Some(there) = tempo_at(&events, place.moment) {
+            let directions = there.event.directions();
+            if let Some(DirectionKind::Words { text, .. }) =
+                there.words.map(|at| &directions[at].kind)
+            {
+                tempo.text.clone_from(text);
+            }
+            if let Some(DirectionKind::Metronome {
+                beat,
+                dots,
+                per_minute,
+                parentheses,
+            }) = there.metronome.map(|at| &directions[at].kind)
+            {
+                tempo.beat = *beat;
+                tempo.dots = *dots;
+                tempo.per_minute.clone_from(per_minute);
+                tempo.parentheses = *parentheses;
+            }
+        }
+
+        Some(PlaceMarks {
+            text,
+            tempo,
             rehearsal,
             repeats,
-            metronome: matches!(
-                self.held_alone(held),
-                Some((DirectionKind::Metronome { .. }, _))
-            ),
+            metronome: alone.is_some_and(|(directions, index, _)| is_metronome(directions, index)),
         })
     }
 
     /// What `change` to the marks at `held` takes. `None` where nothing would
     /// change.
     pub fn mark_set(&self, held: &[Source], change: &MarkChange) -> Option<Vec<Command>> {
-        let own = match change {
-            MarkChange::Text(_) | MarkChange::Tempo(_) => return None,
-            MarkChange::Rehearsal(_) => is_rehearsal,
-            MarkChange::Repeat(_) => is_repeat_sign,
-        };
-        let place = self.mark_place(held, own)?;
-        let (events, time) = self.sounding(place.part, place.staff, place.measure)?;
-        let measure = &self.score.parts[place.part].staves[place.staff].measures[place.measure];
-        let directions = || {
-            events.iter().flat_map(|sounding| {
-                sounding
-                    .event
-                    .directions()
-                    .iter()
-                    .enumerate()
-                    .map(move |(index, direction)| (sounding, index, direction))
-            })
-        };
         let mut rewritten = Rewritten::new();
-        let (moment, added) = match *change {
-            MarkChange::Text(_) | MarkChange::Tempo(_) => return None,
-            MarkChange::Rehearsal(chosen) => {
-                let moment = place.alone.unwrap_or_default();
-                let position = (place.measure, moment);
-                let standing: HashSet<(Id, usize)> = directions()
-                    .filter(|(sounding, _, direction)| {
-                        matches!(direction.kind, DirectionKind::Rehearsal { .. })
-                            && sounding.onset + direction.offset == moment
-                    })
-                    .map(|(sounding, index, _)| (sounding.event.id(), index))
-                    .collect();
-                let mut marks = self.rehearsals();
-                let here: Vec<usize> = (0..marks.len())
-                    .filter(|&at| marks[at].on.iter().any(|on| standing.contains(on)))
-                    .collect();
-                let earlier = marks
-                    .iter()
-                    .enumerate()
-                    .rfind(|(at, mark)| {
-                        !here.contains(at)
-                            && (mark.bar, mark.at) < position
-                            && mark.style == Some(chosen)
-                    })
-                    .map(|(_, mark)| mark);
-                let text = match chosen {
-                    RehearsalStyle::Measure => measure.number.to_string(),
-                    RehearsalStyle::Letter => earlier
-                        .and_then(|mark| successor(&mark.text, chosen))
-                        .unwrap_or_else(|| "A".to_owned()),
-                    RehearsalStyle::Number => earlier
-                        .and_then(|mark| successor(&mark.text, chosen))
-                        .unwrap_or_else(|| "1".to_owned()),
-                };
-                let enclosure = earlier.map_or(
-                    match chosen {
-                        RehearsalStyle::Number => Enclosure::Circle,
-                        _ => Enclosure::Rectangle,
-                    },
-                    |mark| mark.enclosure,
-                );
-                // Uncircled, a number that equals its bar's reads as a measure number.
-                // Choosing again what put it there must still take it off.
-                let same = |mark: &Rehearsal| mark.text == text && mark.enclosure == enclosure;
-                let off = here
-                    .iter()
-                    .any(|&at| marks[at].style == Some(chosen) || same(&marks[at]));
-                for &at in &here {
-                    if off && same(&marks[at]) {
-                        marks[at].style = Some(chosen);
-                    }
-                    taken_off(&mut marks, at);
-                    if !off {
-                        let mark = &mut marks[at];
-                        mark.gone = false;
-                        mark.replaced = true;
-                        mark.enclosure = enclosure;
-                        mark.text.clone_from(&text);
-                    }
-                }
-                if !off && chosen != RehearsalStyle::Measure {
-                    moved_on(&mut marks, position, chosen, &text);
-                }
-                self.write_rehearsals(&marks, &mut rewritten);
-                let added = here
-                    .is_empty()
-                    .then_some((DirectionKind::Rehearsal { text, enclosure }, None));
-                (moment, added)
-            }
-            MarkChange::Repeat(sign) => {
-                let words = sign.words();
-                // Also with a sign held: "Fine" ends the bar whatever stands at
-                // its start.
-                let moment = if words.is_some() {
-                    measure.length(&time)
-                } else {
-                    Beats::default()
-                };
-                let mut stands = false;
-                for (sounding, index, direction) in directions() {
-                    if sign.is(&direction.kind) {
-                        stands = true;
-                        self.slots(&mut rewritten, sounding.event.id())[index] = None;
-                    }
-                }
-                let added = (!stands).then(|| match words {
-                    Some(words) => (
-                        DirectionKind::Words {
-                            text: words.to_owned(),
-                            italic: false,
-                            bold: true,
-                            size: None,
-                        },
-                        // The words end at the barline.
-                        Some(DirectionAlign::Right),
-                    ),
-                    None if sign == RepeatSign::Segno => (DirectionKind::Segno, None),
-                    None => (DirectionKind::Coda, None),
-                });
-                (moment, added)
-            }
-        };
-
-        if let Some((kind, align)) = added {
-            // The event starting there, else the one sounding, else the last
-            // to start before.
-            let host = events.iter().min_by_key(|sounding| {
-                let (class, away) = if sounding.onset == moment {
-                    (0, Beats::default())
-                } else if sounding.onset < moment && moment < sounding.end {
-                    (1, Beats::default())
-                } else if sounding.onset < moment {
-                    (2, moment - sounding.onset)
-                } else {
-                    (3, sounding.onset - moment)
-                };
-                (class, away, sounding.voice)
-            })?;
-            self.slots(&mut rewritten, host.event.id())
-                .push(Some(Direction {
-                    kind,
-                    placement: None,
-                    source_height: None,
-                    offset: moment - host.onset,
-                    shift: 0,
-                    align,
-                }));
+        match change {
+            MarkChange::Text(text) => self.set_text(held, text, &mut rewritten)?,
+            MarkChange::Tempo(tempo) => self.set_tempo(held, tempo, &mut rewritten)?,
+            MarkChange::Rehearsal(style) => self.set_rehearsal(held, *style, &mut rewritten)?,
+            MarkChange::Repeat(sign) => self.set_repeat(held, *sign, &mut rewritten)?,
         }
-
         let commands: Vec<Command> = set_directions(rewritten).collect();
         (!commands.is_empty()).then_some(commands)
+    }
+
+    fn set_text(
+        &self,
+        held: &[Source],
+        change: &StaffText,
+        rewritten: &mut Rewritten,
+    ) -> Option<()> {
+        let text = change.text.trim();
+        if let Some((directions, index, place)) = self.held_alone(held)
+            && let Some(was) = staff_words(directions, index)
+        {
+            let id = held[0].id;
+            if text.is_empty() {
+                self.slots(rewritten, id)[index] = None;
+                return Some(());
+            }
+            let turned = change.kind != was.kind;
+            if !turned && text == was.text.trim() {
+                return Some(());
+            }
+            if turned {
+                let (events, _) = self.sounding(place.part, place.staff, place.measure)?;
+                self.part_from_words(&events, place.moment, rewritten);
+            }
+            let sung = self.is_sung(place.part, place.staff);
+            let direction = self.slots(rewritten, id)[index].as_mut()?;
+            if let DirectionKind::Words {
+                text: said,
+                italic,
+                bold,
+                ..
+            } = &mut direction.kind
+            {
+                text.clone_into(said);
+                if turned {
+                    let (slanted, placement) = style_for(change.kind, sung);
+                    (*italic, *bold) = (slanted, false);
+                    direction.placement = placement;
+                    // An imported height would keep it on the old side.
+                    direction.source_height = None;
+                }
+            }
+            return Some(());
+        }
+        if text.is_empty() {
+            return Some(());
+        }
+
+        // The staff, event and moment of each new mark.
+        let mut hosts = Vec::new();
+        let own = self
+            .held_alone(held)
+            .filter(|(directions, index, _)| is_text_mark(directions, *index));
+        if own.is_some() || change.kind == TextKind::TempoAlteration {
+            let place = self.mark_place(held, is_text_mark)?;
+            let (events, _) = self.sounding(place.part, place.staff, place.measure)?;
+            let found = host(&events, place.moment)?;
+            let offset = place.moment - found.onset;
+            hosts.push((place, found.event.id(), offset));
+        } else {
+            // Once in each part, on its top held staff.
+            let ids: Vec<Id> = held.iter().map(|source| source.id).collect();
+            for events in self.top_held(&ids) {
+                let bar = events.keys().map(|&(_, at)| at.measure).min()?;
+                let (moment, at, id) = events
+                    .into_iter()
+                    .filter(|&((_, at), _)| at.measure == bar)
+                    .filter_map(|((voice, at), id)| Some(((self.onset_of(at)?, voice), at, id)))
+                    .min_by_key(|&(order, ..)| order)
+                    .map(|((moment, _), at, id)| (moment, at, id))?;
+                let place = MarkPlace {
+                    part: at.part,
+                    staff: at.staff,
+                    measure: at.measure,
+                    moment,
+                    alone: None,
+                };
+                hosts.push((place, id, Beats::default()));
+            }
+        }
+        if hosts.is_empty() {
+            return None;
+        }
+
+        for (place, id, offset) in hosts {
+            let (events, _) = self.sounding(place.part, place.staff, place.measure)?;
+            self.part_from_words(&events, place.moment, rewritten);
+            let (italic, placement) = style_for(change.kind, self.is_sung(place.part, place.staff));
+            self.slots(rewritten, id).push(Some(Direction {
+                placement,
+                offset,
+                ..plain_mark(DirectionKind::Words {
+                    text: text.to_owned(),
+                    italic,
+                    bold: false,
+                    size: None,
+                })
+            }));
+        }
+        Some(())
+    }
+
+    /// Stands alone each metronome mark at `moment` that has no tempo words
+    /// before it, so that the engraver does not set it after words put there.
+    fn part_from_words(&self, events: &[Sounding<'_>], moment: Beats, rewritten: &mut Rewritten) {
+        let mut worded = false;
+        for (event, index) in standing_at(events, moment) {
+            let directions = event.directions();
+            if is_tempo(directions, index) {
+                worded = true;
+            } else if is_metronome(directions, index)
+                && !worded
+                && directions[index].align.is_none()
+                && let Some(mark) = &mut self.slots(rewritten, event.id())[index]
+            {
+                mark.align = Some(DirectionAlign::Left);
+            }
+        }
+    }
+
+    /// Whether anything is sung on a staff, as the engraver reads it.
+    fn is_sung(&self, part: usize, staff: usize) -> bool {
+        self.score.parts[part].staves[staff]
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.voices)
+            .flat_map(|voice| &voice.events)
+            .any(|event| matches!(event, Event::Chord(chord) if !chord.lyrics.is_empty()))
+    }
+
+    fn set_tempo(
+        &self,
+        held: &[Source],
+        change: &TempoText,
+        rewritten: &mut Rewritten,
+    ) -> Option<()> {
+        let place = self.mark_place(held, is_tempo_mark)?;
+        let (events, _) = self.sounding(place.part, place.staff, place.measure)?;
+        let text = Some(change.text.trim()).filter(|text| !text.is_empty());
+        let rate = Some(change.per_minute.trim()).filter(|rate| !rate.is_empty());
+        let metronome = rate.map(|rate| DirectionKind::Metronome {
+            beat: change.beat,
+            dots: change.dots,
+            per_minute: rate.to_owned(),
+            parentheses: change.parentheses,
+        });
+        let there = tempo_at(&events, place.moment);
+
+        let (event, offset, words_at, metronome_at) = match &there {
+            Some(there) => {
+                let first = there.words.or(there.metronome)?;
+                let offset = there.event.directions()[first].offset;
+                (there.event, offset, there.words, there.metronome)
+            }
+            None => {
+                let found = host(&events, place.moment)?;
+                (found.event, place.moment - found.onset, None, None)
+            }
+        };
+        let had = event.directions();
+        let mut list: Vec<Direction> = had.to_vec();
+
+        // Each half that stays is rewritten where it is. Text that differs
+        // only in the spaces around it is left as it was.
+        if let (Some(at), Some(text)) = (words_at, text)
+            && let DirectionKind::Words { text: said, .. } = &mut list[at].kind
+            && said.trim() != text
+        {
+            text.clone_into(said);
+        }
+        if let (Some(at), Some(metronome)) = (metronome_at, &metronome) {
+            let same = matches!(
+                (&list[at].kind, metronome),
+                (
+                    DirectionKind::Metronome { beat, dots, per_minute, parentheses },
+                    DirectionKind::Metronome {
+                        beat: new_beat,
+                        dots: new_dots,
+                        per_minute: new_rate,
+                        parentheses: new_parentheses,
+                    },
+                ) if beat == new_beat
+                    && dots == new_dots
+                    && per_minute.trim() == new_rate
+                    && parentheses == new_parentheses
+            );
+            if !same {
+                list[at].kind = metronome.clone();
+            }
+        }
+
+        let added_words = text.filter(|_| words_at.is_none()).map(|text| {
+            plain_mark(DirectionKind::Words {
+                text: text.to_owned(),
+                italic: false,
+                bold: true,
+                size: None,
+            })
+        });
+        let added_metronome = metronome
+            .clone()
+            .filter(|_| metronome_at.is_none())
+            .map(plain_mark);
+        let turned =
+            text.is_some() != words_at.is_some() || metronome.is_some() != metronome_at.is_some();
+
+        // Where the halves end up, counted in the list before anything leaves.
+        let outermost = had
+            .iter()
+            .position(|direction| matches!(direction.kind, DirectionKind::Rehearsal { .. }))
+            .unwrap_or(had.len());
+        let mut words = words_at;
+        let mut mark = metronome_at;
+        if let Some(added) = added_words {
+            let at = mark.unwrap_or(outermost);
+            let placement = mark.map(|mark| list[mark].placement);
+            list.insert(
+                at,
+                Direction {
+                    placement: placement.flatten(),
+                    offset,
+                    ..added
+                },
+            );
+            words = Some(at);
+            mark = mark.map(|mark| mark + 1);
+        }
+        if let Some(added) = added_metronome {
+            let at = words.map_or(outermost, |words| words + 1);
+            let placement = words.map(|words| list[words].placement);
+            list.insert(
+                at,
+                Direction {
+                    placement: placement.flatten(),
+                    offset,
+                    ..added
+                },
+            );
+            mark = Some(at);
+        }
+
+        if turned && let (Some(_), Some(mark)) = (&metronome, mark) {
+            let beside = words.filter(|_| text.is_some() && words == mark.checked_sub(1));
+            if let Some(words) = beside {
+                // What the engraver asks of both to set them side by side.
+                if list[words].align != Some(DirectionAlign::Left) {
+                    list[words].align = None;
+                }
+                list[mark].align = None;
+                list[mark].shift = 0;
+            } else {
+                list[mark].align = Some(DirectionAlign::Left);
+            }
+        }
+
+        let gone = [
+            words.filter(|_| text.is_none()),
+            mark.filter(|_| metronome.is_none()),
+        ];
+        let left = list
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| !gone.contains(&Some(*index)))
+            .map(|(_, direction)| direction)
+            .collect::<Vec<_>>();
+        if left != had {
+            *self.slots(rewritten, event.id()) = left.into_iter().map(Some).collect();
+        }
+        Some(())
+    }
+
+    fn set_rehearsal(
+        &self,
+        held: &[Source],
+        chosen: RehearsalStyle,
+        rewritten: &mut Rewritten,
+    ) -> Option<()> {
+        let place = self.mark_place(held, is_rehearsal)?;
+        let (events, _) = self.sounding(place.part, place.staff, place.measure)?;
+        let measure = &self.score.parts[place.part].staves[place.staff].measures[place.measure];
+        let moment = place.alone.unwrap_or_default();
+        let position = (place.measure, moment);
+        let standing: HashSet<(Id, usize)> = standing_at(&events, moment)
+            .filter(|(event, index)| is_rehearsal(event.directions(), *index))
+            .map(|(event, index)| (event.id(), index))
+            .collect();
+        let mut marks = self.rehearsals();
+        let here: Vec<usize> = (0..marks.len())
+            .filter(|&at| marks[at].on.iter().any(|on| standing.contains(on)))
+            .collect();
+        let earlier = marks
+            .iter()
+            .enumerate()
+            .rfind(|(at, mark)| {
+                !here.contains(at) && (mark.bar, mark.at) < position && mark.style == Some(chosen)
+            })
+            .map(|(_, mark)| mark);
+        let text = match chosen {
+            RehearsalStyle::Measure => measure.number.to_string(),
+            RehearsalStyle::Letter => earlier
+                .and_then(|mark| successor(&mark.text, chosen))
+                .unwrap_or_else(|| "A".to_owned()),
+            RehearsalStyle::Number => earlier
+                .and_then(|mark| successor(&mark.text, chosen))
+                .unwrap_or_else(|| "1".to_owned()),
+        };
+        let enclosure = earlier.map_or(
+            match chosen {
+                RehearsalStyle::Number => Enclosure::Circle,
+                _ => Enclosure::Rectangle,
+            },
+            |mark| mark.enclosure,
+        );
+        // Uncircled, a number that equals its bar's reads as a measure number.
+        // Choosing again what put it there must still take it off.
+        let same = |mark: &Rehearsal| mark.text == text && mark.enclosure == enclosure;
+        let off = here
+            .iter()
+            .any(|&at| marks[at].style == Some(chosen) || same(&marks[at]));
+        for &at in &here {
+            if off && same(&marks[at]) {
+                marks[at].style = Some(chosen);
+            }
+            taken_off(&mut marks, at);
+            if !off {
+                let mark = &mut marks[at];
+                mark.gone = false;
+                mark.replaced = true;
+                mark.enclosure = enclosure;
+                mark.text.clone_from(&text);
+            }
+        }
+        if !off && chosen != RehearsalStyle::Measure {
+            moved_on(&mut marks, position, chosen, &text);
+        }
+        self.write_rehearsals(&marks, rewritten);
+        if here.is_empty() {
+            let found = host(&events, moment)?;
+            self.slots(rewritten, found.event.id())
+                .push(Some(Direction {
+                    offset: moment - found.onset,
+                    ..plain_mark(DirectionKind::Rehearsal { text, enclosure })
+                }));
+        }
+        Some(())
+    }
+
+    fn set_repeat(
+        &self,
+        held: &[Source],
+        sign: RepeatSign,
+        rewritten: &mut Rewritten,
+    ) -> Option<()> {
+        let place = self.mark_place(held, is_repeat_sign)?;
+        let (events, time) = self.sounding(place.part, place.staff, place.measure)?;
+        let measure = &self.score.parts[place.part].staves[place.staff].measures[place.measure];
+        let mut stands = false;
+        for sounding in &events {
+            for (index, direction) in sounding.event.directions().iter().enumerate() {
+                if sign.is(&direction.kind) {
+                    stands = true;
+                    self.slots(rewritten, sounding.event.id())[index] = None;
+                }
+            }
+        }
+        if stands {
+            return Some(());
+        }
+        let words = sign.words();
+        // Also with a sign held: "Fine" ends the bar whatever stands at its
+        // start.
+        let moment = if words.is_some() {
+            measure.length(&time)
+        } else {
+            Beats::default()
+        };
+        let (kind, align) = match words {
+            Some(words) => (
+                DirectionKind::Words {
+                    text: words.to_owned(),
+                    italic: false,
+                    bold: true,
+                    size: None,
+                },
+                // The words end at the barline.
+                Some(DirectionAlign::Right),
+            ),
+            None if sign == RepeatSign::Segno => (DirectionKind::Segno, None),
+            None => (DirectionKind::Coda, None),
+        };
+        let found = host(&events, moment)?;
+        self.slots(rewritten, found.event.id())
+            .push(Some(Direction {
+                offset: moment - found.onset,
+                align,
+                ..plain_mark(kind)
+            }));
+        Some(())
     }
 
     /// What taking off the directions `picked` does to the rehearsal marks:
@@ -589,15 +1048,20 @@ impl Session {
     /// Where a change goes. A mark held alone is its own place only for a
     /// change of its own kind, which `own` tells. Otherwise its event counts
     /// as held.
-    fn mark_place(&self, held: &[Source], own: fn(&DirectionKind) -> bool) -> Option<MarkPlace> {
+    fn mark_place(
+        &self,
+        held: &[Source],
+        own: fn(&[Direction], usize) -> bool,
+    ) -> Option<MarkPlace> {
         self.held_alone(held)
-            .filter(|(kind, _)| own(kind))
-            .map(|(_, place)| place)
+            .filter(|(directions, index, _)| own(directions, *index))
+            .map(|(.., place)| place)
             .or_else(|| self.held_place(held))
     }
 
-    /// The direction that is all `held` names, and where it stands.
-    fn held_alone(&self, held: &[Source]) -> Option<(&DirectionKind, MarkPlace)> {
+    /// The direction that is all `held` names, as its event's list and its
+    /// place there, and where it stands.
+    fn held_alone(&self, held: &[Source]) -> Option<(&[Direction], usize, MarkPlace)> {
         let [source] = held else {
             return None;
         };
@@ -607,14 +1071,16 @@ impl Session {
         let (Located::Chord(at) | Located::Rest(at)) = self.score.locate(source.id)? else {
             return None;
         };
-        let direction = self.score.event(at)?.directions().get(index)?;
+        let directions = self.score.event(at)?.directions();
+        let moment = self.onset_of(at)? + directions.get(index)?.offset;
         let place = MarkPlace {
             part: at.part,
             staff: at.staff,
             measure: at.measure,
-            alone: Some(self.onset_of(at)? + direction.offset),
+            moment,
+            alone: Some(moment),
         };
-        Some((&direction.kind, place))
+        Some((directions, index, place))
     }
 
     /// The first bar held, on the topmost staff drawn there that has something
@@ -639,6 +1105,22 @@ impl Session {
                         .flat_map(|voice| &voice.events)
                         .any(|event| wanted.contains(&event.id()))
                 })
+            })
+            .min()?;
+        // Over every staff, since the earliest held note may be on any.
+        let moment = self
+            .score
+            .parts
+            .iter()
+            .enumerate()
+            .flat_map(|(part, held)| (0..held.staves.len()).map(move |staff| (part, staff)))
+            .filter_map(|(part, staff)| self.sounding(part, staff, measure))
+            .flat_map(|(events, _)| {
+                events
+                    .into_iter()
+                    .filter(|sounding| wanted.contains(&sounding.event.id()))
+                    .map(|sounding| sounding.onset)
+                    .collect::<Vec<_>>()
             })
             .min()?;
         // The topmost staff drawn there that has something to hang it on.
@@ -667,6 +1149,7 @@ impl Session {
             part,
             staff,
             measure,
+            moment,
             alone: None,
         })
     }
