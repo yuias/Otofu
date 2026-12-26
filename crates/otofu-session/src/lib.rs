@@ -3562,6 +3562,11 @@ impl Session {
                     if kind == Attached::Direction && *event == source.id =>
                 {
                     let had = self.event_of(*event).map_or(&[][..], Event::directions);
+                    // Past the end is a mark a part view repeats, which moves
+                    // along as the list before it grows.
+                    if at >= had.len() {
+                        return directions.len() == had.len();
+                    }
                     directions.get(..=at) == had.get(..=at)
                         // The same words or sign, with words added after it.
                         || directions.len() > had.len()
@@ -4749,7 +4754,13 @@ impl Session {
     }
 
     fn engrave(&self) -> Layout {
-        engrave(&self.score, &self.font, self.text.as_ref(), &self.engraved)
+        // The marks a part view repeats are only drawn: the score never holds
+        // them, so a source naming one points past the end of its list.
+        let score = match self.view {
+            View::Score => Cow::Borrowed(&self.score),
+            View::Part(id) => Cow::Owned(self.score.with_shared_marks(id)),
+        };
+        engrave(&score, &self.font, self.text.as_ref(), &self.engraved)
     }
 }
 

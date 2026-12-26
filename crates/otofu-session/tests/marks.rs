@@ -1741,3 +1741,433 @@ fn tempo_words_deleted_leave_the_metronome_alone() {
         [bold("Allegro"), beside("120")]
     );
 }
+
+fn viewed(score: Score, font: SmuflFont, part: usize) -> Session {
+    let mut session = opened(score, font);
+    view(&mut session, part);
+    session
+}
+
+fn view(session: &mut Session, part: usize) {
+    let id = session.score().parts[part].id;
+    session.set_view(View::Part(id)).expect("a part");
+}
+
+fn ending(said: &str, offset: Beats) -> Direction {
+    Direction {
+        offset,
+        align: Some(DirectionAlign::Right),
+        ..bold(said)
+    }
+}
+
+/// The directions the shown part is drawn with in one event, past the end of
+/// those the score holds as well.
+fn shown(session: &Session, bar: usize, index: usize) -> Vec<Direction> {
+    session.shown_score().parts[0].staves[0].measures[bar].voices[0].events[index]
+        .directions()
+        .to_vec()
+}
+
+fn every_shown(session: &Session) -> Vec<Direction> {
+    session.shown_score().parts[0].staves[0]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .flat_map(Event::directions)
+        .cloned()
+        .collect()
+}
+
+/// Whether the pages are those the score alone engraves, nothing repeated.
+fn as_written(session: &Session) -> bool {
+    let bare = otofu_engrave::engrave(
+        session.score(),
+        session.music_font(),
+        &NominalText,
+        session.view_options(),
+    );
+    bare == *session.layout()
+}
+
+fn gathered(session: &Session, part: usize, bar: usize) -> usize {
+    let range = BarRange::one(BarAt {
+        part,
+        staff: 0,
+        measure: bar,
+    });
+    session.bars_held(&range).expect("drawn").ids.len()
+}
+
+fn right_of_bar(session: &Session, part: usize, bar: usize) -> f32 {
+    let range = BarRange::one(BarAt {
+        part,
+        staff: 0,
+        measure: bar,
+    });
+    session.bars_in(0, &range)[0].right
+}
+
+#[test]
+fn shared_marks_show_in_a_part_view() {
+    let mut score = scored(vec![
+        vec![quarters(), quarters(), quarters()],
+        vec![whole(), whole(), whole()],
+    ]);
+    for held in [
+        bold("Allegro"),
+        beside("120"),
+        letter("A"),
+        direction(DirectionKind::Segno),
+    ] {
+        put(&mut score, 0, 0, 0, held);
+    }
+    put(
+        &mut score,
+        0,
+        1,
+        0,
+        styled("rit.", true, Some(Placement::Above)),
+    );
+    put(
+        &mut score,
+        0,
+        1,
+        3,
+        ending("D.S. al Coda", Beats::new(1, 4)),
+    );
+    put(&mut score, 0, 2, 0, direction(DirectionKind::Coda));
+    let mut session = viewed(score, font_or_skip!(), 1);
+
+    // The rehearsal mark goes on last, outermost of those at its moment.
+    assert_eq!(
+        shown(&session, 0, 0),
+        [
+            bold("Allegro"),
+            beside("120"),
+            direction(DirectionKind::Segno),
+            letter("A")
+        ]
+    );
+    let host = event(&session, 1, 0, 0);
+    for index in 0..4 {
+        assert!(!ink(&session, mark(host, index)).is_empty(), "{index}");
+    }
+    assert!(follows(&session, host, 0, 1));
+    assert!(!ink(&session, mark(event(&session, 1, 2, 0), 0)).is_empty());
+
+    // The cello's whole note starts the bar whose end the words stand at.
+    let ds = mark(event(&session, 1, 1, 0), 1);
+    let (_, right) = across(&session, ds);
+    let barline = right_of_bar(&session, 1, 1);
+    assert!(
+        (barline - 0.5..=barline + 0.01).contains(&right),
+        "{right} against {barline}"
+    );
+
+    // A mark of another part changes the pages of this one.
+    let flute = event(&session, 0, 0, 0);
+    let changed = session
+        .apply(vec![Command::SetDirections {
+            event: flute,
+            directions: vec![bold("Adagio")],
+        }])
+        .expect("applies");
+    assert_eq!(changed.redraw, [0]);
+    assert_eq!(shown(&session, 0, 0), [bold("Adagio")]);
+    assert_eq!(session.undo().expect("an edit").redraw, [0]);
+    assert_eq!(shown(&session, 0, 0).len(), 4);
+}
+
+#[test]
+fn shared_marks_break_a_gathered_rest() {
+    let mut score = scored(vec![
+        (0..8).map(|_| quarters()).collect(),
+        (0..8).map(|_| silent()).collect(),
+    ]);
+    put(&mut score, 0, 1, 0, letter("A"));
+    put(&mut score, 0, 4, 3, ending("Fine", Beats::new(1, 4)));
+    let session = viewed(score, font_or_skip!(), 1);
+
+    for (bar, run) in [(0, 1), (1, 3), (3, 3), (4, 1), (5, 3), (7, 3)] {
+        assert_eq!(gathered(&session, 1, bar), run, "bar {bar}");
+    }
+    let fine = mark(event(&session, 1, 4, 0), 0);
+    let (left, right) = across(&session, fine);
+    let barline = right_of_bar(&session, 1, 4);
+    assert!(
+        (barline - 0.5..=barline + 0.01).contains(&right),
+        "{right} against {barline}"
+    );
+    let range = BarRange::one(BarAt {
+        part: 1,
+        staff: 0,
+        measure: 4,
+    });
+    assert!(left > session.bars_in(0, &range)[0].left);
+    // Only the pages are told the rest is one bar long.
+    assert!(
+        session.shown_score().parts[0].staves[0]
+            .measures
+            .iter()
+            .all(|measure| measure.multiple_rest.is_none())
+    );
+}
+
+#[test]
+fn shared_marks_are_not_doubled() {
+    let marked = |score: &mut Score, part: usize| {
+        for held in [
+            bold("Allegro"),
+            beside("120"),
+            letter("A"),
+            direction(DirectionKind::Segno),
+        ] {
+            put(score, part, 0, 0, held);
+        }
+        put(score, part, 1, 3, ending("Fine", Beats::new(1, 4)));
+    };
+    let parts = || vec![vec![quarters(), quarters()]; 3];
+    let mut score = scored(parts());
+    for part in 0..3 {
+        marked(&mut score, part);
+    }
+    let mut session = opened(score, font_or_skip!());
+    for part in 0..3 {
+        view(&mut session, part);
+        assert!(as_written(&session), "part {part}");
+    }
+
+    // Held by two others, each comes once.
+    let mut score = scored(parts());
+    marked(&mut score, 0);
+    marked(&mut score, 1);
+    let session = viewed(score, font_or_skip!(), 2);
+    assert_eq!(every_shown(&session).len(), 5);
+
+    // A part that holds them itself while the others hold nothing, and a score
+    // of one part.
+    for count in [3, 1] {
+        let mut score = scored(vec![vec![quarters(), quarters()]; count]);
+        marked(&mut score, count - 1);
+        put(&mut score, count - 1, 0, 1, beside("90"));
+        let session = viewed(score, font_or_skip!(), count - 1);
+        assert!(as_written(&session), "{count} parts");
+    }
+
+    // The part's own words serve as the tempo's, in any style; an offset for
+    // playback alone does not part the metronome mark from them.
+    let mut score = scored(vec![vec![quarters(), quarters()]; 2]);
+    put(&mut score, 0, 0, 0, bold("Allegro"));
+    put(
+        &mut score,
+        0,
+        0,
+        0,
+        Direction {
+            offset: Beats::new(1, 16),
+            ..beside("120")
+        },
+    );
+    put(
+        &mut score,
+        0,
+        1,
+        0,
+        styled("rit.", true, Some(Placement::Above)),
+    );
+    put(&mut score, 1, 0, 0, words("allegro ", false));
+    put(&mut score, 1, 1, 0, styled("rit.", true, None));
+    let session = viewed(score, font_or_skip!(), 1);
+    assert_eq!(
+        shown(&session, 0, 0),
+        [words("allegro ", false), beside("120")]
+    );
+    assert!(follows(&session, event(&session, 1, 0, 0), 0, 1));
+    assert_eq!(shown(&session, 1, 0).len(), 1);
+
+    // Added words join the metronome mark the part has of theirs.
+    let mut score = scored(vec![vec![quarters()]; 2]);
+    put(&mut score, 0, 0, 0, bold("Allegro"));
+    put(&mut score, 0, 0, 0, beside("120"));
+    put(&mut score, 1, 0, 0, beside("120"));
+    let session = viewed(score, font_or_skip!(), 1);
+    assert_eq!(shown(&session, 0, 0), [beside("120"), bold("Allegro")]);
+    let host = event(&session, 1, 0, 0);
+    assert!(follows(&session, host, 1, 0));
+
+    // With other words there too, it would be set after those instead.
+    let mut score = scored(vec![vec![quarters()]; 2]);
+    put(&mut score, 0, 0, 0, bold("Allegro"));
+    put(&mut score, 0, 0, 0, beside("120"));
+    put(&mut score, 1, 0, 0, bold("Allegro"));
+    put(&mut score, 1, 0, 0, words("dolce", false));
+    let session = viewed(score, font_or_skip!(), 1);
+    assert_eq!(shown(&session, 0, 0)[2], alone("120"));
+    assert!(!follows(&session, event(&session, 1, 0, 0), 1, 2));
+
+    // A metronome mark without words of its own is not set after the part's.
+    let mut score = scored(vec![vec![quarters(), quarters()]; 2]);
+    put(&mut score, 0, 0, 0, beside("120"));
+    put(&mut score, 1, 0, 0, words("pizz.", false));
+    // Nor the part's own after words that are added alone.
+    put(
+        &mut score,
+        0,
+        1,
+        0,
+        styled("rit.", true, Some(Placement::Above)),
+    );
+    put(&mut score, 1, 1, 0, beside("60"));
+    let session = viewed(score, font_or_skip!(), 1);
+    assert_eq!(shown(&session, 0, 0), [words("pizz.", false), alone("120")]);
+    assert!(!follows(&session, event(&session, 1, 0, 0), 0, 1));
+    assert_eq!(
+        shown(&session, 1, 0),
+        [alone("60"), styled("rit.", true, Some(Placement::Above))]
+    );
+}
+
+#[test]
+fn shared_marks_leave_a_lower_solo_out() {
+    let mut score = scored(vec![vec![quarters()]; 3]);
+    put(&mut score, 0, 0, 0, bold("Allegro"));
+    put(&mut score, 0, 0, 1, bold("poco rit."));
+    put(
+        &mut score,
+        0,
+        0,
+        1,
+        direction(DirectionKind::DashesStart { number: 1 }),
+    );
+    put(&mut score, 0, 0, 2, words("dolce", false));
+    put(&mut score, 1, 0, 0, bold("Solo"));
+    put(&mut score, 1, 0, 3, ending("Fine", Beats::new(1, 4)));
+    let session = viewed(score, font_or_skip!(), 2);
+    assert_eq!(every_shown(&session), [bold("Allegro")]);
+}
+
+#[test]
+fn shared_marks_ignore_delete_and_typing() {
+    let mut score = scored(vec![
+        vec![quarters(), quarters()],
+        vec![quarters(), quarters()],
+    ]);
+    for held in [bold("Allegro"), beside("120"), letter("A")] {
+        put(&mut score, 0, 0, 0, held);
+    }
+    put(&mut score, 0, 0, 3, ending("Fine", Beats::new(1, 4)));
+    put(&mut score, 1, 0, 0, words("dolce", false));
+    let font = font_or_skip!();
+    let mut session = viewed(score, font, 1);
+    let flute = directions(&session, 0, 0, 0).to_vec();
+    let host = event(&session, 1, 0, 0);
+    let last = event(&session, 1, 0, 3);
+    let repeated = [mark(host, 1), mark(host, 2), mark(host, 3), mark(last, 0)];
+
+    for source in repeated {
+        let rect = ink(&session, source)[0];
+        let middle = otofu_drawlist::Point::new(
+            (rect.left + rect.right) / 2.0,
+            (rect.top + rect.bottom) / 2.0,
+        );
+        let hit = session.hit(0, middle, 0.0).expect("drawn marks are hit");
+        assert_eq!(hit.source.id, source.id);
+
+        assert_eq!(
+            session.wording(source.id, source.nth, MarkRole::Direction),
+            None
+        );
+        for said in ["B", ""] {
+            assert_eq!(
+                session.rewording(source.id, source.nth, MarkRole::Direction, said),
+                None
+            );
+        }
+        // Not `None`, which would take the note.
+        let erasure = session
+            .erasure(&[(source, MarkRole::Direction)])
+            .expect("a mark is held");
+        assert!(erasure.commands.is_empty(), "{source:?}");
+        let there = session.place_marks(&[source]).expect("its note is held");
+        assert!(!there.metronome);
+        assert_eq!(there.text.text, "");
+    }
+    // With a mark of its own beside it, only that goes.
+    assert_eq!(
+        erase(&mut session, &[mark(host, 0), mark(host, 1)]),
+        [
+            match &session.score().parts[1].staves[0].measures[0].voices[0].events[0] {
+                Event::Chord(chord) => chord.notes[0].id,
+                Event::Rest(rest) => rest.id,
+            }
+        ]
+    );
+    assert!(directions(&session, 1, 0, 0).is_empty());
+    session.undo().expect("the erasure");
+
+    // What else reads a mark's place copes with one past the end, and a mark
+    // put on the list does not take over the selection.
+    // The second of them, so that the list stays short of it after one more.
+    let held = [mark(host, 2)];
+    let changes = [
+        text("piu", TextKind::Expressive),
+        tempo("Presto", "180"),
+        MarkChange::Rehearsal(RehearsalStyle::Number),
+        MarkChange::Repeat(RepeatSign::Segno),
+    ];
+    for change in changes {
+        let commands = session.mark_set(&held, &change).expect("something changes");
+        assert!(session.still_picked(&held, &commands).is_empty());
+        applied(&mut session, commands);
+        assert_eq!(directions(&session, 0, 0, 0), flute, "{change:?}");
+        session.undo().expect("the change");
+    }
+    let commands = session.dynamic_set(&held, Some("f")).expect("a dynamic");
+    assert!(session.still_picked(&held, &commands).is_empty());
+    applied(&mut session, commands);
+    assert_eq!(directions(&session, 0, 0, 0), flute);
+}
+
+#[test]
+fn shared_marks_leave_the_document_alone() {
+    let mut score = scored(vec![
+        vec![quarters(), quarters()],
+        vec![quarters(), quarters()],
+    ]);
+    for held in [bold("Allegro"), beside("120"), letter("A")] {
+        put(&mut score, 0, 0, 0, held);
+    }
+    put(&mut score, 0, 1, 3, ending("Fine", Beats::new(1, 4)));
+    let mut session = opened(score, font_or_skip!());
+    let (before, file) = (saved(&session), session.document().to_file());
+    let pages = session.layout().clone();
+
+    view(&mut session, 1);
+    assert!(!as_written(&session));
+    assert_eq!(saved(&session), before);
+    assert_eq!(session.document().to_file(), file);
+    assert!(!session.can_undo());
+
+    // What is written out holds them; a copy of bars does not.
+    assert_eq!(every_shown(&session).len(), 4);
+    let range = BarRange {
+        from: BarAt {
+            part: 1,
+            staff: 0,
+            measure: 0,
+        },
+        to: BarAt {
+            part: 1,
+            staff: 0,
+            measure: 1,
+        },
+        stack: false,
+    };
+    let copied = session.copy_bars(&range).expect("the bars");
+    assert!(!copied.contains("Allegro") && !copied.contains("Fine"));
+
+    session.set_view(View::Score).expect("the score");
+    assert!(*session.layout() == pages);
+}

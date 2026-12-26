@@ -4,7 +4,7 @@
 use crate::hairpins::Rewritten;
 use crate::{BarAt, BarRange, Session, filled_value};
 use otofu_engrave::layout::{Attached, Source};
-use otofu_model::score::is_tempo_words;
+use otofu_model::score::{host_rank, is_tempo_words};
 use otofu_model::{
     Beats, Command, Direction, DirectionAlign, DirectionKind, Enclosure, Event, Id, Located,
     NoteValue, Placement, TimeSignature,
@@ -355,18 +355,9 @@ struct MarkPlace {
 /// The first of the events that starts at `moment`, else the one sounding
 /// there, else the last to start before; lowest voice first.
 fn host<'a, 'b>(events: &'a [Sounding<'b>], moment: Beats) -> Option<&'a Sounding<'b>> {
-    events.iter().min_by_key(|sounding| {
-        let (class, away) = if sounding.onset == moment {
-            (0, Beats::default())
-        } else if sounding.onset < moment && moment < sounding.end {
-            (1, Beats::default())
-        } else if sounding.onset < moment {
-            (2, moment - sounding.onset)
-        } else {
-            (3, sounding.onset - moment)
-        };
-        (class, away, sounding.voice)
-    })
+    events
+        .iter()
+        .min_by_key(|sounding| host_rank(sounding.onset, sounding.end, sounding.voice, moment))
 }
 
 /// Every direction standing at `moment`, in any voice, with its event and its

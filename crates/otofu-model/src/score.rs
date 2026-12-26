@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::duration::{Beats, Duration, NoteValue, NoteheadShape, TupletRatio};
 use crate::pitch::{Accidental, Pitch, Step};
@@ -934,6 +934,121 @@ fn opens_a_line(directions: &[Direction], index: usize) -> bool {
         directions.get(index + 1).map(|next| &next.kind),
         Some(DirectionKind::DashesStart { .. } | DirectionKind::BracketStart { .. })
     )
+}
+
+/// How good an event sounding from `onset` to `end` is for hanging a mark that
+/// stands at `moment` of its bar; the lowest rank wins. The event starting
+/// there, else the one sounding there, else the last to start before; then the
+/// lowest voice.
+pub fn host_rank(onset: Beats, end: Beats, voice: u8, moment: Beats) -> (u8, Beats, u8) {
+    let (class, away) = if onset == moment {
+        (0, Beats::default())
+    } else if onset < moment && moment < end {
+        (1, Beats::default())
+    } else if onset < moment {
+        (2, moment - onset)
+    } else {
+        (3, onset - moment)
+    };
+    (class, away, voice)
+}
+
+/// An event of a bar, where it is and when it sounds.
+struct Timed<'a> {
+    voice: usize,
+    number: u8,
+    index: usize,
+    onset: Beats,
+    end: Beats,
+    event: &'a Event,
+}
+
+/// The events of each bar of a staff.
+fn timed(staff: &Staff) -> Vec<Vec<Timed<'_>>> {
+    let mut time = TimeSignature::new(4, 4);
+    staff
+        .measures
+        .iter()
+        .map(|measure| {
+            if let Some(stated) = &measure.attributes.time {
+                time = stated.clone();
+            }
+            let mut events = Vec::new();
+            for (voice, held) in measure.voices.iter().enumerate() {
+                let mut onset = Beats::default();
+                for (index, event) in held.events.iter().enumerate() {
+                    let end = onset + event.whole_notes(&time);
+                    events.push(Timed {
+                        voice,
+                        number: held.number,
+                        index,
+                        onset,
+                        end,
+                        event,
+                    });
+                    onset = end;
+                }
+            }
+            events
+        })
+        .collect()
+}
+
+/// The words the metronome mark at `directions[index]` is written with: those
+/// right before it, else other tempo words at its offset.
+fn metronome_words(directions: &[Direction], index: usize) -> Option<usize> {
+    if !matches!(directions[index].kind, DirectionKind::Metronome { .. }) {
+        return None;
+    }
+    // Right-aligned words are "Fine" and the like, which end a bar.
+    let usable = |at: usize| {
+        is_tempo_words(directions, at) && directions[at].align != Some(DirectionAlign::Right)
+    };
+    index
+        .checked_sub(1)
+        .filter(|&before| usable(before))
+        .or_else(|| {
+            (0..directions.len())
+                .find(|&at| directions[at].offset == directions[index].offset && usable(at))
+        })
+}
+
+/// Where each direction of an event stands in its bar. A metronome mark stands
+/// with its words: the engraver draws it beside them whatever its own offset,
+/// which an import may set for playback alone.
+fn moments<'a>(timed: &Timed<'a>) -> impl Iterator<Item = (usize, Beats)> + use<'a> {
+    let (onset, directions) = (timed.onset, timed.event.directions());
+    (0..directions.len()).map(move |index| {
+        let at = metronome_words(directions, index).unwrap_or(index);
+        (index, onset + directions[at].offset)
+    })
+}
+
+/// Whether two marks of one bar say the same thing, so that one is enough.
+/// Words are told apart by what they say, so that "Allegro" and "Fine" both
+/// stay, and signs and words count once in a bar wherever they stand in it.
+fn repeats((first, at): (&DirectionKind, Beats), (second, then): (&DirectionKind, Beats)) -> bool {
+    match (first, second) {
+        (DirectionKind::Rehearsal { .. }, DirectionKind::Rehearsal { .. })
+        | (DirectionKind::Metronome { .. }, DirectionKind::Metronome { .. }) => at == then,
+        (DirectionKind::Segno, DirectionKind::Segno)
+        | (DirectionKind::Coda, DirectionKind::Coda) => true,
+        (DirectionKind::Words { text, .. }, DirectionKind::Words { text: other, .. }) => {
+            text.trim().to_lowercase() == other.trim().to_lowercase()
+        }
+        _ => false,
+    }
+}
+
+/// A mark for every player as another part holds it: words, a sign or
+/// rehearsal mark, or a metronome mark with its words.
+struct Shared {
+    bar: usize,
+    moment: Beats,
+    words: Option<Direction>,
+    mark: Option<Direction>,
+    /// The engraver sets the metronome mark beside its words.
+    joined: bool,
 }
 
 /// Which part of a direction's box stands at its position along the bar.
@@ -3023,19 +3138,241 @@ impl Score {
             .map(|name| name.replace('\n', " "))
     }
 
-    /// This score with only the part `part`, for writing that part on its own.
+    /// This score with only the part `part`, for writing that part on its own,
+    /// with the marks for every player that other parts hold.
     ///
     /// Groups are dropped: they name parts by position, and a group around one
     /// part says nothing its own staves do not. `None` where no part has that
     /// id.
     pub fn part_alone(&self, part: Id) -> Option<Score> {
-        let part = self.parts.iter().find(|candidate| candidate.id == part)?;
+        let (shared, _) = self.repeating_marks(part);
+        let part = shared
+            .parts
+            .into_iter()
+            .find(|candidate| candidate.id == part)?;
         Some(Score {
             next_id: self.next_id,
             info: self.info.clone(),
-            parts: vec![part.clone()],
+            parts: vec![part],
             groups: Vec::new(),
         })
+    }
+
+    /// This score with the marks for every player that other parts hold
+    /// repeated on the top staff of `part`, for engraving that part on its own.
+    ///
+    /// Only for showing: the repeated marks must never reach the document. They
+    /// come after an event's own directions, so that the place of each of those
+    /// in its list is unchanged.
+    pub fn with_shared_marks(&self, part: Id) -> Score {
+        let (mut score, inside) = self.repeating_marks(part);
+        // The engraver gathers the silent bars that follow a bar into its rest,
+        // and would then draw a mark from inside that bar at the start of them,
+        // a "Fine" before the bar it ends. A rest of one bar gathers none.
+        for staff in score
+            .parts
+            .iter_mut()
+            .filter(|held| held.id == part)
+            .flat_map(|held| &mut held.staves)
+        {
+            for &bar in &inside {
+                if let Some(measure) = staff.measures.get_mut(bar) {
+                    measure.multiple_rest = Some(1);
+                }
+            }
+        }
+        score
+    }
+
+    /// The score with the marks repeated, and the bars where one was put after
+    /// the start.
+    fn repeating_marks(&self, part: Id) -> (Score, BTreeSet<usize>) {
+        let mut score = self.clone();
+        let mut inside = BTreeSet::new();
+        let Some(shown) = self.parts.iter().position(|held| held.id == part) else {
+            return (score, inside);
+        };
+
+        let mut shared = Vec::new();
+        for (number, other) in self.parts.iter().enumerate() {
+            if number == shown {
+                continue;
+            }
+            for (staff, held) in other.staves.iter().enumerate() {
+                // Words are told to be for every player by their style alone,
+                // which a "Solo" lower down has too.
+                let top = number == 0 && staff == 0;
+                for (bar, events) in timed(held).iter().enumerate() {
+                    for timed in events {
+                        let directions = timed.event.directions();
+                        let taken: Vec<usize> = (0..directions.len())
+                            .filter_map(|index| metronome_words(directions, index))
+                            .collect();
+                        for (index, moment) in moments(timed) {
+                            let direction = &directions[index];
+                            if !is_for_the_score(directions, index) || taken.contains(&index) {
+                                continue;
+                            }
+                            shared.push(match direction.kind {
+                                DirectionKind::Words { .. } if !top => continue,
+                                DirectionKind::Words { .. } => Shared {
+                                    bar,
+                                    moment,
+                                    words: Some(direction.clone()),
+                                    mark: None,
+                                    joined: false,
+                                },
+                                _ => {
+                                    let words = metronome_words(directions, index)
+                                        .map(|at| &directions[at]);
+                                    // What the engraver asks of the two to set
+                                    // them side by side.
+                                    let joined = words.is_some_and(|words| {
+                                        direction.align.is_none()
+                                            && direction.shift == 0
+                                            && matches!(
+                                                words.align,
+                                                None | Some(DirectionAlign::Left)
+                                            )
+                                            && (words.placement == Some(Placement::Below))
+                                                == (direction.placement == Some(Placement::Below))
+                                    });
+                                    Shared {
+                                        bar,
+                                        moment,
+                                        words: words.cloned(),
+                                        mark: Some(direction.clone()),
+                                        joined,
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        // By bar, keeping score order. A rehearsal mark goes on last, which
+        // stacks it outermost.
+        shared.sort_by_key(|shared| {
+            let rehearsal = shared
+                .mark
+                .as_ref()
+                .is_some_and(|mark| matches!(mark.kind, DirectionKind::Rehearsal { .. }));
+            (shared.bar, rehearsal)
+        });
+
+        let staves: Vec<_> = self.parts[shown].staves.iter().map(timed).collect();
+        let Some(top) = staves.first() else {
+            return (score, inside);
+        };
+        // What the part has at each moment of the bar being filled, repeated
+        // marks included.
+        let mut there: Vec<(DirectionKind, Beats)> = Vec::new();
+        let mut filled = None;
+        for Shared {
+            bar,
+            moment,
+            words,
+            mark,
+            joined,
+        } in shared
+        {
+            if filled != Some(bar) {
+                filled = Some(bar);
+                there = staves
+                    .iter()
+                    .filter_map(|bars| bars.get(bar))
+                    .flatten()
+                    .flat_map(|timed| {
+                        moments(timed).map(|(index, moment)| {
+                            (timed.event.directions()[index].kind.clone(), moment)
+                        })
+                    })
+                    .collect();
+            }
+            let Some(events) = top.get(bar) else {
+                continue;
+            };
+            let Some(host) = events
+                .iter()
+                .min_by_key(|timed| host_rank(timed.onset, timed.end, timed.number, moment))
+            else {
+                continue;
+            };
+            let has = |direction: &Direction| {
+                there
+                    .iter()
+                    .any(|(kind, at)| repeats((&direction.kind, moment), (kind, *at)))
+            };
+            // Whether the words of this moment on the part's top staff are all
+            // the ones the metronome mark was written with. It is then set
+            // beside them, and otherwise it could be set after any of them.
+            let worded = words.as_ref().is_some_and(|words| {
+                let mut there = events
+                    .iter()
+                    .flat_map(|timed| {
+                        let held = &score.parts[shown].staves[0].measures[bar].voices[timed.voice];
+                        let directions = held.events[timed.index].directions().iter();
+                        directions.filter(|held| {
+                            timed.onset + held.offset == moment
+                                && matches!(held.kind, DirectionKind::Words { .. })
+                                && matches!(held.align, None | Some(DirectionAlign::Left))
+                        })
+                    })
+                    .peekable();
+                there.peek().is_some()
+                    && there.all(|held| repeats((&words.kind, moment), (&held.kind, moment)))
+            });
+            // Words that come with no metronome mark, as "rit." does.
+            let bare = mark.is_none();
+            let words = words.filter(|words| !has(words));
+            let mut mark = mark.filter(|mark| !has(mark));
+            // Left without the words it was written with, the engraver would
+            // set it after whatever other words the part has there.
+            if let Some(mark) = &mut mark
+                && matches!(mark.kind, DirectionKind::Metronome { .. })
+                && mark.align.is_none()
+                && !(joined && (words.is_some() || worded))
+            {
+                mark.align = Some(DirectionAlign::Left);
+            }
+            let lone = bare && words.is_some();
+
+            for mut direction in words.into_iter().chain(mark) {
+                direction.source_height = None;
+                direction.shift = 0;
+                direction.offset = moment - host.onset;
+                there.push((direction.kind.clone(), moment));
+                if moment > Beats::default() {
+                    inside.insert(bar);
+                }
+                score.parts[shown].staves[0].measures[bar].voices[host.voice].events[host.index]
+                    .directions_mut()
+                    .push(direction);
+            }
+
+            // Nor may the part's own metronome mark move beside words added on
+            // their own.
+            if !lone {
+                continue;
+            }
+            for timed in events {
+                let directions = timed.event.directions();
+                for (index, at) in moments(timed) {
+                    if at == moment
+                        && matches!(directions[index].kind, DirectionKind::Metronome { .. })
+                        && directions[index].align.is_none()
+                        && metronome_words(directions, index).is_none()
+                    {
+                        score.parts[shown].staves[0].measures[bar].voices[timed.voice].events
+                            [timed.index]
+                            .directions_mut()[index]
+                            .align = Some(DirectionAlign::Left);
+                    }
+                }
+            }
+        }
+        (score, inside)
     }
 
     /// The largest measure count across parts, which is how many measures the

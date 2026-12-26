@@ -112,6 +112,8 @@ sake:
 
 - the part alone is engraved, and silent stretches gather into multi-measure
   rests;
+- the marks for the whole score that other parts hold are repeated on its top
+  staff (see "Marks for the whole score" below);
 - the part's name is printed at the top left of the first page, set like the
   names beside the staves (flats and sharps as music glyphs) and fitted to at
   most a third of the text block beside a title, instead of beside the first
@@ -123,6 +125,27 @@ sake:
 Paper, orientation, margins, fonts, lyric and line styles, spacing and
 measure numbers are the score's. A part named only by its players' numbers is
 headed with its group's name first ("Horns in F 1 2").
+
+### Marks for the whole score
+
+Tempo and rehearsal marks and repeat signs are written once, usually over the
+top staff of the score, and every part shows them. They are repeated as the
+part is engraved or written out; the document holds each only once.
+
+- Repeated: rehearsal marks, metronome marks with their words, segno and coda
+  from any staff of another part; from the score's top staff only, tempo words
+  (bold and upright), tempo alterations such as "rit." (italic, set above) and
+  the words of repeats such as "D.C. al Fine". A bold "Solo" lower down is
+  therefore not repeated, and nor are words that open dashes or a bracket.
+- A mark the part already has is left out: a rehearsal or metronome mark at the
+  same moment, a segno or coda in the same bar, or the same words in the same
+  bar, in any style and either case. What several other parts hold comes once.
+- Each stands at its moment of the bar, whatever the part has there, so repeat
+  words still end at the barline. A part whose top staff has nothing written in
+  that bar gets no mark.
+- A gathered rest stops before a bar with a mark, as it does for the part's own
+  marks. Where the mark falls after the start of its bar, the rest stops after
+  that bar too.
 
 Changing a part's page layout in the editor saves a settings entry for that
 part in the document. From then on the part no longer follows changes to the

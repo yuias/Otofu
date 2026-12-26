@@ -21,7 +21,10 @@ or one part on its own. It appears only when the score has two or more parts.
 A part is a view of the score, not a copy: a note entered or changed in a part
 changes the one score, so every other view follows. A part on its own gathers
 its silent bars into multi-measure rests and is headed with its name, which
-can be edited like any other text. A part named only by its players' numbers
+can be edited like any other text. It shows the tempo and rehearsal marks and
+repeat signs of the whole score, wherever they are written; one that another
+part holds is changed in the full score, and in the part Delete and a
+double-click on it do nothing. A part named only by its players' numbers
 ("1 2" in a group "Horns in F") is listed and headed as "Horns in F 1 2".
 Switching view is not an edit: it takes no undo step, and a document always
 opens on the full score. A click on a gathered rest enters into its first bar;
@@ -61,7 +64,8 @@ storage, else the browser's, else English.
 - **File › Export › PDF…**, **File › Export › MusicXML…** and **File › Export ›
   Compressed MusicXML…** (`.mxl`) write the view
   shown: the PDF of the full score or of the part, and for MusicXML the whole
-  score or the part alone, with the page settings of that view. In a part the
+  score or the part alone, with the page settings of that view. A part is
+  written with the marks of the whole score it shows. In a part the
   suggested file name is `<name> - <part>.<extension>`, with the part's name
   in the picker and each of `/ \ : * ? " < > |` and every control character in
   it replaced by `_`; in the full score it is `<name>.<extension>`.

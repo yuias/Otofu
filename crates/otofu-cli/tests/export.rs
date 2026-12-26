@@ -194,3 +194,54 @@ fn export_writes_one_part_alone() {
     assert!(!refused.exists(), "a refused export left a file");
     let _ = std::fs::remove_file(&exported);
 }
+
+#[test]
+fn shared_marks_are_exported_with_a_part() {
+    use otofu_model::{DirectionKind, Event};
+
+    let tempo = r#"<direction><direction-type><words font-weight="bold">Allegro</words></direction-type></direction>
+      <note>"#;
+    let part = |name: &str| {
+        format!(
+            r#"<part id="{name}"><measure number="1">
+      <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      <note><rest measure="yes"/><duration>4</duration></note>
+    </measure></part>"#
+        )
+    };
+    let score = format!(
+        r#"<score-partwise version="4.0"><part-list>
+      <score-part id="P1"><part-name>Flute</part-name></score-part>
+      <score-part id="P2"><part-name>Cello</part-name></score-part>
+    </part-list>{}{}</score-partwise>"#,
+        part("P1").replacen("<note>", tempo, 1),
+        part("P2")
+    );
+    let source = scratch("shared-source.musicxml");
+    let exported = scratch("shared-part.musicxml");
+    std::fs::write(&source, score).expect("the scratch file must be writable");
+
+    let output = otofu(&[
+        Path::new("export"),
+        &source,
+        Path::new("--part"),
+        Path::new("P2"),
+        Path::new("-o"),
+        &exported,
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let read = read_score(&exported);
+    let _ = std::fs::remove_file(&source);
+    let _ = std::fs::remove_file(&exported);
+
+    let said: Vec<&str> = read.parts[0].staves[0].measures[0].voices[0]
+        .events
+        .iter()
+        .flat_map(Event::directions)
+        .filter_map(|direction| match &direction.kind {
+            DirectionKind::Words { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, ["Allegro"]);
+}

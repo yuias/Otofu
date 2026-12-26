@@ -1,5 +1,6 @@
 //! Command line front end for the Otofu engraver.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -551,7 +552,7 @@ fn render(args: RenderArgs) -> Result<()> {
     let (document, _) = read_input(&args.input, &args.layout)?;
     let part = resolve_part(&document.score, args.part.as_deref(), &args.input)?;
     let options = engraved_options(&document, part, &args.layout);
-    let score = &document.score;
+    let score = &engraved_score(&document.score, part);
     let assets = assets_dir(args.assets.as_deref())?;
     let font = load_font(&assets)?;
 
@@ -704,6 +705,15 @@ fn engraved_options(document: &Document, part: Option<Id>, layout: &LayoutArgs) 
     let mut options = part_options(&document.options, &document.part_layouts, part);
     apply_layout_flags(&mut options, layout);
     options
+}
+
+/// What a command engraves of `score`: all of it, or for one part the score
+/// with the marks for every player repeated on it.
+fn engraved_score(score: &Score, part: Option<Id>) -> Cow<'_, Score> {
+    match part {
+        Some(part) => Cow::Owned(score.with_shared_marks(part)),
+        None => Cow::Borrowed(score),
+    }
 }
 
 /// Turns a page on its side, unless it already is one.
@@ -900,7 +910,7 @@ fn inspect(args: InspectArgs) -> Result<()> {
     // The overlap report is read by tools, so nothing else goes before it.
     if args.overlaps {
         let options = engraved_options(&document, part, &args.layout);
-        return print_overlaps(score, &options, &args);
+        return print_overlaps(&engraved_score(score, part), &options, &args);
     }
     if let Some(title) = &score.info.title {
         println!("title    {title}");
@@ -931,7 +941,7 @@ fn inspect(args: InspectArgs) -> Result<()> {
     }
     if args.widths {
         let options = engraved_options(&document, part, &args.layout);
-        print_widths(score, &options, &args)?;
+        print_widths(&engraved_score(score, part), &options, &args)?;
     }
     Ok(())
 }

@@ -199,3 +199,46 @@ fn a_part_s_saved_settings_are_used() {
         "without:\n{without}\nwith:\n{with}"
     );
 }
+
+#[test]
+fn shared_marks_are_rendered_in_a_part() {
+    if !has_assets() {
+        return;
+    }
+    let tempo = r#"</attributes>
+      <direction><direction-type><words font-weight="bold">Allegro</words></direction-type></direction>"#;
+    let letter = r#"<measure number="3">
+      <direction><direction-type><rehearsal>A</rehearsal></direction-type></direction>"#;
+    let marked = |part: &str| {
+        part.replacen("</attributes>", tempo, 1)
+            .replacen(r#"<measure number="3">"#, letter, 1)
+    };
+    let (flute, cello) = TWO_PARTS.split_at(TWO_PARTS.find(r#"<part id="P2">"#).unwrap());
+    let render = |name: &str, score: &str| {
+        let input = scratch(&format!("{name}.musicxml"));
+        std::fs::write(&input, score).expect("the scratch file must be writable");
+        let out = scratch(&format!("{name}.svg"));
+        let widths = stdout(&otofu(&["inspect"], &input, &["--widths", "--part", "P2"]));
+        stdout(&otofu(
+            &["render"],
+            &input,
+            &["--part", "P2", "-o", out.to_str().unwrap()],
+        ));
+        let svg = std::fs::read_to_string(&out).expect("render wrote the page");
+        let _ = std::fs::remove_file(&input);
+        let _ = std::fs::remove_file(&out);
+        (widths, svg)
+    };
+
+    let (widths, shared) = render("shared", &format!("{}{cello}", marked(flute)));
+    let (_, own) = render("shared-own", &format!("{flute}{}", marked(cello)));
+    let (_, bare) = render("shared-bare", TWO_PARTS);
+
+    // The letter ends the first gathered rest.
+    assert_eq!(count(&widths, "measure "), 2, "{widths}");
+    assert!(
+        shared == own,
+        "the part draws another part's marks as its own"
+    );
+    assert!(shared != bare, "the marks are not drawn");
+}
