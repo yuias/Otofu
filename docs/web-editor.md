@@ -542,8 +542,10 @@ and so are tied notes without a syllable.
   this way: deleting inside such a syllable leaves it on its note.
 - A pasted text is spread over the notes by the same rules, in one step. Where
   it goes into an empty field or replaces all of it, spaces, line ends and
-  hyphens at its start are dropped, so that no note is skipped. Where it runs
-  out of notes, the status line says how many syllables are left.
+  hyphens at its start are dropped, so that no note is skipped.
+- On the last note the field stays, with the cursor after its syllable, so that
+  what you go on typing shows there. Where a text runs out of notes, the status
+  line says how many syllables are left.
 - Undo and Redo in the field take back and restore what was typed on that note
   only. Undo in the top bar ends typing, then takes the last step back.
 - Clicking elsewhere, a menu, or a change of view ends typing. A click on a note

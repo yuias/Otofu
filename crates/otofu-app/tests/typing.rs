@@ -710,16 +710,34 @@ fn lyrics_keys_put_spaces_and_dashes_inside_and_paste_spreads() {
     // The pasted words in one step, and the last one on leaving.
     assert_eq!(steps_since(&mut harness, &before), 2);
 
-    // A text that runs out of notes ends the typing on the last one.
+    // A text that runs out of notes leaves the field on the last one.
     lyrics_at(&mut harness, 6);
     harness.event(egui::Event::Paste("a b c d".to_owned()));
     harness.run();
-    assert!(harness.state().editor.typing().is_none());
-    assert_eq!(picked(&harness), [head(&harness, 7)]);
+    assert_eq!(stands(&harness), (7, 1, "b".to_owned()));
     assert_eq!(
         harness.state().editor.status(),
         trf(Msg::StatusLeftOver, &[("count", "2")])
     );
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(picked(&harness), [head(&harness, 7)]);
+}
+
+#[test]
+fn lyrics_typed_past_the_last_note_press_no_shortcut() {
+    let Some(mut harness) = window("past", &quarters(1, None)) else {
+        return;
+    };
+    lyrics_at(&mut harness, 2);
+    let before = score_json(&harness);
+    // R makes a rest, E enters notes and L turns stems.
+    type_keys(&mut harness, "so long rest");
+    assert_eq!(stands(&harness), (3, 1, "longrest".to_owned()));
+    press(&mut harness, Key::Escape);
+    let expected = [(2, "so", Syllabic::Single), (3, "long", Syllabic::Single)];
+    assert_eq!(verse(&harness, 1), syllables(&expected));
+    assert_eq!(steps_since(&mut harness, &before), 2);
 }
 
 #[test]
@@ -1391,12 +1409,12 @@ fn chords_are_typed_along_the_beats() {
         named(&[(1, 0, "Cm7(b5)"), (1, 1, "Bbmaj7/D"), (1, 2, "N.C.")])
     );
 
-    // A pasted text with no beat left ends the typing on the last one it
-    // reached.
+    // A pasted text with no beat left leaves the field on the last one.
     chords_at(&mut harness, 6);
     harness.event(egui::Event::Paste("Dm Em F".to_owned()));
     harness.run();
-    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(chord_stands(&harness), (1, 3, "Em".to_owned()));
+    press(&mut harness, Key::Enter);
     assert_eq!(picked(&harness), [head(&harness, 7)]);
 
     // While entering, the field leaves the selection alone.

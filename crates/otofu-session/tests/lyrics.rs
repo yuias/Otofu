@@ -490,7 +490,7 @@ struct Field {
     /// What is held is selected whole, so typing replaces it.
     selected: bool,
     ended: bool,
-    left_over: usize,
+    left_over: Option<usize>,
     /// Batches applied.
     steps: usize,
 }
@@ -503,7 +503,7 @@ impl Field {
             given: String::new(),
             selected: true,
             ended: false,
-            left_over: 0,
+            left_over: None,
             steps: 0,
         };
         field.held = field.written(session);
@@ -559,7 +559,7 @@ impl Field {
             Some(to) => {
                 let stayed = to == self.at && typed.text.as_deref() == Some(text);
                 self.at = to;
-                self.selected = typed.text.is_none();
+                self.selected = typed.text.is_none() && typed.left_over.is_none();
                 self.held = match &typed.text {
                     Some(text) => text.clone(),
                     None => self.written(session),
@@ -659,7 +659,7 @@ fn typed_skips_rests_and_tied_notes() {
 
     let mut field = Field::start(&session, 0, 0);
     field.send(&mut session, "a b c d e", Leave::End);
-    assert_eq!(field.left_over, 1);
+    assert_eq!(field.left_over, Some(1));
     assert_eq!(
         line(&session, 1),
         ["a", "b_", ".", ".", ".", "c", "d"],
@@ -1353,7 +1353,7 @@ fn typed_stays_in_its_voice() {
 
     let mut field = Field::at(&session, voice(&score, 0, 2).id(), 1);
     field.send(&mut session, "Twin-kle star", Leave::End);
-    assert_eq!(field.left_over, 1);
+    assert_eq!(field.left_over, Some(1));
     let sung = |measure, number| {
         let Event::Chord(chord) = voice(session.score(), measure, number) else {
             unreachable!()
@@ -1429,16 +1429,31 @@ fn typed_past_the_last_note_counts_what_is_left() {
 
     let mut field = Field::start(&session, 0, 0);
     field.send(&mut session, "a b c d ", Leave::Stay);
-    assert!(field.ended);
-    assert_eq!(field.left_over, 2);
+    assert_eq!(field.left_over, Some(2));
     assert_eq!(line(&session, 1), ["a", "b"]);
+    // It stays at the last note, the cursor after what is written there.
+    let last = chord(&session, 0, 1).id;
+    assert_eq!((field.place().0, field.held.as_str()), (last, "b"));
+    assert!(!field.selected);
+    undo_all(&mut session, 1, &before);
+
+    // Left at once, it ends.
+    let mut field = Field::start(&session, 0, 0);
+    field.send(&mut session, "a b c", Leave::End);
+    assert!(field.ended);
+    assert_eq!(field.left_over, Some(1));
     undo_all(&mut session, 1, &before);
 
     let mut field = Field::start(&session, 0, 0);
-    field.types(&mut session, "a b ");
-    assert!(field.ended);
-    assert_eq!(field.left_over, 0);
-    undo_all(&mut session, 2, &before);
+    field.types(&mut session, "a b  c");
+    assert_eq!(field.held, "bc");
+    assert_eq!(line(&session, 1), ["a", "b"]);
+    // What is written there has been opened, so Backspace takes it along.
+    field.leave(&mut session, Leave::Join);
+    assert_eq!(field.held, "abc");
+    field.leave(&mut session, Leave::End);
+    assert_eq!(line(&session, 1), ["abc", "."]);
+    undo_all(&mut session, 4, &before);
 }
 
 #[test]

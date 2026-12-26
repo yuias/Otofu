@@ -1556,7 +1556,7 @@ impl Editor {
     pub fn type_on(&mut self, leave: TypeLeave) {
         let Some(typing) = &self.typing else { return };
         let Some(along) = &typing.along else { return };
-        let (at, run, mut owner) = (along.at, along.run, along.owner);
+        let (at, run, owner) = (along.at, along.run, along.owner);
         let text = typing.text.clone();
         let session = self.doc.session();
         let was = match leave {
@@ -1572,28 +1572,6 @@ impl Editor {
             self.status = Status::NotChord;
             return;
         };
-        // A pasted text that ends the typing leaves the last place it reached
-        // selected, not the one it started on.
-        if let (TypeLeave::Stay, None) = (leave, typed.to) {
-            let reached = typed.commands.iter().filter_map(|command| match command {
-                Command::SetLyrics { chord: id, .. } | Command::SetDirections { event: id, .. } => {
-                    Some(*id)
-                }
-                _ => None,
-            });
-            let last = match at {
-                TypePlace::Syllable { chord, verse } => reached
-                    .chain([chord])
-                    .max_by_key(|&id| session.moment(id))
-                    .map(|chord| TypePlace::Syllable { chord, verse }),
-                TypePlace::ChordName { .. } => reached
-                    .max_by_key(|&id| session.moment(id))
-                    .and_then(|id| session.type_start(&[Source::new(id)], TypeLine::ChordNames)),
-            };
-            if let Some(spot) = last.and_then(|last| session.type_spot(&last)) {
-                owner = spot.owner;
-            }
-        }
         // An empty batch would still be a step to undo.
         if !typed.commands.is_empty() {
             let Some(changed) = self.remark(Some(typed.commands)) else {
@@ -1604,9 +1582,6 @@ impl Editor {
         }
         let Some(to) = typed.to else {
             self.end_typing(owner);
-            if typed.left_over > 0 {
-                self.status = Status::LeftOver(typed.left_over);
-            }
             return;
         };
         // Left where it was, the field keeps its cursor and its own undo.
@@ -1628,10 +1603,11 @@ impl Editor {
             .filter(|_| matches!(to, TypePlace::ChordName { .. }));
         let cut = leave != TypeLeave::Join && typed.text.is_some();
         let stood = self.stand(to, typed.text, run);
-        if let Some(along) = self.typing.as_mut().and_then(|t| t.along.as_mut())
-            && cut
-        {
-            along.given.clear();
+        if let Some(along) = self.typing.as_mut().and_then(|t| t.along.as_mut()) {
+            if cut {
+                along.given.clear();
+            }
+            along.whole &= typed.left_over.is_none();
         }
         if !stood {
             self.end_typing(owner);
@@ -1640,6 +1616,8 @@ impl Editor {
             session.typed(&to, &rest, &rest, TypeLeave::End).is_err()
         }) {
             self.status = Status::NotChord;
+        } else if let Some(count @ 1..) = typed.left_over {
+            self.status = Status::LeftOver(count);
         }
     }
 

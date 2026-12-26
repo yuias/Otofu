@@ -83,8 +83,11 @@ pub struct Typed {
     /// What the field holds there, the cursor at its end. `None`: what is
     /// written there, selected whole.
     pub text: Option<String>,
-    /// Pieces of a text that had no note left.
-    pub left_over: usize,
+    /// Set where the text went past the last place: how many pieces with text
+    /// had none left. The field then stays at the last place, holding what is
+    /// written there with the cursor at its end, so that what is typed next
+    /// neither replaces it nor goes astray.
+    pub left_over: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,12 +96,12 @@ pub enum TypeRefusal {
 }
 
 /// What ends typing.
-fn ended(commands: Vec<Command>, left_over: usize) -> Typed {
+fn ended(commands: Vec<Command>) -> Typed {
     Typed {
         commands,
         to: None,
         text: None,
-        left_over,
+        left_over: None,
     }
 }
 
@@ -404,7 +407,7 @@ impl Session {
             }
         };
         let Some(Located::Chord(place)) = self.score.locate(chord) else {
-            return Ok(ended(Vec::new(), 0));
+            return Ok(ended(Vec::new()));
         };
         let ties = self.ties();
         let stops = self.stops(place, verse, &ties);
@@ -434,7 +437,7 @@ impl Session {
                     commands: Vec::new(),
                     to: Some(*at),
                     text: Some(text.to_owned()),
-                    left_over: 0,
+                    left_over: None,
                 });
             };
             // By its beginning, since a field that has taken a text along once
@@ -466,19 +469,29 @@ impl Session {
                     verse,
                 }),
                 text: Some(joined),
-                left_over: 0,
+                left_over: None,
             });
         }
 
         let text = after_selected(TypeLine::Lyrics, was, text);
         let (pieces, last) = cut(TypeLine::Lyrics, was, &text);
 
+        let ran_out = |lists: LyricLists, last: Stop, left_over: usize| Typed {
+            commands: self.set_lyrics(lists).collect(),
+            to: (leave != Leave::End).then_some(TypePlace::Syllable {
+                chord: last.chord,
+                verse,
+            }),
+            text: None,
+            left_over: Some(left_over),
+        };
+        let mut reached = here;
         let mut at_stop = Some(here);
         for (nth, &(piece, after)) in pieces.iter().enumerate() {
             let Some(stop) = at_stop else {
                 let unused = pieces[nth..].iter().map(|&(piece, _)| piece).chain([last]);
                 let left_over = unused.filter(|piece| !piece.is_empty()).count();
-                return Ok(ended(self.set_lyrics(lists).collect(), left_over));
+                return Ok(ran_out(lists, reached, left_over));
             };
             // An empty piece further on is a Space typed over what is there.
             let piece = if nth > 0 && piece.is_empty() {
@@ -487,11 +500,12 @@ impl Session {
                 Cow::Borrowed(piece)
             };
             self.put_syllable(&mut lists, &ties, stop.chord, verse, &piece, Some(after));
+            reached = stop;
             at_stop = next(stop);
         }
         let Some(stop) = at_stop else {
             let left_over = usize::from(!last.is_empty());
-            return Ok(ended(self.set_lyrics(lists).collect(), left_over));
+            return Ok(ran_out(lists, reached, left_over));
         };
 
         // After a cut that ends the text the field shows what is written.
@@ -504,14 +518,14 @@ impl Session {
                     verse,
                 }),
                 text: (!shows_written).then(|| last.to_owned()),
-                left_over: 0,
+                left_over: None,
             });
         }
         if !shows_written {
             self.put_syllable(&mut lists, &ties, stop.chord, verse, last, None);
         }
         let found = match leave {
-            Leave::End => return Ok(ended(self.set_lyrics(lists).collect(), 0)),
+            Leave::End => return Ok(ended(self.set_lyrics(lists).collect())),
             Leave::Next => next(stop),
             Leave::Previous => previous(stop),
             Leave::NextBar => stops.iter().find(|to| to.measure > stop.measure).copied(),
@@ -537,7 +551,7 @@ impl Session {
                 verse,
             }),
             text: None,
-            left_over: 0,
+            left_over: None,
         })
     }
 
@@ -696,7 +710,7 @@ impl Session {
             measure: bar,
         }) = self.score.locate(measure)
         else {
-            return Ok(ended(Vec::new(), 0));
+            return Ok(ended(Vec::new()));
         };
         let bar_at = |measure| BarAt {
             part,
@@ -709,7 +723,7 @@ impl Session {
                 commands: Vec::new(),
                 to: Some(TypePlace::ChordName { measure, onset }),
                 text: Some(text.to_owned()),
-                left_over: 0,
+                left_over: None,
             });
         }
 
@@ -735,15 +749,22 @@ impl Session {
             commands: set_directions(rewritten).collect(),
             to: Some(self.chord_place(bar_at(measure), onset)),
             text: Some(text[piece.as_ptr().addr() - text.as_ptr().addr()..].to_owned()),
-            left_over: 0,
+            left_over: None,
         };
 
-        let mut at_stop = Some((bar, onset));
+        let ran_out = |rewritten: Rewritten, last: Moment, left_over: usize| Typed {
+            commands: set_directions(rewritten).collect(),
+            to: (leave != Leave::End).then(|| self.chord_place(bar_at(last.0), last.1)),
+            text: None,
+            left_over: Some(left_over),
+        };
+        let mut reached = (bar, onset);
+        let mut at_stop = Some(reached);
         for (nth, &(piece, _)) in pieces.iter().enumerate() {
             let Some((measure, moment)) = at_stop else {
                 let unused = pieces[nth..].iter().map(|&(piece, _)| piece).chain([last]);
                 let left_over = unused.filter(|piece| !piece.is_empty()).count();
-                return Ok(ended(set_directions(rewritten).collect(), left_over));
+                return Ok(ran_out(rewritten, reached, left_over));
             };
             // An empty piece further on is a Space typed over what is there.
             if (nth == 0 || !piece.is_empty())
@@ -755,11 +776,12 @@ impl Session {
                     Ok(refused(rewritten, (measure, moment), piece))
                 };
             }
-            at_stop = next((measure, moment));
+            reached = (measure, moment);
+            at_stop = next(reached);
         }
         let Some(stop) = at_stop else {
             let left_over = usize::from(!last.is_empty());
-            return Ok(ended(set_directions(rewritten).collect(), left_over));
+            return Ok(ran_out(rewritten, reached, left_over));
         };
 
         // After a cut that ends the text the field shows what is written.
@@ -769,7 +791,7 @@ impl Session {
                 commands: set_directions(rewritten).collect(),
                 to: Some(self.chord_place(bar_at(stop.0), stop.1)),
                 text: (!shows_written).then(|| last.to_owned()),
-                left_over: 0,
+                left_over: None,
             });
         }
         if !shows_written
@@ -782,7 +804,7 @@ impl Session {
             };
         }
         let found = match leave {
-            Leave::End => return Ok(ended(set_directions(rewritten).collect(), 0)),
+            Leave::End => return Ok(ended(set_directions(rewritten).collect())),
             Leave::Next => next(stop),
             Leave::Previous => stops.iter().copied().rfind(|&to| to < stop),
             Leave::NextBar => stops.iter().copied().find(|to| to.0 > stop.0),
@@ -798,7 +820,7 @@ impl Session {
             commands: set_directions(rewritten).collect(),
             to: Some(self.chord_place(bar_at(measure), onset)),
             text: None,
-            left_over: 0,
+            left_over: None,
         })
     }
 

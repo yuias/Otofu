@@ -235,10 +235,11 @@ export type Leave =
   | 'End';
 
 /// What `Otofu.typed` answers. `to` is null where typing has ended. A null
-/// `text` is what is written at `to`, selected whole. `left_over` counts the
-/// pieces of a text that had no note left.
+/// `text` is what is written at `to`, selected whole. `left_over` is set where
+/// the text went past the last place, which the field then stays at with the
+/// cursor at its end: how many pieces with text had none left.
 export type TypedAnswer =
-  | { Ok: { commands: Command[]; to: TypePlace | null; text: string | null; left_over: number } }
+  | { Ok: { commands: Command[]; to: TypePlace | null; text: string | null; left_over: number | null } }
   | { Err: 'NotAChordName' };
 
 /// What a selection resolves to, as `Otofu.held` answers: the ids of its notes,

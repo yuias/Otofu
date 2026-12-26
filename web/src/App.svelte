@@ -1434,22 +1434,13 @@
       return;
     }
     const { commands, to, text: given, left_over } = answer.Ok;
-    // A pasted text that ends the typing leaves the last place it reached
-    // selected, not the one it started on.
-    const owner =
-      leave !== 'Stay' || to
-        ? spot.owner
-        : 'Syllable' in at
-          ? lastReached(commands, at.Syllable)
-          : (lastNamed(commands) ?? spot.owner);
     // An empty batch would still be a step to undo.
     if (commands.length > 0 && !remark(JSON.stringify(commands))) {
       along = null;
       return;
     }
     if (!to) {
-      endTyping(owner);
-      if (left_over > 0) status = m.status_left_over({ count: left_over });
+      endTyping(spot.owner);
       return;
     }
     // Left where it was, the field keeps its cursor and its own Undo.
@@ -1459,8 +1450,10 @@
       if (leave === 'Stay') describe();
     } else if (stand(run, to, given) && along) {
       if (leave !== 'Join' && given !== null) along.opened = '';
+      if (left_over !== null) along.whole = false;
       put(along.text, along.whole);
       describe();
+      if (left_over) status = m.status_left_over({ count: left_over });
       // Past a piece that is no chord name the field stays at it, holding the
       // text from it on, which the engine would refuse as it stands.
       if (
@@ -1471,47 +1464,8 @@
         status = m.status_not_chord();
       }
     } else {
-      endTyping(owner);
+      endTyping(spot.owner);
     }
-  }
-
-  /// The note or rest to select for the last syllable a batch writes, from
-  /// `start` on.
-  function lastReached(commands: Command[], start: { chord: number; verse: number }): number {
-    // All in one voice, where a bar and a place in it give the order.
-    const order = (id: number): [number, number] => {
-      const { Chord: at } = JSON.parse(engine!.locate(id)!);
-      return [at.measure, at.event];
-    };
-    let chord = start.chord;
-    for (const command of commands) {
-      if (!('SetLyrics' in command)) continue;
-      const [measure, event] = order(command.SetLyrics.chord);
-      const [last, place] = order(chord);
-      if (measure > last || (measure === last && event > place)) chord = command.SetLyrics.chord;
-    }
-    const spot = engine!.typeSpot(JSON.stringify({ Syllable: { chord, verse: start.verse } }));
-    return spot ? (JSON.parse(spot) as TypeSpot).owner : along!.spot.owner;
-  }
-
-  /// The note or rest to select for the last chord name a batch writes.
-  function lastNamed(commands: Command[]): number | null {
-    let last: { measure: number; onset: number; place: string } | null = null;
-    for (const command of commands) {
-      if (!('SetDirections' in command)) continue;
-      const id = command.SetDirections.event;
-      const { Chord, Rest } = JSON.parse(engine!.locate(id)!);
-      const place = engine!.typeStart(JSON.stringify([{ id, nth: 0 }]), 'ChordNames');
-      if (!place) continue;
-      const { measure } = Chord ?? Rest;
-      const [beats, of] = JSON.parse(place).ChordName.onset;
-      const onset = beats / of;
-      if (!last || measure > last.measure || (measure === last.measure && onset > last.onset)) {
-        last = { measure, onset, place };
-      }
-    }
-    const spot = last && engine!.typeSpot(last.place);
-    return spot ? (JSON.parse(spot) as TypeSpot).owner : null;
   }
 
   /// Closes the field along the notes and selects `owner`, the note it was at,

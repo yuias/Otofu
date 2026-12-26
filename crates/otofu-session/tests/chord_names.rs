@@ -467,7 +467,8 @@ fn chord_over_a_whole_bar_rest() {
     let typed = field
         .send(&mut session, "C F G Am", Leave::Stay)
         .expect("names");
-    assert_eq!((typed.to, typed.left_over), (None, 2));
+    let last = place_of(&session, 0, 1, beat(3, 4));
+    assert_eq!((typed.to, typed.left_over), (Some(last), Some(2)));
     assert_eq!(
         names(&session, 0),
         named(&[(1, beat(1, 2), "C"), (1, beat(3, 4), "F")])
@@ -660,7 +661,7 @@ fn chord_refused_stays() {
         .expect("the first is a name");
     assert_eq!(moment(&session, 0, field.at), (0, beat(1, 4)));
     assert_eq!(typed.text.as_deref(), Some("xx Am"));
-    assert_eq!(typed.left_over, 0);
+    assert_eq!(typed.left_over, None);
     assert_eq!(names(&session, 0), named(&[(0, beat(0, 1), "C")]));
     assert_eq!(
         field.send(&mut session, "xx Am", Leave::End),

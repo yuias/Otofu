@@ -775,7 +775,7 @@ fn a_typing_place_and_answer_cross() {
             commands: Vec::new(),
             to: Some(place),
             text: None,
-            left_over: 0,
+            left_over: Some(0),
         },
         r#"{"commands":[],"to":{"Syllable":{"chord":0,"verse":2}},"text":null,"left_over":0}"#,
     );
