@@ -519,9 +519,10 @@ fn sign_in_a_part_view_is_drawn() {
     let at = held(&session, 1, 0, 2);
     sign(&mut session, &at, RepeatSign::Segno);
     assert_eq!(
-        directions(&session, 1, 0, 0),
+        directions(&session, 0, 0, 0),
         [direction(DirectionKind::Segno)]
     );
+    assert!(directions(&session, 1, 0, 0).is_empty());
     assert!(!ink(&session, mark(event(&session, 1, 0, 0), 0)).is_empty());
 }
 
@@ -547,8 +548,11 @@ fn sign_on_a_gathered_rest() {
     sign(&mut session, &all, RepeatSign::Segno);
     let first = held(&session, 1, 0, 0);
     sign(&mut session, &first, RepeatSign::Fine);
-    assert_eq!(directions(&session, 1, 0, 0).len(), 2);
-    assert!((1..4).all(|bar| directions(&session, 1, bar, 0).is_empty()));
+    // Both on the top staff of the score, at the start and end of its bar.
+    assert_eq!(directions(&session, 0, 0, 0).len(), 1);
+    assert_eq!(directions(&session, 0, 0, 3).len(), 1);
+    assert!((1..4).all(|bar| directions(&session, 0, bar, 0).is_empty()));
+    assert!((0..4).all(|bar| directions(&session, 1, bar, 0).is_empty()));
 }
 
 #[test]
@@ -2091,7 +2095,6 @@ fn shared_marks_ignore_delete_and_typing() {
             .expect("a mark is held");
         assert!(erasure.commands.is_empty(), "{source:?}");
         let there = session.place_marks(&[source]).expect("its note is held");
-        assert!(!there.metronome);
         assert_eq!(there.text.text, "");
     }
     // With a mark of its own beside it, only that goes.
@@ -2121,7 +2124,9 @@ fn shared_marks_ignore_delete_and_typing() {
         let commands = session.mark_set(&held, &change).expect("something changes");
         assert!(session.still_picked(&held, &commands).is_empty());
         applied(&mut session, commands);
-        assert_eq!(directions(&session, 0, 0, 0), flute, "{change:?}");
+        // Staff text is the part's own; the other marks are the score's.
+        let own = matches!(change, MarkChange::Text(_));
+        assert_eq!(directions(&session, 0, 0, 0) == flute, own, "{change:?}");
         session.undo().expect("the change");
     }
     let commands = session.dynamic_set(&held, Some("f")).expect("a dynamic");
@@ -2170,4 +2175,272 @@ fn shared_marks_leave_the_document_alone() {
 
     session.set_view(View::Score).expect("the score");
     assert!(*session.layout() == pages);
+}
+
+/// A flute, an oboe and a cello of two bars of quarters.
+fn trio() -> Score {
+    scored(vec![vec![quarters(), quarters()]; 3])
+}
+
+/// The music font again, for a test that has already seen it is there.
+fn reloaded() -> SmuflFont {
+    font().expect("the music font")
+}
+
+fn repeat_marks(session: &Session, part: usize, bar: usize) -> usize {
+    (0..session.score().parts[part].staves[0].measures[bar].voices[0]
+        .events
+        .len())
+        .map(|index| directions(session, part, bar, index).len())
+        .sum()
+}
+
+#[test]
+fn from_a_part_a_mark_goes_over_the_score() {
+    let font = font_or_skip!();
+    let mut session = viewed(trio(), font, 2);
+    let at = held(&session, 2, 0, 2);
+
+    let change = MarkChange::Rehearsal(RehearsalStyle::Letter);
+    let commands = session.mark_set(&at, &change).expect("something changes");
+    assert_eq!(session.apply(commands).expect("applies").redraw, [0]);
+    assert_eq!(directions(&session, 0, 0, 0), [letter("A")]);
+    assert_eq!(repeat_marks(&session, 2, 0), 0);
+    assert_eq!(shown(&session, 0, 0), [letter("A")]);
+    assert_eq!(
+        session.place_marks(&at).expect("offered").rehearsal,
+        Some(RehearsalStyle::Letter)
+    );
+    assert_eq!(session.undo().expect("one step").redraw, [0]);
+    assert!(directions(&session, 0, 0, 0).is_empty());
+    assert!(every_shown(&session).is_empty());
+    session.redo().expect("the letter");
+
+    sign(&mut session, &at, RepeatSign::Segno);
+    sign(&mut session, &at, RepeatSign::Fine);
+    set(&mut session, &at, text("rit.", TextKind::TempoAlteration));
+    set(&mut session, &at, tempo("Allegro", "120"));
+    // At the held note, the third of the bar.
+    assert_eq!(repeat_marks(&session, 0, 0), 6);
+    assert_eq!(
+        directions(&session, 0, 0, 2),
+        [
+            styled("rit.", true, Some(Placement::Above)),
+            bold("Allegro"),
+            beside("120")
+        ]
+    );
+    assert_eq!(repeat_marks(&session, 2, 0), 0);
+    assert_eq!(repeat_marks(&session, 1, 0), 0);
+    assert_eq!(every_shown(&session).len(), 6);
+
+    // Staff text for one player stays where it was put.
+    set(&mut session, &at, text("dolce", TextKind::Expressive));
+    set(&mut session, &at, text("pizz.", TextKind::Technique));
+    assert_eq!(repeat_marks(&session, 2, 0), 2);
+    assert_eq!(repeat_marks(&session, 0, 0), 6);
+
+    // In the full score the marks stand over the flute.
+    session.set_view(View::Score).expect("the score");
+    let flute = event(&session, 0, 0, 0);
+    assert!(!ink(&session, mark(flute, 0)).is_empty());
+
+    // The top staff with something in the bar takes the mark. Words alone are
+    // repeated in other parts from the very top staff only, so a "Fine" there
+    // does not show in the cello's.
+    let mut score = trio();
+    score.parts[0].staves[0].measures[1].voices[0]
+        .events
+        .clear();
+    let mut session = viewed(score, font_or_skip!(), 2);
+    let at = held(&session, 2, 1, 0);
+    set(&mut session, &at, change);
+    sign(&mut session, &at, RepeatSign::Fine);
+    assert_eq!(repeat_marks(&session, 1, 1), 2);
+    assert_eq!(repeat_marks(&session, 2, 1), 0);
+    assert_eq!(every_shown(&session), [letter("A")]);
+    assert_eq!(ticked(&session, &at), [RepeatSign::Fine]);
+}
+
+#[test]
+fn from_a_part_a_tempo_is_changed() {
+    font_or_skip!();
+    let pair = |marks: &[(usize, usize, Direction)]| {
+        let mut score = scored(vec![vec![quarters()], vec![whole()]]);
+        for (part, index, direction) in marks {
+            put(&mut score, *part, 0, *index, direction.clone());
+        }
+        viewed(score, reloaded(), 1)
+    };
+    let top = [(0, 0, bold("Allegro")), (0, 0, beside("120"))];
+
+    let mut session = pair(&top);
+    let at = held(&session, 1, 0, 0);
+    assert_eq!(opens_with(&session, &at), pace("Allegro", "120"));
+    let commands = session
+        .mark_set(&at, &tempo("Presto", "140"))
+        .expect("something changes");
+    assert_eq!(session.apply(commands).expect("applies").redraw, [0]);
+    assert_eq!(
+        directions(&session, 0, 0, 0),
+        [bold("Presto"), beside("140")]
+    );
+    assert!(directions(&session, 1, 0, 0).is_empty());
+    assert_eq!(shown(&session, 0, 0), [bold("Presto"), beside("140")]);
+    assert_eq!(session.undo().expect("one step").redraw, [0]);
+    assert_eq!(
+        directions(&session, 0, 0, 0),
+        [bold("Allegro"), beside("120")]
+    );
+    // Emptied, it goes from the score.
+    set(&mut session, &at, tempo("", ""));
+    assert!(directions(&session, 0, 0, 0).is_empty());
+
+    // What the part holds itself is drawn there, and is what changes.
+    let own = [(1, 0, bold("Adagio")), (1, 0, beside("60"))];
+    for marks in [own.to_vec(), [&top[..], &own[..]].concat()] {
+        let mut session = pair(&marks);
+        let at = held(&session, 1, 0, 0);
+        let flute = directions(&session, 0, 0, 0).to_vec();
+        assert_eq!(opens_with(&session, &at), pace("Adagio", "60"));
+        set(&mut session, &at, tempo("Largo", "50"));
+        assert_eq!(directions(&session, 1, 0, 0), [bold("Largo"), beside("50")]);
+        assert_eq!(directions(&session, 0, 0, 0), flute);
+    }
+    // Words alone too, unless the score has a tempo there: a bold "Solo" is
+    // read as tempo words.
+    let session = pair(&[(1, 0, bold("Adagio"))]);
+    assert_eq!(
+        opens_with(&session, &held(&session, 1, 0, 0)).text,
+        "Adagio"
+    );
+    let mut marks = top.to_vec();
+    marks.push((1, 0, bold("Solo")));
+    let session = pair(&marks);
+    assert_eq!(
+        opens_with(&session, &held(&session, 1, 0, 0)),
+        pace("Allegro", "120")
+    );
+
+    // A repeated mark is acted on where it is drawn, not where the note it
+    // hangs on starts.
+    let mut session = pair(&[(0, 2, bold("Meno")), (0, 2, beside("80"))]);
+    let host = event(&session, 1, 0, 0);
+    for index in [0, 1] {
+        let picked = [mark(host, index)];
+        assert_eq!(opens_with(&session, &picked), pace("Meno", "80"));
+        // Which a double-click on the metronome mark opens the dialog by.
+        let there = session.place_marks(&picked).expect("offered");
+        assert_eq!(there.metronome, index == 1);
+    }
+    let picked = [mark(host, 1)];
+    let commands = session
+        .mark_set(&picked, &tempo("Meno", "88"))
+        .expect("something changes");
+    assert!(session.still_picked(&picked, &commands).is_empty());
+    applied(&mut session, commands);
+    assert_eq!(directions(&session, 0, 0, 2), [bold("Meno"), beside("88")]);
+    assert!(directions(&session, 1, 0, 0).is_empty());
+
+    // So are repeated words, which Text… opens with and changes.
+    let rit = styled("rit.", true, Some(Placement::Above));
+    let mut session = pair(&[(
+        0,
+        2,
+        Direction {
+            source_height: Some(30),
+            ..rit
+        },
+    )]);
+    let picked = [mark(event(&session, 1, 0, 0), 0)];
+    let there = session.place_marks(&picked).expect("offered").text;
+    assert_eq!(
+        (there.text.as_str(), there.kind),
+        ("rit.", TextKind::TempoAlteration)
+    );
+    set(
+        &mut session,
+        &picked,
+        text("accel.", TextKind::TempoAlteration),
+    );
+    let said: Vec<_> = directions(&session, 0, 0, 2)
+        .iter()
+        .map(|held| (&held.kind, held.source_height))
+        .collect();
+    assert_eq!(
+        said,
+        [(
+            &styled("accel.", true, Some(Placement::Above)).kind,
+            Some(30)
+        )]
+    );
+    assert!(directions(&session, 1, 0, 0).is_empty());
+    set(&mut session, &picked, text("", TextKind::TempoAlteration));
+    assert!(directions(&session, 0, 0, 2).is_empty());
+}
+
+#[test]
+fn from_a_part_a_mark_comes_off() {
+    let font = font_or_skip!();
+    let letter_change = MarkChange::Rehearsal(RehearsalStyle::Letter);
+    let mut session = viewed(trio(), font, 2);
+    let first = held(&session, 2, 0, 1);
+    let second = held(&session, 2, 1, 1);
+    set(&mut session, &first, letter_change.clone());
+    set(&mut session, &second, letter_change.clone());
+    sign(&mut session, &first, RepeatSign::Fine);
+    sign(&mut session, &first, RepeatSign::Coda);
+
+    set(&mut session, &first, letter_change.clone());
+    assert_eq!(letters(&session, 0), run(&[(1, "A")]));
+    sign(&mut session, &first, RepeatSign::Fine);
+    sign(&mut session, &first, RepeatSign::Coda);
+    assert_eq!(repeat_marks(&session, 0, 0), 0);
+
+    // A repeated mark picked: choosing it again takes it off, and lets it go.
+    let picked = [mark(event(&session, 2, 1, 0), 0)];
+    assert_eq!(
+        session.place_marks(&picked).expect("offered").rehearsal,
+        Some(RehearsalStyle::Letter)
+    );
+    let commands = session
+        .mark_set(&picked, &letter_change)
+        .expect("something changes");
+    assert!(session.still_picked(&picked, &commands).is_empty());
+    applied(&mut session, commands);
+    assert!(letters(&session, 0).is_empty());
+    assert!(every_shown(&session).is_empty());
+
+    // The part's own, as an import has them, are ticked and come off there.
+    let mut score = trio();
+    put(&mut score, 2, 0, 0, letter("A"));
+    put(&mut score, 2, 0, 0, direction(DirectionKind::Segno));
+    let mut session = viewed(score, reloaded(), 2);
+    let at = held(&session, 2, 0, 1);
+    assert_eq!(
+        session.place_marks(&at).expect("offered").rehearsal,
+        Some(RehearsalStyle::Letter)
+    );
+    assert_eq!(ticked(&session, &at), [RepeatSign::Segno]);
+    // Another sign still goes over the score.
+    sign(&mut session, &at, RepeatSign::Fine);
+    assert_eq!(repeat_marks(&session, 0, 0), 1);
+    assert_eq!(ticked(&session, &at), [RepeatSign::Segno, RepeatSign::Fine]);
+    sign(&mut session, &at, RepeatSign::Segno);
+    sign(&mut session, &at, RepeatSign::Fine);
+    set(&mut session, &at, letter_change.clone());
+    assert!((0..3).all(|part| repeat_marks(&session, part, 0) == 0));
+
+    // Held by both the part and the top staff, one press takes off both.
+    let mut score = trio();
+    for part in [0, 2] {
+        put(&mut score, part, 0, 0, letter("A"));
+        put(&mut score, part, 0, 3, ending("Fine", Beats::new(1, 4)));
+    }
+    let mut session = viewed(score, reloaded(), 2);
+    let at = held(&session, 2, 0, 1);
+    set(&mut session, &at, letter_change);
+    sign(&mut session, &at, RepeatSign::Fine);
+    assert!((0..3).all(|part| repeat_marks(&session, part, 0) == 0));
+    assert!(every_shown(&session).is_empty());
 }

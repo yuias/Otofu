@@ -22,14 +22,15 @@ A part is a view of the score, not a copy: a note entered or changed in a part
 changes the one score, so every other view follows. A part on its own gathers
 its silent bars into multi-measure rests and is headed with its name, which
 can be edited like any other text. It shows the tempo and rehearsal marks and
-repeat signs of the whole score, wherever they are written; one that another
-part holds is changed in the full score, and in the part Delete and a
-double-click on it do nothing. A part named only by its players' numbers
-("1 2" in a group "Horns in F") is listed and headed as "Horns in F 1 2".
-Switching view is not an edit: it takes no undo step, and a document always
-opens on the full score. A click on a gathered rest enters into its first bar;
-to edit a later bar of it, switch to the full score. See "A part on its own"
-in [page-layout.md](page-layout.md).
+repeat signs of the whole score, wherever they are written. Text and Signs
+changes them from the part too (see "Editing the selection"), and a double-click
+on a metronome mark opens its dialog; Delete, and typing in place, do nothing on
+a mark that another part holds. A part named only by its players' numbers ("1 2"
+in a group "Horns in F") is listed and headed as "Horns in F 1 2". Switching
+view is not an edit: it takes no undo step, and a document always opens on the
+full score. A click on a gathered rest enters into its first bar; to edit a
+later bar of it, switch to the full score. See "A part on its own" in
+[page-layout.md](page-layout.md).
 
 **View › Paper colour** shows the page on a light grey (default), off-white or
 white. It changes the screen only; a PDF is always written on paper white. The
@@ -159,18 +160,17 @@ staccatissimo, accent and marcato, and up-bow and down-bow replace each other.
 
 The context menu's Text and Signs puts a rehearsal mark or a repeat sign on a
 bar: the bar of the first note or rest selected, or the first of the selected
-bars. It goes on the top staff drawn there, whichever staff the selection is on.
-In a part view that is the part's top staff, so in the full score the mark
-stands over that part. The three rehearsal items put the next letter or number,
-or the bar's measure number, at the start of the bar. Letters and numbers that
-follow in order move on to make room, as they move back when one is taken off. A
-measure number is written once and does not follow later changes to the bars.
-Segno and Coda stand at the start of the bar; To Coda, Fine and the D.C. and
-D.S. items are words that end at its barline. What the bar already has is
-ticked, and choosing it again takes it off, while choosing another kind of
-rehearsal mark replaces the one there. With only a rehearsal mark, a segno, a
-coda or the words of a repeat selected, the items of its kind act where it
-stands.
+bars. It goes on the top staff drawn there, whichever staff the selection is
+on. A part view is different, as described below. The three rehearsal items put
+the next letter or number, or the bar's measure number, at the start of the
+bar. Letters and numbers that follow in order move on to make room, as they
+move back when one is taken off. A measure number is written once and does not
+follow later changes to the bars. Segno and Coda stand at the start of the bar;
+To Coda, Fine and the D.C. and D.S. items are words that end at its barline.
+What the bar already has is ticked, and choosing it again takes it off, while
+choosing another kind of rehearsal mark replaces the one there. With only a
+rehearsal mark, a segno, a coda or the words of a repeat selected, the items of
+its kind act where it stands.
 
 Text… in the same submenu asks for words and one of three kinds. Expressive
 words ("dolce") are italic and stand below the staff, or above a staff with
@@ -191,6 +191,18 @@ tempo already stands, the dialog opens with it and changes it, and emptying
 either half takes that half off. OK is one step to undo, and Cancel or an
 unchanged tempo leaves none. A double-click on a metronome mark opens the same
 dialog, but not while entering.
+
+In a part view, rehearsal marks, repeat signs, tempo marks and Tempo
+Alterations go on the top staff of the score that has anything in the bar, so
+they stand over the full score and show in the part. Expressive and Technique
+words stay on the part's staff. The menu ticks, and the dialogs open with, what
+that top staff holds or the part itself holds, as an imported part may. Where
+both hold one, choosing a rehearsal mark or a repeat sign again takes off both,
+and the Tempo Mark dialog changes the part's own metronome mark, which is the
+one drawn there, else the top staff's tempo, else the part's own tempo words. A
+mark that only some other part holds is changed in the full score. With a mark
+repeated from another part selected on its own, the items of its kind act where
+it is drawn, and Text… changes a repeated Tempo Alteration.
 
 `x` opens Text… and Shift+X the Tempo Mark dialog, while selecting and while
 entering, wherever the menu offers them. The press that opens a dialog types

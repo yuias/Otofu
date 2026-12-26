@@ -3557,16 +3557,22 @@ impl Session {
             let Some(event) = self.event_of(source.id) else {
                 return true;
             };
+            // Past the end is a mark a part view repeats. It moves along as the
+            // list before it grows, and changes with the list it comes from.
+            let count = event.directions().len();
+            if kind == Attached::Direction && at >= count {
+                return commands.iter().all(|command| match command {
+                    Command::SetDirections { event, directions } => {
+                        *event == source.id && directions.len() == count
+                    }
+                    _ => true,
+                });
+            }
             commands.iter().all(|command| match command {
                 Command::SetDirections { event, directions }
                     if kind == Attached::Direction && *event == source.id =>
                 {
                     let had = self.event_of(*event).map_or(&[][..], Event::directions);
-                    // Past the end is a mark a part view repeats, which moves
-                    // along as the list before it grows.
-                    if at >= had.len() {
-                        return directions.len() == had.len();
-                    }
                     directions.get(..=at) == had.get(..=at)
                         // The same words or sign, with words added after it.
                         || directions.len() > had.len()
