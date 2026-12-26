@@ -10867,6 +10867,331 @@ fn trill_line_crosses_systems() {
     );
 }
 
+/// Mirrors `ORNAMENT_GAP` in `plan.rs`, which is private there.
+const ORNAMENT_GAP: f32 = 0.5;
+
+/// Asserts that each of `wiggles` stands [`ORNAMENT_GAP`] beyond whatever of
+/// the notes on `staff` it runs over, on the side the line is on.
+fn assert_clears_notes(staff: &StaffLayout, metrics: &Metrics, wiggles: &[&Mark], above: bool) {
+    let notes: Vec<Rect> = staff
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.marks)
+        .filter(|mark| {
+            matches!(
+                mark.role(),
+                MarkRole::Notehead | MarkRole::Stem | MarkRole::LedgerLine | MarkRole::Accidental
+            )
+        })
+        .map(|mark| bounds(mark, metrics))
+        .collect();
+    for wiggle in wiggles {
+        let wiggle = bounds(wiggle, metrics);
+        for note in &notes {
+            if wiggle.right <= note.left || wiggle.left >= note.right {
+                continue;
+            }
+            let clearance = if above {
+                note.top - wiggle.bottom
+            } else {
+                wiggle.top - note.bottom
+            };
+            assert!(
+                clearance > ORNAMENT_GAP - 0.01,
+                "the line should clear the notes under it: {wiggle:?} against {note:?}"
+            );
+        }
+    }
+}
+
+fn glyph_y(mark: &Mark) -> f32 {
+    match &mark.kind {
+        MarkKind::Glyph(glyph) => glyph.position.y,
+        _ => panic!("expected a glyph mark"),
+    }
+}
+
+fn vertical_middle(rect: Rect) -> f32 {
+    (rect.top + rect.bottom) * 0.5
+}
+
+/// The ornament mark of `chord` drawn with `glyph`.
+fn ornament_glyph<'a>(staff: &'a StaffLayout, chord: Id, glyph: &str) -> &'a Mark {
+    marks_of(staff, MarkRole::Ornament, chord)
+        .into_iter()
+        .find(|mark| glyph_name(mark) == glyph)
+        .unwrap_or_else(|| panic!("no {glyph} on the chord"))
+}
+
+/// One 4/4 bar of quarters opening on `first`, with a trill line from it to
+/// the last when `lined`.
+fn trill_over_quarters_score(first: Chord, rest: [(Step, i8); 3], lined: bool) -> Score {
+    let mut bar = Measure::new(1);
+    bar.attributes.clef = Some(Clef::TREBLE);
+    bar.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    voice.events.push(Event::Chord(first));
+    for (step, octave) in rest {
+        voice.events.push(note(step, octave, NoteValue::Quarter));
+    }
+    bar.voices.push(voice);
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![bar])],
+        ..Score::default()
+    };
+    if lined {
+        span(
+            &mut score,
+            SpannerKind::TrillLine,
+            (0, 0, 0, 0),
+            (0, 0, 0, 3),
+        );
+    }
+    score.assign_ids();
+    score
+}
+
+fn trilled(step: Step, octave: i8) -> Chord {
+    let mut chord = Chord::single(
+        Pitch::new(step, 0, octave),
+        Duration::new(NoteValue::Quarter),
+    );
+    chord.ornament = Some(Ornament::new(OrnamentKind::Trill));
+    chord
+}
+
+#[test]
+fn a_trill_line_rises_over_notes_that_reach_it() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    // Written an octave up under an 8va, so that the line also has something
+    // standing above it that must make room.
+    let score_of = |lined: bool| {
+        let mut first = trilled(Step::C, 6);
+        first.ornament = Some(Ornament {
+            accidental_above: Some(Accidental::Sharp),
+            ..Ornament::new(OrnamentKind::Trill)
+        });
+        first.fermata = Some(Fermata::default());
+        let mut score =
+            trill_over_quarters_score(first, [(Step::E, 6), (Step::G, 6), (Step::C, 7)], lined);
+        span(
+            &mut score,
+            SpannerKind::OctaveLine { octaves: 1 },
+            (0, 0, 0, 0),
+            (0, 0, 0, 3),
+        );
+        score.assign_ids();
+        score
+    };
+    let score = score_of(true);
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+    let chord = chord_at(&score, 0, 0, 0, 0).id;
+    let wiggles = trill_marks(&layout, score.parts[0].spanners[0].id);
+    assert!(!wiggles.is_empty());
+    assert_clears_notes(staff, &metrics, &wiggles, true);
+
+    let tr = ornament_glyph(staff, chord, "ornamentTrill");
+    for wiggle in &wiggles {
+        assert!(
+            (vertical_middle(bounds(wiggle, &metrics)) - vertical_middle(bounds(tr, &metrics)))
+                .abs()
+                < 0.01,
+            "the tr and the whole line should stand at one height"
+        );
+    }
+
+    // What was stacked on the `tr` keeps its distance from it.
+    let alone = score_of(false);
+    let alone_layout = engrave(&alone, &font, &NominalText, &options());
+    let alone_staff = &alone_layout.pages[0].systems[0].staves[0];
+    let alone_chord = chord_at(&alone, 0, 0, 0, 0).id;
+    let alone_tr = ornament_glyph(alone_staff, alone_chord, "ornamentTrill");
+    assert!(
+        glyph_y(tr) - staff.top < glyph_y(alone_tr) - alone_staff.top - 1.0,
+        "the tr should rise"
+    );
+    let sharp = ornament_glyph(staff, chord, "accidentalSharp");
+    let alone_sharp = ornament_glyph(alone_staff, alone_chord, "accidentalSharp");
+    let fermata = mark_of(staff, MarkRole::Fermata, chord);
+    let alone_fermata = mark_of(alone_staff, MarkRole::Fermata, alone_chord);
+    for (mark, alone_mark) in [(sharp, alone_sharp), (fermata, alone_fermata)] {
+        assert!(
+            ((glyph_y(mark) - glyph_y(tr)) - (glyph_y(alone_mark) - glyph_y(alone_tr))).abs()
+                < 0.01,
+            "a sign over the tr should rise with it"
+        );
+    }
+
+    let top = wiggles
+        .iter()
+        .copied()
+        .chain([tr, sharp, fermata])
+        .map(|mark| bounds(mark, &metrics).top)
+        .fold(f32::MAX, f32::min);
+    let octave_bottom = layout.pages[0].systems[0]
+        .marks()
+        .filter(|mark| mark.role() == MarkRole::OctaveLine)
+        .map(|mark| bounds(mark, &metrics).bottom)
+        .fold(f32::MIN, f32::max);
+    assert!(
+        octave_bottom < top,
+        "the octave line should stand above the raised trill: {octave_bottom} against {top}"
+    );
+}
+
+#[test]
+fn a_trill_line_clear_of_its_notes_does_not_move() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    // F5, the highest, still leaves the line more than an ornament's gap.
+    let rest = [(Step::E, 5), (Step::F, 5), (Step::D, 5)];
+    let lined = trill_over_quarters_score(trilled(Step::D, 5), rest, true);
+    let alone = trill_over_quarters_score(trilled(Step::D, 5), rest, false);
+    let tr_of = |score: &Score| {
+        let layout = engrave(score, &font, &NominalText, &options());
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let tr = ornament_glyph(staff, chord_at(score, 0, 0, 0, 0).id, "ornamentTrill");
+        (glyph_y(tr), vertical_middle(bounds(tr, &metrics)))
+    };
+    let (lined_y, tr_middle) = tr_of(&lined);
+    assert_eq!(lined_y, tr_of(&alone).0, "the line should not move the tr");
+
+    let layout = engrave(&lined, &font, &NominalText, &options());
+    let wiggles = trill_marks(&layout, lined.parts[0].spanners[0].id);
+    assert!(!wiggles.is_empty());
+    for wiggle in wiggles {
+        assert!((vertical_middle(bounds(wiggle, &metrics)) - tr_middle).abs() < 0.01);
+    }
+}
+
+/// A line with no `tr` is set by the stem tip itself, so scanning the notes
+/// under it must read the same stem and not move it.
+#[test]
+fn a_trill_line_without_a_tr_stays_an_ornament_gap_off_its_longest_stem() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    for (above, first, rest) in [
+        (true, Step::A, [(Step::G, 4), (Step::G, 4), (Step::G, 4)]),
+        (false, Step::D, [(Step::E, 5), (Step::E, 5), (Step::E, 5)]),
+    ] {
+        let octave = if above { 4 } else { 5 };
+        let first = Chord::single(
+            Pitch::new(first, 0, octave),
+            Duration::new(NoteValue::Quarter),
+        );
+        let mut score = trill_over_quarters_score(first, rest, false);
+        let from = chord_at(&score, 0, 0, 0, 0).id;
+        let to = chord_at(&score, 0, 0, 0, 3).id;
+        let placement = (!above).then_some(Placement::Below);
+        score.parts[0]
+            .spanners
+            .push(Spanner::new(SpannerKind::TrillLine, from, to).with_placement(placement));
+        score.assign_ids();
+
+        let layout = engrave(&score, &font, &NominalText, &options());
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let MarkKind::Line(stem) = &mark_of(staff, MarkRole::Stem, from).kind else {
+            panic!("a stem is a line");
+        };
+        let wiggle = bounds(
+            trill_marks(&layout, score.parts[0].spanners[0].id)[0],
+            &metrics,
+        );
+        let gap = if above {
+            stem.from.y.min(stem.to.y) - wiggle.bottom
+        } else {
+            wiggle.top - stem.from.y.max(stem.to.y)
+        };
+        assert!(
+            (gap - ORNAMENT_GAP).abs() < 0.01,
+            "above={above}: the line stands {gap} off the stem tip"
+        );
+    }
+}
+
+#[test]
+fn a_trill_line_below_drops_under_notes_that_reach_it() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut first = trilled(Step::G, 4);
+    first.ornament = Some(Ornament {
+        placement: Some(Placement::Below),
+        ..Ornament::new(OrnamentKind::Trill)
+    });
+    let score = trill_over_quarters_score(first, [(Step::C, 4), (Step::A, 3), (Step::F, 3)], true);
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+    let wiggles = trill_marks(&layout, score.parts[0].spanners[0].id);
+    assert!(!wiggles.is_empty());
+    assert_clears_notes(staff, &metrics, &wiggles, false);
+    let tr = ornament_glyph(staff, chord_at(&score, 0, 0, 0, 0).id, "ornamentTrill");
+    for wiggle in wiggles {
+        assert!(
+            (vertical_middle(bounds(wiggle, &metrics)) - vertical_middle(bounds(tr, &metrics)))
+                .abs()
+                < 0.01
+        );
+    }
+}
+
+/// Each system's line is set by the notes on that system alone.
+#[test]
+fn a_trill_line_across_systems_rises_only_where_notes_reach_it() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let low = trill_line_across_systems_score();
+    let mut high = trill_line_across_systems_score();
+    high.parts[0].staves[0].measures[1].voices[0].events = vec![
+        note(Step::A, 5, NoteValue::Half),
+        note(Step::C, 6, NoteValue::Half),
+    ];
+    high.assign_ids();
+
+    // Height of every wiggle against its staff, per system.
+    let heights = |score: &Score| -> Vec<Vec<f32>> {
+        let layout = engrave(
+            score,
+            &font,
+            &NominalText,
+            &one_measure_per_system_options(),
+        );
+        layout
+            .pages
+            .iter()
+            .flat_map(|page| &page.systems)
+            .map(|system| {
+                system
+                    .marks()
+                    .filter(|mark| mark.role() == MarkRole::TrillLine)
+                    .map(|mark| glyph_y(mark) - system.staves[0].top)
+                    .collect()
+            })
+            .collect()
+    };
+    let (low_heights, high_heights) = (heights(&low), heights(&high));
+    assert_eq!(high_heights.len(), 3, "one bar per system");
+    for system in [0, 2] {
+        assert!((high_heights[system][0] - low_heights[system][0]).abs() < 0.01);
+    }
+    assert!(high_heights[1][0] < low_heights[1][0] - 1.0);
+
+    let layout = engrave(
+        &high,
+        &font,
+        &NominalText,
+        &one_measure_per_system_options(),
+    );
+    let system = &layout.pages[0].systems[1];
+    let wiggles: Vec<&Mark> = system
+        .marks()
+        .filter(|mark| mark.role() == MarkRole::TrillLine)
+        .collect();
+    assert_clears_notes(&system.staves[0], &metrics, &wiggles, true);
+}
+
 /// Mirror `DASHES_LENGTH` and `DASHES_SPACE` in `plan.rs`, which are private
 /// there.
 const DASHES_PERIOD: f32 = 0.75 + 2.25;

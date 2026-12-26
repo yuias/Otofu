@@ -8141,13 +8141,8 @@ fn emit_system(
     // Drawn early, right after a shifted chord's marks have found their
     // target staff: before the lyrics, so a lyric row below the staff clears
     // a below-side line rather than passing under it, and well before the
-    // octave lines, so their own `staff_ink` sees the wiggles too. A
-    // pass-through segment clears the bare staff edge rather than whatever
-    // ink the chords under it carry — the line's height is set at its own
-    // ends, not raised over a higher chord in between, the same rule that
-    // puts an anchored end without a `tr` at the bare edge too.
-    for (staff_index, (staff, trills)) in system.staves.iter_mut().zip(trills_by_staff).enumerate()
-    {
+    // octave lines, so their own `staff_ink` sees the wiggles too.
+    for (staff_index, trills) in trills_by_staff.into_iter().enumerate() {
         let passing_through: Vec<&TrillSpan> = trill_spans
             .iter()
             .filter(|span| {
@@ -8160,7 +8155,8 @@ fn emit_system(
             continue;
         }
         emit_trill_lines(
-            &mut Marks::new(&mut staff.marks),
+            &mut system.staves,
+            staff_index,
             metrics,
             &trills,
             &passing_through,
@@ -11949,13 +11945,17 @@ fn collect_trill_anchors(
                 place_outside(metrics, "wiggleTrill", 1.0, above, limit, ORNAMENT_GAP);
             (extent.0 + extent.1) * 0.5
         };
+        let mut tr = None;
         let (x, middle) = if starts {
             let has_tr = chord.ornament.is_some_and(|ornament| {
                 ornament.kind == OrnamentKind::Trill
                     && (ornament.placement != Some(Placement::Below)) == above
             });
             match (has_tr, ornament_ink.glyph) {
-                (true, Some((right, glyph_middle))) => (right + TRILL_LINE_GAP, glyph_middle),
+                (true, Some((right, glyph_middle))) => {
+                    tr = Some(chord.id);
+                    (right + TRILL_LINE_GAP, glyph_middle)
+                }
                 _ => (chord_x, bare_middle()),
             }
         } else {
@@ -11977,6 +11977,8 @@ fn collect_trill_anchors(
             above,
             x,
             middle,
+            staff: curves.staff,
+            tr,
         });
     }
 }
@@ -13552,8 +13554,14 @@ struct TrillAnchor {
     /// [`TRILL_LINE_END_GAP`]; the measure's right barline when the chord is
     /// the last of its measure.
     x: f32,
-    /// Vertical middle the wiggles are centred on at this end.
+    /// Vertical middle the wiggles are centred on at this end, unless the
+    /// ink under the line pushes them further out.
     middle: f32,
+    /// The staff this end's chord is drawn on, which is not the line's own
+    /// when `Chord::staff_shift` moves it.
+    staff: usize,
+    /// The chord whose `tr` the line starts after, which moves with it.
+    tr: Option<Id>,
 }
 
 /// One syllable, placed but not yet drawn.
@@ -17576,12 +17584,14 @@ fn push_octave_line(
 ///
 /// `passing_through` is drawn independently of the anchor pairing above: a
 /// line whose range strictly contains this system has no end here to anchor
-/// on, so it is drawn `left..right` at the bare staff edge — a line's height
-/// is set by its ends, not raised over a chord in between, so a system with
-/// no end of its own has nothing else to set it by, same as an anchored end
-/// with no `tr`.
+/// on, so it is drawn `left..right` from the bare staff edge.
+///
+/// The wiggles go on the `home` staff. Their height is cleared against the
+/// ink of the staff the line's end is drawn on.
+#[allow(clippy::too_many_arguments)]
 fn emit_trill_lines(
-    marks: &mut Marks<'_>,
+    staves: &mut [StaffLayout],
+    home: usize,
     metrics: &Metrics,
     anchors: &[TrillAnchor],
     passing_through: &[&TrillSpan],
@@ -17608,7 +17618,20 @@ fn emit_trill_lines(
             }
             None => right,
         };
-        push_trill_line(marks, metrics, anchor.spanner, anchor.x, to, anchor.middle);
+        push_trill_line(
+            staves,
+            home,
+            metrics,
+            &TrillSegment {
+                spanner: anchor.spanner,
+                above: anchor.above,
+                from: anchor.x,
+                to,
+                middle: anchor.middle,
+                staff: anchor.staff,
+                tr: anchor.tr,
+            },
+        );
     }
 
     // Whatever stopped without a start began on the previous system.
@@ -17617,12 +17640,18 @@ fn emit_trill_lines(
             continue;
         }
         push_trill_line(
-            marks,
+            staves,
+            home,
             metrics,
-            anchor.spanner,
-            left,
-            anchor.x,
-            anchor.middle,
+            &TrillSegment {
+                spanner: anchor.spanner,
+                above: anchor.above,
+                from: left,
+                to: anchor.x,
+                middle: anchor.middle,
+                staff: anchor.staff,
+                tr: None,
+            },
         );
     }
 
@@ -17636,31 +17665,139 @@ fn emit_trill_lines(
         );
         let (_, extent) =
             place_outside(metrics, "wiggleTrill", 1.0, span.above, limit, ORNAMENT_GAP);
-        let middle = (extent.0 + extent.1) * 0.5;
-        push_trill_line(marks, metrics, span.spanner, left, right, middle);
+        push_trill_line(
+            staves,
+            home,
+            metrics,
+            &TrillSegment {
+                spanner: span.spanner,
+                above: span.above,
+                from: left,
+                to: right,
+                middle: (extent.0 + extent.1) * 0.5,
+                staff: home,
+                tr: None,
+            },
+        );
     }
 }
 
-/// Draws one trill line's wiggles between `from` and `to`, as many whole
-/// `wiggleTrill` glyphs as fit; none at all when there is no room for one.
-fn push_trill_line(
-    marks: &mut Marks<'_>,
-    metrics: &Metrics,
+/// The part of one trill line that lies on one system.
+struct TrillSegment {
     spanner: Id,
+    above: bool,
     from: f32,
     to: f32,
+    /// Where the wiggles are centred when nothing under them reaches that far.
     middle: f32,
+    /// See [`TrillAnchor::staff`].
+    staff: usize,
+    /// See [`TrillAnchor::tr`].
+    tr: Option<Id>,
+}
+
+/// Draws one trill line's wiggles, as many whole `wiggleTrill` glyphs as fit;
+/// none at all when there is no room for one.
+///
+/// The line is level, so it moves out as far as the highest ink anywhere
+/// under it asks (the lowest, for a line below), and takes its `tr` with it.
+fn push_trill_line(
+    staves: &mut [StaffLayout],
+    home: usize,
+    metrics: &Metrics,
+    segment: &TrillSegment,
 ) {
-    let (above, below) = metrics.vertical_extent("wiggleTrill");
-    let y = middle - (above + below) * 0.5;
     // A wiggle's ink reaches beyond its own advance width on both sides
     // (Bravura's `wiggleTrill` is wider than it is stepped), so the first
-    // glyph is placed to bring the ink itself to `from`, and the loop stops
+    // glyph is placed to bring the ink itself to `from`, and the run stops
     // once the next one's ink would pass `to`, rather than its origin.
     let (left, right) = metrics.horizontal_extent("wiggleTrill");
-    let mut marks = marks.on(Source::new(spanner));
-    let mut x = from - left;
-    while x + right <= to {
+    let origins: Vec<f32> =
+        std::iter::successors(Some(segment.from - left), |x| Some(x + WIGGLE_ADVANCE))
+            .take_while(|x| x + right <= segment.to)
+            .collect();
+    let Some(&last) = origins.last() else {
+        return;
+    };
+
+    let (above, below) = metrics.vertical_extent("wiggleTrill");
+    let half = (below - above) * 0.5;
+    // The voices' own ink: what an ornament clears over its own chord, and
+    // the beams, accidentals, rests and tuplets a line running on can meet.
+    // Curves are not drawn yet, and an ornament does not clear them either.
+    let clearances = staves[segment.staff]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.marks)
+        .filter(|mark| {
+            matches!(
+                mark.role(),
+                MarkRole::Notehead
+                    | MarkRole::Accidental
+                    | MarkRole::AugmentationDot
+                    | MarkRole::Stem
+                    | MarkRole::Flag
+                    | MarkRole::Beam
+                    | MarkRole::LedgerLine
+                    | MarkRole::Rest
+                    | MarkRole::Articulation
+                    | MarkRole::Fingering
+                    | MarkRole::Tremolo
+                    | MarkRole::Tuplet
+            )
+        })
+        .filter_map(|mark| {
+            let ink = ink_in_x_range(mark, metrics, (segment.from, last + right))?;
+            Some(match &mark.kind {
+                // A stem's box is padded past its tip, further than where an
+                // ornament takes it to end, which would nudge a level line.
+                MarkKind::Line(line) if line.role == MarkRole::Stem => {
+                    (line.from.y.min(line.to.y), line.from.y.max(line.to.y))
+                }
+                _ => ink,
+            })
+        })
+        .map(|(top, bottom)| {
+            if segment.above {
+                top - ORNAMENT_GAP - (segment.middle + half)
+            } else {
+                bottom + ORNAMENT_GAP - (segment.middle - half)
+            }
+        });
+    let shift = if segment.above {
+        clearances.fold(0.0, f32::min)
+    } else {
+        clearances.fold(0.0, f32::max)
+    };
+    // Rounding alone must not move a line off the height of its `tr`.
+    let shift = if shift.abs() < 0.01 { 0.0 } else { shift };
+
+    if let Some(chord) = segment.tr
+        && shift != 0.0
+    {
+        // The accidentals share the `tr`'s source. A fermata on the same side
+        // was stacked on it.
+        let ornament = Some(Source::attached(chord, Attached::Ornament, 0));
+        let fermata = Some(Source::attached(chord, Attached::Fermata, 0));
+        for mark in staves[segment.staff]
+            .measures
+            .iter_mut()
+            .flat_map(|measure| &mut measure.marks)
+        {
+            let source = mark.source;
+            if let MarkKind::Glyph(glyph) = &mut mark.kind
+                && (source == ornament
+                    || source == fermata && glyph.glyph.ends_with("Below") != segment.above)
+            {
+                glyph.position.y += shift;
+            }
+        }
+    }
+
+    let y = segment.middle + shift - (above + below) * 0.5;
+    let mut marks = Marks::new(&mut staves[home].marks);
+    let mut marks = marks.on(Source::new(segment.spanner));
+    for x in origins {
         marks.push(GlyphMark {
             role: MarkRole::TrillLine,
             glyph: "wiggleTrill",
@@ -17668,7 +17805,6 @@ fn push_trill_line(
             scale: 1.0,
             rotation: 0,
         });
-        x += WIGGLE_ADVANCE;
     }
 }
 
