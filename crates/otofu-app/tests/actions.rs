@@ -535,3 +535,26 @@ fn clipboard_events_and_play_arrive_together() {
         [Action::Copy, Action::Play]
     );
 }
+
+#[test]
+fn grace_key_needs_alt_and_ignores_repeats() {
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::NONE
+    };
+    let key = |modifiers| press(Key::G, Some(Key::G), modifiers);
+    for mac in [false, true] {
+        assert_eq!(pressed(&[key(alt)], mac, false), [Action::Grace]);
+        assert!(pressed(&[key(Modifiers::NONE)], mac, false).is_empty());
+        assert!(pressed(&[key(Modifiers { shift: true, ..alt })], mac, false).is_empty());
+
+        // A held key would make the grace note and take it back in turn.
+        let mut held = key(alt);
+        if let Event::Key { repeat, .. } = &mut held {
+            *repeat = true;
+        }
+        assert!(pressed(&[held], mac, false).is_empty());
+    }
+    assert_eq!(Action::Grace.keys(true), ["⌥", "G"]);
+    assert_eq!(Action::Grace.keys(false), ["Alt", "G"]);
+}

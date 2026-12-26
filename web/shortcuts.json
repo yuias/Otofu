@@ -84,6 +84,10 @@
     "why": "The initial of the word. Only the bare key, so primary+S stays Save.",
     "bindings": [{ "code": "KeyS" }]
   },
+  "grace": {
+    "why": "Finale's Simple Entry key for turning a note into a grace note and back.",
+    "bindings": [{ "code": "KeyG", "alt": true }]
+  },
   "crescendo": {
     "why": "The key that prints <, which looks like the hairpin. With Shift, so primary+Comma stays Preferences.",
     "bindings": [{ "code": "Comma", "shift": true }]

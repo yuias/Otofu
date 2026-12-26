@@ -1835,11 +1835,12 @@ fn chord_marks_offer_arpeggios_for_chords_only() {
     ]
     .map(Some);
     let tremolos = [Msg::Tremolo1, Msg::Tremolo2, Msg::Tremolo3].map(Some);
+    let grace = [None, Some(Msg::CtxGrace)];
 
     select(&mut editor, notes[0], false);
     assert_eq!(
         rows(&editor, Msg::CtxOrnaments),
-        Some([&ornaments[..], &[None], &tremolos].concat())
+        Some([&ornaments[..], &[None], &tremolos, &grace].concat())
     );
     let articulation = rows(&editor, Msg::CtxArticulation).expect("a note is held");
     assert_eq!(
@@ -1870,7 +1871,17 @@ fn chord_marks_offer_arpeggios_for_chords_only() {
     select(&mut editor, notes[0], false);
     assert_eq!(
         rows(&editor, Msg::CtxOrnaments),
-        Some([&ornaments[..], &[None], &arpeggios, &[None], &tremolos].concat())
+        Some(
+            [
+                &ornaments[..],
+                &[None],
+                &arpeggios,
+                &[None],
+                &tremolos,
+                &grace
+            ]
+            .concat()
+        )
     );
 
     editor.perform(Action::Rest);
@@ -2293,4 +2304,271 @@ fn lines_clicked_are_deleted() {
         editor.perform(Action::Undo);
         assert_eq!(saved(&editor), bare, "{line:?}");
     }
+}
+
+/// An editor entering into a blank score, with `keys` of a keyboard struck one
+/// after another.
+fn struck(keys: &[u8]) -> Option<Editor> {
+    let Ok(fonts) = Fonts::load() else {
+        eprintln!("skipping: no Bravura found; run scripts/fetch-assets.sh");
+        return None;
+    };
+    let mut editor = Editor::new(Doc::new_blank(&NewDocument::default(), &fonts));
+    editor.perform(Action::Enter);
+    for &key in keys {
+        editor.key(KeyEvent::Down(key), true);
+        editor.key(KeyEvent::Up(key), true);
+    }
+    Some(editor)
+}
+
+/// The notes of the first bar: each one's step, and those of its grace notes
+/// with whether they are slashed.
+fn graced_bar(editor: &Editor) -> Vec<(Step, Vec<(Step, bool)>)> {
+    let step = |notes: &[otofu_model::Note]| match notes[0].placement {
+        NotePlacement::Pitched(pitch) => pitch.step,
+        other => panic!("not a pitched note: {other:?}"),
+    };
+    editor.doc().session().score().parts[0].staves[0].measures[0].voices[0]
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Sounding::Chord(chord) => Some((
+                step(&chord.notes),
+                chord
+                    .graces
+                    .iter()
+                    .map(|grace| (step(&grace.notes), grace.slash))
+                    .collect(),
+            )),
+            Sounding::Rest(_) => None,
+        })
+        .collect()
+}
+
+/// Alt+G as the window gets it.
+fn alt_g(editor: &mut Editor) -> Effect {
+    let event = Event::Key {
+        key: Key::G,
+        physical_key: Some(Key::G),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers {
+            alt: true,
+            ..Modifiers::NONE
+        },
+    };
+    let actions = pressed(&[event], false, false);
+    assert_eq!(actions, [Action::Grace]);
+    editor.perform(actions[0])
+}
+
+/// The tick of the page menu's item for `action`, at the top level.
+fn top_tick(editor: &Editor, action: Action) -> Option<bool> {
+    context(editor).into_iter().find_map(|entry| match entry {
+        Entry::Item(item) if item.action == action => item.checked,
+        _ => None,
+    })
+}
+
+#[test]
+fn grace_from_the_key_and_back() {
+    // C and D.
+    let Some(mut editor) = struck(&[60, 62]) else {
+        return;
+    };
+    editor.perform(Action::Select);
+    let before = editor.doc().session().score().clone();
+    let c = match &before.parts[0].staves[0].measures[0].voices[0].events[0] {
+        Sounding::Chord(chord) => chord.notes[0].id,
+        other => panic!("not a chord: {other:?}"),
+    };
+    select(&mut editor, c, false);
+    editor.take_heard();
+
+    assert_eq!(alt_g(&mut editor), Effect::Redraw);
+    assert_eq!(graced_bar(&editor), [(Step::D, vec![(Step::C, true)])]);
+    assert_eq!(editor.picks().len(), 1);
+    assert_eq!(editor.picks()[0].source.id, c, "the selection stays on it");
+    assert!(
+        editor.status().starts_with(tr(Msg::RoleGraceNote)),
+        "{}",
+        editor.status()
+    );
+    assert!(editor.take_heard().is_empty());
+    let graced = editor.doc().session().score().clone();
+
+    assert_eq!(alt_g(&mut editor), Effect::Redraw);
+    assert_eq!(graced_bar(&editor), [(Step::C, vec![]), (Step::D, vec![])]);
+    assert!(!editor.status().starts_with(tr(Msg::RoleGraceNote)));
+
+    editor.perform(Action::Undo);
+    assert_eq!(editor.doc().session().score(), &graced);
+    editor.perform(Action::Undo);
+    assert_eq!(editor.doc().session().score(), &before);
+}
+
+#[test]
+fn grace_waits_and_says_so() {
+    let Some(mut editor) = struck(&[]) else {
+        return;
+    };
+    let empty = editor.doc().session().score().clone();
+    let (left, top) = {
+        let staff = &editor.doc().session().layout().pages[0].systems[0].staves[0];
+        (staff.measures[0].left, staff.top)
+    };
+    // On the third space, which is C.
+    editor.click(Point::new(left + 2.0, top + 1.5), false, false);
+    let full_size = editor.doc().session().score().clone();
+    let note = editor.picks()[0].source.id;
+    let after = editor.caret_line().expect("entering shows a caret");
+
+    assert_eq!(alt_g(&mut editor), Effect::None);
+    assert_eq!(editor.status(), tr(Msg::StatusGraceWaiting));
+    assert_eq!(editor.doc().session().score(), &full_size);
+    let start = editor.caret_line().expect("entering shows a caret");
+    assert!(start.x < after.x, "the caret goes to the start of the note");
+
+    // Asked again it no longer waits, and the line says what a click does.
+    alt_g(&mut editor);
+    assert_ne!(editor.status(), tr(Msg::StatusGraceWaiting));
+    assert_eq!(editor.caret_line().expect("still entering").x, after.x);
+
+    // A change of pitch or of the value chosen leaves it waiting.
+    alt_g(&mut editor);
+    editor.perform(Action::Up);
+    editor.perform(Action::Value(NoteValue::Half));
+    let caret = editor.caret_line().expect("still entering");
+    assert!(caret.x < after.x);
+    editor.perform(Action::Undo);
+    editor.perform(Action::Value(NoteValue::Quarter));
+
+    let head = notehead(&editor, note).rect;
+    let beside = Point::new(head.right + 1.0, top + 1.0);
+    editor.click(beside, false, false);
+    assert_eq!(graced_bar(&editor), [(Step::D, vec![(Step::C, true)])]);
+    assert!(editor.doc().unsaved());
+
+    editor.perform(Action::Undo);
+    assert_eq!(editor.doc().session().score(), &full_size);
+    editor.perform(Action::Undo);
+    assert_eq!(editor.doc().session().score(), &empty);
+}
+
+#[test]
+fn grace_without_a_note_says_why() {
+    let Some(mut editor) = struck(&[60]) else {
+        return;
+    };
+    // While selecting no note waits.
+    editor.perform(Action::Select);
+    assert_eq!(editor.picks().len(), 1);
+    let before = editor.doc().session().score().clone();
+
+    assert_eq!(alt_g(&mut editor), Effect::None);
+    assert_eq!(editor.status(), tr(Msg::StatusGraceNoNote));
+    assert_eq!(editor.doc().session().score(), &before);
+}
+
+#[test]
+fn grace_refused_leaves_the_document_saved() {
+    let Some(mut editor) = struck(&[60]) else {
+        return;
+    };
+    let file = std::env::temp_dir().join(format!("otofu-grace-{}.otofu", std::process::id()));
+    editor
+        .doc_mut()
+        .save_to(&file)
+        .expect("the file is written");
+    std::fs::remove_file(&file).expect("the file was written");
+    assert!(!editor.doc().unsaved());
+
+    // Waiting and no longer waiting edit nothing.
+    alt_g(&mut editor);
+    assert!(!editor.doc().unsaved());
+    alt_g(&mut editor);
+    assert!(!editor.doc().unsaved());
+
+    // Nor does a click that enters nothing while a note waits.
+    alt_g(&mut editor);
+    editor.click(Point::new(1.0, 1.0), false, false);
+    assert!(!editor.doc().unsaved());
+
+    editor.perform(Action::Select);
+    alt_g(&mut editor);
+    assert_eq!(editor.status(), tr(Msg::StatusGraceNoNote));
+    assert!(!editor.doc().unsaved());
+}
+
+#[test]
+fn grace_offers_no_rest_and_no_dot() {
+    let Some(mut editor) = struck(&[60, 62]) else {
+        return;
+    };
+    editor.perform(Action::Select);
+    // For a note the item is under Ornaments and Tremolos, unticked.
+    let tick_among_ornaments = |editor: &Editor| {
+        context(editor).into_iter().find_map(|entry| match entry {
+            Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxOrnaments)) => {
+                menu.entries.into_iter().find_map(|entry| match entry {
+                    Entry::Item(item) if item.action == Action::Grace => item.checked,
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+    };
+    assert_eq!(tick_among_ornaments(&editor), Some(false));
+    assert_eq!(top_tick(&editor, Action::Grace), None);
+
+    editor.perform(Action::Previous);
+    alt_g(&mut editor);
+    let offered: Vec<Action> = context(&editor)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Item(item) => Some(item.action),
+            _ => None,
+        })
+        .collect();
+    assert!(offered.contains(&Action::Delete));
+    assert!(!offered.contains(&Action::Rest));
+    assert!(!offered.contains(&Action::Dot));
+    assert_eq!(top_tick(&editor, Action::Grace), Some(true));
+    assert_eq!(tick_among_ornaments(&editor), None);
+
+    let labels: Vec<&str> = editor.hints(false).iter().map(|hint| hint.label).collect();
+    assert_eq!(
+        labels,
+        [
+            Msg::HintMove,
+            Msg::HintAccidental,
+            Msg::HintValue,
+            Msg::HintNavigate,
+            Msg::HintDelete
+        ]
+        .map(tr)
+    );
+}
+
+#[test]
+fn grace_slash_from_the_menu_is_ticked() {
+    let Some(mut editor) = struck(&[60, 62]) else {
+        return;
+    };
+    editor.perform(Action::Select);
+    editor.perform(Action::Previous);
+    alt_g(&mut editor);
+    let before = editor.doc().session().score().clone();
+    assert_eq!(top_tick(&editor, Action::GraceSlash), Some(true));
+
+    assert_eq!(editor.perform(Action::GraceSlash), Effect::Redraw);
+    assert_eq!(graced_bar(&editor), [(Step::D, vec![(Step::C, false)])]);
+    assert_eq!(top_tick(&editor, Action::GraceSlash), Some(false));
+    assert_eq!(editor.perform(Action::GraceSlash), Effect::Redraw);
+    assert_eq!(top_tick(&editor, Action::GraceSlash), Some(true));
+
+    editor.perform(Action::Undo);
+    editor.perform(Action::Undo);
+    assert_eq!(editor.doc().session().score(), &before);
 }

@@ -1161,9 +1161,9 @@ impl Otofu {
 
     /// What the page menu ticks for a selection: `{"breath", "articulations",
     /// "fermata", "cue", "double_dot", "tuplet", "fingering", "dynamic",
-    /// "chord_marks", "arpeggio"}`, `fingering` the first held note's finger as
-    /// written and `dynamic` the one a choice would replace, each `null` where
-    /// there is none.
+    /// "chord_marks", "arpeggio", "grace_slash"}`, `fingering` the first held
+    /// note's finger as written and `dynamic` the one a choice would replace,
+    /// each `null` where there is none.
     pub fn marked(&self, ids: &str) -> Result<String, JsError> {
         let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
         written(self.session.marked(&ids))
@@ -1199,10 +1199,11 @@ impl Otofu {
     /// same `{"onset", "commands", "entered"}` as [`Otofu::entry`]'s.
     ///
     /// Answers nothing where the point is off every staff or `entry` would
-    /// answer nothing there.
+    /// answer nothing there. A note that goes in where a grace note waits takes
+    /// it as its grace.
     #[allow(clippy::too_many_arguments)]
     pub fn placing(
-        &self,
+        &mut self,
         page: usize,
         x: f32,
         y: f32,
@@ -1213,8 +1214,9 @@ impl Otofu {
     ) -> Result<Option<String>, JsError> {
         let value: NoteValue = read_name(value)?;
         let mode: EntryMode = read_name(mode)?;
-        self.session
-            .placing(page, Point::new(x, y), value, voice, mode, rest)
+        let with = With { value, voice, mode };
+        self.keys
+            .placing(&mut self.session, page, Point::new(x, y), with, rest)
             .as_ref()
             .map(written)
             .transpose()
@@ -1336,6 +1338,34 @@ impl Otofu {
         };
         let pressed = self.keys.rest(&mut self.session, with).map_err(refused)?;
         written(pressed)
+    }
+
+    /// Alt+G: turns the held chords into grace notes, or grace notes back, or
+    /// with `entering` has the note just entered wait for the one it leads to.
+    /// `ids` is a JSON array. Answers `"Waiting"`, `"Dropped"`, `{"Refused":
+    /// "NoNote"}` or `{"Refused": "NoPlace"}`, or `{"Entered": {changed,
+    /// entered, onset, heard}}`; an entry is already applied.
+    #[wasm_bindgen(js_name = keysGrace)]
+    pub fn keys_grace(&mut self, ids: &str, entering: bool) -> Result<String, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        let graced = self
+            .keys
+            .grace(&mut self.session, &ids, entering)
+            .map_err(refused)?;
+        written(graced)
+    }
+
+    /// What putting a stroke through the held grace notes, or taking it off
+    /// where all have one, takes, as one batch for `apply`. Answers nothing
+    /// where no grace note is held.
+    #[wasm_bindgen(js_name = graceSlash)]
+    pub fn grace_slash(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .grace_slash(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
     }
 
     /// The page an id is drawn on and the union of its hit boxes there, as

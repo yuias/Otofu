@@ -83,6 +83,7 @@
     type Erasure,
     type FileSummary,
     type FormatInfo,
+    type Graced,
     type Held,
     type Leave,
     type LineKind,
@@ -568,6 +569,7 @@
       dynamic: null,
       chord_marks: [],
       arpeggio: false,
+      grace_slash: false,
     };
   });
   /// Whether only ornaments are picked, which the accidental keys then put
@@ -610,9 +612,10 @@
       (each) => each.length > 0,
     ),
   );
-  const canRestToggle = $derived(
-    notes.length > 0 || chords.length > 0 || holding.rests.length > 0,
-  );
+  const canRestToggle = $derived(chords.length > 0 || holding.rests.length > 0);
+  // Grace notes with no chord beside them, where the menu is short enough for
+  // their two items to stand at its top level.
+  const graceOnly = $derived(!heldBars && graces.length > 0 && chords.length === 0);
   const onlyCurves = $derived(
     holding.curves.length > 0 &&
       [notes, chords, graces, holding.rests].every((each) => each.length === 0),
@@ -780,13 +783,21 @@
     // Offered wherever a note, a chord or a rest stands selected: every kind
     // `Session::adjacent` answers for.
     const nav = { keys: [...keysFor('next'), ...keysFor('previous')], label: m.hint_navigate() };
+    const move = { keys: [...keysFor('up'), ...keysFor('down')], label: m.hint_move() };
+    const accidental = {
+      keys: (['sharp', 'flat', 'natural'] as Action[]).flatMap(keysFor),
+      label: m.hint_accidental(),
+    };
+    // A grace note's head counts among the notes held, but takes no stem key,
+    // dot or rest.
+    if (chords.length === 0 && graces.length > 0) {
+      // Only a head moves or takes a sign.
+      return [...(notes.length > 0 ? [move, accidental] : []), values, nav, del];
+    }
     if (notes.length > 0) {
       return [
-        { keys: [...keysFor('up'), ...keysFor('down')], label: m.hint_move() },
-        {
-          keys: (['sharp', 'flat', 'natural'] as Action[]).flatMap(keysFor),
-          label: m.hint_accidental(),
-        },
+        move,
+        accidental,
         stem,
         values,
         dot,
@@ -796,7 +807,6 @@
       ];
     }
     if (chords.length > 0) return [stem, values, dot, nav, del, rest];
-    if (graces.length > 0) return [values, { keys: [], label: m.hint_grace() }, del];
     // A rest carries no reading of its own, so it falls through every check
     // above; everything else that falls through the same way — a barline, a
     // staff line — is not a selection a deletion or a toggle touches, so the
@@ -1858,7 +1868,13 @@
       status = first === last ? m.status_bar({ number: first }) : m.status_bars({ first, last });
       return;
     }
-    const role = roleName(only.role);
+    // A grace note's head is drawn as any other, but is not read as one.
+    const graceHead =
+      only.role === 'Notehead' &&
+      only.reading &&
+      isNote(only.reading) &&
+      only.reading.Note.grace !== null;
+    const role = roleName(graceHead ? 'GraceNote' : only.role);
     if (!only.reading) {
       status = role;
       return;
@@ -2232,6 +2248,41 @@
     }
   }
 
+  /// Alt+G: turns what is selected into grace notes or back, or has the note
+  /// just entered wait for the one it leads to.
+  function grace() {
+    if (!engine || heldBars || ids.length === 0) return;
+    const first = ids[0];
+    let graced: Graced;
+    try {
+      graced = JSON.parse(engine.keysGrace(pickedIds, entering));
+    } catch (error) {
+      status = `${error}`;
+      return;
+    }
+    if (typeof graced === 'string') {
+      // Nothing is edited, but the caret moves between the start of the waiting
+      // note and its end.
+      readCaret();
+      if (graced === 'Waiting') status = m.status_grace_waiting();
+      else announce();
+      followCaret(first);
+    } else if ('Refused' in graced) {
+      status = graced.Refused === 'NoNote' ? m.status_grace_no_note() : m.status_refused();
+    } else {
+      const { changed, entered } = graced.Entered;
+      settle(changed);
+      pickNotes(entered);
+      describe();
+      followCaret(entered[0]);
+    }
+  }
+
+  /// Puts a stroke through the held grace notes, or takes it off.
+  function slashGraces() {
+    carryOut(engine?.graceSlash(pickedIds));
+  }
+
   /// The engine's own name for each direction action asks to move in.
   const TOWARD: Partial<Record<Action, string>> = {
     next: 'Next',
@@ -2544,6 +2595,13 @@
       if (!entering) return;
       event.preventDefault();
       if (!event.repeat) enterRest();
+      return;
+    }
+    if (action === 'grace') {
+      // Option+G would type a character on a Mac.
+      event.preventDefault();
+      // A held key would make the grace note and take it back in turn.
+      if (!event.repeat) grace();
       return;
     }
     if (action === 'tuplet') {
@@ -2950,7 +3008,7 @@
   </ContextMenu.Item>
 {/snippet}
 
-{#snippet menuToggle(label: string, run: () => void, checked: boolean)}
+{#snippet menuToggle(label: string, run: () => void, checked: boolean, keys: string[] = [])}
   <!-- Run after the menu has closed, as `menuItem` does. -->
   <ContextMenu.CheckboxItem
     class="menu-item"
@@ -2959,7 +3017,11 @@
   >
     {#snippet children({ checked })}
       <span>{label}</span>
-      {#if checked}<Icon name="check" size={14} />{/if}
+      {#if checked}
+        <Icon name="check" size={14} />
+      {:else if keys.length > 0}
+        <span class="shortcut">{keys.join(' ')}</span>
+      {/if}
     {/snippet}
   </ContextMenu.CheckboxItem>
 {/snippet}
@@ -3158,6 +3220,10 @@
                   {#if canRestToggle}
                     {@render menuItem(m.ctx_rest(), restToggle, keysFor('rest'))}
                   {/if}
+                  {#if graceOnly}
+                    {@render menuToggle(m.ctx_grace(), grace, true)}
+                    {@render menuToggle(m.ctx_grace_slash(), slashGraces, marked.grace_slash)}
+                  {/if}
                   {#if onlyCurves}
                     {@render menuItem(m.ctx_curve_flip(), turn, keysFor('stem'))}
                     {@render menuItem(m.ctx_curve_auto(), autoStem, keysFor('stemAuto'))}
@@ -3319,6 +3385,10 @@
                         {/if}
                         <ContextMenu.Separator class="menu-separator" />
                         {@render chordMarkToggles(tremoloChoices)}
+                        {#if !heldBars}
+                          <ContextMenu.Separator class="menu-separator" />
+                          {@render menuToggle(m.ctx_grace(), grace, false, keysFor('grace'))}
+                        {/if}
                       </ContextMenu.SubContent>
                     </ContextMenu.Sub>
                   {/if}

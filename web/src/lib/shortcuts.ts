@@ -41,6 +41,7 @@ export type Action =
   | 'tupletOther'
   | 'tie'
   | 'slur'
+  | 'grace'
   | 'crescendo'
   | 'diminuendo'
   | 'text'

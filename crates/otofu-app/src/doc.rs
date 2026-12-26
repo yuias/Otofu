@@ -9,10 +9,13 @@ use std::{
 };
 
 use otofu_document::{Document, DocumentError, Origin, Sound};
+use otofu_drawlist::Point;
 use otofu_engrave::EngraveOptions;
 use otofu_font::FontLibrary;
-use otofu_model::EditError;
-use otofu_session::{Changed, KeyEntry, KeyEvent, NewDocument, Pressed, Session, View, With};
+use otofu_model::{EditError, Id};
+use otofu_session::{
+    Changed, Entry, Graced, KeyEntry, KeyEvent, NewDocument, Pressed, Session, View, With,
+};
 
 use crate::{
     assets::Fonts,
@@ -223,6 +226,32 @@ impl Doc {
         let pressed = keys.rest(&mut self.session, with)?;
         self.unsaved |= matches!(pressed, Pressed::Entered(_));
         Ok(pressed)
+    }
+
+    /// Alt+G on `ids`; like [`Doc::key`], unsaved only if something was
+    /// applied.
+    pub fn grace(
+        &mut self,
+        keys: &mut KeyEntry,
+        ids: &[Id],
+        entering: bool,
+    ) -> Result<Graced, EditError> {
+        let graced = keys.grace(&mut self.session, ids, entering)?;
+        self.unsaved |= matches!(graced, Graced::Entered(_));
+        Ok(graced)
+    }
+
+    /// What a click enters, joined to a waiting grace note. Asking edits
+    /// nothing, so the unsaved flag stays.
+    pub fn placing(
+        &mut self,
+        keys: &KeyEntry,
+        page: usize,
+        point: Point,
+        with: With,
+        rest: bool,
+    ) -> Option<Entry> {
+        keys.placing(&mut self.session, page, point, with, rest)
     }
 
     /// Shows the score or one part. Not an edit, so the unsaved flag stays as

@@ -27,6 +27,8 @@ however long the key is held, and there is no metronome.
   There is no timing rule, so notes played legato become a chord: lift each key
   before the next note.
 - Each key is one undo step.
+- `G` with Alt after a key makes its note a grace note of the next one entered
+  ([web-editor.md](web-editor.md#editing-the-selection)).
 - `R` turns the note just entered into a rest, and the caret stands after it.
 
 Every connected keyboard is listened to, on every MIDI channel. One plugged in

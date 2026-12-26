@@ -38,6 +38,9 @@ pub enum Action {
     Tie,
     /// Slurs the held notes, or takes the slur off.
     Slur,
+    /// Turns the held notes into grace notes of the note after them, or grace
+    /// notes back into notes.
+    Grace,
     /// Draws a crescendo over what is held, or takes it off.
     Crescendo,
     /// The same for a diminuendo.
@@ -122,6 +125,8 @@ pub enum Action {
     Line(LineKind),
     /// The page menu's Fermata, a toggle.
     Fermata,
+    /// The page menu's Slash, the stroke through the stem of a grace note.
+    GraceSlash,
     /// Asks for words on a staff: the page menu's Text….
     Text,
     /// Asks for tempo words and a metronome mark: the page menu's Tempo Mark….
@@ -173,6 +178,7 @@ impl Action {
             "natural" => Action::Natural,
             "tie" => Action::Tie,
             "slur" => Action::Slur,
+            "grace" => Action::Grace,
             "crescendo" => Action::Crescendo,
             "diminuendo" => Action::Diminuendo,
             "text" => Action::Text,
@@ -335,9 +341,10 @@ pub fn table() -> impl Iterator<Item = (Action, &'static [Binding])> {
 /// Holding Space sends repeats, which would toggle playback every few
 /// milliseconds, so a repeated key gives neither play action. Nor does it give
 /// a rest, which a key held a moment too long would enter several of, or a
-/// tuplet, which it would make and take off in turn, or the Tuplet, Text or
-/// Tempo Mark dialog, which would open again once dismissed, or the field for
-/// lyrics or chord names, which would start over before it has the focus.
+/// tuplet or a grace note, which it would make and take off in turn, or the
+/// Tuplet, Text or Tempo Mark dialog, which would open again once dismissed, or
+/// the field for lyrics or chord names, which would start over before it has
+/// the focus.
 ///
 /// egui-winit turns primary+X, C and V into `Event::Cut`, `Event::Copy` and
 /// `Event::Paste` and sends no key, so the events are what arrives. A key for
@@ -400,6 +407,7 @@ pub fn pressed(events: &[egui::Event], mac: bool, native_menu: bool) -> Vec<Acti
                         | Action::PlayFromStart
                         | Action::EnterRest
                         | Action::Tuplet
+                        | Action::Grace
                         | Action::TupletOther
                         | Action::Text
                         | Action::Tempo

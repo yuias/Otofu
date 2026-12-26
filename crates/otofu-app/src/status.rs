@@ -116,7 +116,13 @@ pub fn describe(picks: &[Pick]) -> String {
             false => trf(Msg::StatusBars, &[("first", &first), ("last", &last)]),
         };
     }
-    let role = named("role", &only.role);
+    let role = match only.reading {
+        // A grace note's head is drawn as any other, but is not read as one.
+        Some(Reading::Note { grace: Some(_), .. }) if only.role == MarkRole::Notehead => {
+            tr(Msg::RoleGraceNote).to_owned()
+        }
+        _ => named("role", &only.role),
+    };
     let what = match only.reading {
         None => return role,
         Some(Reading::Note { placement, .. }) => spelled(placement),
@@ -196,31 +202,28 @@ pub fn hints(held: &Held, entering: Option<bool>, mode: EntryMode, mac: bool) ->
         });
         return hints;
     }
-    if !held.notes.is_empty() {
+    let move_by = hint(&[Action::Up, Action::Down], Msg::HintMove);
+    let accidental = hint(
+        &[Action::Sharp, Action::Flat, Action::Natural],
+        Msg::HintAccidental,
+    );
+    // A grace note's head counts among the notes held, but takes no stem key,
+    // dot or rest.
+    if held.chords.is_empty() && !held.graces.is_empty() {
+        // Only a head moves or takes a sign.
+        let mut hints = if held.notes.is_empty() {
+            Vec::new()
+        } else {
+            vec![move_by, accidental]
+        };
+        hints.extend([values, navigate, delete]);
+        hints
+    } else if !held.notes.is_empty() {
         vec![
-            hint(&[Action::Up, Action::Down], Msg::HintMove),
-            hint(
-                &[Action::Sharp, Action::Flat, Action::Natural],
-                Msg::HintAccidental,
-            ),
-            stem,
-            values,
-            dot,
-            navigate,
-            delete,
-            rest,
+            move_by, accidental, stem, values, dot, navigate, delete, rest,
         ]
     } else if !held.chords.is_empty() {
         vec![stem, values, dot, navigate, delete, rest]
-    } else if !held.graces.is_empty() {
-        vec![
-            values,
-            Hint {
-                keys: Vec::new(),
-                label: tr(Msg::HintGrace),
-            },
-            delete,
-        ]
     } else if !held.rests.is_empty() {
         vec![dot, navigate, delete, rest]
     } else if !held.curves.is_empty() || !held.lines.is_empty() {

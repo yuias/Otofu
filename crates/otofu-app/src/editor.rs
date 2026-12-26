@@ -15,10 +15,10 @@ use otofu_model::{
 };
 use otofu_playback::Moment;
 use otofu_session::{
-    Bar, BarAt, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, EntryMode, HeldBars,
-    KeyEntry, KeyEvent, Leave as TypeLeave, LineGrip, LineKind, LineStop, MarkChange, Marked,
-    PlaceMarks, Pressed, Reading, RhythmRefusal, StaffText, TempoText, TextKind, Toward, TypeLine,
-    TypePlace, TypeSpot, With,
+    Bar, BarAt, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, EntryMode,
+    GraceRefusal, Graced, HeldBars, KeyEntry, KeyEvent, Leave as TypeLeave, LineGrip, LineKind,
+    LineStop, MarkChange, Marked, PlaceMarks, Pressed, Reading, RhythmRefusal, StaffText,
+    TempoText, TextKind, Toward, TypeLine, TypePlace, TypeSpot, With,
 };
 
 use crate::{
@@ -104,6 +104,10 @@ enum Status {
     Nothing,
     /// A click on a staff where the engine would not enter a note.
     Refused,
+    /// The note just entered waits to be a grace of the next one.
+    GraceWaiting,
+    /// No note follows for a grace to lead to.
+    GraceNoNote,
     /// The document was just written to its file.
     Saved,
     /// The view was just written to this file, by name.
@@ -567,6 +571,8 @@ impl Editor {
             ),
             Status::Nothing => tr(Msg::StatusNothing).to_owned(),
             Status::Refused => tr(Msg::StatusRefused).to_owned(),
+            Status::GraceWaiting => tr(Msg::StatusGraceWaiting).to_owned(),
+            Status::GraceNoNote => tr(Msg::StatusGraceNoNote).to_owned(),
             Status::Saved => trf(Msg::StatusSaved, &[("name", self.doc.name())]),
             Status::Exported(name) => trf(Msg::StatusExported, &[("name", name)]),
             Status::Selection => status::describe(&self.picks),
@@ -772,10 +778,13 @@ impl Editor {
     /// Nothing is picked: in this mode the click is about where the point is
     /// rather than about what is drawn there.
     fn place(&mut self, point: Point, mode: EntryMode) {
+        let with = With {
+            mode,
+            ..self.with()
+        };
         let entry = self
             .doc
-            .session()
-            .placing(self.index, point, self.value, self.voice, mode, self.rests);
+            .placing(&self.keys, self.index, point, with, self.rests);
         let Some(entry) = entry else {
             let on_staff = self.doc.session().spot(self.index, point).is_some();
             self.status = if on_staff {
@@ -847,6 +856,41 @@ impl Editor {
         let with = self.with();
         let pressed = self.doc.key(&mut self.keys, event, accept, with);
         self.keyed(pressed, false)
+    }
+
+    /// Alt+G: turns what is held into grace notes or back, or has the note
+    /// just entered wait for the one it leads to. Returns whether the page
+    /// shown has to be drawn again.
+    fn grace(&mut self) -> bool {
+        let ids = self.ids();
+        match self.doc.grace(&mut self.keys, &ids, self.entering) {
+            Ok(Graced::Entered(entry)) => {
+                let redraw = self.settle(&entry.changed);
+                self.picks = entry
+                    .entered
+                    .iter()
+                    .filter_map(|&id| self.owner_pick(id))
+                    .collect();
+                if let Some(&first) = entry.entered.first() {
+                    self.follow_caret(first);
+                }
+                return redraw;
+            }
+            // Nothing is edited, but the caret moves between the start of the
+            // waiting note and its end.
+            Ok(Graced::Waiting) => {
+                self.status = Status::GraceWaiting;
+                self.follow_caret(ids[0]);
+            }
+            Ok(Graced::Dropped) => {
+                self.announce();
+                self.follow_caret(ids[0]);
+            }
+            Ok(Graced::Refused(GraceRefusal::NoNote)) => self.status = Status::GraceNoNote,
+            Ok(Graced::Refused(GraceRefusal::NoPlace)) => self.status = Status::Refused,
+            Err(error) => self.status = Status::Failed(error.to_string()),
+        }
+        false
     }
 
     /// What a key enters is written with.
@@ -2287,6 +2331,18 @@ impl Editor {
                 } else {
                     Effect::None
                 };
+            }
+            // Selected bars are a passage, not notes to make graces of.
+            Action::Grace if self.bars().is_none() && !self.picks.is_empty() => {
+                return if self.grace() {
+                    Effect::Redraw
+                } else {
+                    Effect::None
+                };
+            }
+            Action::GraceSlash => {
+                let commands = self.doc.session().grace_slash(&self.ids());
+                self.carry_out(commands)
             }
             // With bars held there is no one run of notes to make a tuplet of.
             Action::Tuplet if self.bars().is_none() => {

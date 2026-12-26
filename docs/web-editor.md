@@ -306,8 +306,27 @@ they were.
 A click on any part of a chord name selects it, and Delete takes it off. The
 note or rest it hung on is then selected.
 
-A grace note selects its whole grace group; a digit sets the group's value, and
-grace notes take no dot.
+A click on a grace note's head selects that note, and one on its stem or flag
+the whole grace note or chord. A digit sets its value; grace notes take no dot.
+
+`G` with Alt (Option on macOS) turns the selected notes or chords into grace
+notes of the note after them, which must follow in the same bar or the next;
+several in a row become one run. Each gives up its time as if deleted, and loses
+what Delete would take with it, such as ties and lyrics. A quarter or longer
+becomes an eighth, and a shorter value stays. A grace note that ends up alone and
+has a flag is slashed; the notes of a run are beamed without strokes. With only
+grace notes selected, the same key turns them back into notes before the note
+they led to, which moves the later music as insert does.
+
+While entering, the key works on the note just entered. With a note after it,
+that note becomes the grace and the rest of the music is as it was before the
+entry. With none, the note waits, still at full size, the caret at its start,
+and the next note entered there takes it as its grace note. The key again, a
+rest or an arrow leaves it a note.
+
+The context menu has Grace Note under Ornaments and Tremolos for notes. With
+only grace notes selected it stands at the top level, ticked, beside Slash, which
+puts the stroke through the stem on or takes it off.
 
 The `.` key puts one dot on the selected chords, or takes their dots off where
 the first of them has any. The context menu's Double Dot puts two, or takes them

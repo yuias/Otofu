@@ -286,7 +286,8 @@ export type ChordMark =
 /// held chord with a written value has two dots (every such rest, with no chord
 /// held), the first held note's fingering as written ("3", "12"), and the dynamic a choice would replace. A breath mark or caesura among the marks is an object, not a name.
 /// `chord_marks` are those every held chord that can have them has, and
-/// `arpeggio` says that some held chord has notes enough for one.
+/// `arpeggio` says that some held chord has notes enough for one. `grace_slash`
+/// says that some grace note is held and every held one has a stroke.
 export type Marked = {
   breath: boolean;
   articulations: (string | object)[];
@@ -298,7 +299,16 @@ export type Marked = {
   dynamic: string | null;
   chord_marks: ChordMark[];
   arpeggio: boolean;
+  grace_slash: boolean;
 };
+
+/// What `Otofu.keysGrace` answers. Only `Entered` edited the score, and it is
+/// already applied.
+export type Graced =
+  | 'Waiting'
+  | 'Dropped'
+  | { Refused: 'NoNote' | 'NoPlace' }
+  | { Entered: { changed: Changed; entered: number[] } };
 
 /// What Delete takes off when the selection holds marks, as `Otofu.erasure`
 /// answers: the batch for `apply`, and the notes and rests the marks were

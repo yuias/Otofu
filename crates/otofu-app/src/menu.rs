@@ -421,12 +421,24 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
         top.push(plain(Action::Stem, Msg::CtxCurveFlip));
         top.push(plain(Action::StemAuto, Msg::CtxCurveAuto));
     }
+    let marked = editor.marked();
     // A grace takes no rest.
-    if notes || chords || rests {
+    if chords || rests {
         top.push(plain(Action::Rest, Msg::CtxRest));
     }
+    // With graces alone held the menu is short, so their two items stand at the
+    // top level; a note's is under Ornaments and Tremolos.
+    if graces && !chords && !bars {
+        top.push(Entry::Item(Item {
+            checked: Some(true),
+            ..item(Action::Grace, Msg::CtxGrace)
+        }));
+        top.push(Entry::Item(Item {
+            checked: Some(marked.grace_slash),
+            ..item(Action::GraceSlash, Msg::CtxGraceSlash)
+        }));
+    }
 
-    let marked = editor.marked();
     let mut kinds = Vec::new();
     if notes || editor.holds_ornaments_only() {
         kinds.push(plain(Action::Sharp, Msg::CtxSharp));
@@ -611,6 +623,13 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
             }
             entries.push(Entry::Separator);
             entries.extend(tremolos.into_iter().map(chord_mark));
+            if !bars {
+                entries.push(Entry::Separator);
+                entries.push(Entry::Item(Item {
+                    checked: Some(false),
+                    ..item(Action::Grace, Msg::CtxGrace)
+                }));
+            }
             kinds.push(Entry::Submenu(Menu {
                 kind: Kind::Plain(Msg::CtxOrnaments),
                 entries,
