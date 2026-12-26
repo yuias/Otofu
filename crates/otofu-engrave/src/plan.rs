@@ -1877,6 +1877,17 @@ fn engrave_pass(
     // once per system.
     let places = EventPlaces::build(score, &staves);
 
+    // Systems are drawn before they are paged, so a direction cannot know which
+    // side its page is: mirrored pages take the narrower right margin of the two.
+    let margins = options.page.margins;
+    let right_margin = options
+        .page
+        .even_left
+        .map_or(margins.right, |even_left| {
+            margins.right.min(margins.left + margins.right - even_left)
+        })
+        .max(0.0);
+
     // Emits one system at the given options, at the origin: how much room it
     // needs depends on what it contains — a high ledger line, a tuplet
     // bracket — and not on the number of staves, so its height cannot be
@@ -1963,6 +1974,7 @@ fn engrave_pass(
             needs,
             frame.left + indent,
             frame.width - indent,
+            frame.right + MARGIN_SHARE * right_margin / frame.space_mm,
             0.0,
             index + 1 == breaks.len(),
             index == 0,
@@ -7850,6 +7862,7 @@ fn emit_system(
     needs: &[f32],
     left: f32,
     width: f32,
+    furthest: f32,
     top: f32,
     is_last: bool,
     is_first: bool,
@@ -8265,6 +8278,8 @@ fn emit_system(
             anchors,
             &followed,
             closing_barline_left - SYSTEM_EDGE_GAP,
+            furthest,
+            music_left,
         );
         assign_tiers(metrics, anchors, &followed);
     }
@@ -15631,11 +15646,18 @@ fn follow_words(metrics: &Metrics, anchors: &mut [DirectionAnchor]) -> Vec<(usiz
 /// Where it cannot fit, it ends past `limit` by the remainder. A metronome that
 /// follows its words (`followed`) moves by its words' amount, measured on the
 /// joined line, so the two stay side by side.
+///
+/// A remainder that still ends by `furthest`, in the page's right margin, stays
+/// there. Beyond it the box would near the paper's edge or leave the paper, so
+/// it moves on left by the excess, over the bar before, though never left of
+/// `music_left`, where the system's music starts.
 fn keep_directions_inside(
     metrics: &Metrics,
     anchors: &mut [DirectionAnchor],
     followed: &[(usize, usize)],
     limit: f32,
+    furthest: f32,
+    music_left: f32,
 ) {
     let box_of = |anchor: &DirectionAnchor| {
         direction_reference(anchor)
@@ -15658,7 +15680,13 @@ fn keep_directions_inside(
             .filter_map(|&metronome| box_of(&anchors[metronome]))
             .fold(own.right, |end, rect| end.max(rect.right));
         let room = own.left - (anchors[index].floor - (MEASURE_START_PADDING - COLUMN_GAP));
-        let excess = (end - limit).min(room);
+        let in_bar = (end - limit).min(room).max(0.0);
+        // A system too wide for its line closes past `furthest`; what ends at
+        // its barline stays there.
+        let past_margin = (end - in_bar - furthest.max(limit))
+            .min(own.left - in_bar - music_left)
+            .max(0.0);
+        let excess = in_bar + past_margin;
         if excess <= 0.0 {
             continue;
         }
@@ -15688,6 +15716,10 @@ const TIER_EPSILON: f32 = 1e-3;
 /// Clear space between a direction's box and the system's closing barline, in
 /// staff spaces, when [`keep_directions_inside`] moves it back from the edge.
 const SYSTEM_EDGE_GAP: f32 = 0.2;
+
+/// How much of the page's right margin a direction may stand in when its bar
+/// cannot hold it, as a fraction of that margin.
+const MARGIN_SHARE: f32 = 0.5;
 
 /// Gives every dynamic and line of words on each side of one staff its `lift`
 /// (see [`DirectionAnchor::lift`]).
@@ -26671,6 +26703,7 @@ mod tests {
             &vec![0.0; staves.len()],
             0.0,
             40.0,
+            f32::INFINITY,
             0.0,
             true,
             true,
@@ -32643,7 +32676,14 @@ mod tests {
         let metrics = Metrics::new(&font, &otofu_font::NominalText);
         let mut anchors = [words_at_floor("Senza sordino", 10.0, 10.0)];
         let natural = box_of_anchor(&metrics, &anchors[0]);
-        keep_directions_inside(&metrics, &mut anchors, &[], natural.right - 0.2);
+        keep_directions_inside(
+            &metrics,
+            &mut anchors,
+            &[],
+            natural.right - 0.2,
+            f32::INFINITY,
+            0.0,
+        );
         let moved = box_of_anchor(&metrics, &anchors[0]);
         assert!(
             (anchors[0].shift + 0.2).abs() < 1e-4,
@@ -32656,7 +32696,14 @@ mod tests {
         // Too wide for the room to the left: it stops short of the barline and
         // ends past the edge by the remainder.
         let mut anchors = [words_at_floor("Senza sordino", 10.0, 10.0)];
-        keep_directions_inside(&metrics, &mut anchors, &[], natural.right - 5.0);
+        keep_directions_inside(
+            &metrics,
+            &mut anchors,
+            &[],
+            natural.right - 5.0,
+            f32::INFINITY,
+            0.0,
+        );
         let moved = box_of_anchor(&metrics, &anchors[0]);
         assert!(
             (moved.left - (10.0 - (MEASURE_START_PADDING - COLUMN_GAP))).abs() < 1e-4,
@@ -32682,7 +32729,7 @@ mod tests {
         let tempo = box_of_anchor(&metrics, &anchors[1]);
         assert!(tempo.left > words.right, "premise: side by side");
         let right = tempo.right - 0.3;
-        keep_directions_inside(&metrics, &mut anchors, &followed, right);
+        keep_directions_inside(&metrics, &mut anchors, &followed, right, f32::INFINITY, 0.0);
         let (moved_words, moved_tempo) = (
             box_of_anchor(&metrics, &anchors[0]),
             box_of_anchor(&metrics, &anchors[1]),
@@ -32692,6 +32739,163 @@ mod tests {
             ((moved_tempo.left - moved_words.right) - (tempo.left - words.right)).abs() < 1e-4,
             "the gap between them is kept"
         );
+    }
+
+    #[test]
+    fn a_tempo_too_wide_for_its_bar_ends_in_the_margin_side_by_side() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut anchors = [
+            words_at_floor("Andante con moto", 40.0, 40.0),
+            listed_metronome(1),
+        ];
+        anchors[0].source = Source::attached(Id::UNASSIGNED, Attached::Direction, 0);
+        anchors[1] = placed_at(anchors[1].clone(), 40.0);
+        anchors[1].floor = 40.0;
+        let followed = follow_words(&metrics, &mut anchors);
+        assert_eq!(followed, [(0, 1)], "premise: the tempo follows its words");
+        let words = box_of_anchor(&metrics, &anchors[0]);
+        let tempo = box_of_anchor(&metrics, &anchors[1]);
+        let (barline, furthest) = (45.0, 50.0);
+        keep_directions_inside(&metrics, &mut anchors, &followed, barline, furthest, 0.0);
+        let (moved_words, moved_tempo) = (
+            box_of_anchor(&metrics, &anchors[0]),
+            box_of_anchor(&metrics, &anchors[1]),
+        );
+        assert!(
+            (moved_tempo.right - furthest).abs() < 1e-4,
+            "{moved_tempo:?}"
+        );
+        assert!(
+            moved_words.left < 40.0 - (MEASURE_START_PADDING - COLUMN_GAP) - 1.0,
+            "over the bar before: {moved_words:?}"
+        );
+        assert!(
+            ((moved_tempo.left - moved_words.right) - (tempo.left - words.right)).abs() < 1e-4,
+            "the gap between them is kept"
+        );
+    }
+
+    #[test]
+    fn words_ending_within_the_margin_share_do_not_move_further() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let words = [words_at_floor("Senza sordino", 40.0, 40.0)];
+        let natural = box_of_anchor(&metrics, &words[0]);
+        let barline = natural.right - 5.0;
+        let mut alone = words.clone();
+        keep_directions_inside(&metrics, &mut alone, &[], barline, f32::INFINITY, 0.0);
+        let stands = box_of_anchor(&metrics, &alone[0]);
+        assert!(stands.right > barline, "premise: it ends past the barline");
+        let mut anchors = words.clone();
+        keep_directions_inside(&metrics, &mut anchors, &[], barline, stands.right, 0.0);
+        assert_eq!(anchors[0].shift, alone[0].shift);
+    }
+
+    #[test]
+    fn words_wider_than_the_line_stop_at_its_start() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut anchors = [words_at_floor("Senza sordino", 10.0, 10.0)];
+        keep_directions_inside(&metrics, &mut anchors, &[], 11.0, 12.0, 5.0);
+        let moved = box_of_anchor(&metrics, &anchors[0]);
+        assert!((moved.left - 5.0).abs() < 1e-4, "{moved:?}");
+
+        // Already left of the start: it is never moved right to it.
+        let mut anchors = [words_at_floor("Senza sordino", 10.0, 10.0)];
+        keep_directions_inside(&metrics, &mut anchors, &[], 11.0, 12.0, 20.0);
+        let mut alone = [words_at_floor("Senza sordino", 10.0, 10.0)];
+        keep_directions_inside(&metrics, &mut alone, &[], 11.0, f32::INFINITY, 0.0);
+        assert_eq!(anchors[0].shift, alone[0].shift);
+    }
+
+    #[test]
+    fn words_at_the_barline_of_an_overflowing_line_stay_there() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let words = [words_at_floor("Senza sordino", 40.0, 30.0)];
+        let barline = box_of_anchor(&metrics, &words[0]).right - 1.0;
+        let mut anchors = words.clone();
+        keep_directions_inside(&metrics, &mut anchors, &[], barline, barline - 5.0, 0.0);
+        let moved = box_of_anchor(&metrics, &anchors[0]);
+        assert!((moved.right - barline).abs() < 1e-4, "{moved:?}");
+    }
+
+    #[test]
+    fn a_long_tempo_in_the_last_bar_ends_within_half_the_right_margin() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let above = |kind| direction(kind, Placement::Above);
+        let mut bars: Vec<Measure> = (1..=8)
+            .map(|number| quarter_bar(number, Default::default()))
+            .collect();
+        bars[6] = quarter_bar(7, [vec![above(words("cantabile"))], vec![], vec![], vec![]]);
+        let tempo = DirectionKind::Metronome {
+            beat: NoteValue::Quarter,
+            dots: 0,
+            per_minute: "72".into(),
+            parentheses: false,
+        };
+        let long = "Andante con moto e molto espressivo";
+        bars[7] = quarter_bar(
+            8,
+            [
+                vec![],
+                vec![],
+                vec![],
+                vec![above(words(long)), above(tempo)],
+            ],
+        );
+        bars[7].right_barline = Barline::Final;
+        let mut score = score_of(vec![part_of("P1", vec![bars])]);
+        score.assign_ids();
+
+        let mut options = EngraveOptions::default();
+        options.system.breaks = SystemBreaks::AsSource;
+        let margins = options.page.margins;
+        // Mirrored, the narrower right margin serves every page.
+        for (even_left, margin_mm) in [
+            (None, margins.right),
+            (Some(margins.left + 5.0), margins.right - 5.0),
+        ] {
+            options.page.even_left = even_left;
+            let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+            assert_eq!(layout.pages[0].systems.len(), 1, "premise: one line");
+            let right = layout.pages[0].systems[0].right;
+            let furthest = right + margin_mm * MARGIN_SHARE / layout.pages[0].staff_space_mm;
+            let (_, marks) = first_staff_marks(&layout);
+            let end = marks
+                .iter()
+                .filter(|mark| mark.role() == MarkRole::Direction)
+                .map(|mark| hit::bounds(mark, &metrics).right)
+                .fold(f32::MIN, f32::max);
+            assert!((end - furthest).abs() < 1e-3, "{end} against {furthest}");
+            let (_, boxes) = lines_and_words(&layout, &metrics, 0, &["cantabile", long]);
+            let [(before, _), (moved, _)] = boxes[..] else {
+                panic!("both lines of words are drawn: {boxes:?}");
+            };
+            assert!(moved.left < before.right, "premise: over the bar before");
+            assert!(
+                moved.bottom <= before.top || before.bottom <= moved.top,
+                "stacked clear: {before:?} {moved:?}"
+            );
+            assert_eq!(row_findings(&layout, &metrics), []);
+        }
     }
 
     #[test]

@@ -38,7 +38,10 @@ What the engraver draws today.
   cross-staff beam or the staves' notes leave no common height); hairpins that
   meet leave a gap,
   a dynamic written at a bar's end stands before the barline, and nothing on
-  the row runs past the system's right edge
+  the row runs past the system's right edge where the last bar has room for
+  it; what it cannot hold may stand in up to half the right margin (the
+  narrower one where pages are mirrored), and beyond that reaches back over the
+  bar before, no further than where the line's music starts
 - Pedal marks: bracket with retake notches, or the word and release sign
 - Octave lines
 - Fingering, bowing marks
