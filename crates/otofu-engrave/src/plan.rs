@@ -21,6 +21,7 @@ use otofu_model::{
     Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup, Placement, Rest,
     RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, StemDirection, Step,
     Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
+    score::is_dynamic_name,
 };
 
 use crate::beam;
@@ -15428,11 +15429,15 @@ fn direction_reference(anchor: &DirectionAnchor) -> Option<f32> {
 ///
 /// A dynamic is set from the music font, one glyph per letter: the font has
 /// ready-made glyphs for the common marks, but only for those, and spelling
-/// every mark out of its letters is what lets an `sfffz` be set at all.
+/// every mark out of its letters is what lets an `sfffz` be set at all. Words
+/// beside it are italics, a word space apart on the same baseline (see
+/// [`dynamic_runs`]).
 ///
 /// The box stands on `reference` by the anchor's alignment: starting there,
-/// centred on it (the default for a dynamic) or ending there. A dynamic is
-/// centred by the summed advance width of its glyphs, not by their ink: the
+/// centred on it (the default for a dynamic) or ending there. Without one, a
+/// dynamic with words is centred on the letters it opens with, and one that
+/// opens with words starts there, as words do. A dynamic is centred by the
+/// summed advance width of its glyphs, not by their ink: the
 /// source sets the advance there, and centring the ink does not bring the
 /// result closer, because the source's own font leaves the ink off its centre
 /// by a different amount for each letter.
@@ -15448,36 +15453,83 @@ fn direction_marks(
         Some(DirectionAlign::Center) | None => 0.5,
     };
     match &anchor.kind {
-        DirectionKind::Dynamic(text) if is_dynamic_text(text) => Some(vec![Mark::from(TextMark {
-            role: MarkRole::Direction,
-            content: text.clone(),
-            position: Point::new(reference, baseline),
-            size: WORDS_SIZE,
-            align: text_align(anchor.align),
-            style: FontStyle {
-                italic: true,
-                bold: false,
-            },
-            family: None,
-        })]),
         DirectionKind::Dynamic(text) => {
-            let mut marks = Vec::new();
-            let mut cursor = reference
-                - text
-                    .chars()
-                    .filter_map(dynamic_glyph)
-                    .map(|glyph| metrics.width(glyph))
-                    .sum::<f32>()
-                    * share;
-            for glyph in text.chars().filter_map(dynamic_glyph) {
-                marks.push(Mark::from(GlyphMark {
+            let words = |content: &str, x: f32, align: TextAlign| {
+                Mark::from(TextMark {
                     role: MarkRole::Direction,
-                    glyph,
-                    position: Point::new(cursor, baseline),
-                    scale: 1.0,
-                    rotation: 0,
-                }));
-                cursor += metrics.width(glyph);
+                    content: content.to_owned(),
+                    position: Point::new(x, baseline),
+                    size: WORDS_SIZE,
+                    align,
+                    style: FontStyle {
+                        italic: true,
+                        bold: false,
+                    },
+                    family: None,
+                })
+            };
+            let runs = dynamic_runs(text);
+            if let [(false, content)] = runs.as_slice() {
+                return Some(vec![words(content, reference, text_align(anchor.align))]);
+            }
+            let advance = |content: &str| metrics.text.width(content, true, false) * WORDS_SIZE;
+            // The letters' ink reaches left of where they stand, which would
+            // use up most of the space before them.
+            let gap = |(letters, run): &(bool, String)| {
+                let overhang = run
+                    .chars()
+                    .find_map(dynamic_glyph)
+                    .filter(|_| *letters)
+                    .map_or(0.0, |glyph| -metrics.horizontal_extent(glyph).0);
+                advance(" ") + overhang.max(0.0)
+            };
+            let widths: Vec<f32> = runs
+                .iter()
+                .map(|(letters, run)| {
+                    if *letters {
+                        run.chars()
+                            .filter_map(dynamic_glyph)
+                            .map(|glyph| metrics.width(glyph))
+                            .sum()
+                    } else {
+                        advance(run)
+                    }
+                })
+                .collect();
+            // Unaligned, the dynamic a text opens with is centred on the head
+            // as one alone is, and words before a dynamic start where words
+            // do: hung to the left of it, they would run into what stands on
+            // the note before.
+            let before = match (anchor.align, runs.first()) {
+                (None, Some((true, _))) => widths[0] * share,
+                (None, _) => 0.0,
+                _ => {
+                    let gaps: f32 = runs.iter().skip(1).map(gap).sum();
+                    (widths.iter().sum::<f32>() + gaps) * share
+                }
+            };
+            let mut marks = Vec::new();
+            let mut cursor = reference - before;
+            for (index, part) in runs.iter().enumerate() {
+                if index > 0 {
+                    cursor += gap(part);
+                }
+                let (letters, run) = part;
+                if !letters {
+                    marks.push(words(run, cursor, TextAlign::Start));
+                    cursor += advance(run);
+                    continue;
+                }
+                for glyph in run.chars().filter_map(dynamic_glyph) {
+                    marks.push(Mark::from(GlyphMark {
+                        role: MarkRole::Direction,
+                        glyph,
+                        position: Point::new(cursor, baseline),
+                        scale: 1.0,
+                        rotation: 0,
+                    }));
+                    cursor += metrics.width(glyph);
+                }
             }
             Some(marks)
         }
@@ -18050,7 +18102,10 @@ impl Reach {
 /// How close one kind of direction stands to the ink beside its row.
 fn direction_clearance(kind: &DirectionKind) -> f32 {
     match kind {
-        DirectionKind::Dynamic(text) if is_dynamic_text(text) => DIRECTION_GAP,
+        // With words in it, it keeps off the ink as words do.
+        DirectionKind::Dynamic(text) if dynamic_runs(text).iter().any(|(letters, _)| !letters) => {
+            DIRECTION_GAP
+        }
         DirectionKind::Words { .. }
         | DirectionKind::Harmony(_)
         | DirectionKind::Metronome { .. }
@@ -18093,15 +18148,20 @@ fn row_extent(
         .filter(|anchor| anchor.below == below)
         .flat_map(|anchor| {
             let extents = match &anchor.kind {
-                DirectionKind::Dynamic(text) if is_dynamic_text(text) => {
-                    vec![if rising { WORDS_SIZE } else { 0.0 }]
-                }
-                DirectionKind::Dynamic(text) => text
-                    .chars()
-                    .filter_map(dynamic_glyph)
-                    .map(|glyph| {
-                        let (above, under) = metrics.vertical_extent(glyph);
-                        if rising { -above } else { under }
+                DirectionKind::Dynamic(text) => dynamic_runs(text)
+                    .iter()
+                    .flat_map(|(letters, run)| {
+                        if !letters {
+                            // As any line of words, below.
+                            return vec![if rising { WORDS_SIZE } else { 0.0 }];
+                        }
+                        run.chars()
+                            .filter_map(dynamic_glyph)
+                            .map(|glyph| {
+                                let (above, under) = metrics.vertical_extent(glyph);
+                                if rising { -above } else { under }
+                            })
+                            .collect()
                     })
                     .collect::<Vec<f32>>(),
                 // Text hangs entirely above its baseline.
@@ -18505,12 +18565,30 @@ fn metronome_glyph(value: NoteValue) -> Option<&'static str> {
     })
 }
 
-/// Whether a dynamic's text holds anything the font has no dynamic letter
-/// for, such as "simile" or "cresc.". MusicXML carries these as
-/// `<other-dynamics>`; dropping the characters without a glyph would leave
-/// "sm" for "simile", so the whole text is set as italic words instead.
-fn is_dynamic_text(text: &str) -> bool {
-    text.chars().any(|letter| dynamic_glyph(letter).is_none())
+/// A dynamic's text as the runs it is set in: `true` for one spelled in the
+/// music font's dynamic letters, `false` for italic words.
+///
+/// Where a text of several words names a dynamic, as "più f" and "p sub." do,
+/// the names are letters and the rest words. Any other text is one run, words
+/// if it holds anything the font has no dynamic letter for: dropping those
+/// characters would leave "sm" for "simile".
+fn dynamic_runs(text: &str) -> Vec<(bool, String)> {
+    if !text.split_whitespace().any(is_dynamic_name) {
+        let letters = text.chars().all(|letter| dynamic_glyph(letter).is_some());
+        return vec![(letters, text.to_owned())];
+    }
+    let mut runs: Vec<(bool, String)> = Vec::new();
+    for word in text.split_whitespace() {
+        let letters = is_dynamic_name(word);
+        match runs.last_mut() {
+            Some((false, words)) if !letters => {
+                words.push(' ');
+                words.push_str(word);
+            }
+            _ => runs.push((letters, word.to_owned())),
+        }
+    }
+    runs
 }
 
 fn dynamic_glyph(letter: char) -> Option<&'static str> {
@@ -35807,6 +35885,134 @@ mod tests {
             direction_clearance(&DirectionKind::Dynamic("simile".into())),
             direction_clearance(&words)
         );
+    }
+
+    #[test]
+    fn a_dynamic_among_words_is_set_in_its_letters() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let space =
+            otofu_font::TextMetrics::width(&otofu_font::NominalText, " ", true, false) * WORDS_SIZE;
+        // The words and glyphs of the one direction drawn, left to right, with
+        // where each starts and ends.
+        let drawn = |text: &str| -> Vec<(String, f32, f32, f32)> {
+            let layout = engrave(
+                &one_event_with(vec![dynamic_at(text, None, Placement::Below)]),
+                &font,
+                &otofu_font::NominalText,
+                &EngraveOptions::default(),
+            );
+            let (_, marks) = first_staff_marks(&layout);
+            marks
+                .iter()
+                .filter_map(|mark| match &mark.kind {
+                    MarkKind::Text(words) if words.role == MarkRole::Direction => {
+                        assert!(words.style.italic && !words.style.bold);
+                        let width = metrics.text.width(&words.content, true, false) * words.size;
+                        let left = words.position.x
+                            - match words.align {
+                                TextAlign::Start => 0.0,
+                                TextAlign::Center => width * 0.5,
+                                TextAlign::End => width,
+                            };
+                        Some((words.content.clone(), left, left + width, words.position.y))
+                    }
+                    MarkKind::Glyph(glyph) if glyph.role == MarkRole::Direction => Some((
+                        glyph.glyph.to_owned(),
+                        glyph.position.x,
+                        glyph.position.x + metrics.width(glyph.glyph),
+                        glyph.position.y,
+                    )),
+                    _ => None,
+                })
+                .collect()
+        };
+        let names = |runs: &[(String, f32, f32, f32)]| -> Vec<String> {
+            runs.iter().map(|run| run.0.clone()).collect()
+        };
+
+        let runs = drawn("più f");
+        assert_eq!(names(&runs), ["più", "dynamicForte"]);
+        assert!(
+            (runs[1].3 - runs[0].3).abs() < 1e-3,
+            "one baseline: {runs:?}"
+        );
+        assert!(
+            (runs[1].1 + metrics.horizontal_extent("dynamicForte").0 - runs[0].2 - space).abs()
+                < 1e-3,
+            "a word space from ink to ink: {runs:?}"
+        );
+        // Words first, it starts where a line of words alone does.
+        let alone = drawn("molto");
+        assert!((runs[0].1 - alone[0].1).abs() < 1e-3, "{runs:?} {alone:?}");
+
+        let runs = drawn("p sub.");
+        assert_eq!(names(&runs), ["dynamicPiano", "sub."]);
+        // The dynamic first, it stands where it would alone.
+        let alone = drawn("p");
+        assert!((runs[0].1 - alone[0].1).abs() < 1e-3, "{runs:?} {alone:?}");
+        // Words that follow each other stay one line of words.
+        assert_eq!(
+            names(&drawn("poco a poco  mf sempre")),
+            ["poco a poco", "dynamicMezzo", "dynamicForte", "sempre"]
+        );
+        // Without a dynamic among them, or a space, the text is as it was.
+        for text in ["molto cresc.", "più sfffz", "sub.p"] {
+            assert_eq!(names(&drawn(text)), [text]);
+        }
+    }
+
+    #[test]
+    fn a_dynamic_among_words_reserves_its_whole_width() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut anchor = words_anchor(true);
+        anchor.kind = DirectionKind::Dynamic("f sempre".into());
+
+        let bounds = direction_bounds(&metrics, &anchor, 10.0, 0.0);
+        let words = metrics.text.width("sempre", true, false) * WORDS_SIZE;
+        let space = metrics.text.width(" ", true, false) * WORDS_SIZE;
+        let letter = metrics.width("dynamicForte");
+        let (ink_left, _) = metrics.horizontal_extent("dynamicForte");
+        let start = direction_marks(&metrics, &anchor, 10.0, 0.0)
+            .and_then(|marks| {
+                marks.iter().find_map(|mark| match &mark.kind {
+                    MarkKind::Glyph(glyph) => Some(glyph.position.x),
+                    _ => None,
+                })
+            })
+            .expect("the letter is a glyph");
+        assert!(
+            (bounds.left - (start + ink_left)).abs() < 1e-3,
+            "{bounds:?}"
+        );
+        assert!(
+            (bounds.right - (start + letter + space + words)).abs() < 1e-3,
+            "{bounds:?}"
+        );
+
+        // The row holds what hangs below the letters and what rises over
+        // either, and clears the ink as it does for words.
+        let (above, under) = metrics.vertical_extent("dynamicForte");
+        let rows = std::slice::from_ref(&anchor);
+        assert_eq!(row_extent(&metrics, rows, true, false, false).extent, under);
+        assert_eq!(
+            row_extent(&metrics, rows, true, true, false).extent,
+            WORDS_SIZE.max(-above)
+        );
+        assert_eq!(direction_clearance(&anchor.kind), DIRECTION_GAP);
+
+        // An alignment holds for the whole of it: the bar-end case, where it
+        // ends at the barline.
+        anchor.align = Some(DirectionAlign::Right);
+        let bounds = direction_bounds(&metrics, &anchor, 10.0, 0.0);
+        assert!((bounds.right - 10.0).abs() < 1e-3, "{bounds:?}");
     }
 
     #[test]

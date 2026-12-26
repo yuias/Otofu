@@ -645,6 +645,39 @@ pub enum Hairpin {
     Diminuendo,
 }
 
+/// Whether `text` is one of the dynamics MusicXML has an element for, which
+/// are also the ones engraved in dynamic letters where they stand among words.
+pub fn is_dynamic_name(text: &str) -> bool {
+    matches!(
+        text,
+        "p" | "pp"
+            | "ppp"
+            | "pppp"
+            | "ppppp"
+            | "pppppp"
+            | "f"
+            | "ff"
+            | "fff"
+            | "ffff"
+            | "fffff"
+            | "ffffff"
+            | "mp"
+            | "mf"
+            | "sf"
+            | "sfp"
+            | "sfpp"
+            | "fp"
+            | "rf"
+            | "rfz"
+            | "sfz"
+            | "sffz"
+            | "fz"
+            | "n"
+            | "pf"
+            | "sfzp"
+    )
+}
+
 /// Something written against the music rather than sounded.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DirectionKind {

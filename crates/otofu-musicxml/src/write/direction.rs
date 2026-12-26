@@ -2,19 +2,12 @@
 
 use otofu_model::{
     Degree, DegreeKind, Direction, DirectionAlign, DirectionKind, Enclosure, Hairpin, Harmony,
-    HarmonyNote, LineEnd, Placement,
+    HarmonyNote, LineEnd, Placement, score::is_dynamic_name,
 };
 
 use super::Xml;
 use super::notations::{End, Mark};
 use crate::convert::chord_kind_musicxml_name;
-
-/// The dynamics that MusicXML has an element for. Any other text is written
-/// as `<other-dynamics>`, and both read back as the same text.
-const DYNAMICS: [&str; 26] = [
-    "p", "pp", "ppp", "pppp", "ppppp", "pppppp", "f", "ff", "fff", "ffff", "fffff", "ffffff", "mp",
-    "mf", "sf", "sfp", "sfpp", "fp", "rf", "rfz", "sfz", "sffz", "fz", "n", "pf", "sfzp",
-];
 
 /// One direction, or one chord name, in front of the note it hangs on. `staff`
 /// is the one its event's voice belongs to, and `offset` is where it falls
@@ -68,7 +61,9 @@ pub(super) fn write(xml: &mut Xml, direction: &Direction, staff: usize, voice: u
     match kind {
         DirectionKind::Dynamic(text) => {
             xml.open("dynamics", &position(true));
-            if DYNAMICS.contains(&text.as_str()) {
+            // Text with no element of its own goes in `<other-dynamics>`, and
+            // both read back as the same text.
+            if is_dynamic_name(text) {
                 xml.empty(text, &[]);
             } else {
                 xml.text("other-dynamics", &[], text);
