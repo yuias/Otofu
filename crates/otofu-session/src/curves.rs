@@ -292,13 +292,16 @@ impl Session {
         (!commands.is_empty()).then_some(commands)
     }
 
-    /// `commands`, and what the ties they leave behind need: a tie they pull
-    /// apart from the note it led to comes off, and the notes of a bar whose
-    /// ties changed gain or lose the signs that the change makes needed or not.
+    /// `commands`, and what the syllables and the ties they leave behind need:
+    /// the hyphens beside a syllable that goes with its chord are put right, a
+    /// tie they pull apart from the note it led to comes off, and the notes of a
+    /// bar whose ties changed gain or lose the signs that the change makes
+    /// needed or not.
     ///
-    /// A batch the score refuses comes back as it is, for
-    /// [`Session::apply`] to report.
+    /// A batch the score refuses is not looked into for its ties, and is left
+    /// for [`Session::apply`] to report.
     pub(super) fn mended(&self, mut commands: Vec<Command>) -> Vec<Command> {
+        commands.extend(self.mended_hyphens(&commands));
         let ties: Vec<_> = self
             .score
             .parts

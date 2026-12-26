@@ -5,6 +5,7 @@ use otofu_document::Document;
 use otofu_drawlist::{Point, Rect, TextAlign};
 use otofu_engrave::EngraveOptions;
 use otofu_engrave::layout::{Attached, MarkKind, MarkRole, Source, StaffLayout};
+use otofu_engrave::place::Spot;
 use otofu_font::{NominalText, SmuflFont, TextMetrics};
 use otofu_model::Syllabic::{Begin, End, Middle, Single};
 use otofu_model::{
@@ -13,7 +14,7 @@ use otofu_model::{
     SpannerKind, Step, Syllabic, Voice,
 };
 use otofu_session::{
-    Erasure, Leave, Session, TypeLine, TypePlace, TypeSpot, Typed, View, lyric_paste,
+    EntryMode, Erasure, Leave, Session, TypeLine, TypePlace, TypeSpot, Typed, View, lyric_paste,
 };
 use std::collections::HashSet;
 
@@ -1807,4 +1808,253 @@ fn spot_names_the_page_and_family() {
             })
             .is_none()
     );
+}
+
+/// Applies a batch that takes notes out, and checks that no chord is sent its
+/// lyrics twice, nor after it is gone.
+fn send(session: &mut Session, commands: Vec<Command>) {
+    let mut sent = HashSet::new();
+    for command in &commands {
+        if let Command::SetLyrics { chord, .. } = command {
+            assert!(sent.insert(*chord), "two lists for one chord");
+        }
+    }
+    session.apply(commands).expect("the batch applies");
+    for chord in sent {
+        assert!(
+            session.score().locate(chord).is_some(),
+            "lyrics for a chord that is gone"
+        );
+    }
+}
+
+fn delete_notes(session: &mut Session, chords: &[Id]) {
+    let notes: Vec<Id> = chords
+        .iter()
+        .flat_map(|&chord| &chord_of(session, chord).notes)
+        .map(|note| note.id)
+        .collect();
+    let commands = session.deletion(&notes).expect("the notes can go");
+    send(session, commands);
+}
+
+#[test]
+fn gone_with_its_note_leaves_no_hyphen() {
+    let font = font_or_skip!();
+    let mut session = opened(
+        scored(vec![vec![
+            sung(&[(1, "Twin", Begin)]),
+            sung(&[(1, "kle", End)]),
+            sung(&[(1, "star", Single)]),
+        ]]),
+        font,
+    );
+    let before = json(&session);
+    let kle = chord(&session, 0, 1).id;
+    delete_notes(&mut session, &[kle]);
+    assert_eq!(verse(&session, 1), [("Twin", Single), ("star", Single)]);
+    session.undo().expect("one step");
+    assert_eq!(json(&session), before);
+    assert!(!session.can_undo());
+
+    // Several notes of a word at once, and every verse of each, over a barline.
+    let mut score = scored(vec![
+        vec![
+            sung(&[(1, "Twin", Begin), (2, "How", Single)]),
+            sung(&[(1, "kle", Middle), (2, "I", Single)]),
+        ],
+        vec![
+            sung(&[(1, "y", End), (2, "won", Begin)]),
+            sung(&[(1, "star", Single), (2, "der", End)]),
+        ],
+    ]);
+    // A tie elsewhere, so that the ties are looked after as well.
+    score.parts[0].staves[0].measures[1].voices[0]
+        .events
+        .extend([note(), note()]);
+    score.assign_ids();
+    tie(&mut score, &[[(1, 2), (1, 3)]]);
+    let font = font_or_skip!();
+    let mut session = opened(score, font);
+    let gone = [chord(&session, 0, 1).id, chord(&session, 1, 0).id];
+    delete_notes(&mut session, &gone);
+    assert_eq!(verse(&session, 1), [("Twin", Single), ("star", Single)]);
+    assert_eq!(
+        verse(&session, 2),
+        [("How", Single), ("der", Single)],
+        "the other verse is mended too"
+    );
+
+    // A hyphen stays where one stood on both sides of what went.
+    let font = font_or_skip!();
+    let mut session = opened(twinkley(), font);
+    let kle = chord(&session, 0, 1).id;
+    let notes = [chord(&session, 0, 1).notes[0].id];
+    let commands = session.deletion(&notes).expect("the note can go");
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::SetLyrics { .. })),
+        "the neighbours of {kle:?} stay as they are"
+    );
+    send(&mut session, commands);
+    assert_eq!(
+        verse(&session, 1),
+        [("Twin", Begin), ("y", End), ("star", Single)]
+    );
+
+    // A whole bar cleared, with the word running into both sides of it.
+    let font = font_or_skip!();
+    let mut session = opened(
+        scored(vec![
+            vec![sung(&[(1, "Hal", Begin)])],
+            vec![sung(&[(1, "le", Middle)]), sung(&[(1, "lu", End)])],
+            vec![sung(&[(1, "jah", Single)])],
+        ]),
+        font,
+    );
+    let gone = [chord(&session, 1, 0).id, chord(&session, 1, 1).id];
+    delete_notes(&mut session, &gone);
+    assert_eq!(verse(&session, 1), [("Hal", Single), ("jah", Single)]);
+}
+
+#[test]
+fn gone_with_its_note_by_a_rest_or_an_overwrite() {
+    let font = font_or_skip!();
+    let word = || {
+        scored(vec![vec![
+            sung(&[(1, "Twin", Begin)]),
+            sung(&[(1, "kle", End)]),
+            sung(&[(1, "star", Single)]),
+        ]])
+    };
+    let left = [("Twin", Single), ("star", Single)];
+
+    let mut session = opened(word(), font);
+    let before = json(&session);
+    let kle = chord(&session, 0, 1).id;
+    let commands = session.rest_toggle(&[kle]).expect("a rest");
+    send(&mut session, commands);
+    assert_eq!(verse(&session, 1), left);
+    // Back to a note, which has nothing to sing.
+    let rest = session.score().parts[0].staves[0].measures[0].voices[0].events[1].id();
+    let commands = session.rest_toggle(&[rest]).expect("a note");
+    send(&mut session, commands);
+    assert!(chord(&session, 0, 1).lyrics.is_empty());
+    assert_eq!(verse(&session, 1), left);
+    session.undo().expect("the note");
+    session.undo().expect("the rest");
+    assert_eq!(json(&session), before);
+
+    let font = font_or_skip!();
+    let mut session = opened(word(), font);
+    let onset = Beats::new(1, 4);
+    let spot = Spot {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        position: 4,
+        before: onset,
+        after: onset,
+        across: 0.0,
+    };
+    let entry = session
+        .entry(spot, None, note(), EntryMode::Overwrite)
+        .expect("the entry is taken");
+    send(&mut session, entry.commands);
+    assert!(session.score().locate(kle).is_none());
+    assert_eq!(verse(&session, 1), left);
+    session.undo().expect("one step");
+    assert_eq!(json(&session), before);
+}
+
+#[test]
+fn gone_with_its_note_not_when_it_is_only_pushed() {
+    // Bars with room to push within, to split over a barline, and to push
+    // into a bar that is not there yet.
+    let half = |mut event: Event| {
+        if let Event::Chord(chord) = &mut event {
+            chord.duration = Duration::new(NoteValue::Half);
+        }
+        event
+    };
+    // Each with whether something ends up in a second bar.
+    let cases = [
+        (
+            vec![vec![
+                sung(&[(1, "Twin", Begin)]),
+                sung(&[(1, "kle", Middle)]),
+                sung(&[(1, "y", End)]),
+                rest(),
+            ]],
+            false,
+        ),
+        (
+            vec![
+                vec![
+                    sung(&[(1, "Twin", Begin)]),
+                    sung(&[(1, "kle", Middle)]),
+                    half(sung(&[(1, "y", End)])),
+                ],
+                vec![rest()],
+            ],
+            true,
+        ),
+        (
+            vec![vec![
+                sung(&[(1, "Twin", Begin)]),
+                sung(&[(1, "kle", Middle)]),
+                note(),
+                sung(&[(1, "y", End)]),
+            ]],
+            true,
+        ),
+    ];
+    for (bars, over) in cases {
+        let font = font_or_skip!();
+        let mut session = opened(scored(bars), font);
+        let chords: Vec<Id> = session.score().parts[0].staves[0].measures[0].voices[0]
+            .events
+            .iter()
+            .filter(|event| matches!(event, Event::Chord(_)))
+            .map(Event::id)
+            .collect();
+        let start = Spot {
+            part: 0,
+            staff: 0,
+            measure: 0,
+            position: 4,
+            before: Beats::default(),
+            after: Beats::default(),
+            across: 0.0,
+        };
+        let entry = session
+            .entry(start, None, note(), EntryMode::Insert)
+            .expect("the entry is taken");
+        assert!(
+            !entry
+                .commands
+                .iter()
+                .any(|command| matches!(command, Command::SetLyrics { .. })),
+            "nothing went"
+        );
+        send(&mut session, entry.commands);
+        assert!(
+            chords
+                .iter()
+                .all(|&id| session.score().locate(id).is_some())
+        );
+        let second = session.score().parts[0].staves[0].measures.get(1);
+        assert_eq!(
+            second.is_some_and(|bar| bar.voices[0]
+                .events
+                .iter()
+                .any(|event| matches!(event, Event::Chord(_)))),
+            over
+        );
+        assert_eq!(
+            verse(&session, 1),
+            [("Twin", Begin), ("kle", Middle), ("y", End)]
+        );
+    }
 }

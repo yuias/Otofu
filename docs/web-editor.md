@@ -221,7 +221,10 @@ A click on a syllable, its hyphen or its line selects it, and Delete takes it
 off; the other syllables stay where they are. A hyphen remains across the gap
 only where there was one on both sides: "Twin-kle-y" without "kle" is
 "Twin-y", and "Twin-kle star" without "kle" is "Twin star". The note is then
-selected, so a second Delete removes that.
+selected, so a second Delete removes that. The hyphens are put right in the same
+way when a syllable goes with its note, because the note is deleted, made a rest
+or written over. Removing or pasting bars leaves the hyphens at the edges as
+they were.
 
 A grace note selects its whole grace group; a digit sets the group's value, and
 grace notes take no dot.

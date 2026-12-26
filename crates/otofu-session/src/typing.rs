@@ -786,6 +786,64 @@ impl Session {
         }
     }
 
+    /// What puts right the hyphens beside the chords that `commands` take out
+    /// for good, as Delete does beside a syllable. It goes after them, so that
+    /// a neighbour they push is back in by then.
+    pub(super) fn mended_hyphens(&self, commands: &[Command]) -> Vec<Command> {
+        let mut gone: HashSet<Id> = commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::RemoveEvent { id } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        if gone.is_empty() {
+            return Vec::new();
+        }
+        // Insert takes out what it pushes and puts it in again with its id and
+        // syllables, past the last bar as part of a new one.
+        for command in commands {
+            match command {
+                Command::InsertEvent { event, .. } => {
+                    gone.remove(&event.id());
+                }
+                Command::InsertMeasure { measures, .. } => {
+                    for event in measures
+                        .iter()
+                        .flatten()
+                        .flat_map(|measure| &measure.voices)
+                        .flat_map(|voice| &voice.events)
+                    {
+                        gone.remove(&event.id());
+                    }
+                }
+                _ => {}
+            }
+        }
+        // In one walk, since finding each by its id walks the score every time.
+        let sung = self
+            .score
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .flat_map(|staff| &staff.measures)
+            .flat_map(|measure| &measure.voices)
+            .flat_map(|voice| &voice.events)
+            .filter_map(|event| match event {
+                Event::Chord(chord) if gone.contains(&chord.id) => Some(chord),
+                _ => None,
+            });
+        let mut lists = LyricLists::new();
+        for chord in sung {
+            // From the end, so that the places still to go stay good.
+            for index in (0..chord.lyrics.len()).rev() {
+                self.remove_syllable(&mut lists, chord.id, index);
+            }
+        }
+        lists.retain(|id, _| !gone.contains(id));
+        self.set_lyrics(lists).collect()
+    }
+
     /// One `SetLyrics` for each chord of `lists` that differs from the score.
     pub(super) fn set_lyrics(&self, lists: LyricLists) -> impl Iterator<Item = Command> {
         lists.into_iter().filter_map(|(id, lyrics)| {
