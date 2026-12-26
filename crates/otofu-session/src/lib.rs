@@ -1029,8 +1029,16 @@ impl Session {
     /// The other half of a click: [`Session::hit`] answers what was landed on,
     /// which needs something to be there, and this answers where the point is,
     /// which is what putting a note somewhere needs.
+    ///
+    /// `None` on the letters of a title or a credit too: they can stand within
+    /// reach of a staff's ledger lines, and a click on them means the text
+    /// rather than a high note.
     pub fn spot(&self, page: usize, point: Point) -> Option<Spot> {
-        place::spot(self.layout.pages.get(page)?, point)
+        let spot = place::spot(self.layout.pages.get(page)?, point)?;
+        let heading = self
+            .hit(page, point, 0.0)
+            .is_some_and(|target| target.role == MarkRole::Heading);
+        (!heading).then_some(spot)
     }
 
     /// What a note put at a spot is written as, under the clef and the key in
@@ -4122,10 +4130,10 @@ impl Session {
     /// put there is written as, and a chord of that one note and `value`
     /// entered at the spot. With `rest`, a rest of `value` instead.
     ///
-    /// Nothing is hit-tested: in this mode the click is about where the point
-    /// is rather than about what is drawn there, which is the other half of
-    /// what a click means and the reason [`Session::spot`] and
-    /// [`Session::hit`] answer separately.
+    /// Ink is not picked: in this mode the click is about where the point is
+    /// rather than about what is drawn there, which is the other half of what
+    /// a click means and the reason [`Session::spot`] and [`Session::hit`]
+    /// answer separately. A heading is the exception `spot` makes.
     ///
     /// `None` where the point is off every staff, or where [`Session::entry`]
     /// answers nothing there for `mode`.

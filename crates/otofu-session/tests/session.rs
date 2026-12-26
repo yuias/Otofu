@@ -6768,6 +6768,86 @@ fn a_click_in_entry_mode_places_a_note() {
     );
 }
 
+/// The pitch a click `down` from the top line of the first staff enters, in
+/// the middle of its first bar.
+fn entered_at(session: &Session, down: f32) -> Option<(Step, i8)> {
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[0];
+    let point = Point::new(0.5 * (bar.left + bar.right), staff.top + down);
+    let entry = session.placing(
+        0,
+        point,
+        NoteValue::Quarter,
+        None,
+        EntryMode::Overwrite,
+        false,
+    )?;
+    let mut score = session.score().clone();
+    score
+        .apply_all(entry.commands)
+        .expect("the bar takes the note");
+    let pitch = score.note(entry.entered[0])?.pitch()?;
+    Some((pitch.step, pitch.octave))
+}
+
+#[test]
+fn a_click_far_from_a_staff_enters_a_note_on_its_ledger_lines() {
+    let session = opened(scored(vec![Vec::new()]), font_or_skip!());
+    for (down, pitch) in [
+        (-3.0, (Step::E, 6)),
+        (-4.0, (Step::G, 6)),
+        (-5.0, (Step::B, 6)),
+        (-5.5, (Step::C, 7)),
+        (6.0, (Step::A, 3)),
+        (9.0, (Step::B, 2)),
+        (9.5, (Step::A, 2)),
+    ] {
+        assert_eq!(entered_at(&session, down), Some(pitch), "{down}");
+    }
+    assert_eq!(entered_at(&session, -6.0), None);
+    assert_eq!(entered_at(&session, 10.0), None);
+
+    // Selecting takes no bar from paper off the staff.
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[0];
+    let above = Point::new(0.5 * (bar.left + bar.right), staff.top - 3.0);
+    assert_eq!(session.bar_at(0, above), None);
+    assert_eq!(session.hit(0, above, 0.5), None);
+}
+
+#[test]
+fn a_click_on_a_heading_enters_no_note() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![Vec::new(); 4]);
+    score.info.title = Some("A title".into());
+    score.info.composer = Some("A composer".into());
+    score.info.arranger = Some("An arranger of some length".into());
+    let session = opened(score, font);
+    let page = &session.layout().pages[0];
+    let staff = &page.systems[0].staves[0];
+    let arranger = page
+        .marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.content.starts_with("An arranger") => Some(text),
+            _ => None,
+        })
+        .expect("the arranger is credited");
+    // The lowest line of the heading stands within reach of the staff.
+    let y = arranger.position.y - 0.5;
+    assert!(staff.top - y < 5.5, "{y} above {}", staff.top);
+
+    let on = Point::new(arranger.position.x - 2.0, y);
+    assert_eq!(
+        session.hit(0, on, 0.0).map(|target| target.role),
+        Some(MarkRole::Heading)
+    );
+    assert_eq!(session.spot(0, on), None);
+    // Level with it and clear of its letters, the staff is reached.
+    let bar = &staff.measures[0];
+    assert!(session.spot(0, Point::new(bar.left + 1.0, y)).is_some());
+}
+
 #[test]
 fn a_note_is_found_on_the_page_it_is_drawn_on() {
     let font = font_or_skip!();

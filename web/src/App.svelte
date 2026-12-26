@@ -1883,7 +1883,7 @@
 
   /// Puts a note or rest where the click fell.
   ///
-  /// Nothing is hit-tested: in this mode the click is about where the point is
+  /// Nothing is picked: in this mode the click is about where the point is
   /// rather than about what is drawn there, which is the other half of what a
   /// click means and the reason the engine answers both separately.
   ///

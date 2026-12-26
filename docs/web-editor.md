@@ -472,6 +472,10 @@ that position:
 - On a note, the position is rounded to the nearest start of a note or rest.
 - On a percussion staff, an unpitched note is entered at the clicked position.
 
+A click belongs to a staff as far as the notes that take five ledger lines, above
+or below, and where two staves reach that far, to the nearer one. Farther out it
+enters nothing, and neither does a click on the letters of a title or a credit.
+
 The note takes the pitch the key signature gives its line or space. It prints a
 sign where an earlier one in the bar would make it read otherwise, and so does
 any later note whose reading the entry changes.

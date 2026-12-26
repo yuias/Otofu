@@ -769,8 +769,8 @@ impl Editor {
     }
 
     /// Puts a note or rest where a click fell, at `point` on the page shown.
-    /// Nothing is hit-tested: in this mode the click is about where the point
-    /// is rather than about what is drawn there.
+    /// Nothing is picked: in this mode the click is about where the point is
+    /// rather than about what is drawn there.
     fn place(&mut self, point: Point, mode: EntryMode) {
         let entry = self
             .doc

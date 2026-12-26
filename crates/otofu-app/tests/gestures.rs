@@ -478,6 +478,35 @@ fn the_notehead_submenu_sets_every_held_head() {
 }
 
 #[test]
+fn a_click_high_above_a_staff_enters_a_note_there() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = piano(Theme::Light, &fonts);
+    harness.state_mut().editor.perform(Action::Enter);
+    harness.run();
+    let staff = &harness.state().editor.doc().session().layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[0];
+    // E6 over a treble staff, on the third ledger line.
+    let at = screen(&harness, (bar.left + bar.right) / 2.0, staff.top - 3.0);
+    click(&mut harness, at);
+
+    let editor = &harness.state().editor;
+    let entered = editor
+        .picks()
+        .first()
+        .expect("a note was entered")
+        .source
+        .id;
+    let pitch = editor
+        .doc()
+        .session()
+        .score()
+        .note(entered)
+        .and_then(|note| note.pitch())
+        .expect("a pitched note");
+    assert_eq!((pitch.step, pitch.octave), (otofu_model::Step::E, 6));
+}
+
+#[test]
 fn a_menu_that_is_open_takes_the_keys() {
     let Some(fonts) = fonts() else { return };
     let mut harness = piano(Theme::Light, &fonts);

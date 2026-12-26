@@ -26,12 +26,12 @@ use serde::{Deserialize, Serialize};
 use crate::layout::{Column, MeasureLayout, PageLayout, StaffLayout};
 use crate::staffpos::{self, STAFF_LINES};
 
-/// How far above and below a staff a click still belongs to it.
-///
-/// Ledger lines reach further than this, but two spaces is where one staff's
-/// music stops looking like its neighbour's. Between two staves of a grand
-/// staff the nearer one wins whatever this is.
-const REACH: f32 = 2.0;
+/// How far above and below a staff a point still belongs to it: as far as the
+/// notes that take up to five ledger lines, which is about as far as notes are
+/// ordinarily written (C7 over a treble staff). Where two staves both reach a
+/// point the nearer one wins, so neither takes anything past the middle of the
+/// gap between them.
+const REACH: f32 = 5.5;
 
 /// A place in the music, with no note there yet.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -207,4 +207,63 @@ fn across(from: f32, to: f32, x: f32) -> f32 {
         return 0.0;
     }
     ((x - from) / (to - from)).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::SystemLayout;
+    use otofu_drawlist::PageSize;
+
+    /// A page of one-bar systems with their top lines at `tops`, each staff
+    /// named by its place in them.
+    fn page(tops: &[f32]) -> PageLayout {
+        let system = |(staff, &top): (usize, &f32)| SystemLayout {
+            staves: vec![StaffLayout {
+                staff,
+                top,
+                measures: vec![MeasureLayout {
+                    right: 40.0,
+                    length: Beats::from_integer(1),
+                    ..MeasureLayout::default()
+                }],
+                ..StaffLayout::default()
+            }],
+            ..SystemLayout::default()
+        };
+        PageLayout {
+            size: PageSize::new(210.0, 297.0),
+            staff_space_mm: 1.75,
+            marks: Vec::new(),
+            systems: tops.iter().enumerate().map(system).collect(),
+        }
+    }
+
+    /// The staff and position `y` falls on.
+    fn reached(page: &PageLayout, y: f32) -> Option<(usize, i32)> {
+        spot(page, Point::new(10.0, y)).map(|spot| (spot.staff, spot.position))
+    }
+
+    #[test]
+    fn a_staff_reaches_notes_with_five_ledger_lines_and_no_further() {
+        let page = page(&[20.0]);
+        // Above the top line at 20, and below the bottom line at 24.
+        assert_eq!(reached(&page, 15.0), Some((0, 18)));
+        assert_eq!(reached(&page, 14.5), Some((0, 19)));
+        assert_eq!(reached(&page, 14.25), None);
+        assert_eq!(reached(&page, 29.0), Some((0, -10)));
+        assert_eq!(reached(&page, 29.5), Some((0, -11)));
+        assert_eq!(reached(&page, 29.75), None);
+    }
+
+    #[test]
+    fn between_two_staves_the_nearer_one_is_reached() {
+        // Ten spaces apart, the middle of the gap at 29.
+        let close = page(&[20.0, 34.0]);
+        assert_eq!(reached(&close, 28.9), Some((0, -10)));
+        assert_eq!(reached(&close, 29.1), Some((1, 18)));
+        // Too far apart for either to reach the middle.
+        let apart = page(&[20.0, 50.0]);
+        assert_eq!(reached(&apart, 37.0), None);
+    }
 }
