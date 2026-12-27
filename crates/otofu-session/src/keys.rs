@@ -12,13 +12,13 @@ use otofu_drawlist::Point;
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos;
 use otofu_model::{
-    Beats, Chord, ClefShape, Command, Duration, EditError, Event, EventAt, Grace, Id, Key, Located,
-    Measure, Note, NotePlacement, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Step,
-    TimeSignature, Voice,
+    Accidental, Beats, Chord, Clef, ClefShape, Command, Duration, EditError, Event, EventAt, Grace,
+    Id, Key, Located, Measure, Note, NotePlacement, NoteValue, Part, Pitch, Rest, Score, Spanner,
+    SpannerKind, Step, TimeSignature, Voice,
     percussion::{DRUM_KEYS, drum},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// A place in the score to enter at, exact where a click is approximate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -687,8 +687,6 @@ impl KeyEntry {
                     chord: main,
                     graces: run,
                 });
-                let signs = back.missing_signs(at.part, at.staff, &then).ok()?;
-                then.extend(signs);
                 let notes = chords
                     .iter()
                     .flat_map(|(chord, _)| &chord.notes)
@@ -813,7 +811,7 @@ impl KeyEntry {
             commands,
             entered,
             added,
-        } = session.chord_addition(start.part, start.staff, pieces, &note)?;
+        } = session.chord_addition(pieces, &note);
         let made = self
             .made
             .filter(|&(revision, _)| revision == session.revision());
@@ -957,12 +955,7 @@ pub(crate) fn sign_context(
     HashSet<Id>,
     impl Iterator<Item = (&Measure, Key, TimeSignature)>,
 ) {
-    let tied = score.parts[part]
-        .spanners
-        .iter()
-        .filter(|spanner| spanner.kind == SpannerKind::Tie)
-        .map(|spanner| spanner.to)
-        .collect();
+    let tied = tied_to(&score.parts[part].spanners);
     let mut key = Key::default();
     let mut time = TimeSignature::new(4, 4);
     let measures = score.parts[part].staves[staff]
@@ -978,6 +971,48 @@ pub(crate) fn sign_context(
             (measure, key.clone(), time.clone())
         });
     (tied, measures)
+}
+
+/// The printed notes that need a sign and have none, each with where it stands
+/// and the sign. A hidden note and a drum take none.
+pub(crate) fn lacking_signs(score: &mut Score) -> BTreeMap<Id, (NotePlacement, Accidental)> {
+    let mut lacking = BTreeMap::new();
+    for part in &mut score.parts {
+        let tied = tied_to(&part.spanners);
+        for staff in &mut part.staves {
+            let mut key = Key::default();
+            let mut time = TimeSignature::new(4, 4);
+            let mut clef = Clef::TREBLE;
+            for measure in &mut staff.measures {
+                if let Some(stated) = &measure.attributes.key {
+                    key = stated.clone();
+                }
+                if let Some(stated) = &measure.attributes.time {
+                    time = stated.clone();
+                }
+                clef = measure.attributes.clef.unwrap_or(clef);
+                // Some imports write a drum staff with pitched notes.
+                if clef.shape == ClefShape::Percussion {
+                    continue;
+                }
+                measure.read_signs(&key, &time, &tied, |note, sign| {
+                    if let (true, None, Some(sign)) = (note.visible, note.accidental, sign) {
+                        lacking.insert(note.id, (note.placement, sign));
+                    }
+                });
+            }
+        }
+    }
+    lacking
+}
+
+/// The notes a tie leads to.
+fn tied_to(spanners: &[Spanner]) -> HashSet<Id> {
+    spanners
+        .iter()
+        .filter(|spanner| spanner.kind == SpannerKind::Tie)
+        .map(|spanner| spanner.to)
+        .collect()
 }
 
 /// Every note of a measure, graces included.
@@ -1106,14 +1141,8 @@ impl Session {
     }
 
     /// Adds `note` to every piece of a chord, tying the new notes as the
-    /// pieces are and printing the signs that leaves missing.
-    pub(crate) fn chord_addition(
-        &self,
-        part: usize,
-        staff: usize,
-        pieces: &[Chord],
-        note: &Note,
-    ) -> Result<ChordAddition, EditError> {
+    /// pieces are.
+    pub(crate) fn chord_addition(&self, pieces: &[Chord], note: &Note) -> ChordAddition {
         // From the bottom of the chord up, as the engraver orders its notes.
         let height = |note: &Note| {
             let alter = note.pitch().map(|pitch| pitch.alter_quarters);
@@ -1152,59 +1181,11 @@ impl Session {
                     },
                 }),
         );
-        let signs = self.missing_signs(part, staff, &commands)?;
-        commands.extend(signs);
-        Ok(ChordAddition {
+        ChordAddition {
             commands,
             entered,
             added,
-        })
-    }
-
-    /// The signs a batch would leave missing on a staff, in the bars it
-    /// changes: a note put in changes how the later ones on its line read.
-    /// Signs already printed stay.
-    pub(crate) fn missing_signs(
-        &self,
-        part: usize,
-        staff: usize,
-        commands: &[Command],
-    ) -> Result<Vec<Command>, EditError> {
-        let mut after = self.score.clone();
-        after.apply_all(commands.to_vec())?;
-        // Read after the batch, which may tie the pieces of what it enters.
-        let (tied, measures) = sign_context(&after, part, staff);
-        let present = &self.score.parts[part].staves[staff].measures;
-
-        let mut signs = Vec::new();
-        for (index, (measure, key, time)) in measures.enumerate() {
-            // Equality leaves ids out, but a note put where a tied one stood
-            // has lost the tie that let it go without a sign.
-            let untouched = present.get(index).is_some_and(|held| {
-                held == measure
-                    && notes_of(held)
-                        .map(|note| note.id)
-                        .eq(notes_of(measure).map(|note| note.id))
-            });
-            if untouched {
-                continue;
-            }
-            let mut signed = measure.clone();
-            signed.write_accidentals(&key, &time, &tied);
-            signs.extend(
-                notes_of(measure)
-                    .zip(notes_of(&signed))
-                    .filter_map(|(note, wanted)| {
-                        (note.accidental.is_none() && wanted.accidental.is_some()).then_some(
-                            Command::SetAccidental {
-                                note: note.id,
-                                accidental: wanted.accidental,
-                            },
-                        )
-                    }),
-            );
         }
-        Ok(signs)
     }
 
     /// A place named by its measure's id, which outlives a change of index.

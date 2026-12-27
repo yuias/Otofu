@@ -166,21 +166,6 @@ impl Session {
         Ok(answer)
     }
 
-    /// `commands`, what they leave behind mended, and the signs that the
-    /// `staves` then lack.
-    pub(crate) fn mended_and_signed(
-        &self,
-        commands: Vec<Command>,
-        staves: &BTreeSet<(usize, usize)>,
-    ) -> Result<Vec<Command>, EditError> {
-        let mut commands = self.mended(commands);
-        for &(part, staff) in staves {
-            let signs = self.missing_signs(part, staff, &commands)?;
-            commands.extend(signs);
-        }
-        Ok(commands)
-    }
-
     /// Each held chord as a grace of the first chord after it that is not held.
     fn made_graces(&mut self, held: &[Id]) -> Result<Entry, GraceRefusal> {
         let found = places(&self.score);
@@ -190,7 +175,6 @@ impl Session {
             .collect();
         // Each chord led to, with the held chords that lead to it.
         let mut runs: BTreeMap<EventAt, Vec<&Chord>> = BTreeMap::new();
-        let mut staves = BTreeSet::new();
         for &at in &taken {
             let mut next = following(&self.score, at);
             while let Some(there) = next
@@ -204,7 +188,6 @@ impl Session {
                 .ok_or(GraceRefusal::NoNote)?;
             if let Some(Event::Chord(chord)) = self.score.event(at) {
                 runs.entry(target).or_default().push(chord);
-                staves.insert((at.part, at.staff));
             }
         }
 
@@ -240,9 +223,7 @@ impl Session {
         }
         let led_to = led_to.ok_or(GraceRefusal::NoPlace)?;
 
-        let commands = self
-            .mended_and_signed(commands, &staves)
-            .map_err(|_| GraceRefusal::NoPlace)?;
+        let commands = self.mended(commands);
         let onset = self
             .planned(&commands, |session| {
                 let at = places(&session.score).get(&led_to).copied()?;
@@ -477,15 +458,10 @@ impl Session {
             (onset, chord, graces, entered)
         };
 
-        let commands = self
-            .mended_and_signed(
-                vec![Command::SetGraces {
-                    chord: chord.id,
-                    graces,
-                }],
-                &BTreeSet::from([(spot.part, spot.staff)]),
-            )
-            .map_err(|_| GraceRefusal::NoPlace)?;
+        let commands = self.mended(vec![Command::SetGraces {
+            chord: chord.id,
+            graces,
+        }]);
         Ok(Entry {
             onset,
             commands,

@@ -157,6 +157,12 @@ fn busy() -> Score {
     for part in &mut score.parts {
         part.staves[0].write_accidentals(&tied);
     }
+    // The last G sharp of bar one says so itself: a line over one of the two
+    // would otherwise put the other in another octave, and have it signed.
+    let last = &mut score.parts[0].staves[0].measures[0].voices[0].events[4];
+    if let Event::Chord(chord) = last {
+        chord.notes[0].accidental = Some(Accidental::Sharp);
+    }
     score
 }
 

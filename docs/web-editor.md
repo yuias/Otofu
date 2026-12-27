@@ -141,6 +141,16 @@ the sign alone. With only ornaments selected, the same keys put that sign over
 each ornament, or take it off where all have it, and the notes are left as they
 are; the context menu then offers Sharp, Flat and Natural too.
 
+No edit leaves a note to be read as another pitch. Where one deletes, moves or
+writes over the note whose sign a later one relied on, or changes which of two
+is read first, as a longer value, a tuplet or an octave line can, the later
+note prints its own in the same undo step. The voices of a staff are read
+together, and the grace notes at a moment before every chord there. Only what
+the edit made necessary is added: a note that already lacked a sign an imported
+file left out stays so, though a pasted copy of it is a new note and gets one. A
+printed sign stays where it is no longer needed, and hidden notes and drums get
+none.
+
 `t` ties the selected notes and `s` slurs them; the same key again takes the
 curve off, and where only some are there it adds the rest. With two or more
 chords of a voice selected, each selected note is tied to the same note in the

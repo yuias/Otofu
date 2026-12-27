@@ -9539,10 +9539,16 @@ fn accidental_toggle_signs_the_next_note_after_a_tie_over_a_barline() {
     assert_eq!(spelling(&session, next), (1, sharp));
     press(&mut session, &[first], Accidental::Sharp);
     assert_eq!(session.score(), &before);
-    // With the tied sharp covering its own note alone, the key says the rest.
+    // With the tied sharp covering its own note alone, the next one struck
+    // says what it is, a natural included.
     press(&mut session, &[first], Accidental::Sharp);
     press(&mut session, &[next], Accidental::Sharp);
-    assert_eq!(spelling(&session, next), (0, None));
+    assert_eq!(spelling(&session, next), (0, Some(Accidental::Natural)));
+    assert!(
+        session
+            .accidental_toggle(&[next], Accidental::Natural)
+            .is_none()
+    );
 }
 
 #[test]

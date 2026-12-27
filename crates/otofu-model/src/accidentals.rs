@@ -20,13 +20,13 @@ impl Staff {
     /// at the start of its measure. Where it sounds other than its own measure
     /// says, the sign it continues covers that note alone, and the next note
     /// struck on that step and octave prints its own. All voices on the staff
-    /// share one
-    /// state per measure, visited in onset order, the lower voice number first
-    /// where two voices share an onset. A chord's graces are sounded before
-    /// it, so each is visited first, in order, under the same in-force state —
-    /// a grace can both need an accidental and set one that the chord, or a
-    /// later chord in the bar, then inherits. Nothing here prints a courtesy
-    /// accidental.
+    /// share one state per measure, visited in onset order, the lower voice
+    /// number first where two voices share an onset. Graces are sounded before
+    /// the chord they lead to and drawn left of everything at its onset, so
+    /// those of every voice are visited before any chord there, under the same
+    /// in-force state — a grace can both need an accidental and set one that a
+    /// chord, then or later in the bar, inherits. Nothing here prints a
+    /// courtesy accidental.
     pub fn write_accidentals(&mut self, tied_continuations: &HashSet<Id>) {
         let mut key = Key::default();
         let mut time = TimeSignature::new(4, 4);
@@ -54,6 +54,21 @@ impl Measure {
         time: &TimeSignature,
         tied_continuations: &HashSet<Id>,
     ) {
+        self.read_signs(key, time, tied_continuations, |note, sign| {
+            note.accidental = sign;
+        });
+    }
+
+    /// Calls `visit` on every pitched note with the accidental
+    /// [`Measure::write_accidentals`] would print on it, changing nothing
+    /// itself.
+    pub fn read_signs(
+        &mut self,
+        key: &Key,
+        time: &TimeSignature,
+        tied_continuations: &HashSet<Id>,
+        mut visit: impl FnMut(&mut Note, Option<Accidental>),
+    ) {
         // The lines where a tied note sounds other than the bar says. Its sign
         // was printed before the barline and covers that note alone, so the
         // next note struck there says what it is, a natural included.
@@ -64,7 +79,7 @@ impl Measure {
             };
             let position = (pitch.step, pitch.octave);
             let as_the_bar_says = pitch.alter_quarters == in_force;
-            note.accidental = if tied_continuations.contains(&note.id) {
+            let sign = if tied_continuations.contains(&note.id) {
                 if !as_the_bar_says {
                     unsaid.insert(position);
                 }
@@ -79,6 +94,7 @@ impl Measure {
                 // toward its natural.
                 None
             };
+            visit(note, sign);
         });
     }
 
@@ -97,28 +113,31 @@ impl Measure {
         // Onset order across voices, computed rather than stored: the
         // model keeps events in performance order per voice, not their
         // absolute position.
-        let mut entries: Vec<(Beats, usize, usize)> = Vec::new();
+        // The flag is false for a chord's graces, which sort before every
+        // chord of their onset.
+        let mut entries: Vec<(Beats, bool, usize, usize)> = Vec::new();
         for (voice_index, voice) in self.voices.iter().enumerate() {
             let mut onset = Beats::from_integer(0);
             for (event_index, event) in voice.events.iter().enumerate() {
-                if matches!(event, Event::Chord(_)) {
-                    entries.push((onset, voice_index, event_index));
+                if let Event::Chord(chord) = event {
+                    if !chord.graces.is_empty() {
+                        entries.push((onset, false, voice_index, event_index));
+                    }
+                    entries.push((onset, true, voice_index, event_index));
                 }
                 onset += event.duration().whole_notes(time);
             }
         }
-        entries.sort_by_key(|&(onset, voice_index, _)| (onset, voice_index));
+        entries.sort();
 
         let mut forced: HashMap<(Step, i8), i8> = HashMap::new();
-        for (_, voice_index, event_index) in entries {
+        for (_, of_chord, voice_index, event_index) in entries {
             let Event::Chord(chord) = &mut self.voices[voice_index].events[event_index] else {
                 unreachable!("only chord events were gathered above");
             };
-            // Graces are played before the chord they ornament, so their
-            // accidentals both need and set the in-force state exactly as
-            // the chord's own notes do — the same rule, walked first.
-            let grace_notes = chord.graces.iter_mut().flat_map(|grace| &mut grace.notes);
-            for note in grace_notes.chain(&mut chord.notes) {
+            let graces = chord.graces.iter_mut().filter(|_| !of_chord);
+            let notes = chord.notes.iter_mut().filter(|_| of_chord);
+            for note in graces.flat_map(|grace| &mut grace.notes).chain(notes) {
                 let Some(pitch) = note.pitch() else {
                     continue;
                 };

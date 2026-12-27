@@ -63,7 +63,7 @@ pub use change::{BarChange, BarMarks};
 use curves::places;
 pub use grace::GraceRefusal;
 pub use keys::{Caret, CaretLine, Graced, History, KeyEntry, KeyEvent, KeyedEntry, Pressed, With};
-use keys::{notes_of, sign_context, voice_of};
+use keys::{lacking_signs, notes_of, sign_context, voice_of};
 use lines::Displacement;
 pub use lines::{GripEnd, LineGrip, LineKind, LineMove, LineStop};
 pub use marks::{
@@ -3169,7 +3169,13 @@ impl Session {
                 .zip(notes_of(&needed_after))
             {
                 let sign = match chains.get(&note.id) {
-                    Some(&first) => wanted.filter(|_| first == note.id),
+                    // With the sign off, a note after a tie over the barline
+                    // still has to say what it now is. A drum keeps the sign
+                    // it had there, so takes none.
+                    Some(&first) if first == note.id => {
+                        wanted.or_else(|| now.pitch().and(now.accidental))
+                    }
+                    Some(_) => None,
                     None => match (before.accidental, now.accidental) {
                         (None, Some(needed)) => note.accidental.or(Some(needed)),
                         (Some(_), None) => None,
@@ -3438,9 +3444,7 @@ impl Session {
         {
             return None;
         }
-        let addition = self
-            .chord_addition(spot.part, spot.staff, std::slice::from_ref(chord), &note)
-            .ok()?;
+        let addition = self.chord_addition(std::slice::from_ref(chord), &note);
         Some(Entry {
             onset,
             commands: addition.commands,
@@ -4365,24 +4369,11 @@ impl Session {
     ) -> Option<Entry> {
         let mut mint = Mint(self.score.unminted());
         let mut entry = self.entry_in(spot, voice, event, mode, exact, &mut mint)?;
-        entry.commands = self.signed(spot, entry.commands);
+        entry.commands = self.mended(entry.commands);
         Some(entry)
     }
 
-    /// The batch of an entry with its ties mended and the signs it needs: the
-    /// entered note may stand after another sign on its line, and one pushed or
-    /// split over a barline no longer has the signs of its old bar to be read
-    /// by.
-    fn signed(&self, spot: Spot, commands: Vec<Command>) -> Vec<Command> {
-        let mut commands = self.mended(commands);
-        // A batch the score refuses goes on as it is, for `apply` to report.
-        if let Ok(signs) = self.missing_signs(spot.part, spot.staff, &commands) {
-            commands.extend(signs);
-        }
-        commands
-    }
-
-    /// The batch of an entry as it is before [`Session::signed`], for a caller
+    /// The batch of an entry before its ties are mended, for a caller
     /// that changes it first and names what it adds from the same `mint`.
     fn entry_in(
         &self,
@@ -4863,11 +4854,31 @@ impl Session {
 
     /// Applies a batch of commands as one gesture, and says what to redraw.
     ///
+    /// A note the batch leaves needing a sign, one that relied on an earlier
+    /// note now gone or moved among them, is given it in the same step. A note
+    /// that stood so before, as an import may leave one, is left alone, and no
+    /// printed sign is taken off.
+    ///
     /// A refused batch changes nothing: [`Score::apply_all`] rolls back what it
     /// had already done, so there is nothing to re-engrave and nothing to put
     /// on the undo stack.
     pub fn apply(&mut self, commands: Vec<Command>) -> Result<Changed, EditError> {
-        let inverses = self.score.apply_all(commands)?;
+        let lacked = lacking_signs(&mut self.score);
+        let mut inverses = self.score.apply_all(commands)?;
+        let signs = lacking_signs(&mut self.score)
+            .into_iter()
+            .filter(|(note, lack)| lacked.get(note) != Some(lack))
+            .map(|(note, (_, sign))| Command::SetAccidental {
+                note,
+                accidental: Some(sign),
+            })
+            .collect();
+        let mut undone = self
+            .score
+            .apply_all(signs)
+            .expect("a sign goes on a note just read");
+        undone.append(&mut inverses);
+        let inverses = undone;
         let added = self.brought_about(&inverses);
         self.undo.push(Record::Score(inverses));
         // A new edit is a new branch: what was undone is no longer reachable.

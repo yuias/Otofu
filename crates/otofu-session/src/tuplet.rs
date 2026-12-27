@@ -248,10 +248,10 @@ impl Session {
             && !free
             && end >= time.measure_length()
         {
-            let (spot, room) = self.room_by_entry(at, into, value, ratio, rests, mode)?;
+            let room = self.room_by_entry(at, into, value, ratio, rests, mode)?;
             commands.extend(room);
             self.rebeam(&mut commands, &[(into, free)]);
-            return Ok(self.signed(spot, commands));
+            return Ok(self.mended(commands));
         }
 
         let had: Beats = selected.iter().map(|event| event.whole_notes(&time)).sum();
@@ -298,7 +298,7 @@ impl Session {
         ratio: TupletRatio,
         mut rests: Vec<Rest>,
         mode: EntryMode,
-    ) -> Result<(Spot, Vec<Command>), RhythmRefusal> {
+    ) -> Result<Vec<Command>, RhythmRefusal> {
         let start = self.onset_of(at).ok_or(RhythmRefusal::NoRoom)?;
         let written = value.whole_notes();
         let onset = start + written;
@@ -363,7 +363,7 @@ impl Session {
             }
         });
         entry.commands.splice(index..=index, members);
-        Ok((spot, entry.commands))
+        Ok(entry.commands)
     }
 
     /// What taking off the tuplets that hold `ids` takes, as one batch. Every
