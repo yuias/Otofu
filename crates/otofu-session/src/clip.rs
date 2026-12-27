@@ -5,6 +5,8 @@
 //! their own.
 
 use super::bars::separate;
+use super::change::needed;
+use super::keys::{notes_of, sign_context};
 use super::lines::Displacement;
 use super::{BarAt, BarRange, Mint, Session, prepend_directions, rehomed};
 use otofu_document::{VERSION, repair};
@@ -520,6 +522,16 @@ impl Session {
             }
         }
 
+        let rewritten: Vec<(usize, usize, usize)> = pairs
+            .iter()
+            .zip(&rewrites)
+            .flat_map(|(&(.., (part, row)), keys)| {
+                let keys = keys.iter().enumerate().filter(|(_, key)| key.is_some());
+                keys.map(move |(nth, _)| (part, at + nth, row))
+            })
+            .collect();
+        commands.extend(self.crossed_signs(&commands, &rewritten));
+
         let shifts: HashMap<Id, i8> = clip.shifts.iter().copied().collect();
         let carried: HashMap<Id, i8> = renamed
             .iter()
@@ -540,6 +552,54 @@ impl Session {
                 stack: false,
             }),
         })
+    }
+}
+
+impl Session {
+    /// What puts right the signs of bars that were written one staff at a time,
+    /// which is not how a chord drawn on another staff is read. `bars` names
+    /// each by part, bar and staff, as they stand once `commands` are applied.
+    fn crossed_signs(&self, commands: &[Command], bars: &[(usize, usize, usize)]) -> Vec<Command> {
+        if bars.is_empty() {
+            return Vec::new();
+        }
+        let mut after = self.score.clone();
+        if after.apply_all(commands.to_vec()).is_err() {
+            return Vec::new();
+        }
+        let mut signs = Vec::new();
+        for &(part, bar, row) in bars {
+            let held: Vec<_> = (0..after.parts[part].staves.len())
+                .filter_map(|staff| sign_context(&after, part, staff).1.nth(bar))
+                .collect();
+            let crosses = held
+                .iter()
+                .flat_map(|(measure, _, _)| &measure.voices)
+                .flat_map(|voice| &voice.events)
+                .any(|event| match event {
+                    Event::Chord(chord) => {
+                        chord.staff_shift != 0
+                            || chord.graces.iter().any(|grace| grace.staff_shift != 0)
+                    }
+                    Event::Rest(_) => false,
+                });
+            if !crosses {
+                continue;
+            }
+            let now = needed(
+                held.iter()
+                    .map(|(measure, key, time)| (*measure, key, time)),
+                &after.parts[part].tied_to(),
+            );
+            signs.extend(notes_of(held[row].0).filter_map(|note| {
+                let sign = now.get(&note.id).copied().flatten();
+                (sign != note.accidental).then_some(Command::SetAccidental {
+                    note: note.id,
+                    accidental: sign,
+                })
+            }));
+        }
+        signs
     }
 }
 

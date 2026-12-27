@@ -1,6 +1,7 @@
 //! Ties and slurs, and the repair of the ties an edit cuts.
 
 use crate::Session;
+use crate::change::needed;
 use crate::keys::{notes_of, sign_context};
 use crate::lines::has_octave_lines;
 use otofu_drawlist::PathCommand;
@@ -442,32 +443,42 @@ impl Session {
             .collect();
         let was_tied: HashSet<Id> = ties.iter().map(|tie| tie.to).collect();
         let changed: HashSet<Id> = tied.symmetric_difference(&was_tied).copied().collect();
-        let staves: BTreeSet<(usize, usize)> = changed
+        let parts: BTreeSet<usize> = changed
             .iter()
             .filter_map(|id| now.get(id))
-            .map(|at| (at.part, at.staff))
+            .map(|at| at.part)
             .collect();
-        for (part, staff) in staves {
-            let (_, measures) = sign_context(&after, part, staff);
-            for (measure, key, time) in measures {
-                if !notes_of(measure).any(|note| changed.contains(&note.id)) {
+        for part in parts {
+            // The bars of every staff of the part, since a chord drawn on
+            // another staff is read by that staff's key and notes.
+            let held: Vec<Vec<_>> = (0..after.parts[part].staves.len())
+                .map(|staff| sign_context(&after, part, staff).1.collect())
+                .collect();
+            for at in 0..held.iter().map(Vec::len).max().unwrap_or(0) {
+                let bar: Vec<_> = held.iter().filter_map(|staff| staff.get(at)).collect();
+                let touched = bar
+                    .iter()
+                    .any(|held| notes_of(held.0).any(|note| changed.contains(&note.id)));
+                if !touched {
                     continue;
                 }
                 // The same bar with the ties of before and of now, so that only
                 // what the ties change is touched: what else is unsigned was so
                 // before, and a courtesy sign stays.
                 let signed = |ties: &HashSet<Id>| {
-                    let mut signed = measure.clone();
-                    signed.write_accidentals(&key, &time, ties);
-                    signed
+                    needed(
+                        bar.iter().map(|(measure, key, time)| (*measure, key, time)),
+                        ties,
+                    )
                 };
                 let (needed_before, needed_now) = (signed(&was_tied), signed(&tied));
                 commands.extend(
-                    notes_of(measure)
-                        .zip(notes_of(&needed_before))
-                        .zip(notes_of(&needed_now))
-                        .filter_map(|((note, before), now)| {
-                            let sign = match (before.accidental, now.accidental) {
+                    bar.iter()
+                        .flat_map(|held| notes_of(held.0))
+                        .filter_map(|note| {
+                            let before = needed_before.get(&note.id).copied().flatten();
+                            let now = needed_now.get(&note.id).copied().flatten();
+                            let sign = match (before, now) {
                                 (None, Some(needed)) => note.accidental.or(Some(needed)),
                                 (Some(_), None) => None,
                                 _ => note.accidental,

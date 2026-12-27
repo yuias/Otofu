@@ -27,7 +27,7 @@ use super::{
     is_tuplet_member, rehomed,
 };
 use otofu_model::{
-    Barline, Beats, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Measure,
+    Barline, Beats, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Key, Measure,
     MeasureAttributes, Rest, SourceBreak, Spanner, SpannerKind, TimeSignature, Voice,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -671,31 +671,64 @@ impl Session {
         }
         let tied_after: Vec<HashSet<Id>> = spanners.iter().map(|curves| tied(curves)).collect();
 
-        let divided = sources
+        let mut divided: Vec<Divided> = sources
             .iter()
             .zip(staves)
-            .map(|(source, (bars, clefs, past))| {
-                let mut bars = assemble(source, &grid, bars, clefs, flowing == 0, mint);
-                let mut key = source.entering.key.clone();
-                let mut before = HashMap::new();
-                for (old, metre) in source.old.iter().zip(&source.times) {
-                    if let Some(stated) = &old.attributes.key {
-                        key = stated.clone();
-                    }
-                    before.extend(needed(old, &key, metre, &tied_before[source.part]));
-                }
-                let mut key = source.entering.key.clone();
-                for (old, new) in &grid.stretches {
-                    if let Some(stated) = &source.old[old.start].attributes.key {
-                        key = stated.clone();
-                    }
-                    for bar in &mut bars[new.start.max(kept)..new.end] {
-                        resign(bar, &key, time, &tied_after[source.part], &before);
-                    }
-                }
-                Divided { bars, past }
+            .map(|(source, (bars, clefs, past))| Divided {
+                bars: assemble(source, &grid, bars, clefs, flowing == 0, mint),
+                past,
             })
             .collect();
+
+        // The signs are written a part at a time, since a chord drawn on
+        // another staff is read by that staff's key and notes. The sources
+        // of a part are its staves, top first.
+        for part in sources
+            .iter()
+            .map(|source| source.part)
+            .collect::<BTreeSet<_>>()
+        {
+            let rows: Vec<usize> = (0..sources.len())
+                .filter(|&row| sources[row].part == part)
+                .collect();
+            let old_keys: Vec<Vec<Key>> = rows
+                .iter()
+                .map(|&row| {
+                    let mut key = sources[row].entering.key.clone();
+                    sources[row]
+                        .old
+                        .iter()
+                        .map(|old| {
+                            if let Some(stated) = &old.attributes.key {
+                                key = stated.clone();
+                            }
+                            key.clone()
+                        })
+                        .collect()
+                })
+                .collect();
+            let mut before = HashMap::new();
+            for bar in 0..old_bars {
+                let held = rows.iter().zip(&old_keys).map(|(&row, keys)| {
+                    let source = &sources[row];
+                    (&source.old[bar], &keys[bar], &source.times[bar])
+                });
+                before.extend(needed(held, &tied_before[part]));
+            }
+            for (old, new) in &grid.stretches {
+                let keys: Vec<&Key> = old_keys.iter().map(|keys| &keys[old.start]).collect();
+                for bar in new.start.max(kept)..new.end {
+                    let held = rows
+                        .iter()
+                        .zip(&keys)
+                        .map(|(&row, &key)| (&divided[row].bars[bar], key, time));
+                    let now = needed(held, &tied_after[part]);
+                    for &row in &rows {
+                        resign(&mut divided[row].bars[bar], &before, &now);
+                    }
+                }
+            }
+        }
         Ok((divided, grid))
     }
 

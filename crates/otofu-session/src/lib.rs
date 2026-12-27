@@ -37,7 +37,7 @@ use otofu_model::{
     Fermata, Fingering, Grace, Id, Instrument, Key, Located, Measure, MeasureAttributes, Note,
     NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Rest,
     RollDirection, Score, ScoreInfo, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
-    TimeSignature, Tremolo, TupletRatio, VoiceRef,
+    TimeSignature, Tremolo, TupletRatio, VoiceRef, read_bar_through,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -61,6 +61,7 @@ mod typing;
 
 pub use bars::{BarEdit, BarRefusal};
 pub use change::{BarChange, BarMarks};
+use change::{bar_staves, needed};
 use curves::places;
 pub use grace::GraceRefusal;
 pub use keys::{Caret, CaretLine, Graced, History, KeyEntry, KeyEvent, KeyedEntry, Pressed, With};
@@ -3145,8 +3146,8 @@ impl Session {
         }
         let wanted = (!printed).then_some(accidental);
 
-        // Signs hold to the barline, so no other measure can change.
-        let mut bars = Vec::new();
+        // Signs hold to the barline, so no other bar can change.
+        let mut bars = BTreeSet::new();
         let mut tied = HashSet::new();
         for (part, staff) in staves {
             let (arrived, measures) = sign_context(&self.score, part, staff);
@@ -3157,38 +3158,58 @@ impl Session {
                     .filter(|(_, (measure, _, _))| {
                         notes_of(measure).any(|note| chains.contains_key(&note.id))
                     })
-                    .map(|(index, bar)| ((part, index, staff), bar)),
+                    .map(|(index, _)| (part, index)),
             );
         }
+        // Every staff of those parts, since a chord drawn on another staff is
+        // read by that staff's key and notes.
+        let held: HashMap<usize, Vec<Vec<_>>> = bars
+            .iter()
+            .map(|&(part, _)| {
+                let staves = (0..self.score.parts[part].staves.len())
+                    .map(|staff| sign_context(&self.score, part, staff).1.collect())
+                    .collect();
+                (part, staves)
+            })
+            .collect();
         // A tie may lead to a staff above, so a chain begins in the earliest
         // measure rather than on the first staff.
-        bars.sort_by_key(|&(place, _)| place);
-
+        let bars: Vec<Vec<_>> = bars
+            .iter()
+            .map(|&(part, index)| {
+                held[&part]
+                    .iter()
+                    .filter_map(|staff| staff.get(index))
+                    .collect()
+            })
+            .collect();
         // What each chain reads as with no sign, taken where it begins.
         let mut read: HashMap<Id, i8> = HashMap::new();
         if wanted.is_none() {
-            for (_, (measure, key, time)) in &bars {
-                (*measure)
-                    .clone()
-                    .read_through(key, time, &tied, |note, in_force| {
-                        if let Some(first) = chains.get(&note.id)
-                            && let NotePlacement::Pitched(pitch) = &mut note.placement
-                        {
-                            if *first == note.id {
-                                read.insert(note.id, in_force);
-                            }
-                            if let Some(&alter) = read.get(first) {
-                                pitch.alter_quarters = alter;
-                            }
+            for bar in &bars {
+                let mut measures: Vec<Measure> = bar.iter().map(|held| held.0.clone()).collect();
+                let force = bar.iter().map(|(_, key, time)| (key, time));
+                let staves = &mut bar_staves(&mut measures, force);
+                read_bar_through(staves, &tied, |note, _, in_force| {
+                    if let Some(first) = chains.get(&note.id)
+                        && let NotePlacement::Pitched(pitch) = &mut note.placement
+                    {
+                        if *first == note.id {
+                            read.insert(note.id, in_force);
                         }
-                    });
+                        if let Some(&alter) = read.get(first) {
+                            pitch.alter_quarters = alter;
+                        }
+                    }
+                });
             }
         }
 
         let mut commands = Vec::new();
-        for (_, (measure, key, time)) in bars {
-            let mut after = measure.clone();
-            after.read_through(&key, &time, &tied, |note, _| {
+        for bar in bars {
+            let mut after: Vec<Measure> = bar.iter().map(|held| held.0.clone()).collect();
+            let force = bar.iter().map(|(_, key, time)| (key, time));
+            read_bar_through(&mut bar_staves(&mut after, force), &tied, |note, _, _| {
                 if let Some(first) = chains.get(&note.id)
                     && let NotePlacement::Pitched(pitch) = &mut note.placement
                 {
@@ -3199,25 +3220,32 @@ impl Session {
                     pitch.alter_quarters = alter.unwrap_or(pitch.alter_quarters);
                 }
             });
-            let mut needed_before = measure.clone();
-            needed_before.write_accidentals(&key, &time, &tied);
-            let mut needed_after = after.clone();
-            needed_after.write_accidentals(&key, &time, &tied);
+            let needed_before = needed(
+                bar.iter().map(|(measure, key, time)| (*measure, key, time)),
+                &tied,
+            );
+            let needed_after = needed(
+                after
+                    .iter()
+                    .zip(&bar)
+                    .map(|(measure, (_, key, time))| (measure, key, time)),
+                &tied,
+            );
 
-            for (((note, altered), before), now) in notes_of(measure)
-                .zip(notes_of(&after))
-                .zip(notes_of(&needed_before))
-                .zip(notes_of(&needed_after))
+            for (note, altered) in bar
+                .iter()
+                .flat_map(|(measure, _, _)| notes_of(measure))
+                .zip(after.iter().flat_map(notes_of))
             {
+                let before = needed_before.get(&note.id).copied().flatten();
+                let now = needed_after.get(&note.id).copied().flatten();
                 let sign = match chains.get(&note.id) {
                     // With the sign off, a note after a tie over the barline
                     // still has to say what it now is. A drum keeps the sign
                     // it had there, so takes none.
-                    Some(&first) if first == note.id => {
-                        wanted.or_else(|| now.pitch().and(now.accidental))
-                    }
+                    Some(&first) if first == note.id => wanted.or_else(|| altered.pitch().and(now)),
                     Some(_) => None,
-                    None => match (before.accidental, now.accidental) {
+                    None => match (before, now) {
                         (None, Some(needed)) => note.accidental.or(Some(needed)),
                         (Some(_), None) => None,
                         // Courtesy signs stay.

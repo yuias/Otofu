@@ -101,20 +101,54 @@ impl Session {
                 .filter(|spanner| spanner.kind == SpannerKind::Tie)
                 .map(|spanner| spanner.to)
                 .collect();
-            for (staff, row) in rows.iter_mut().enumerate() {
-                let (was_tied, context) = sign_context(&self.score, part, staff);
-                let retied: HashSet<Id> = was_tied.symmetric_difference(&tied).copied().collect();
-                let mut percussion = false;
-                for (at, ((old, key, time), new)) in context.zip(row).enumerate() {
+            let was_tied = self.score.parts[part].tied_to();
+            let retied: HashSet<Id> = was_tied.symmetric_difference(&tied).copied().collect();
+            let held_bars: Vec<Vec<_>> = (0..rows.len())
+                .map(|staff| sign_context(&self.score, part, staff).1.collect())
+                .collect();
+            let mut percussion = vec![false; rows.len()];
+            for at in 0..rows.iter().map(Vec::len).max().unwrap_or(0) {
+                let mut touched = Vec::new();
+                for (staff, held) in held_bars.iter().enumerate() {
+                    let Some((old, _, _)) = held.get(at) else {
+                        touched.push(false);
+                        continue;
+                    };
                     if let Some(clef) = old.attributes.clef {
-                        percussion = clef.shape == ClefShape::Percussion;
+                        percussion[staff] = clef.shape == ClefShape::Percussion;
                     }
                     let written = voices
                         .iter()
                         .any(|voice| (voice.part, voice.staff, voice.measure) == (part, staff, at));
+                    touched.push(written || notes_of(old).any(|note| retied.contains(&note.id)));
+                }
+                if !touched.contains(&true) {
+                    continue;
+                }
+                // Of the whole part, since a chord drawn on another staff is
+                // read by that staff's key and notes.
+                let before = needed(
+                    held_bars
+                        .iter()
+                        .filter_map(|held| held.get(at))
+                        .map(|(measure, key, time)| (*measure, key, time)),
+                    &was_tied,
+                );
+                let now = needed(
+                    rows.iter().zip(&held_bars).filter_map(|(row, held)| {
+                        let (_, key, time) = held.get(at)?;
+                        Some((row.get(at)?, key, time))
+                    }),
+                    &tied,
+                );
+                for (staff, (row, held)) in rows.iter_mut().zip(&held_bars).enumerate() {
+                    let (Some((old, _, _)), Some(new)) = (held.get(at), row.get_mut(at)) else {
+                        continue;
+                    };
                     // Some imports write a drum staff with pitched notes.
-                    if percussion
-                        || !written && !notes_of(old).any(|note| retied.contains(&note.id))
+                    if percussion[staff]
+                        || !touched[staff]
+                            && notes_of(old).all(|note| before.get(&note.id) == now.get(&note.id))
                     {
                         continue;
                     }
@@ -124,8 +158,6 @@ impl Session {
                             (note.id, (note.placement, sign))
                         })
                         .collect();
-                    let before = needed(old, &key, &time, &was_tied);
-                    let now = needed(new, &key, &time, &tied);
                     let notes = new
                         .voices
                         .iter_mut()

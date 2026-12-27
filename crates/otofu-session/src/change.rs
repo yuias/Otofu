@@ -11,8 +11,8 @@
 use super::keys::{notes_of, sign_context};
 use super::{BarEdit, BarRange, BarRefusal, EventAt, InForce, Located, Session};
 use otofu_model::{
-    Accidental, Barline, Beats, Clef, ClefShape, Command, EndingStop, Event, Id, Key, Measure,
-    MeasureAttributes, TimeSignature,
+    Accidental, BarStaff, Barline, Beats, Clef, ClefShape, Command, EndingStop, Event, Id, Key,
+    Measure, MeasureAttributes, TimeSignature, write_bar_accidentals,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -680,6 +680,8 @@ impl Session {
             .collect();
         let mut changed = BTreeSet::new();
         let mut written = BTreeSet::new();
+        // The key of each bar of each staff that gets one, as it will stand.
+        let mut keys: HashMap<(usize, usize), Vec<Key>> = HashMap::new();
         for &(part, staff) in &rows {
             let (Some(before), Some(after)) = (
                 self.entering(part, staff, a),
@@ -700,9 +702,9 @@ impl Session {
             let opening = (a > 0).then_some(&before.key);
             restate(new, end - a, &value, opening, Some(&after.key), field);
 
-            let (tied, measures) = sign_context(&self.score, part, staff);
+            let (_, measures) = sign_context(&self.score, part, staff);
             let mut new_key = before.key;
-            for (at, ((old, old_key, time), new)) in (a..).zip(measures.skip(a).zip(new)) {
+            for (at, ((old, _, _), new)) in (a..).zip(measures.skip(a).zip(new)) {
                 if let Some(stated) = &new.attributes.key {
                     new_key = stated.clone();
                 }
@@ -712,14 +714,70 @@ impl Session {
                         written.insert(at);
                     }
                 }
-                if new_key != old_key {
-                    let before = needed(old, &old_key, &time, &tied);
-                    resign(new, &new_key, &time, &tied, &before);
+                keys.entry((part, staff)).or_default().push(new_key.clone());
+            }
+        }
+
+        // The signs are written a part at a time, since a chord drawn on
+        // another staff is read by that staff's key and notes.
+        for part in rows.iter().map(|&(part, _)| part).collect::<BTreeSet<_>>() {
+            let tied = self.score.parts[part].tied_to();
+            let held: Vec<Vec<_>> = (0..bars[part].len())
+                .map(|staff| {
+                    let (_, measures) = sign_context(&self.score, part, staff);
+                    measures.skip(a).take(bars[part][staff].len()).collect()
+                })
+                .collect();
+            for nth in 0..held.first().map_or(0, Vec::len) {
+                let new_keys: Vec<&Key> = held
+                    .iter()
+                    .enumerate()
+                    .map(|(staff, old)| {
+                        keys.get(&(part, staff))
+                            .map_or(&old[nth].1, |keys| &keys[nth])
+                    })
+                    .collect();
+                if held
+                    .iter()
+                    .zip(&new_keys)
+                    .all(|(old, &new)| old[nth].1 == *new)
+                {
+                    continue;
                 }
-                if new != old {
-                    changed.insert(at - a);
+                let before = needed(
+                    held.iter()
+                        .map(|old| (old[nth].0, &old[nth].1, &old[nth].2)),
+                    &tied,
+                );
+                let now = needed(
+                    bars[part]
+                        .iter()
+                        .zip(&held)
+                        .zip(&new_keys)
+                        .map(|((new, old), &key)| (&new[nth], key, &old[nth].2)),
+                    &tied,
+                );
+                for ((new, old), &key) in bars[part].iter_mut().zip(&held).zip(&new_keys) {
+                    let new = &mut new[nth];
+                    if old[nth].1 != *key
+                        || notes_of(new).any(|note| before.get(&note.id) != now.get(&note.id))
+                    {
+                        resign(new, &before, &now);
+                    }
+                    if new != old[nth].0 {
+                        changed.insert(nth);
+                    }
                 }
             }
+        }
+        for &(part, staff) in &rows {
+            let old = &self.score.parts[part].staves[staff].measures[a..];
+            changed.extend(
+                (0..)
+                    .zip(old.iter().zip(&bars[part][staff]))
+                    .filter(|(_, (old, new))| old != new)
+                    .map(|(nth, _)| nth),
+            );
         }
 
         let (Some(&first), Some(&last)) = (changed.first(), changed.last()) else {
@@ -961,32 +1019,52 @@ pub(super) fn restate<T: Clone + PartialEq>(
     }
 }
 
-/// What each note of `measure` needs printed under `key`.
-pub(super) fn needed(
-    measure: &Measure,
-    key: &Key,
-    time: &TimeSignature,
+/// The measures of one bar of a part, top first, each with the key and metre in
+/// force on its staff, as the signs of a bar are read.
+pub(super) fn bar_staves<'a>(
+    measures: &'a mut [Measure],
+    force: impl IntoIterator<Item = (&'a Key, &'a TimeSignature)>,
+) -> Vec<BarStaff<'a>> {
+    measures
+        .iter_mut()
+        .zip(force)
+        .enumerate()
+        .map(|(staff, (measure, (key, time)))| BarStaff {
+            staff,
+            measure,
+            key,
+            time,
+        })
+        .collect()
+}
+
+/// What each note of one bar of a part needs printed, its staves given top
+/// first with the key and metre in force on each.
+pub(super) fn needed<'a>(
+    staves: impl IntoIterator<Item = (&'a Measure, &'a Key, &'a TimeSignature)>,
     tied: &HashSet<Id>,
 ) -> HashMap<Id, Option<Accidental>> {
-    let mut signed = measure.clone();
-    signed.write_accidentals(key, time, tied);
-    notes_of(&signed)
+    let (mut signed, force): (Vec<Measure>, Vec<_>) = staves
+        .into_iter()
+        .map(|(measure, key, time)| (measure.clone(), (key, time)))
+        .unzip();
+    write_bar_accidentals(&mut bar_staves(&mut signed, force), tied);
+    signed
+        .iter()
+        .flat_map(notes_of)
         .map(|note| (note.id, note.accidental))
         .collect()
 }
 
 /// Writes the signs of a bar whose key or barlines changed, `before` holding
-/// what each of its notes needed in the old bars. A note gets the sign it needs
-/// now. One that needs none keeps what is printed, as a courtesy, unless it
-/// needed one before.
+/// what each of its notes needed in the old bars and `now` what it needs in the
+/// new. A note gets the sign it needs now. One that needs none keeps what is
+/// printed, as a courtesy, unless it needed one before.
 pub(super) fn resign(
     measure: &mut Measure,
-    key: &Key,
-    time: &TimeSignature,
-    tied: &HashSet<Id>,
     before: &HashMap<Id, Option<Accidental>>,
+    now: &HashMap<Id, Option<Accidental>>,
 ) {
-    let now = needed(measure, key, time, tied);
     for event in measure
         .voices
         .iter_mut()
