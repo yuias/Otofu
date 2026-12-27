@@ -5194,3 +5194,80 @@ fn a_grace_tied_to_its_own_note_is_not_paired_with_the_next_bar_s() {
         .collect();
     assert_eq!(ties(&score), own);
 }
+
+/// Two bars of G major for one part: F sharp, F natural and two C sharps, then
+/// a C sharp tied over the barline and struck again. `sign` is written on the
+/// F sharp.
+fn unsigned_part(id: &str, sign: &str) -> String {
+    let note = |step: char, alter: i8, sign: &str, tie: &str| {
+        format!(
+            "<note><pitch><step>{step}</step><alter>{alter}</alter><octave>4</octave></pitch>\
+             <duration>1</duration><type>quarter</type>{sign}<notations>{tie}</notations></note>"
+        )
+    };
+    let tied = |kind: &str| format!("<tied type=\"{kind}\"/>");
+    format!(
+        "<part id=\"{id}\"><measure number=\"1\">\
+         <attributes><divisions>1</divisions><key><fifths>1</fifths></key></attributes>\
+         {}{}{}{}</measure><measure number=\"2\">{}{}</measure></part>",
+        note('F', 1, sign, ""),
+        note('F', 0, "", ""),
+        note('C', 1, "", ""),
+        note('C', 1, "", &tied("start")),
+        note('C', 1, "", &tied("stop")),
+        note('C', 1, "", ""),
+    )
+}
+
+fn signs(part: &Part) -> Vec<Option<Accidental>> {
+    part.staves[0]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices[0].events)
+        .map(|event| chord(event).notes[0].accidental)
+        .collect()
+}
+
+#[test]
+fn writes_the_signs_of_a_file_that_states_none() {
+    let score = parse(&format!(
+        "<score-partwise>{}</score-partwise>",
+        unsigned_part("P1", "")
+    ));
+    assert_eq!(
+        signs(&score.parts[0]),
+        [
+            None,
+            Some(Accidental::Natural),
+            Some(Accidental::Sharp),
+            None,
+            // Tied to: the sign before the barline covers it.
+            None,
+            Some(Accidental::Sharp),
+        ]
+    );
+}
+
+#[test]
+fn leaves_a_file_that_states_a_sign_as_it_is() {
+    let score = parse(&format!(
+        "<score-partwise>{}{}</score-partwise>",
+        unsigned_part("P1", ""),
+        unsigned_part("P2", "<accidental>sharp</accidental>"),
+    ));
+    assert_eq!(signs(&score.parts[0]), [None; 6]);
+    let mut stated = [None; 6];
+    stated[0] = Some(Accidental::Sharp);
+    assert_eq!(signs(&score.parts[1]), stated);
+}
+
+#[test]
+fn takes_the_signs_of_an_export_of_its_own_as_they_are() {
+    // An export states what the score prints, a missing sign included.
+    let score = parse(&format!(
+        "<score-partwise><identification><encoding><software>Otofu</software></encoding>\
+         </identification>{}</score-partwise>",
+        unsigned_part("P1", "")
+    ));
+    assert_eq!(signs(&score.parts[0]), [None; 6]);
+}

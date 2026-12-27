@@ -8,9 +8,10 @@ use otofu_document::Document;
 use otofu_model::Event;
 
 /// Four bars of four-four for a flute, the second with an F sharp that has no
-/// `<accidental>` and the third half a beat short.
+/// `<accidental>` and the third half a beat short. The first states a sign: a
+/// file that states none has them all written as it is read.
 const FAULTY: [&str; 4] = [
-    "<note><pitch><step>C</step><octave>5</octave></pitch><duration>8</duration><type>whole</type></note>",
+    "<note><pitch><step>C</step><octave>5</octave></pitch><duration>8</duration><type>whole</type><accidental>natural</accidental></note>",
     "<note><pitch><step>F</step><alter>1</alter><octave>4</octave></pitch><duration>2</duration><type>quarter</type></note>\
      <note><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>quarter</type></note>\
      <note><pitch><step>A</step><octave>4</octave></pitch><duration>4</duration><type>half</type></note>",

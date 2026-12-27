@@ -144,6 +144,11 @@ sixteenth, or down to a sixty-fourth beside a shorter note, so that the bars
 stay full. An unprinted note, or a note inside a tuplet, that no single value
 fits takes the longest value that does.
 
+A file with no `<accidental>` anywhere has the signs written from its pitches
+and keys, as a MIDI import does: some programs write `<alter>` alone. A file
+that states even one is taken as it is, in every part, and so is a file whose
+`<software>` is Otofu, since an export states what the score prints.
+
 ## MusicXML export
 
 `otofu export score.otofu -o score.musicxml` writes MusicXML 4.0

@@ -28,6 +28,9 @@ use crate::spanner::Place;
 use notations::Spans;
 use note::Slot;
 
+/// What an export names as the program that wrote it.
+pub(crate) const SOFTWARE: &str = "Otofu";
+
 /// A quick-xml writer over a `Vec`, which cannot fail to write.
 struct Xml(Writer<Vec<u8>>);
 
@@ -156,7 +159,7 @@ pub(crate) fn score(score: &Score, layout: &SourceLayout) -> String {
         xml.text("rights", &[], rights);
     }
     xml.open("encoding", &[]);
-    xml.text("software", &[], "Otofu");
+    xml.text("software", &[], SOFTWARE);
     // `Note::accidental` is the printed accidental for every note; beams and
     // stems may be left to the engraver, so they are not claimed.
     xml.empty("supports", &[("element", "accidental"), ("type", "yes")]);

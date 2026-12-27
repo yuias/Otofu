@@ -186,10 +186,29 @@ pub fn parse_score_with_layout(xml: &str) -> Result<Imported, MusicXmlError> {
     spanner::gather(&mut score, curves);
     // Ties and slurs are paired first, so that only their outer ends move.
     lengths::write_out(&mut score);
+    // Some programs write alterations and leave the signs to whatever reads
+    // the file. Where even one is stated, the file has made its own choice, as
+    // an export of Otofu's has, which must read back as it was written. Needs
+    // the ties, since a note tied to takes none.
+    if !states_an_accidental(&root) && !written_by_otofu(&root) {
+        score.read_signs(|note, sign| note.accidental = sign);
+    }
     Ok(Imported {
         score,
         layout: source_layout,
     })
+}
+
+/// Whether any note under `element` has a printed accidental of its own.
+fn states_an_accidental(element: &tree::Element) -> bool {
+    element.name == "accidental" || element.children.iter().any(states_an_accidental)
+}
+
+fn written_by_otofu(root: &tree::Element) -> bool {
+    root.child("identification")
+        .and_then(|identification| identification.child("encoding"))
+        .and_then(|encoding| encoding.child_text("software"))
+        == Some(write::SOFTWARE)
 }
 
 /// Reads a MusicXML document held as a compressed `.mxl` container.
