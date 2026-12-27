@@ -940,8 +940,17 @@ impl Session {
             .enumerate()
             .flat_map(|(page, held)| held.systems.iter().map(move |system| (page, system)))
             .collect();
-        // Every staff of a system is drawn with the same measures.
-        let start = |at: usize| Some(systems.get(at)?.1.staves.first()?.measures.first()?.index);
+        // Every staff of a system is drawn with the same measures, but for the
+        // one that stands in for a part without any.
+        let start = |at: usize| {
+            let staves = &systems.get(at)?.1.staves;
+            Some(
+                staves
+                    .iter()
+                    .find_map(|staff| staff.measures.first())?
+                    .index,
+            )
+        };
         let mut covered = Vec::new();
         for (at, (page, system)) in systems.iter().enumerate() {
             for staff in &system.staves {
@@ -949,10 +958,11 @@ impl Session {
                 if !range.stack && !(top..=bottom).contains(&row) {
                     continue;
                 }
+                let Some(held) = self.score.parts[staff.part].staves.get(staff.staff) else {
+                    continue;
+                };
                 // A staff may hold fewer measures than the system draws.
-                let len = self.score.parts[staff.part].staves[staff.staff]
-                    .measures
-                    .len();
+                let len = held.measures.len();
                 let end = start(at + 1).unwrap_or(len);
                 for (nth, measure) in staff.measures.iter().enumerate() {
                     let next = staff.measures.get(nth + 1).map_or(end, |next| next.index);

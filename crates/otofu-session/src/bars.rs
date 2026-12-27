@@ -313,12 +313,10 @@ impl Session {
 
         // The bars after count on from the last one before them, until the
         // source starts counting again.
-        if b < len {
-            let numbers: Vec<u32> = self.score.parts[0].staves[0]
-                .measures
-                .iter()
-                .map(|bar| bar.number)
-                .collect();
+        if b < len
+            && let Some(first) = self.score.parts.iter().flat_map(|part| &part.staves).next()
+        {
+            let numbers: Vec<u32> = first.measures.iter().map(|bar| bar.number).collect();
             let by = i64::from(numbers[a].max(1)) - i64::from(numbers[b]);
             if by < 0
                 && let Ok(by) = i32::try_from(by)
