@@ -439,9 +439,11 @@ behind still stand where they did on the page, and sound by the lines over the
 bars they are pasted into. Accidentals are written again where the key
 differs or the part transposes differently, and a note keeps its sound between
 transposing parts. A paste is refused, with a message and no change, when the
-text is not a copy of bars in this file-format version, when a copied bar is
-not as long as the bar it would go in (4/4 matches 2/2; free time matches only
-free time), or when the staves have different numbers of bars.
+text is not a copy of bars in this file-format version, when a copied bar's
+metre is not as long as that of the bar it would go in (4/4 matches 2/2; free
+time matches only free time), or when the staves have different numbers of bars.
+A bar shorter than its metre, such as a pickup, stays as short where it is
+pasted.
 
 A third group of the page menu, menu only, sets what stands on the selected
 bars, on every staff but for the clef:
