@@ -59,6 +59,16 @@ fn scored(bars: Vec<Vec<Event>>) -> Score {
     score
 }
 
+/// Makes the first bar a full one, whatever its first voice holds: a second
+/// voice a whole note long.
+fn in_a_full_bar(mut score: Score) -> Score {
+    let mut second = Voice::new(2);
+    second.events.push(note(Step::C, NoteValue::Whole));
+    score.parts[0].staves[0].measures[0].voices.push(second);
+    score.assign_ids();
+    score
+}
+
 fn note(step: Step, value: NoteValue) -> Event {
     Event::Chord(Chord::single(Pitch::new(step, 0, 4), Duration::new(value)))
 }
@@ -473,9 +483,9 @@ fn a_rest_with_a_fermata_is_pushed_not_absorbed() {
 }
 
 #[test]
-fn a_short_bar_takes_the_push_in_its_unwritten_tail() {
+fn a_short_voice_takes_the_push_in_its_unwritten_tail() {
     let font = font_or_skip!();
-    let score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::D)]]);
+    let score = in_a_full_bar(scored(vec![vec![quarter_at(Step::C), quarter_at(Step::D)]]));
     let d = id_of(&score, 0, 1);
     let mut session = opened(score, font);
 
@@ -572,10 +582,8 @@ fn a_click_inside_a_rest_splits_it_and_keeps_what_it_carried() {
 #[test]
 fn a_click_past_the_written_voice_writes_the_gap_as_rests() {
     let font = font_or_skip!();
-    let mut session = opened(
-        scored(vec![vec![quarter_at(Step::C), quarter_at(Step::D)]]),
-        font,
-    );
+    let score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::D)]]);
+    let mut session = opened(in_a_full_bar(score), font);
 
     let entry = entering(
         &session,
@@ -2513,7 +2521,7 @@ fn a_click_past_a_long_free_bar_enters_at_its_end() {
 }
 
 #[test]
-fn a_tie_out_of_a_short_bar_does_not_jump_an_event_entered_in_its_tail() {
+fn a_tie_out_of_a_short_voice_does_not_jump_an_event_entered_in_its_tail() {
     let font = font_or_skip!();
     let mut score = scored(vec![
         vec![quarter_at(Step::C), quarter_at(Step::D)],
@@ -2526,7 +2534,7 @@ fn a_tie_out_of_a_short_bar_does_not_jump_an_event_entered_in_its_tail() {
     score.parts[0]
         .spanners
         .push(Spanner::new(SpannerKind::Tie, d, next));
-    score.assign_ids();
+    let score = in_a_full_bar(score);
     let before = score.clone();
     let mut session = opened(score, font);
 
@@ -3317,7 +3325,7 @@ fn exact_onset_past_a_full_voice_takes_nothing() {
 }
 
 #[test]
-fn exact_entry_fills_a_short_last_bar_before_adding_one() {
+fn exact_entry_leaves_a_short_last_bar_short() {
     let font = font_or_skip!();
     let score = scored(vec![vec![
         quarter_at(Step::C),
@@ -3335,11 +3343,11 @@ fn exact_entry_fills_a_short_last_bar_before_adding_one() {
         EntryMode::Insert,
     );
 
-    assert_eq!(entry.onset, beats(3, 4));
-    assert_eq!(events(&session, 0)[3].duration(), q());
-    assert_eq!(events(&session, 1)[0].duration(), q());
-    assert_eq!(entry.entered.len(), 2);
-    assert_eq!(ties(&session), 1);
+    assert_eq!(entry.onset, Beats::default());
+    assert_eq!(events(&session, 0).len(), 3);
+    assert_eq!(events(&session, 1)[0].duration(), half());
+    assert_eq!(entry.entered.len(), 1);
+    assert_eq!(ties(&session), 0);
     session.undo().expect("one undo");
     assert_restored(session.score(), &before);
 }

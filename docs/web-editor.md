@@ -520,8 +520,8 @@ shown. A click goes where it is made and moves the caret after the note;
 A click asks the engine where on the staff it fell, and the note goes in at
 that position:
 
-- In rests, an empty bar, or after the last note of a short bar, the position
-  is rounded to the grid of the entered value.
+- In rests, an empty bar, or after the last note of a voice that stops short of
+  its bar, the position is rounded to the grid of the entered value.
 - On a note, the position is rounded to the nearest start of a note or rest.
 - On a percussion staff, an unpitched note is entered at the clicked position.
 
@@ -538,6 +538,12 @@ in **insert**. The palette's insert and overwrite buttons, or `i` while
 entering, switch between the two. Option-click (macOS) or Alt-click (Windows
 and Linux) uses the other mode for that one click. The status line names the
 mode while entering, and after each click names the mode that click used.
+
+A bar shorter than its time signature, such as a pickup, a short last bar or
+one split at a repeat, is as long as its longest voice on any staff, a
+whole-bar rest aside. Every voice is entered into it up to that length, and no
+further: insert carries what does not fit into the next bar, as from any full
+bar, and overwrite refuses it.
 
 The palette's **rest** button, under the values, makes a click enter a rest of
 the chosen value instead of a note, in the same place and mode. It stays on until
@@ -561,8 +567,7 @@ again, but not the rests before it. Each press is one undo step.
 dot, or without one, in the entry mode in force: in insert the later music moves
 and what crosses a barline is tied over it, and in overwrite it replaces what it
 covers and is refused across a barline, as the note itself would be. It is one
-undo step. Like the entry itself, and unlike `.` while selecting, it can make a
-pickup longer. After another edit or an arrow, with something else selected, or
+undo step. After another edit or an arrow, with something else selected, or
 on a chord with grace notes, `.` acts on the selection as it does while
 selecting.
 

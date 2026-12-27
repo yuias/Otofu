@@ -4549,7 +4549,7 @@ impl Session {
             && event.whole_notes(&landing.time) == bar
             && !matches!(landing.time, TimeSignature::Free)
             // An onset at the end of a full bar is the start of the next one.
-            && (landing.onset == Beats::default() || landing.onset == bar)
+            && (landing.onset == Beats::default() || landing.onset == landing.room)
             && landing.filled <= bar
             && let Event::Rest(rest) = &mut event
         {
@@ -4562,7 +4562,7 @@ impl Session {
         // numbers at apply time.
         mint.adopt(&mut event);
         let at_end = exact
-            && (landing.onset >= landing.time.measure_length().max(landing.filled)
+            && (landing.onset >= landing.room.max(landing.filled)
                 || (matches!(landing.time, TimeSignature::Free)
                     && landing.onset == landing.filled));
         if mode == EntryMode::Insert || at_end {
@@ -4577,6 +4577,8 @@ impl Session {
             events,
             ref onsets,
             ref time,
+            filled,
+            room,
             onset,
             first,
             from,
@@ -4584,7 +4586,6 @@ impl Session {
         } = landing;
 
         let length = event.whole_notes(time);
-        let bar = time.measure_length();
 
         // Everything that starts before the new event ends is written over,
         // and so are the bare rests right after it, so the leftover reads as
@@ -4606,16 +4607,16 @@ impl Session {
             last += 1;
         }
         let to = match last.checked_sub(1) {
-            Some(end) if end >= first => onsets[end] + events[end].whole_notes(time),
+            Some(end) if end >= first => end_of(onsets, filled, end),
             // Past the last event: the silence nobody wrote down runs to the
             // end of the bar.
-            _ => bar,
+            _ => room,
         };
 
         // Running past both what is written and the bar would overfill it.
         // A tuplet or a two-chord tremolo pair cut through is no longer one,
         // so neither is written over.
-        if (after > to && after > bar) || events[first..last].iter().any(is_tuplet_member) {
+        if (after > to && after > room) || events[first..last].iter().any(is_tuplet_member) {
             return None;
         }
 
@@ -4695,24 +4696,26 @@ impl Session {
 
         let wanted = pointed(spot);
 
+        let room = self.room_in(spot.measure, &time);
         let mut onsets = Vec::with_capacity(events.len());
-        let mut filled = Beats::default();
+        let mut before = Beats::default();
         for event in events {
-            onsets.push(filled);
-            filled += event.whole_notes(&time);
+            onsets.push(before);
+            before += event.whole_notes(&time);
         }
+        let filled = self.voice_run(events, spot.measure, &time);
 
         // The end of a full voice, or of one in free time, is a place of its
         // own to an exact onset. Past a full voice it stays past, for insert to
         // refuse, rather than being rounded onto the last event.
         let ending = exact
-            && ((spot.before >= filled && filled >= time.measure_length())
+            && ((spot.before >= filled && filled >= room)
                 || (spot.before == filled && matches!(time, TimeSignature::Free)));
         // Where the new event starts, and the first event it writes over.
         let (first, from, onset, rest) = if ending {
             (events.len(), spot.before, spot.before, None)
         } else {
-            match silence_around(events, &onsets, filled, &time, wanted) {
+            match silence_around(events, &onsets, filled, room, wanted) {
                 Some(run) => {
                     let onset = if exact {
                         spot.before
@@ -4724,8 +4727,7 @@ impl Session {
                     // the unwritten space, which starts where the voice ends.
                     let holding = (run.first..run.last)
                         .find(|&index| {
-                            onsets[index] <= onset
-                                && onset < onsets[index] + events[index].whole_notes(&time)
+                            onsets[index] <= onset && onset < end_of(&onsets, filled, index)
                         })
                         .map_or((events.len(), filled), |index| (index, onsets[index]));
                     // Rests before the caret may have been entered as they
@@ -4762,6 +4764,7 @@ impl Session {
             onsets,
             time,
             filled,
+            room,
             onset,
             first,
             from,
@@ -5862,6 +5865,8 @@ struct Landing<'a> {
     /// How long the events run, which is less than a bar where the voice is
     /// short and more where it is overfull.
     filled: Beats,
+    /// How long it may run, see [`Session::room_in`].
+    room: Beats,
     /// Where the entered event starts.
     onset: Beats,
     /// The first event an overwrite writes over, and where that stretch
@@ -5937,6 +5942,12 @@ fn is_plain_rest(event: &Event) -> bool {
     matches!(event, Event::Rest(_)) && !is_tuplet_member(event)
 }
 
+/// Where the event `index` of a voice ends: where the next one starts, since a
+/// whole-bar rest is as long as `filled` says rather than as its metre.
+fn end_of(onsets: &[Beats], filled: Beats, index: usize) -> Beats {
+    onsets.get(index + 1).copied().unwrap_or(filled)
+}
+
 /// The run of rests a moment falls in, or nothing where it falls on a note.
 ///
 /// A bar often reads as several rests in a row, and entering a note into the
@@ -5947,24 +5958,23 @@ fn silence_around(
     events: &[Event],
     onsets: &[Beats],
     filled: Beats,
-    time: &TimeSignature,
+    room: Beats,
     wanted: f64,
 ) -> Option<Silence> {
-    let bar = time.measure_length();
     let restful = |index: usize| is_plain_rest(&events[index]);
 
-    let landed = (0..events.len()).find(|index| {
-        let end = onsets[*index] + events[*index].whole_notes(time);
-        as_length(onsets[*index]) <= wanted && wanted < as_length(end)
+    let landed = (0..events.len()).find(|&index| {
+        let end = end_of(onsets, filled, index);
+        as_length(onsets[index]) <= wanted && wanted < as_length(end)
     });
     let Some(landed) = landed else {
         // Past everything written. The rest of the bar is silence nobody has
         // written down, and an empty voice is the whole of it.
-        return (filled < bar).then_some(Silence {
+        return (filled < room).then_some(Silence {
             first: events.len(),
             last: events.len(),
             from: filled,
-            to: bar,
+            to: room,
         });
     };
     if !restful(landed) {
@@ -5983,7 +5993,7 @@ fn silence_around(
         first,
         last,
         from: onsets[first],
-        to: onsets[last - 1] + events[last - 1].whole_notes(time),
+        to: end_of(onsets, filled, last - 1),
     })
 }
 

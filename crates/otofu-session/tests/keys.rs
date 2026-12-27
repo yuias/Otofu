@@ -3873,3 +3873,192 @@ fn previous_measure_takes_the_caret_to_the_first_note() {
     );
     assert_eq!(keys.caret(&session, None), at(0, zero()));
 }
+
+/// Two staves in 3/4 whose first bar is a quarter long: a note on the upper
+/// one, and a whole-bar rest on the lower, as files often write a pickup.
+fn with_pickup() -> Score {
+    let mut score = blank(
+        vec![Clef::TREBLE, Clef::TREBLE],
+        TimeSignature::new(3, 4),
+        3,
+    );
+    score.parts[0].staves[0].measures[0].voices[0].events = vec![note(Step::C, NoteValue::Quarter)];
+    score.assign_ids();
+    score
+}
+
+/// How long each voice of a bar of a staff runs, a whole-bar rest left out.
+fn voices_run(session: &Session, staff: usize, measure: usize) -> Vec<(u8, Beats)> {
+    let time = TimeSignature::new(3, 4);
+    session.score().parts[0].staves[staff].measures[measure]
+        .voices
+        .iter()
+        .filter(|voice| {
+            !matches!(voice.events.as_slice(), [Event::Rest(rest)] if rest.duration == Duration::Measure)
+        })
+        .map(|voice| (voice.number, voice.length(&time)))
+        .collect()
+}
+
+/// A click at `onset` of a bar, as the pointer makes it.
+fn put_at(
+    session: &Session,
+    staff: usize,
+    measure: usize,
+    onset: Beats,
+    voice: u8,
+    value: NoteValue,
+    mode: EntryMode,
+) -> Option<Entry> {
+    let spot = Spot {
+        part: 0,
+        staff,
+        measure,
+        position: MIDDLE_POSITION,
+        before: onset,
+        after: onset,
+        across: 0.0,
+    };
+    session.entry(spot, Some(voice), note(Step::E, value), mode)
+}
+
+/// The places a voice may be entered into the pickup: a second voice beside the
+/// note, and the staff that holds a whole-bar rest.
+const BESIDE_A_PICKUP: [(usize, u8); 2] = [(0, 2), (1, 1)];
+
+#[test]
+fn short_bar_takes_keys_up_to_its_own_length() {
+    let _font = font_or_skip!();
+    use NoteValue::Quarter;
+    for mode in [EntryMode::Insert, EntryMode::Overwrite] {
+        for (staff, voice) in BESIDE_A_PICKUP {
+            let mut session = opened(with_pickup(), font_or_skip!());
+            let start = pick(&events(&session, staff, 0)[0]);
+            let mut keys = KeyEntry::default();
+            keys.start(&session, &[start], None, 0);
+            let with = With {
+                value: Quarter,
+                voice: Some(voice),
+                mode,
+            };
+            for key in [62, 64, 65] {
+                entered(tap(&mut session, &mut keys, key, with));
+            }
+
+            let what = format!("{mode:?} staff {staff}");
+            let held = |bar| {
+                voices_run(&session, staff, bar)
+                    .into_iter()
+                    .find(|held| held.0 == voice)
+            };
+            assert_eq!(held(0), Some((voice, beats(1, 4))), "{what}");
+            assert_eq!(held(1), Some((voice, beats(3, 4))), "{what}");
+        }
+    }
+}
+
+#[test]
+fn short_bar_takes_clicks_up_to_its_own_length() {
+    let _font = font_or_skip!();
+    use NoteValue::{Half, Quarter};
+    for mode in [EntryMode::Insert, EntryMode::Overwrite] {
+        for (staff, voice) in BESIDE_A_PICKUP {
+            let what = format!("{mode:?} staff {staff}");
+            let mut session = opened(with_pickup(), font_or_skip!());
+            let entry = put_at(&session, staff, 0, zero(), voice, Quarter, mode).expect("room");
+            session.apply(entry.commands).expect("a good batch");
+            let held = voices_run(&session, staff, 0);
+            assert!(held.contains(&(voice, beats(1, 4))), "{what}: {held:?}");
+
+            // Longer than the bar: cut and tied into the next, or refused.
+            let session = opened(with_pickup(), font_or_skip!());
+            let entry = put_at(&session, staff, 0, zero(), voice, Half, mode);
+            assert_eq!(entry.is_some(), mode == EntryMode::Insert, "{what}");
+        }
+    }
+}
+
+#[test]
+fn short_bar_is_not_lengthened_by_insert_or_a_dot() {
+    let _font = font_or_skip!();
+    use NoteValue::Quarter;
+    for before in [zero(), beats(1, 4)] {
+        let mut session = opened(with_pickup(), font_or_skip!());
+        let entry = session
+            .entry_at(
+                at(0, before).expect("a place"),
+                Some(1),
+                note(Step::D, Quarter),
+                EntryMode::Insert,
+            )
+            .expect("room in the next bar");
+        session.apply(entry.commands).expect("a good batch");
+        assert_eq!(voices_run(&session, 0, 0), [(1, beats(1, 4))]);
+        assert_eq!(voices_run(&session, 0, 1), [(1, beats(3, 4))]);
+    }
+
+    for mode in [EntryMode::Insert, EntryMode::Overwrite] {
+        for (staff, voice) in BESIDE_A_PICKUP {
+            let mut session = opened(with_pickup(), font_or_skip!());
+            let mut keys = KeyEntry::default();
+            keys.start(&session, &[pick(&events(&session, staff, 0)[0])], None, 0);
+            let with = With {
+                value: Quarter,
+                voice: Some(voice),
+                mode,
+            };
+            let ids = entered(tap(&mut session, &mut keys, 62, with)).entered;
+            let pressed = keys.dot(&mut session, &ids, mode).expect("a good batch");
+
+            let what = format!("{mode:?} staff {staff}");
+            assert_eq!(
+                matches!(pressed, Pressed::Entered(_)),
+                mode == EntryMode::Insert,
+                "{what}: {pressed:?}"
+            );
+            let held = voices_run(&session, staff, 0);
+            assert!(held.contains(&(voice, beats(1, 4))), "{what}: {held:?}");
+        }
+    }
+}
+
+#[test]
+fn short_bar_in_the_middle_is_not_filled_by_a_push() {
+    let _font = font_or_skip!();
+    use NoteValue::{Half, Quarter};
+    // A bar split at a repeat: two quarters, then one.
+    let mut score = blank(vec![Clef::TREBLE], TimeSignature::new(3, 4), 3);
+    write(
+        &mut score,
+        0,
+        0,
+        vec![note(Step::C, Half), note(Step::D, Quarter)],
+    );
+    write(
+        &mut score,
+        0,
+        1,
+        vec![note(Step::E, Quarter), note(Step::F, Quarter)],
+    );
+    write(
+        &mut score,
+        0,
+        2,
+        vec![note(Step::G, Quarter), rest_of(Half)],
+    );
+    let mut session = opened(score, font_or_skip!());
+
+    let entry = session
+        .entry_at(
+            at(0, zero()).expect("a place"),
+            Some(1),
+            note(Step::A, Quarter),
+            EntryMode::Insert,
+        )
+        .expect("room in the last bar");
+    session.apply(entry.commands).expect("a good batch");
+
+    assert_eq!(voices_run(&session, 0, 0), [(1, beats(3, 4))]);
+    assert_eq!(voices_run(&session, 0, 1), [(1, beats(1, 2))]);
+    assert_eq!(voices_run(&session, 0, 2), [(1, beats(3, 4))]);
+}

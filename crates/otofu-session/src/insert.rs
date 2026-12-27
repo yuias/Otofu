@@ -279,8 +279,8 @@ struct Stretch<'a> {
     /// How long the events run; the silence after it up to `capacity` is
     /// unwritten.
     filled: Beats,
-    /// What the bar holds: its metre, or the length it is written at where
-    /// that is more.
+    /// What the bar holds for this voice: its room, see [`Session::room_in`],
+    /// or what the voice runs to where that is more.
     capacity: Beats,
     /// Whether the bar is in free time, which takes in whatever reaches it and
     /// gives nothing back. Nothing of it is taken out, and it is the last bar
@@ -293,6 +293,13 @@ struct Stretch<'a> {
     /// their event stood: all of an absorbed rest's, and a pushed event's
     /// chord names and marks for the whole score.
     spent: Vec<(Beats, Vec<Direction>)>,
+}
+
+impl Stretch<'_> {
+    /// Where the event `at` ends.
+    fn end_of(&self, at: usize) -> Beats {
+        self.onsets.get(at + 1).copied().unwrap_or(self.filled)
+    }
 }
 
 impl Session {
@@ -328,16 +335,17 @@ impl Session {
             .find(|voice| voice.number == number)
             .map_or(&[][..], |voice| &voice.events);
         let mut onsets = Vec::with_capacity(events.len());
-        let mut filled = Beats::default();
+        let mut before = Beats::default();
         for event in events {
-            onsets.push(filled);
-            filled += event.whole_notes(&time);
+            onsets.push(before);
+            before += event.whole_notes(&time);
         }
+        let filled = self.voice_run(events, index, &time);
         Some(Stretch {
             measure: measure.id,
             events,
             onsets,
-            capacity: time.measure_length().max(filled),
+            capacity: self.room_in(index, &time).max(filled),
             time,
             filled,
             free,
@@ -627,7 +635,7 @@ impl Session {
                     onsets: landing.onsets.clone(),
                     time: landing.time.clone(),
                     filled: landing.filled,
-                    capacity: landing.time.measure_length().max(landing.filled),
+                    capacity: landing.room.max(landing.filled),
                     free: false,
                     first,
                     end: landing.events.len(),
@@ -693,11 +701,11 @@ impl Session {
                     let mut pushed = held.clone();
                     *pushed.directions_mut() = travels;
                     bar.spent.push((bar.onsets[at], stays));
-                    moved.push((pushed, held.whole_notes(&bar.time), block));
+                    moved.push((pushed, bar.end_of(at) - bar.onsets[at], block));
                     continue;
                 }
                 let start = if cut { onset } else { bar.onsets[at] };
-                let span = bar.onsets[at] + held.whole_notes(&bar.time) - start;
+                let span = bar.end_of(at) - start;
                 let directions = if cut {
                     Vec::new()
                 } else {

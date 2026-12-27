@@ -403,11 +403,12 @@ impl KeyEntry {
                 if caret.measure >= measures.len() {
                     caret.measure = measures.len() - 1;
                     let time = back.in_force(at.part, at.staff, caret.measure)?.time;
-                    let filled = voice_of(&measures[caret.measure].voices, Some(voice))
-                        .map_or_else(Beats::default, |held| held.length(&time));
+                    let events = voice_of(&measures[caret.measure].voices, Some(voice))
+                        .map_or(&[][..], |held| &held.events);
+                    let filled = back.voice_run(events, caret.measure, &time);
                     caret.onset = match time {
                         TimeSignature::Free => filled,
-                        _ => filled.max(time.measure_length()),
+                        _ => filled.max(back.room_in(caret.measure, &time)),
                     };
                 }
                 Some(back.entry_at(caret, Some(voice), again, mode))
@@ -1399,6 +1400,31 @@ impl Session {
             longest
         } else {
             metre
+        }
+    }
+
+    /// How long a voice entered in the bar `measure` may run: the metre's
+    /// length, or less where the bar's music ends short of it, as in a pickup.
+    pub(crate) fn room_in(&self, measure: usize, time: &TimeSignature) -> Beats {
+        match time {
+            TimeSignature::Free => time.measure_length(),
+            _ => self.bar_end(measure).min(time.measure_length()),
+        }
+    }
+
+    /// How long `events`, a voice of the bar `measure`, run. A whole-bar rest
+    /// is as long as the bar, which may be less than the metre.
+    pub(crate) fn voice_run(
+        &self,
+        events: &[Event],
+        measure: usize,
+        time: &TimeSignature,
+    ) -> Beats {
+        match events {
+            [Event::Rest(rest)] if rest.duration == Duration::Measure => {
+                self.room_in(measure, time)
+            }
+            _ => events.iter().map(|event| event.whole_notes(time)).sum(),
         }
     }
 

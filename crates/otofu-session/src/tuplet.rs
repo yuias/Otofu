@@ -240,8 +240,8 @@ impl Session {
             }),
         }
 
-        // An entry may fill a bar shorter than its metre up; a tuplet may not
-        // make a pickup longer.
+        // A bar shorter than its metre, such as a pickup, has only its own
+        // rests to give: a tuplet may not make it longer.
         let end = self.bar_end(at.measure);
         if let Some(mode) = entering
             && count == 1
