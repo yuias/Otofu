@@ -1,6 +1,10 @@
 //! The Time Signature dialog: the metre the selected bars are divided by.
 
-use eframe::egui::{self, RichText};
+use eframe::egui::{
+    self, RichText,
+    text::{CCursor, CCursorRange},
+    text_edit::TextEditState,
+};
 use otofu_model::TimeSignature;
 use otofu_session::BarChange;
 
@@ -76,6 +80,11 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
                 let beats = text_field(ui, &mut wanted.beats, tr(Msg::NewBeats), field);
                 if !std::mem::replace(&mut wanted.focused, true) {
                     beats.request_focus();
+                    // Selected, so that a number typed on opening replaces it.
+                    let mut state = TextEditState::load(ctx, beats.id).unwrap_or_default();
+                    let all = CCursorRange::two(CCursor::new(0), CCursor::new(wanted.beats.len()));
+                    state.cursor.set_char_range(Some(all));
+                    state.store(ctx, beats.id);
                 }
                 ui.label(RichText::new("/").color(p.muted));
                 select(

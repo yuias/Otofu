@@ -739,6 +739,17 @@ fn time_signature_starts_from_the_metre_in_force() {
 }
 
 #[test]
+fn time_signature_takes_a_number_typed_on_opening() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    hold_bars(&mut harness, 0, 0);
+    open(&mut harness, Action::TimeSignature);
+    field(&harness, tr(Msg::NewBeats)).type_text("3");
+    harness.run();
+    assert_eq!(metre_shown(&harness).0, "3", "not 43");
+}
+
+#[test]
 fn time_signature_ok_is_one_undo() {
     let Some(fonts) = fonts() else { return };
     let mut harness = harness(Theme::Light, &fonts);

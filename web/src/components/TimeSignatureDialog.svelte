@@ -45,11 +45,21 @@
   <Dialog.Portal>
     <Dialog.Overlay class="scrim" />
     <Dialog.Content class="sheet-dialog" onCloseAutoFocus={focusPage}>
-      <form onsubmit={submit}>
+      <!-- Without `novalidate` the browser keeps a number out of range from
+           being submitted, where it is to be clamped. -->
+      <form onsubmit={submit} novalidate>
         <Dialog.Title class="title">{m.time_title()}</Dialog.Title>
 
         <div class="section">
-          <input type="number" min="1" max="32" aria-label={m.new_beats()} bind:value={beats} />
+          <!-- Selected, so that a number typed on opening replaces it. -->
+          <input
+            type="number"
+            min="1"
+            max="32"
+            aria-label={m.new_beats()}
+            bind:value={beats}
+            onfocus={(event) => event.currentTarget.select()}
+          />
           <span class="over">/</span>
           <Select.Root type="single" bind:value={unit}>
             <Select.Trigger class="select" aria-label={m.new_unit()}>
