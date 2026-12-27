@@ -341,6 +341,19 @@ impl Session {
     /// The measures `range` covers: from the first one drawn in it to the end
     /// of the last, a gathered rest counting as every bar it stands for.
     pub(super) fn span(&self, range: &BarRange) -> Option<Range<usize>> {
+        if !self.drawn {
+            // With every bar of every staff on the page by itself, the page
+            // says of a range what the score does.
+            let first = range.from.measure.min(range.to.measure);
+            let last = range.from.measure.max(range.to.measure);
+            let len = self
+                .rows(range)
+                .into_iter()
+                .map(|(part, staff)| self.score.parts[part].staves[staff].measures.len())
+                .max()?;
+            let end = len.min(last + 1);
+            return (first < end).then_some(first..end);
+        }
         let covered = self.covered(range);
         let start = covered.iter().map(|bar| bar.span.start).min()?;
         let end = covered.iter().map(|bar| bar.span.end).max()?;

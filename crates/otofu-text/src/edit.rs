@@ -224,7 +224,6 @@ fn segment(
         return Ok(());
     }
     let count = work.score().measure_count();
-    let mut written = read_shown(work.score());
     let (blocks, added) = blocks(work.score(), lines, broken, &mut run.findings);
 
     // Bars are added as far as an item needs them, so that an item of an
@@ -239,16 +238,8 @@ fn segment(
         if block.bar >= have {
             append(work, block.bar + 1 - have, block.line)?;
             have = block.bar + 1;
-            written = read_shown(work.score());
         }
-        items(
-            work,
-            &mut written,
-            block,
-            &mut queued,
-            &mut run.metred,
-            &mut run.findings,
-        );
+        items(work, block, &mut queued, &mut run.metred, &mut run.findings);
     }
     if have < count + added {
         let line = blocks
@@ -256,8 +247,9 @@ fn segment(
             .find(|block| block.bar >= have)
             .map_or(0, |block| block.line);
         append(work, count + added - have, line)?;
-        written = read_shown(work.score());
     }
+    // What the lines are held against, read once the bar items are in.
+    let written = read_shown(work.score());
 
     let score = work.score().clone();
     let metres = score

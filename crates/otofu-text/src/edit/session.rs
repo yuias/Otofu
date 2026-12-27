@@ -7,7 +7,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 /// The score as the script has it so far, and the session that changes it,
-/// opened when the first change needs it since that engraves.
+/// opened when the first change needs it. Nothing of it is engraved, which
+/// would take longer than all the rest of an edit.
 pub(super) struct Work<'a> {
     document: &'a Document,
     /// What there is until the session is open.
@@ -52,7 +53,7 @@ impl<'a> Work<'a> {
             document.options.system.hide_empty = HideEmptyStaves::Never;
             document.options.parts = Default::default();
             let font = font.take().expect("the session is opened once");
-            Session::open(document, font, Box::new(NominalText))
+            Session::open_undrawn(document, font, Box::new(NominalText))
         })
     }
 

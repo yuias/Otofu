@@ -1,13 +1,13 @@
 //! Voices written again a bar at a time.
 
 use otofu_document::{Document, lint};
-use otofu_engrave::EngraveOptions;
+use otofu_engrave::{EngraveOptions, HideEmptyStaves};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Blank, Chord, Clef, Command, Duration, Event, Id, NotePlacement, NoteValue, Pitch,
     Rest, Score, Spanner, SpannerKind, Step, Voice,
 };
-use otofu_session::{Rewritten, Session};
+use otofu_session::{BarAt, BarRange, Rewritten, Session};
 
 const SHARP: Option<Accidental> = Some(Accidental::Sharp);
 const NATURAL: Option<Accidental> = Some(Accidental::Natural);
@@ -490,4 +490,73 @@ fn rewrite_undoes_exactly() {
     assert!(!session.can_undo());
     session.redo().expect("a step to redo");
     assert_eq!(written(session.score()), after);
+}
+
+#[test]
+fn an_undrawn_session_changes_bars_as_a_drawn_one_does() {
+    let font = font_or_skip!();
+    let mut score = blank(2, 6);
+    put(
+        &mut score,
+        0,
+        1,
+        1,
+        vec![pitched(Step::C, 0, NoteValue::Whole)],
+    );
+    put(
+        &mut score,
+        1,
+        4,
+        1,
+        vec![pitched(Step::E, 0, NoteValue::Whole)],
+    );
+    // A rest the source gathered, which a page that gathers none draws bar by
+    // bar all the same.
+    score.parts[0].staves[0].measures[2].multiple_rest = Some(2);
+    let mut options = EngraveOptions::default();
+    options.rests.consolidate = false;
+    options.system.hide_empty = HideEmptyStaves::Never;
+    let document = Document::new(score, options);
+
+    let drawn = Session::open(document.clone(), font, Box::new(NominalText));
+    let font = SmuflFont::load_bravura(&otofu_font::assets_dir().expect("assets")).expect("font");
+    let mut undrawn = Session::open_undrawn(document, font, Box::new(NominalText));
+    assert!(drawn.page_count() > 0);
+    assert_eq!(undrawn.page_count(), 0);
+
+    let at = |staff, measure| BarAt {
+        part: 0,
+        staff,
+        measure,
+    };
+    // Every range, past the last bar too.
+    for first in 0..7 {
+        for last in 0..7 {
+            for (top, bottom, stack) in [(0, 0, false), (1, 1, false), (0, 1, false), (0, 0, true)]
+            {
+                let range = BarRange {
+                    from: at(top, first),
+                    to: at(bottom, last),
+                    stack,
+                };
+                assert_eq!(
+                    undrawn.bars_spanned(&range),
+                    drawn.bars_spanned(&range),
+                    "{range:?}"
+                );
+            }
+        }
+    }
+
+    let range = BarRange {
+        from: at(0, 1),
+        to: at(0, 1),
+        stack: true,
+    };
+    let copied = undrawn.copy_bars(&range).expect("bars to copy");
+    assert_eq!(Some(&copied), drawn.copy_bars(&range).as_ref());
+    let edit = undrawn.insert_bars(&range, true).expect("a bar more");
+    undrawn.apply(edit.commands).expect("it goes in");
+    assert_eq!(undrawn.score().measure_count(), 7);
+    assert_eq!(undrawn.page_count(), 0);
 }

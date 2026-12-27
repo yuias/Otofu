@@ -16,7 +16,7 @@ use super::score::metres;
 use super::script_error;
 use super::session::{Work, refusal_words};
 use super::transpose;
-use crate::check::check;
+use crate::check::bar_lengths;
 use crate::finding::Finding;
 use crate::form::{BarRef, Bars, StaffRef, Verb};
 use crate::place;
@@ -213,21 +213,8 @@ pub(super) fn carry(
 fn made_wrong(before: &Score, after: &Score) -> Option<(usize, String)> {
     let faults = |score: &Score| {
         let ids = place::part_ids(score);
-        // `lint` looks past what the source hid and what is gathered into one
-        // rest, which a verb writes into all the same.
-        let mut seen = score.clone();
-        for measure in seen
-            .parts
-            .iter_mut()
-            .flat_map(|part| &mut part.staves)
-            .flat_map(|staff| &mut staff.measures)
-        {
-            measure.hidden_in_source = false;
-            measure.multiple_rest = None;
-        }
-        check(&seen)
+        bar_lengths(score)
             .into_iter()
-            .filter(|finding| matches!(finding.code, "bar-long" | "bar-short"))
             .filter_map(|finding| {
                 let part = ids
                     .iter()

@@ -90,6 +90,63 @@ impl Names {
     }
 }
 
+/// What `show` writes on one bar line, and the key and metre it has said last
+/// by then.
+#[derive(Default)]
+pub(crate) struct BarLine {
+    pub(crate) items: Vec<form::Item>,
+    pub(crate) key: Option<ItemValue>,
+    pub(crate) time: Option<ItemValue>,
+}
+
+/// The bar line at `index` alone, for a caller that asks after each change: the
+/// text of the whole score costs far more. Every note of `score` has an id.
+pub(crate) fn bar_line(score: &Score, index: usize) -> BarLine {
+    let mut writer = Writer {
+        score,
+        ids: place::part_ids(score),
+        shown: Vec::new(),
+        unneeded: HashSet::new(),
+        // A bar line asks for the metres alone.
+        analyses: score
+            .parts
+            .iter()
+            .map(|part| Analysis {
+                metres: part.staves.iter().map(metres).collect(),
+                voices: Vec::new(),
+                extras: HashMap::new(),
+                refused: HashMap::new(),
+                tied: HashSet::new(),
+                reached: HashSet::new(),
+            })
+            .collect(),
+        names: Names::default(),
+        lines: Vec::new(),
+    };
+    let mut now = InForce {
+        key: Key::default(),
+        time: TimeSignature::new(4, 4),
+        clefs: Vec::new(),
+        ending: None,
+        held: HashSet::new(),
+    };
+    let mut keys = Keys::new(score);
+    let mut line = BarLine::default();
+    // The bars before are gone through for what they leave in force.
+    for at in 0..=index {
+        let (_, items) = writer.items(at, &mut now, &mut keys);
+        for item in &items {
+            match item.value {
+                ItemValue::Key(_) => line.key = Some(item.value.clone()),
+                ItemValue::Time(_) => line.time = Some(item.value.clone()),
+                _ => {}
+            }
+        }
+        line.items = items;
+    }
+    line
+}
+
 /// The main note or rest of an event, after its grace notes.
 const MAIN: usize = usize::MAX;
 

@@ -542,6 +542,9 @@ pub struct Session {
     text: Box<dyn TextMetrics>,
     layout: Layout,
     drawing: DrawList,
+    /// Whether the score is engraved as it changes: see
+    /// [`Session::open_undrawn`].
+    drawn: bool,
     /// What would undo each edit already made, latest last.
     undo: Vec<Record>,
     /// What would put back each edit already undone, latest last.
@@ -555,8 +558,31 @@ pub struct Session {
 impl Session {
     /// Opens a document for editing, engraving it once.
     pub fn open(document: Document, font: SmuflFont, text: Box<dyn TextMetrics>) -> Self {
+        let mut session = Self::unengraved(document, font, text);
+        session.drawn = true;
+        session.layout = session.engrave();
+        session.drawing = to_drawlist(&session.layout, &session.font);
+        session
+    }
+
+    /// Opens a document to be changed by commands and never looked at: there
+    /// are no pages, and neither this nor an edit engraves.
+    ///
+    /// Ranges of bars are then taken from the score, so the document's
+    /// settings must gather no rests and hide no staff, which puts every bar
+    /// of every staff on the page by itself.
+    pub fn open_undrawn(document: Document, font: SmuflFont, text: Box<dyn TextMetrics>) -> Self {
+        debug_assert!(
+            !document.options.rests.consolidate
+                && document.options.system.hide_empty == HideEmptyStaves::Never
+        );
+        Self::unengraved(document, font, text)
+    }
+
+    /// The session of a document before anything is engraved.
+    fn unengraved(document: Document, font: SmuflFont, text: Box<dyn TextMetrics>) -> Self {
         let sounds = kept_sounds(&document.sounds, &document.score);
-        let mut session = Self {
+        Self {
             score: document.score,
             engraved: document.options.clone(),
             options: document.options,
@@ -567,14 +593,12 @@ impl Session {
             text,
             layout: Layout::default(),
             drawing: DrawList::new(),
+            drawn: false,
             undo: Vec::new(),
             redo: Vec::new(),
             revision: 0,
             sound_changes: 0,
-        };
-        session.layout = session.engrave();
-        session.drawing = to_drawlist(&session.layout, &session.font);
-        session
+        }
     }
 
     /// Closes the session and gives its font back, to open another with.
@@ -930,6 +954,7 @@ impl Session {
     /// it stands for is, and a staff left out of a system is not, since
     /// nothing shows that it would be edited.
     fn covered(&self, range: &BarRange) -> Vec<Covered<'_>> {
+        debug_assert!(self.drawn, "there are no pages to find bars on");
         let key = |bar: &BarAt| (bar.part, bar.staff);
         let (top, bottom) = (
             key(&range.from).min(key(&range.to)),
@@ -5155,6 +5180,13 @@ impl Session {
 
     /// Engraves again and says which pages came out different.
     fn reengrave(&mut self) -> Changed {
+        if !self.drawn {
+            return Changed {
+                pages: 0,
+                redraw: Vec::new(),
+                added: Vec::new(),
+            };
+        }
         let before = std::mem::take(&mut self.layout);
         self.layout = self.engrave();
         self.drawing = to_drawlist(&self.layout, &self.font);

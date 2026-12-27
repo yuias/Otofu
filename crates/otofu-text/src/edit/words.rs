@@ -5,7 +5,7 @@
 //! the notes that are there then. `show` reads them from every staff; a new one
 //! goes on the top staff.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use otofu_model::score::host_rank;
 use otofu_model::{Beats, Command, Direction, DirectionKind, Event, Id, Score, TimeSignature};
@@ -255,20 +255,37 @@ fn place_item(score: &Score, bar: usize, item: &Item) -> Result<Vec<Command>, St
 }
 
 /// Puts the queued items into their bars, in the order they were written.
+///
+/// What goes into one bar says nothing of another, so the commands of bars that
+/// differ are applied together: each apply goes over the whole score.
 pub(super) fn words(work: &mut Work, queued: &[Queued], findings: &mut Vec<Finding>) {
+    let mut held = Vec::new();
+    let mut bars = HashSet::new();
     for &(bar, item, line) in queued {
-        let done = place_item(work.score(), bar, item).and_then(|commands| {
-            work.apply(commands)
-                .map_err(|findings| findings[0].message.clone())
-        });
-        if let Err(why) = done {
-            let code = match why.ends_with("is past the bar") {
-                true => "beat-range",
-                false => "refused",
-            };
-            let mut finding = script_error(code, line, why).at_bar(work.score(), bar);
-            finding.line = (line > 0).then_some(line);
-            findings.push(finding);
+        // The second item of a bar is placed among what the first left there.
+        if bars.contains(&bar) {
+            if let Err(refused) = work.apply(std::mem::take(&mut held)) {
+                findings.extend(refused);
+            }
+            bars.clear();
         }
+        match place_item(work.score(), bar, item) {
+            Ok(commands) => {
+                held.extend(commands);
+                bars.insert(bar);
+            }
+            Err(why) => {
+                let code = match why.ends_with("is past the bar") {
+                    true => "beat-range",
+                    false => "refused",
+                };
+                let mut finding = script_error(code, line, why).at_bar(work.score(), bar);
+                finding.line = (line > 0).then_some(line);
+                findings.push(finding);
+            }
+        }
+    }
+    if let Err(refused) = work.apply(held) {
+        findings.extend(refused);
     }
 }

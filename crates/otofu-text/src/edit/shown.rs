@@ -1,5 +1,5 @@
 use super::StaffAt;
-use crate::form::{ChordName, Item, StaffRef, Statement, Syllable, Token};
+use crate::form::{ChordName, StaffRef, Statement, Syllable, Token};
 use crate::{place, show};
 use otofu_model::Score;
 use std::collections::HashMap;
@@ -7,7 +7,6 @@ use std::collections::HashMap;
 /// What `show` writes of one bar.
 #[derive(Default)]
 pub(super) struct Shown {
-    pub(super) items: Vec<Item>,
     /// By the voice's number in the text.
     pub(super) voices: HashMap<(StaffAt, u8), Vec<Token>>,
     pub(super) lyrics: HashMap<(StaffAt, u8, u8), Vec<Syllable>>,
@@ -32,11 +31,8 @@ pub(super) fn read_shown(score: &Score) -> Written {
     };
     let mut written = Written { bars: Vec::new() };
     for line in show::script(score, 0..score.measure_count(), &[]).lines {
-        if let Statement::Bar { items, .. } = line.statement {
-            written.bars.push(Shown {
-                items,
-                ..Shown::default()
-            });
+        if let Statement::Bar { .. } = line.statement {
+            written.bars.push(Shown::default());
             continue;
         }
         // The lines before the first bar are read from the score itself.

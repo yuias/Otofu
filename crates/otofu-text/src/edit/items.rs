@@ -8,7 +8,6 @@ use super::blocks::Block;
 use super::metre::{self, Metred};
 use super::script_error;
 use super::session::{Work, refusal_words};
-use super::shown::{Written, read_shown};
 use crate::finding::Finding;
 use crate::form::{self, Item, ItemValue};
 use crate::show;
@@ -17,34 +16,22 @@ use crate::show;
 /// line of the script.
 pub(super) type Queued<'a> = (usize, &'a Item, usize);
 
-/// Whether the bar at `bar` already is as `item` says, `written` being what
-/// `show` writes of `score`.
-fn holds(score: &Score, written: &Written, bar: usize, item: &Item) -> bool {
-    let shown = &written.bars[bar];
+/// Whether the bar at `bar` already is as `item` says.
+fn holds(score: &Score, bar: usize, item: &Item) -> bool {
+    let shown = show::bar_line(score, bar);
     let one = |held: &Item| held.value.word() == item.value.word();
     let top = score
         .parts
         .first()
         .and_then(|part| part.staves.first())
         .and_then(|staff| staff.measures.get(bar));
-    // The key or metre in force at the bar.
-    let in_force = |word: &str| {
-        written.bars[..=bar]
-            .iter()
-            .rev()
-            .flat_map(|bar| &bar.items)
-            .find(|held| held.value.word() == word)
-    };
     match &item.value {
-        ItemValue::Key(said) => {
-            in_force("key").is_some_and(|held| held.value == ItemValue::Key(*said))
-        }
-        ItemValue::Time(said) => in_force("time").is_some_and(|held| {
-            matches!(&held.value, ItemValue::Time(held) if form::metre(held) == form::metre(said))
-        }),
-        ItemValue::Barline(Some(barline)) => {
-            top.is_some_and(|top| top.right_barline == *barline)
-        }
+        ItemValue::Key(said) => shown.key == Some(ItemValue::Key(*said)),
+        ItemValue::Time(said) => matches!(
+            &shown.time,
+            Some(ItemValue::Time(held)) if form::metre(held) == form::metre(said)
+        ),
+        ItemValue::Barline(Some(barline)) => top.is_some_and(|top| top.right_barline == *barline),
         // With no beat, `none` is for every one of the bar.
         ItemValue::Tempo(None)
         | ItemValue::TempoChange(None)
@@ -89,7 +76,6 @@ fn rank(value: &ItemValue) -> u8 {
 /// placed among the notes that will be there.
 pub(super) fn items<'a>(
     work: &mut Work,
-    written: &mut Written,
     block: &Block<'a>,
     queued: &mut Vec<Queued<'a>>,
     metred: &mut Metred,
@@ -99,14 +85,14 @@ pub(super) fn items<'a>(
     let mut items = block.items.clone();
     items.sort_by_key(|(item, _)| rank(&item.value));
     for (item, line) in items {
-        if written.bars.get(bar).is_none() {
+        if bar >= work.score().measure_count() {
             break;
         }
         // One that says again what an earlier line took away is to be heard.
         let after_another = queued
             .iter()
             .any(|held| held.0 == bar && held.1.value.word() == item.value.word());
-        if !after_another && holds(work.score(), written, bar, item) {
+        if !after_another && holds(work.score(), bar, item) {
             continue;
         }
         let done = match &item.value {
@@ -123,12 +109,9 @@ pub(super) fn items<'a>(
                 continue;
             }
         };
-        let done = done.and_then(|()| {
-            *written = read_shown(work.score());
-            match holds(work.score(), written, bar, item) {
-                true => Ok(()),
-                false => Err(format!("the score cannot take {item} here")),
-            }
+        let done = done.and_then(|()| match holds(work.score(), bar, item) {
+            true => Ok(()),
+            false => Err(format!("the score cannot take {item} here")),
         });
         if let Err(why) = done {
             let mut finding = script_error("refused", line, why).at_bar(work.score(), bar);
