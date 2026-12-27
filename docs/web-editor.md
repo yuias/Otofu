@@ -548,6 +548,15 @@ piece of it where it was split over a barline. A rest that fills a whole bar
 becomes a whole-bar rest. In overwrite the silence after the caret may be spelled
 again, but not the rests before it. Each press is one undo step.
 
+`.` right after an entry, while entering, enters that note or rest again with a
+dot, or without one, in the entry mode in force: in insert the later music moves
+and what crosses a barline is tied over it, and in overwrite it replaces what it
+covers and is refused across a barline, as the note itself would be. It is one
+undo step. Like the entry itself, and unlike `.` while selecting, it can make a
+pickup longer. After another edit or an arrow, with something else selected, or
+on a chord with grace notes, `.` acts on the selection as it does while
+selecting.
+
 The **grace** button, beside rest, makes a click put a grace note, at the
 clicked height, before the note or chord at or right of the click, in the same
 bar and in the voice chosen (else the bar's first). Among grace notes already

@@ -1116,7 +1116,7 @@ impl Editor {
         // The next note goes to the tuplet's next place, and a MIDI key still
         // held starts no chord there.
         if self.entering {
-            self.keys.entered(self.doc.session(), &ids);
+            self.keys.rewritten(self.doc.session(), &ids);
         }
         let redraw = self.settle(&changed);
         if self.entering {
@@ -2327,8 +2327,36 @@ impl Editor {
                 self.remark(commands)
             }
             Action::Dot => {
-                let edit = self.doc.session().dot_toggle(&self.ids(), 1);
-                self.apply_rhythm(edit)
+                let ids = self.ids();
+                let entered = self
+                    .entering
+                    .then(|| self.doc.dot(&mut self.keys, &ids, self.mode));
+                match entered {
+                    None | Some(Ok(Pressed::Ignored)) => {
+                        let edit = self.doc.session().dot_toggle(&ids, 1);
+                        self.apply_rhythm(edit)
+                    }
+                    Some(Ok(Pressed::Entered(entry))) => {
+                        self.picks = entry
+                            .entered
+                            .iter()
+                            .filter_map(|&id| self.owner_pick(id))
+                            .collect();
+                        let redraw = self.settle(&entry.changed);
+                        if let Some(&first) = entry.entered.first() {
+                            self.follow_caret(first);
+                        }
+                        return if redraw { Effect::Redraw } else { Effect::None };
+                    }
+                    Some(Ok(Pressed::Refused)) => {
+                        self.status = Status::Refused;
+                        None
+                    }
+                    Some(Err(error)) => {
+                        self.status = Status::Failed(error.to_string());
+                        None
+                    }
+                }
             }
             Action::DoubleDot => {
                 let edit = self.doc.session().dot_toggle(&self.ids(), 2);
@@ -2527,7 +2555,7 @@ impl Editor {
                         .filter_map(|&id| self.owner_pick(id))
                         .collect();
                     if self.entering {
-                        self.keys.entered(self.doc.session(), &changed.added);
+                        self.keys.rewritten(self.doc.session(), &changed.added);
                     }
                 }
                 changed

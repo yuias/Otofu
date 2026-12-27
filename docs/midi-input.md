@@ -18,6 +18,9 @@ however long the key is held, and there is no metronome.
   after the last bar the next key adds one, in overwrite too.
 - `0`, on the computer keyboard, enters a rest of the chosen value at the caret
   and moves the caret past it, with or without a keyboard connected.
+- `.` puts a dot on the note or rest just entered, or takes it off, entering it
+  again in the insert or overwrite mode in force, so it works in a full bar too
+  ([web-editor.md](web-editor.md#entering-notes)).
 - `9` makes the note just entered the first of a
   [triplet](web-editor.md#editing-the-selection), and the next keys fill it. A
   key still down when `9` is pressed starts no chord with the one after it.

@@ -1005,3 +1005,40 @@ fn caret_is_scrolled_into_view_after_an_entry() {
     let [top, bottom] = window.painted_caret().expect("on the page shown");
     assert!(top.y > 0.0 && bottom.y < 800.0, "{top:?} {bottom:?}");
 }
+
+#[test]
+fn dot_follows_the_entry_mode() {
+    let (eighth, quarter) = (Beats::new(1, 8), Beats::new(1, 4));
+    let dotted = Beats::new(3, 8);
+    for insert in [true, false] {
+        let Some(mut editor) = blank(2) else { return };
+        editor.choose_value(NoteValue::Quarter);
+        editor.perform(Action::Enter);
+        for key in [60, 62, 64, 65] {
+            strike(&mut editor, key);
+        }
+        // Back to the start of the bar, so that the next key meets a full one.
+        for _ in 0..3 {
+            editor.perform(Action::Previous);
+        }
+        editor.perform(Action::Value(NoteValue::Quarter));
+        if !insert {
+            editor.perform(Action::EntryMode);
+        }
+        strike(&mut editor, 69);
+        let entered = bar(&editor, 0);
+
+        editor.perform(Action::Dot);
+
+        let lengths: Vec<Beats> = bar(&editor, 0).iter().map(|(_, length)| *length).collect();
+        assert_eq!(lengths[0], dotted, "{insert}");
+        if insert {
+            assert_eq!(lengths, [dotted, quarter, quarter, eighth]);
+            assert_eq!(bar(&editor, 1)[0].1, eighth, "tied over the barline");
+        } else {
+            assert_eq!(lengths, [dotted, eighth, quarter, quarter]);
+        }
+        editor.perform(Action::Undo);
+        assert_eq!(bar(&editor, 0), entered, "{insert}");
+    }
+}

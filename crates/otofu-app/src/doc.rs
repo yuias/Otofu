@@ -14,7 +14,8 @@ use otofu_engrave::EngraveOptions;
 use otofu_font::FontLibrary;
 use otofu_model::{Command, EditError, Id};
 use otofu_session::{
-    Changed, Entry, Graced, History, KeyEntry, KeyEvent, NewDocument, Pressed, Session, View, With,
+    Changed, Entry, EntryMode, Graced, History, KeyEntry, KeyEvent, NewDocument, Pressed, Session,
+    View, With,
 };
 
 use crate::{
@@ -236,6 +237,19 @@ impl Doc {
     /// Has `keys` enter a rest; like [`Doc::key`], unsaved only if it did.
     pub fn rest(&mut self, keys: &mut KeyEntry, with: With) -> Result<Pressed, EditError> {
         let pressed = keys.rest(&mut self.session, with)?;
+        self.unsaved |= matches!(pressed, Pressed::Entered(_));
+        Ok(pressed)
+    }
+
+    /// A dot while entering; like [`Doc::key`], unsaved only if the entry
+    /// was made again.
+    pub fn dot(
+        &mut self,
+        keys: &mut KeyEntry,
+        ids: &[Id],
+        mode: EntryMode,
+    ) -> Result<Pressed, EditError> {
+        let pressed = keys.dot(&mut self.session, ids, mode)?;
         self.unsaved |= matches!(pressed, Pressed::Entered(_));
         Ok(pressed)
     }

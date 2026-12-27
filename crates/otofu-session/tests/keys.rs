@@ -9,8 +9,8 @@ use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{Accidental, Beats, Grace, Note, NotePlacement, NoteValue, NoteheadShape};
 use otofu_model::{
-    Blank, Chord, Clef, Duration, Event, Id, Key, Measure, Part, Pitch, Rest, Score, SpannerKind,
-    Staff, Step, TimeSignature, Transpose, TupletRatio, Voice,
+    Blank, Chord, Clef, Command, Duration, Event, Id, Key, Measure, Part, Pitch, Rest, Score,
+    SpannerKind, Staff, Step, TimeSignature, Transpose, TupletRatio, Voice,
 };
 use otofu_session::{
     BarAt, BarRange, Caret, Entry, EntryMode, GraceRefusal, Graced, KeyEntry, KeyEvent, KeyedEntry,
@@ -3488,4 +3488,360 @@ fn instead_under_an_octave_line_stays_where_it_stood() {
     assert_eq!(run(chord(&session, 0, 2))[0].0, [natural(Step::G, 3)]);
     assert!((height(&session, &keys, g[0]) - stood).abs() < 0.01);
     one_step(&mut session, &typed);
+}
+
+/// The pitch and length of each event of a bar of the first voice.
+fn timed(session: &Session, measure: usize) -> Vec<(Option<Pitch>, Beats)> {
+    let time = session.score().parts[0].staves[0].measures[0]
+        .attributes
+        .time
+        .clone()
+        .expect("the first bar states its metre");
+    events(session, 0, measure)
+        .iter()
+        .map(|event| match event {
+            Event::Chord(chord) => (chord.notes[0].pitch(), event.whole_notes(&time)),
+            Event::Rest(_) => (None, event.whole_notes(&time)),
+        })
+        .collect()
+}
+
+fn dot(session: &mut Session, keys: &mut KeyEntry, ids: &[Id], mode: EntryMode) -> Pressed {
+    keys.dot(session, ids, mode).expect("a good batch")
+}
+
+/// Two bars of four-four, the first full of quarters, the caret at its start.
+fn full_bar(font: SmuflFont) -> (Session, KeyEntry) {
+    let mut score = treble(2);
+    write(
+        &mut score,
+        0,
+        0,
+        [Step::C, Step::D, Step::E, Step::F]
+            .map(|step| note(step, NoteValue::Quarter))
+            .into(),
+    );
+    let session = opened(score, font);
+    let mut keys = KeyEntry::default();
+    keys.start(&session, &[picked(&session, 0, 0, 0)], None, 0);
+    (session, keys)
+}
+
+/// The A above middle C.
+const A_KEY: u8 = 69;
+
+#[test]
+fn dotted_in_a_full_bar_pushes_in_insert() {
+    let (mut session, mut keys) = full_bar(font_or_skip!());
+    let quarter = with(NoteValue::Quarter, EntryMode::Insert);
+    let first = entered(tap(&mut session, &mut keys, A_KEY, quarter));
+
+    let dotted = entered(dot(
+        &mut session,
+        &mut keys,
+        &first.entered,
+        EntryMode::Insert,
+    ));
+
+    let (a, c, d, e, f) = (
+        natural(Step::A, 4),
+        natural(Step::C, 4),
+        natural(Step::D, 4),
+        natural(Step::E, 4),
+        natural(Step::F, 4),
+    );
+    assert_eq!(dotted.entered, first.entered, "the same note");
+    assert_eq!(dotted.onset, zero());
+    assert_eq!(
+        timed(&session, 0),
+        [
+            (a, beats(3, 8)),
+            (c, beats(1, 4)),
+            (d, beats(1, 4)),
+            (e, beats(1, 8))
+        ]
+    );
+    assert_eq!(
+        timed(&session, 1)[..2],
+        [(e, beats(1, 8)), (f, beats(1, 4))]
+    );
+    assert_eq!(keys.caret(&session, None), at(0, beats(3, 8)));
+}
+
+#[test]
+fn dotted_in_a_full_bar_replaces_in_overwrite() {
+    let (mut session, mut keys) = full_bar(font_or_skip!());
+    let quarter = with(NoteValue::Quarter, EntryMode::Overwrite);
+    let first = entered(tap(&mut session, &mut keys, A_KEY, quarter));
+
+    entered(dot(
+        &mut session,
+        &mut keys,
+        &first.entered,
+        EntryMode::Overwrite,
+    ));
+
+    assert_eq!(
+        timed(&session, 0),
+        [
+            (natural(Step::A, 4), beats(3, 8)),
+            (None, beats(1, 8)),
+            (natural(Step::E, 4), beats(1, 4)),
+            (natural(Step::F, 4), beats(1, 4))
+        ]
+    );
+    assert_eq!(keys.caret(&session, None), at(0, beats(3, 8)));
+}
+
+#[test]
+fn dotted_over_a_barline_ties_in_insert_and_is_refused_in_overwrite() {
+    let font = font_or_skip!();
+    let mut score = treble(2);
+    write(
+        &mut score,
+        0,
+        0,
+        vec![
+            note(Step::C, NoteValue::Half),
+            note(Step::D, NoteValue::Quarter),
+            rest_of(NoteValue::Quarter),
+        ],
+    );
+    let mut session = opened(score, font);
+    let mut keys = KeyEntry::default();
+    keys.start(&session, &[picked(&session, 0, 0, 2)], None, 0);
+    let quarter = with(NoteValue::Quarter, EntryMode::Overwrite);
+    let first = entered(tap(&mut session, &mut keys, A_KEY, quarter));
+    let before = session.score().clone();
+    let revision = session.revision();
+
+    let refused = dot(
+        &mut session,
+        &mut keys,
+        &first.entered,
+        EntryMode::Overwrite,
+    );
+
+    assert_eq!(refused, Pressed::Refused);
+    assert_eq!(session.score(), &before);
+    assert_eq!(session.revision(), revision);
+
+    let tied = entered(dot(
+        &mut session,
+        &mut keys,
+        &first.entered,
+        EntryMode::Insert,
+    ));
+
+    let pieces = [picked(&session, 0, 0, 2), picked(&session, 0, 1, 0)];
+    assert_eq!(tied.entered, pieces);
+    assert_eq!(pieces[..1], first.entered);
+    assert!(session.score().parts[0].spanners.iter().any(|spanner| {
+        spanner.kind == SpannerKind::Tie && [spanner.from, spanner.to] == pieces
+    }));
+    assert_eq!(timed(&session, 1)[0].1, beats(1, 8));
+    assert_eq!(keys.caret(&session, None), at(1, beats(1, 8)));
+
+    // The dot comes off both pieces, and an undo brings back both, with the
+    // caret past the second.
+    let plain = entered(dot(
+        &mut session,
+        &mut keys,
+        &tied.entered,
+        EntryMode::Insert,
+    ));
+
+    assert_eq!(plain.entered, first.entered);
+    assert!(session.score().parts[0].spanners.is_empty());
+    assert_eq!(timed(&session, 0)[2].1, beats(1, 4));
+    assert_eq!(keys.caret(&session, None), at(1, zero()));
+    session.undo().expect("a dot to undo");
+    assert_eq!(keys.caret(&session, None), at(1, beats(1, 8)));
+}
+
+#[test]
+fn dotted_twice_is_as_before() {
+    let (mut session, mut keys) = full_bar(font_or_skip!());
+    let quarter = with(NoteValue::Quarter, EntryMode::Insert);
+    let first = entered(tap(&mut session, &mut keys, A_KEY, quarter));
+    let plain = [timed(&session, 0), timed(&session, 1)];
+
+    for _ in 0..2 {
+        let dotted = entered(dot(
+            &mut session,
+            &mut keys,
+            &first.entered,
+            EntryMode::Insert,
+        ));
+        let back = entered(dot(
+            &mut session,
+            &mut keys,
+            &dotted.entered,
+            EntryMode::Insert,
+        ));
+
+        assert_eq!(back.entered, first.entered);
+        assert_eq!([timed(&session, 0), timed(&session, 1)], plain);
+        assert_eq!(session.score().parts[0].staves[0].measures.len(), 2);
+    }
+}
+
+#[test]
+fn dotted_rest() {
+    let font = font_or_skip!();
+    let score = blank(vec![Clef::TREBLE], TimeSignature::new(3, 4), 2);
+    let mut session = opened(score, font);
+    let mut keys = started(&session);
+    let half = with(NoteValue::Half, EntryMode::Overwrite);
+    let rest = entered(keys.rest(&mut session, half).expect("a good batch"));
+
+    // The dotted half fills the bar, so it is written as a whole-bar rest.
+    let dotted = entered(dot(
+        &mut session,
+        &mut keys,
+        &rest.entered,
+        EntryMode::Overwrite,
+    ));
+
+    assert_eq!(dotted.entered, rest.entered);
+    assert!(matches!(
+        events(&session, 0, 0),
+        [Event::Rest(rest)] if rest.duration == Duration::Measure
+    ));
+
+    let back = entered(dot(
+        &mut session,
+        &mut keys,
+        &dotted.entered,
+        EntryMode::Overwrite,
+    ));
+
+    assert_eq!(back.entered, rest.entered);
+    assert_eq!(
+        timed(&session, 0),
+        [(None, beats(1, 2)), (None, beats(1, 4))]
+    );
+}
+
+#[test]
+fn dotted_chord_of_held_keys() {
+    let (mut session, mut keys) = full_bar(font_or_skip!());
+    hold(&mut session, &mut keys, 60);
+    let chord = entered(hold(&mut session, &mut keys, 64));
+    let ids = note_ids(&session, 0, 0);
+
+    let dotted = entered(dot(
+        &mut session,
+        &mut keys,
+        &chord.entered,
+        EntryMode::Overwrite,
+    ));
+
+    assert_eq!(dotted.entered, ids);
+    assert_eq!(
+        chords(&session, 0)[0],
+        [natural(Step::C, 4), natural(Step::E, 4)]
+    );
+    assert_eq!(timed(&session, 0)[0].1, beats(3, 8));
+    assert_eq!(timed(&session, 0)[1].1, beats(1, 8));
+}
+
+#[test]
+fn dotted_in_an_added_bar() {
+    for mode in [EntryMode::Overwrite, EntryMode::Insert] {
+        let font = font_or_skip!();
+        let mut session = opened(treble(1), font);
+        let mut keys = started(&session);
+        let quarter = with(NoteValue::Quarter, mode);
+        for _ in 0..4 {
+            tap(&mut session, &mut keys, 60, quarter);
+        }
+        let added = entered(tap(&mut session, &mut keys, A_KEY, quarter));
+        assert_eq!(session.score().parts[0].staves[0].measures.len(), 2);
+
+        let dotted = entered(dot(&mut session, &mut keys, &added.entered, mode));
+
+        assert_eq!(dotted.entered, added.entered, "{mode:?}");
+        assert_eq!(session.score().parts[0].staves[0].measures.len(), 2);
+        assert_eq!(
+            timed(&session, 1)[0],
+            (natural(Step::A, 4), beats(3, 8)),
+            "{mode:?}"
+        );
+        assert_eq!(keys.caret(&session, None), at(1, beats(3, 8)), "{mode:?}");
+    }
+}
+
+#[test]
+fn dotted_after_another_edit_is_as_while_selecting() {
+    let font = font_or_skip!();
+    let quarter = with(NoteValue::Quarter, EntryMode::Insert);
+    let ignored = |session: &mut Session, keys: &mut KeyEntry, ids: &[Id], why: &str| {
+        let before = session.score().clone();
+        assert_eq!(
+            dot(session, keys, ids, EntryMode::Insert),
+            Pressed::Ignored,
+            "{why}"
+        );
+        assert_eq!(session.score(), &before, "{why}");
+    };
+
+    let (mut session, mut keys) = full_bar(font);
+    let first = entered(tap(&mut session, &mut keys, A_KEY, quarter)).entered;
+    let other = picked(&session, 0, 0, 1);
+    ignored(&mut session, &mut keys, &[other], "another note selected");
+    let commands = session.rest_toggle(&first).expect("a note to silence");
+    let changed = session.apply(commands).expect("a good batch");
+    ignored(&mut session, &mut keys, &first, "edited since");
+    // The rest made of the note is not one that was entered.
+    keys.rewritten(&session, &changed.added);
+    ignored(&mut session, &mut keys, &changed.added, "a toggled rest");
+
+    // A note added to a chord that stood before is no entry of the chord.
+    let (mut session, mut keys) = full_bar(font_or_skip!());
+    let held = note_ids(&session, 0, 0);
+    let Event::Chord(chord) = events(&session, 0, 0)[0].clone() else {
+        unreachable!("the bar is full of notes")
+    };
+    session
+        .apply(vec![Command::InsertNote {
+            chord: chord.id,
+            index: 1,
+            note: Note::new(Pitch::new(Step::G, 0, 4)),
+        }])
+        .expect("a good batch");
+    keys.entered(&session, &held);
+    ignored(&mut session, &mut keys, &held, "a note added to a chord");
+
+    let (mut session, mut keys) = full_bar(font_or_skip!());
+    let first = entered(tap(&mut session, &mut keys, A_KEY, quarter)).entered;
+    keys.step(&session, Some(first[0]), Toward::Next, None);
+    keys.step(&session, None, Toward::Previous, None);
+    ignored(&mut session, &mut keys, &first, "an arrow since");
+}
+
+#[test]
+fn dotted_makes_one_undo_step() {
+    let (mut session, mut keys) = full_bar(font_or_skip!());
+    let quarter = with(NoteValue::Quarter, EntryMode::Insert);
+    let first = entered(tap(&mut session, &mut keys, A_KEY, quarter));
+    let plain = session.score().clone();
+    entered(dot(
+        &mut session,
+        &mut keys,
+        &first.entered,
+        EntryMode::Insert,
+    ));
+    let dotted = session.score().clone();
+
+    session.undo().expect("a dot to undo");
+    assert_eq!(session.score(), &plain);
+    assert_eq!(keys.caret(&session, None), at(0, beats(1, 4)));
+    session.redo().expect("a dot to redo");
+    assert_eq!(session.score(), &dotted);
+    assert_eq!(keys.caret(&session, None), at(0, beats(3, 8)));
+    for _ in 0..2 {
+        session.undo().expect("the dot, then the key");
+    }
+    assert!(!session.can_undo());
 }

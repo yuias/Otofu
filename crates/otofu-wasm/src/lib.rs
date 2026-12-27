@@ -1253,6 +1253,28 @@ impl Otofu {
         Ok(())
     }
 
+    /// [`Otofu::keys_entered`] for a rest or a tuplet made of what was
+    /// selected, which [`Otofu::keys_dot`] is not to enter again.
+    #[wasm_bindgen(js_name = keysRewritten)]
+    pub fn keys_rewritten(&mut self, ids: &str) -> Result<(), JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.keys.rewritten(&self.session, &ids);
+        Ok(())
+    }
+
+    /// A dot while entering, `ids` a JSON array: enters what was entered last
+    /// again with a dot, or without, in `mode`. Answers as [`Otofu::key`]
+    /// does, `"Ignored"` where the dot is to act on the selection instead.
+    #[wasm_bindgen(js_name = keysDot)]
+    pub fn keys_dot(&mut self, ids: &str, mode: &str) -> Result<String, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        let pressed = self
+            .keys
+            .dot(&mut self.session, &ids, read_name(mode)?)
+            .map_err(refused)?;
+        written(pressed)
+    }
+
     /// An arrow while entering: what [`Otofu::adjacent`] does, taking the
     /// caret along and starting from it with nothing selected. Answers the id
     /// to select, or nothing to keep the selection.

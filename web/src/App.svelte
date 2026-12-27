@@ -2306,7 +2306,7 @@
     if (!changed) return;
     pickNotes(changed.added);
     if (entering) {
-      engine.keysEntered(JSON.stringify(changed.added));
+      engine.keysRewritten(JSON.stringify(changed.added));
       readCaret();
       announce();
     } else {
@@ -2836,7 +2836,32 @@
   /// The key does not cycle 0, 1, 2, which would make taking a dot off, the
   /// common case, cost two presses; two dots are a menu item of their own.
   function dot() {
+    if (entering && dotEntered()) return;
     rhythmDone(engine?.dotToggle(pickedIds, 1));
+  }
+
+  /// A dot on what was just entered, which enters it again in the mode in
+  /// force. False where the dot is to act on the selection as it always does.
+  function dotEntered(): boolean {
+    if (!engine) return false;
+    let pressed: Pressed;
+    try {
+      pressed = JSON.parse(engine.keysDot(pickedIds, entryMode));
+    } catch (error) {
+      status = `${error}`;
+      return true;
+    }
+    if (pressed === 'Ignored') return false;
+    if (pressed === 'Refused') {
+      status = m.status_refused();
+      return true;
+    }
+    const { changed, entered } = pressed.Entered;
+    settle(changed);
+    pickNotes(entered);
+    describe();
+    followCaret(entered[0]);
+    return true;
   }
 
   /// Two dots on the same, or none where all have two.
@@ -2881,7 +2906,7 @@
     const left = picks.map((pick) => pick.id);
     // The next note goes to the tuplet's next place, and a MIDI key still held
     // starts no chord there.
-    engine.keysEntered(JSON.stringify(left));
+    engine.keysRewritten(JSON.stringify(left));
     readCaret();
     announce();
     if (left.length > 0) followCaret(left[0]);

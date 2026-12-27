@@ -5,8 +5,8 @@ use crate::curves::{following, places};
 use crate::grace::{as_run, restroked};
 use crate::lines::{Displacement, octaves_on};
 use crate::{
-    BarRange, Changed, Entry, EntryMode, GraceRefusal, Mint, Record, Session, Toward, insert,
-    is_tuplet_member, spot_at,
+    BarRange, Changed, Entry, EntryMode, GraceRefusal, Mint, Record, Session, Toward, filled_value,
+    insert, is_tuplet_member, spot_at,
 };
 use otofu_drawlist::Point;
 use otofu_engrave::place::Spot;
@@ -165,6 +165,9 @@ pub struct KeyEntry {
     /// The revision the latest entry left the document at, and how many undo
     /// records it and the keys joining it made.
     made: Option<(u64, usize)>,
+    /// Whether `made` covers an entry alone, which a dot can take back and
+    /// enter again: not a rest or a tuplet made of one.
+    reenterable: bool,
 }
 
 #[derive(Debug)]
@@ -176,6 +179,8 @@ struct Trailed {
     /// once a note has taken them, so that they wait again when an undo brings
     /// them back.
     waits: bool,
+    /// Pieces it had before a dot entered it again, which an undo brings back.
+    former: Vec<Id>,
 }
 
 impl KeyEntry {
@@ -266,12 +271,146 @@ impl KeyEntry {
             .map(Event::id)
             .collect();
         self.made = (!events.is_empty()).then(|| (session.revision(), 1));
+        self.reenterable = true;
         if !events.is_empty() {
             self.trail.push(Trailed {
                 events,
                 waits: false,
+                former: Vec::new(),
             });
         }
+    }
+
+    /// [`KeyEntry::entered`] for what an edit made of the selection, a rest or
+    /// a tuplet, which [`KeyEntry::dot`] is not to enter again.
+    pub fn rewritten(&mut self, session: &Session, ids: &[Id]) {
+        self.entered(session, ids);
+        self.reenterable = false;
+    }
+
+    /// A dot while entering. Where `ids` are what was entered last and nothing
+    /// was edited since, takes that entry back and enters it again with a dot,
+    /// or without, as `mode` has it, in one step. [`Pressed::Ignored`]
+    /// elsewhere, for the dot to act as it does on any selection.
+    pub fn dot(
+        &mut self,
+        session: &mut Session,
+        ids: &[Id],
+        mode: EntryMode,
+    ) -> Result<Pressed, EditError> {
+        let Some((mut commands, entry, records)) = self.dotted(session, ids, mode) else {
+            return Ok(Pressed::Ignored);
+        };
+        let Some(entry) = entry else {
+            return Ok(Pressed::Refused);
+        };
+        commands.extend(entry.commands);
+        let changed = session.apply(commands)?;
+        let old = self.trail.pop();
+        self.entered(session, &entry.entered);
+        if let (Some(old), Some(new)) = (old, self.trail.last_mut()) {
+            new.former = old.former.into_iter().chain(old.events).collect();
+            new.former.retain(|id| !new.events.contains(id));
+        }
+        // The next dot goes back past this one to before the entry.
+        self.made = Some((session.revision(), records + 1));
+        Ok(Pressed::Entered(KeyedEntry {
+            changed,
+            entered: entry.entered,
+            onset: entry.onset,
+            heard: Vec::new(),
+        }))
+    }
+
+    /// What [`KeyEntry::dot`] sends: the commands that take the entry back, the
+    /// entry that follows them, `None` where it cannot go there, and how many
+    /// undo records were taken back.
+    fn dotted(
+        &self,
+        session: &mut Session,
+        ids: &[Id],
+        mode: EntryMode,
+    ) -> Option<(Vec<Command>, Option<Entry>, usize)> {
+        let last = &self.trail[self.standing(session)?];
+        let (revision, records) = self.made?;
+        if !self.reenterable || last.waits || revision != session.revision() {
+            return None;
+        }
+        let held = session.held(ids);
+        let selected: BTreeSet<Id> = held.chords.iter().chain(&held.rests).copied().collect();
+        let events: BTreeSet<Id> = last.events.iter().copied().collect();
+        if !held.graces.is_empty() || selected != events {
+            return None;
+        }
+
+        let &first = last.events.first()?;
+        let (at, _) = session.entry_position(first)?;
+        let time = session.in_force(at.part, at.staff, at.measure)?.time;
+        let mut length = Beats::default();
+        for &id in &last.events {
+            let (piece, _) = session.entry_position(id)?;
+            let time = session
+                .in_force(piece.part, piece.staff, piece.measure)?
+                .time;
+            length += session.score.event(piece)?.whole_notes(&time);
+        }
+        let event = session.score.event(at)?;
+        // One piece says its own value, a tuplet's ratio aside; several add up
+        // to what was entered, and so does a whole-bar rest.
+        let written = match event.duration() {
+            whole @ Duration::Written { .. } if last.events.len() == 1 => whole,
+            _ => filled_value(length, &time)?,
+        };
+        let Duration::Written { value, dots, .. } = written else {
+            return None;
+        };
+        let duration = Duration::dotted(value, u8::from(dots == 0));
+        let again = match event {
+            Event::Chord(chord) if chord.graces.is_empty() => {
+                let mut again = Chord::single(Pitch::new(Step::C, 0, 4), duration);
+                again.id = chord.id;
+                again.notes.clone_from(&chord.notes);
+                Event::Chord(again)
+            }
+            Event::Rest(rest) => {
+                let mut again = Rest::new(duration);
+                again.id = rest.id;
+                again.visible = rest.visible;
+                again.position = rest.position;
+                Event::Rest(again)
+            }
+            Event::Chord(_) => return None,
+        };
+        let voice = session.score.parts[at.part].staves[at.staff].measures[at.measure].voices
+            [at.voice]
+            .number;
+        let mut caret = session.caret_at(at)?;
+
+        let commands = session.taking_back(records)?;
+        let entry = session
+            .planned(&commands, |back| {
+                // Whatever the entry did not bring, such as the chord a click
+                // added a note to, is still there.
+                if events.iter().any(|&id| back.entry_position(id).is_some()) {
+                    return None;
+                }
+                let measures = &back.score.parts[at.part].staves[at.staff].measures;
+                // The entry added its bar: it goes past the end of the one
+                // before, as it did then.
+                if caret.measure >= measures.len() {
+                    caret.measure = measures.len() - 1;
+                    let time = back.in_force(at.part, at.staff, caret.measure)?.time;
+                    let filled = voice_of(&measures[caret.measure].voices, Some(voice))
+                        .map_or_else(Beats::default, |held| held.length(&time));
+                    caret.onset = match time {
+                        TimeSignature::Free => filled,
+                        _ => filled.max(time.measure_length()),
+                    };
+                }
+                Some(back.entry_at(caret, Some(voice), again, mode))
+            })
+            .ok()??;
+        Some((commands, entry, records))
     }
 
     /// An arrow. Answers what to select, or `None` to keep the selection.
@@ -500,7 +639,7 @@ impl KeyEntry {
             Err(refusal) => return Ok(Graced::Refused(refusal)),
         };
         let changed = session.apply(entry.commands)?;
-        self.entered(session, &entry.entered);
+        self.rewritten(session, &entry.entered);
         // Undos bring back the note taken in, and then those that waited for
         // it, all entered after the one they now lead to: that one goes below.
         if took_back {
@@ -579,13 +718,7 @@ impl KeyEntry {
         if revision != session.revision() {
             return None;
         }
-        let mut commands = Vec::new();
-        for record in session.undo.iter().rev().take(records) {
-            let Record::Score(inverses) = record else {
-                return None;
-            };
-            commands.extend(inverses.iter().cloned());
-        }
+        let mut commands = session.taking_back(records)?;
         let now = places(&session.score);
         // How far octave lines displace each entered chord.
         let shifts = entered
@@ -839,7 +972,7 @@ impl KeyEntry {
             .trail
             .iter()
             .rev()
-            .flat_map(|entry| entry.events.iter().rev())
+            .flat_map(|entry| entry.former.iter().rev().chain(entry.events.iter().rev()))
             .find_map(|&id| {
                 let (at, _) = session.entry_position(id)?;
                 let time = session.in_force(at.part, at.staff, at.measure)?.time;
@@ -1016,6 +1149,19 @@ pub(crate) fn voice_of(voices: &[Voice], number: Option<u8>) -> Option<&Voice> {
 }
 
 impl Session {
+    /// The commands that undo the last `records` edits, or `None` where one of
+    /// them is not of the score.
+    fn taking_back(&self, records: usize) -> Option<Vec<Command>> {
+        let mut commands = Vec::new();
+        for record in self.undo.iter().rev().take(records) {
+            let Record::Score(inverses) = record else {
+                return None;
+            };
+            commands.extend(inverses.iter().cloned());
+        }
+        Some(commands)
+    }
+
     fn caret_at(&self, at: EventAt) -> Option<Caret> {
         Some(Caret {
             part: at.part,
