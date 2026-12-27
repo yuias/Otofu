@@ -11,7 +11,10 @@ use otofu_model::Score;
 use otofu_text::form::Statement;
 use otofu_text::{Finding, place};
 
-use crate::{LayoutArgs, assets_dir, is_document, load_font, read_input, warn_if_newer};
+use crate::{
+    LayoutArgs, assets_dir, is_document, load_font, read_input, require_document_name,
+    warn_if_newer,
+};
 
 /// How many errors of a script are printed, so that one mistake made on every
 /// line does not bury the rest of the output.
@@ -107,13 +110,8 @@ pub fn edit(args: EditArgs) -> Result<()> {
             args.file.with_extension("otofu").display()
         );
     }
-    if let Some(output) = &args.output
-        && !is_document(output)
-    {
-        bail!(
-            "{}: -o writes a .otofu document; for other formats use `otofu export`",
-            output.display()
-        );
+    if let Some(output) = &args.output {
+        require_document_name(output)?;
     }
     // Before the script is read, so that the check before writing covers all
     // of the time this takes.

@@ -1229,6 +1229,22 @@ impl<'a> Cursor<'a> {
         self.until(char::is_whitespace)
     }
 
+    /// What stands in curly quotes here, or the one word after an opening one
+    /// that is never closed, so that it can be shown in straight quotes.
+    fn curly(&mut self) -> Option<String> {
+        let rest = self.rest.strip_prefix(['“', '”', '„', '＂'])?;
+        Some(match rest.split_once(['”', '“', '＂']) {
+            Some((text, after)) => {
+                self.rest = after;
+                text.to_string()
+            }
+            None => {
+                self.rest = rest;
+                self.until(char::is_whitespace).to_string()
+            }
+        })
+    }
+
     /// The string that starts here; `None` where none does or it is not closed.
     fn string(&mut self) -> Option<String> {
         let mut rest = self.rest.strip_prefix('"')?;
@@ -1259,6 +1275,15 @@ const HEADERS: [Field; 6] = [
     Field::Lyricist,
     Field::Copyright,
 ];
+
+/// What to say of a string that was given curly quotes, `written` being what
+/// goes before it on its line.
+fn straight_quotes(written: &str, text: &str) -> String {
+    format!(
+        "curly quotes do not make a string; write straight ones: {written}{}",
+        quoted(text)
+    )
+}
 
 const VERBS: [&str; 5] = ["insert", "delete", "copy", "rebar", "transpose"];
 
@@ -1654,6 +1679,11 @@ impl Reader {
 
     fn header(&mut self, field: Field, rest: &str) {
         let mut cursor = Cursor::new(rest);
+        if let Some(text) = cursor.curly() {
+            let written = format!("{} ", field.name());
+            self.fault("bad-item", straight_quotes(&written, &text));
+            return;
+        }
         let value = match cursor.string() {
             Some(value) => Some(Some(value)),
             None => cursor.eat("none").then_some(None),
@@ -1689,13 +1719,32 @@ impl Reader {
             name: cursor.string(),
             items: Vec::new(),
         };
+        if let Some(text) = cursor.curly() {
+            let written = format!("part {id} ");
+            self.fault("bad-item", straight_quotes(&written, &text));
+        }
+        // Read as a name it would rename the part. `show` never writes a name
+        // without the clefs after it.
+        if part.name.as_deref() == Some("none") && cursor.rest.trim().is_empty() {
+            part.name = None;
+            self.fault(
+                "bad-item",
+                format!("to take a part out, write part {id} none, without quotes"),
+            );
+        }
         loop {
             cursor.spaces();
             if cursor.rest.is_empty() {
                 break;
             }
             let key = cursor.until(|next| next == '=' || next.is_whitespace());
-            let value = match cursor.eat("=") {
+            let given = cursor.eat("=");
+            if given && let Some(text) = cursor.curly() {
+                let written = format!("{key}=");
+                self.fault("bad-item", straight_quotes(&written, &text));
+                continue;
+            }
+            let value = match given {
                 true => match cursor.string() {
                     Some(text) => Some(text),
                     None => Some(cursor.until(char::is_whitespace).to_string()),
@@ -1750,6 +1799,10 @@ impl Reader {
         let range = cursor.word().split_once('-');
         cursor.spaces();
         let name = cursor.string();
+        if let Some(text) = cursor.curly() {
+            self.fault("bad-item", straight_quotes("group ... ", &text));
+            return;
+        }
         match (symbol, range) {
             (Some(symbol), Some((first, last))) if cursor.rest.trim().is_empty() => {
                 self.push(Statement::Group {
@@ -1790,6 +1843,11 @@ impl Reader {
                 }
                 continue;
             }
+            if let Some(text) = cursor.curly() {
+                let written = format!("{word}=");
+                self.fault("bad-item", straight_quotes(&written, &text));
+                continue;
+            }
             let string = cursor.string();
             let value = match &string {
                 Some(text) => text.clone(),
@@ -1826,6 +1884,19 @@ impl Reader {
                 metre_of(value).map(ItemValue::Time),
                 "time= is as 3/4, 3+2/8, common, cut or free",
             ),
+            // A number alone would be printed as the words of the tempo.
+            "tempo" if !string && !value.chars().any(char::is_alphabetic) => {
+                let mut digits = value.split(|c: char| !c.is_ascii_digit());
+                let rate = digits.rfind(|run| !run.is_empty()).unwrap_or("96");
+                self.fault(
+                    "bad-item",
+                    format!(
+                        "tempo= is words, as tempo=\"Allegro\"; {rate} a minute is \
+                         metronome=4:{rate}"
+                    ),
+                );
+                return None;
+            }
             "tempo" => (Some(ItemValue::Tempo(text())), ""),
             "tempo-change" => (Some(ItemValue::TempoChange(text())), ""),
             "rehearsal" => (Some(ItemValue::Rehearsal(text())), ""),
@@ -2495,6 +2566,11 @@ impl Reader {
                     });
                     (Some(value), None)
                 } else {
+                    if let Some(text) = cursor.curly() {
+                        let written = format!("!{name}");
+                        self.fault("bad-mark", straight_quotes(&written, &text));
+                        return None;
+                    }
                     (None, cursor.string())
                 };
                 match mark_of(name, value, string) {

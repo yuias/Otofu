@@ -691,6 +691,9 @@ fn fix(args: FixArgs) -> Result<()> {
         ),
         (None, true) => args.input.clone(),
     };
+    if let Some(output) = &args.output {
+        require_document_name(output)?;
+    }
 
     let Opened {
         mut document,
@@ -925,6 +928,7 @@ fn landscape(size: PageSize) -> PageSize {
 }
 
 fn new(args: NewArgs) -> Result<()> {
+    require_document_name(&args.output)?;
     let score = match &args.from {
         Some(script) => text::score_from(script)?,
         None => Score::blank(&Blank {
@@ -995,6 +999,20 @@ fn is_document(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("otofu"))
 }
 
+/// Refuses to write a document under a name that says it is something else,
+/// which nothing would then open.
+fn require_document_name(output: &Path) -> Result<()> {
+    if !is_document(output) {
+        bail!(
+            "{}: this writes a .otofu document, so name it {}; `otofu render` makes a PDF, SVG \
+             or PNG of one, `otofu export` the other formats",
+            output.display(),
+            output.with_extension("otofu").display()
+        );
+    }
+    Ok(())
+}
+
 /// Reads what a command works on: a saved document with its own settings, or
 /// a file in any other format with the settings the layout flags make of what
 /// the file declares. The layout flags change a document only where they name
@@ -1048,6 +1066,7 @@ fn read_input(path: &Path, layout: &LayoutArgs) -> Result<(Document, SourceLayou
 }
 
 fn save(args: SaveArgs) -> Result<()> {
+    require_document_name(&args.output)?;
     let (document, _) = read_input(&args.input, &args.layout)?;
     std::fs::write(&args.output, document.to_file())
         .with_context(|| format!("failed to write {}", args.output.display()))?;

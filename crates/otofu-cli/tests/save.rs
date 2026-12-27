@@ -220,3 +220,41 @@ fn no_source_layout_drops_the_page_staff_sizes() {
     assert_eq!(dropped.len(), kept.len());
     assert!(dropped.iter().flatten().all(Option::is_none));
 }
+
+#[test]
+fn save_and_fix_write_only_an_otofu_name() {
+    const FIXTURE: &str = "../otofu-musicxml/tests/fixtures/single_voice.musicxml";
+    let dir = std::env::temp_dir().join(format!("otofu-save-name-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let run = |args: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_otofu"))
+            .args(args)
+            .output()
+            .expect("the binary must run")
+    };
+    let saved = dir.join("score.otofu");
+    let out = run(&[
+        "save".as_ref(),
+        FIXTURE.as_ref(),
+        "-o".as_ref(),
+        saved.as_os_str(),
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    for (command, input, name) in [
+        ("save", std::path::Path::new(FIXTURE), "score.pdf"),
+        ("fix", saved.as_path(), "fixed.musicxml"),
+    ] {
+        let path = dir.join(name);
+        let out = run(&[
+            command.as_ref(),
+            input.as_os_str(),
+            "-o".as_ref(),
+            path.as_os_str(),
+        ]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{command}: {said}");
+        assert!(said.contains(".otofu"), "{said}");
+        assert!(!path.exists(), "{command}");
+    }
+    std::fs::remove_dir_all(dir).ok();
+}

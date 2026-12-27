@@ -131,3 +131,25 @@ fn new_from_a_file_takes_no_flags_of_an_empty_score() {
     std::fs::remove_file(script).ok();
     std::fs::remove_file(path).ok();
 }
+
+#[test]
+fn new_writes_only_an_otofu_name() {
+    let script = scratch("name.txt");
+    std::fs::write(&script, "part P1\nbar 1\nP1: C4/1\n").expect("a script");
+    let from = script.to_str().expect("a printable path");
+    for name in ["out.pdf", "out.musicxml", "out"] {
+        let path = scratch(name);
+        let file = path.to_str().expect("a printable path");
+        for args in [
+            vec!["new", "-o", file, "--from", from],
+            vec!["new", "-o", file],
+        ] {
+            let output = otofu(&args);
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {said}");
+            assert!(said.contains(".otofu"), "{said}");
+            assert!(!path.exists(), "{args:?}");
+        }
+    }
+    std::fs::remove_file(script).ok();
+}
