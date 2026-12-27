@@ -598,6 +598,34 @@ export type PlaceMarks = {
 /// so an insertion is the only way to learn them.
 export type Changed = { pages: number; redraw: number[]; added: number[] };
 
+/// A key of the lengths mode (`LengthKey`), as `lengthsAct` reads it.
+export type LengthKey =
+  | { Value: NoteValue }
+  | 'Dot'
+  | 'Tie'
+  | 'Tuplet'
+  | 'Rest'
+  | 'Delete'
+  | 'Next'
+  | 'Previous';
+
+/// Why a key of the lengths mode did nothing (`LengthRefusal`).
+export type LengthRefusal =
+  | 'NoRoom'
+  | 'NoRoomInTuplet'
+  | 'NotATuplet'
+  | { Crosses: { number: number } }
+  | 'NoTie'
+  | 'LastNote'
+  | 'NoPlace';
+
+/// What a key of the lengths mode did (`LengthStep`), already applied where
+/// `changed` is there; `select` is the current unit.
+export type LengthStep =
+  | 'Ignored'
+  | { Refused: LengthRefusal }
+  | { Done: { changed: Changed | null; select: number[]; heard: number[] } };
+
 /// Which engraving of the document is shown, as `Otofu.view` answers: the full
 /// score, or one part by its id.
 export type View = 'Score' | { Part: number };

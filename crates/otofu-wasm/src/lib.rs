@@ -39,8 +39,8 @@ use otofu_model::{
     Accidental, Articulation, Clef, Command, Hairpin, Id, NoteValue, NoteheadShape, TupletRatio,
 };
 use otofu_session::{
-    BarChange, BarRange, ChordMark, EntryMode, KeyEntry, KeyEvent, LineGrip, LineKind, LineStop,
-    MarkChange, NewDocument, Pressed, Session, TypePlace, View, With,
+    BarChange, BarRange, ChordMark, EntryMode, KeyEntry, KeyEvent, LengthKey, LengthStep, Lengths,
+    LineGrip, LineKind, LineStop, MarkChange, NewDocument, Pressed, Session, TypePlace, View, With,
 };
 use serde::{
     Serialize,
@@ -62,6 +62,9 @@ pub struct Otofu {
     origin: Origin,
     /// Where a MIDI keyboard's next note goes, and which of its keys are held.
     keys: KeyEntry,
+    /// The mode that gives notes their lengths, once it has been started. Left
+    /// standing when the front end leaves the mode, which starts it anew.
+    lengths: Option<Lengths>,
 }
 
 /// One text face the engine was opened with, as the browser needs it.
@@ -147,6 +150,7 @@ impl Otofu {
             text,
             origin: opened.origin,
             keys: KeyEntry::default(),
+            lengths: None,
         })
     }
 
@@ -1406,6 +1410,148 @@ impl Otofu {
             .transpose()
     }
 
+    /// Starts the lengths mode as `Lengths::start` describes, `ids` a JSON
+    /// array and `range` the held bars. To be called before entry is left,
+    /// which is what says where playing began. `false` where there is no note
+    /// to start on.
+    #[wasm_bindgen(js_name = lengthsStart)]
+    pub fn lengths_start(
+        &mut self,
+        ids: &str,
+        range: Option<String>,
+        voice: Option<u8>,
+        page: usize,
+    ) -> Result<bool, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        let range: Option<BarRange> = range
+            .map(|range| serde_json::from_str(&range))
+            .transpose()
+            .map_err(refused)?;
+        let started = Lengths::start(&self.session, &self.keys, &ids, range.as_ref(), voice, page);
+        let found = started.is_some();
+        if found {
+            self.lengths = started;
+        }
+        Ok(found)
+    }
+
+    /// Makes what is selected, `ids` as a JSON array, the current unit of the
+    /// lengths mode. `false` where no note or rest is selected.
+    #[wasm_bindgen(js_name = lengthsFollow)]
+    pub fn lengths_follow(&mut self, ids: &str) -> Result<bool, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        Ok(self
+            .lengths
+            .as_mut()
+            .is_some_and(|lengths| lengths.follow(&self.session, &ids)))
+    }
+
+    /// The ids of the current unit of the lengths mode, as a JSON array.
+    #[wasm_bindgen(js_name = lengthsCurrent)]
+    pub fn lengths_current(&self) -> Result<String, JsError> {
+        written(self.lengths.as_ref().map_or(&[][..], Lengths::current))
+    }
+
+    /// How long the current unit is written, as a `Duration`.
+    #[wasm_bindgen(js_name = lengthsDuration)]
+    pub fn lengths_duration(&self) -> Result<Option<String>, JsError> {
+        self.lengths
+            .as_ref()
+            .and_then(|lengths| lengths.duration(&self.session))
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// Whether everything in `ids`, a JSON array, is of the current unit, so
+    /// that a key of the mode acts on all that is selected.
+    #[wasm_bindgen(js_name = lengthsHolds)]
+    pub fn lengths_holds(&self, ids: &str) -> Result<bool, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        Ok(self
+            .lengths
+            .as_ref()
+            .is_some_and(|lengths| lengths.holds(&self.session, &ids)))
+    }
+
+    /// Acts on one `LengthKey`, given as JSON, with `ids` selected. Answers
+    /// `"Ignored"`, `{"Refused": ...}` or `{"Done": {changed, select, heard}}`;
+    /// what is done is already applied.
+    #[wasm_bindgen(js_name = lengthsAct)]
+    pub fn lengths_act(&mut self, ids: &str, key: &str) -> Result<String, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        let key: LengthKey = serde_json::from_str(key).map_err(refused)?;
+        let step = match &mut self.lengths {
+            Some(lengths) => lengths.act(&mut self.session, &ids, key).map_err(refused)?,
+            None => LengthStep::Ignored,
+        };
+        written(step)
+    }
+
+    /// One MIDI message of a keyboard in the lengths mode, with `ids` selected.
+    /// A press is acted on only where `accept`; a release always is. Answers as
+    /// [`Otofu::lengths_act`] does.
+    #[wasm_bindgen(js_name = lengthsKey)]
+    pub fn lengths_key(
+        &mut self,
+        bytes: &[u8],
+        ids: &str,
+        accept: bool,
+    ) -> Result<String, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        let step = match (&mut self.lengths, KeyEvent::from_midi1(bytes)) {
+            (Some(lengths), Some(event)) => lengths
+                .key(&mut self.session, &ids, event, accept)
+                .map_err(refused)?,
+            // Clock, pedals and the like.
+            _ => LengthStep::Ignored,
+        };
+        written(step)
+    }
+
+    /// [`Otofu::keys_history`] in the lengths mode, which brings its own place
+    /// back.
+    #[wasm_bindgen(js_name = lengthsHistory)]
+    pub fn lengths_history(&mut self, redo: bool, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.lengths
+            .as_mut()
+            .and_then(|lengths| lengths.history(&mut self.session, redo, &ids))
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// The start of the current unit, to draw the caret at; as
+    /// [`Otofu::caret_line`].
+    #[wasm_bindgen(js_name = lengthsCaret)]
+    pub fn lengths_caret(&self) -> Result<Option<String>, JsError> {
+        self.lengths
+            .as_ref()
+            .and_then(|lengths| lengths.caret(&self.session))
+            .and_then(|caret| self.session.caret_line(&caret))
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// A click or another choice of a note, after which a dot means the note
+    /// chosen, not the one the last key left.
+    #[wasm_bindgen(js_name = lengthsTouched)]
+    pub fn lengths_touched(&mut self) {
+        if let Some(lengths) = &mut self.lengths {
+            lengths.touched();
+        }
+    }
+
+    /// Forgets which keys are held, when the release of one may never come.
+    #[wasm_bindgen(js_name = lengthsReleased)]
+    pub fn lengths_released(&mut self) {
+        if let Some(lengths) = &mut self.lengths {
+            lengths.release_all();
+        }
+    }
+
     /// Alt+G: turns the held chords into grace notes, or grace notes back, or
     /// with `entering` has the note just entered wait for the one it leads to.
     /// `ids` is a JSON array. Answers `"Waiting"`, `"Dropped"`, `{"Refused":
@@ -1649,6 +1795,27 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&drawn).expect("an answer is writable"),
             r#"{"page":2,"rect":{"left":1.0,"top":2.5,"right":3.0,"bottom":4.0}}"#
+        );
+    }
+
+    /// The front end names the keys of the lengths mode by these words.
+    #[test]
+    fn a_length_key_crosses_as_its_name() {
+        let read = |json: &str| serde_json::from_str::<LengthKey>(json).ok();
+        for (name, key) in [
+            ("Dot", LengthKey::Dot),
+            ("Tie", LengthKey::Tie),
+            ("Tuplet", LengthKey::Tuplet),
+            ("Rest", LengthKey::Rest),
+            ("Delete", LengthKey::Delete),
+            ("Next", LengthKey::Next),
+            ("Previous", LengthKey::Previous),
+        ] {
+            assert_eq!(read(&format!("\"{name}\"")), Some(key));
+        }
+        assert_eq!(
+            read(r#"{"Value":"Eighth"}"#),
+            Some(LengthKey::Value(NoteValue::Eighth))
         );
     }
 

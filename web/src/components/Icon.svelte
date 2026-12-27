@@ -9,6 +9,7 @@
     | 'down'
     | 'select'
     | 'enter'
+    | 'lengths'
     | 'insert'
     | 'overwrite'
     | 'fold'
@@ -66,6 +67,18 @@
     <path d="M5.5 3.5 15 9.2l-4.3 1.1-2.2 4.2z" />
   {:else if name === 'enter'}
     <path d="M4 16l.9-3.6 8.3-8.3 2.7 2.7-8.3 8.3z" /><path d="M11.6 5.7l2.7 2.7" />
+  {:else if name === 'lengths'}
+    <!-- A quarter note with an arrow to its right. -->
+    <ellipse
+      cx="5"
+      cy="14.2"
+      rx="3.4"
+      ry="2.4"
+      transform="rotate(-20 5 14.2)"
+      fill="currentColor"
+      stroke="none"
+    />
+    <path d="M8.1 13.3V2.8M11 9.5h6.5M14.8 6.8l2.7 2.7-2.7 2.7" />
   {:else if name === 'insert'}
     <path d="M5 4v12M8.5 10H16M13 7l3 3-3 3" />
   {:else if name === 'overwrite'}

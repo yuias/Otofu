@@ -73,6 +73,10 @@ export const ALTERNATE_KEY = MAC ? '⌥' : 'Alt';
 /// The action a keystroke asks for, or nothing. Matched on `event.code`, the
 /// physical key, because with a Japanese input method switched on a letter
 /// arrives as `key: "Process"`.
+///
+/// A held key gives no value, which would run down the melody in the lengths
+/// mode, no dot or tie, which it would make and take off in turn, and not the
+/// lengths mode.
 export function actionFor(event: KeyboardEvent): Action | undefined {
   const primary = MAC ? event.metaKey : event.ctrlKey;
   for (const [action, bindings] of Object.entries(BINDINGS) as [Action, Binding[]][]) {
@@ -83,6 +87,9 @@ export function actionFor(event: KeyboardEvent): Action | undefined {
         !!binding.shift === event.shiftKey &&
         !!binding.alt === event.altKey
       ) {
+        const once =
+          action.startsWith('value:') || action === 'dot' || action === 'tie' || action === 'lengths';
+        if (once && event.repeat) return undefined;
         return action;
       }
     }

@@ -70,6 +70,7 @@
     type Accidental,
     type BarAnswer,
     type BarChange,
+    type Duration,
     type BarlineStyle,
     type BarMarks,
     type Clef,
@@ -87,6 +88,9 @@
     type Gracing,
     type Held,
     type Leave,
+    type LengthKey,
+    type LengthRefusal,
+    type LengthStep,
     type LineKind,
     type LineMove,
     type LineStop,
@@ -275,14 +279,26 @@
   // wants, and what a single-voice score wants everywhere.
   let voice: number | null = $state(null);
   let status: string = $state(m.status_start());
+  /// Whether the lengths mode is on, never together with `entering`. The
+  /// selection is its current note.
+  let settingLengths = $state(false);
+  /// What the lengths mode says of the selection: whether nothing but the
+  /// current unit is in it, and the value that unit is written with. Read again
+  /// with each description of the selection, since the engine does not tell
+  /// when its state changes.
+  let lengthsNow: { alone: boolean; value: NoteValue | null } = $state.raw({
+    alone: true,
+    value: null,
+  });
 
   const keyboardOffered = offered(navigator);
   /// Whether the menu item is checked, which it is from the moment it is
   /// chosen, while the browser may still be asking.
   let keyboardOn = $state(false);
   let keyboard: MidiInput | null = null;
-  /// The engine's caret while entering. A copy, read again wherever it can have
-  /// moved, since nothing tells when the engine's state changes.
+  /// The engine's caret while entering, or at the current note of the lengths
+  /// mode. A copy, read again wherever it can have moved, since nothing tells
+  /// when the engine's state changes.
   let caret: CaretLine | null = $state(null);
   /// Counts the openings and closings, so that access granted late to one
   /// since given up is closed rather than kept.
@@ -339,6 +355,7 @@
           if (attempt !== keyboardAttempt) return;
           // The release of a held key may never come from an input now gone.
           engine?.keysReleased();
+          engine?.lengthsReleased();
         },
       });
       if (attempt === keyboardAttempt) keyboard = opened;
@@ -357,6 +374,7 @@
     keyboard = null;
     keyboardOn = false;
     engine?.keysReleased();
+    engine?.lengthsReleased();
   }
 
   function toggleKeyboard() {
@@ -366,26 +384,39 @@
   }
 
   function readCaret() {
-    const line = entering ? engine?.caretLine(voice ?? undefined) : undefined;
+    let line: string | undefined;
+    if (entering) {
+      line = engine?.caretLine(voice ?? undefined);
+    } else if (settingLengths && !heldBars && picks.length > 0 && engine?.lengthsHolds(pickedIds)) {
+      line = engine.lengthsCaret();
+    }
     caret = line ? JSON.parse(line) : null;
   }
 
-  /// A message of the MIDI keyboard. A press enters a note only while the
+  /// A message of the MIDI keyboard. A press enters a note while entering, or
+  /// gives the current note its pitch in the lengths mode, only while the
   /// window has the focus and nothing else takes input; a release counts either
   /// way.
   function keyed(bytes: Uint8Array) {
-    if (!engine || !entering) return;
+    if (!engine || (!entering && !settingLengths)) return;
     // A MIDI message has no target, so the focused element says whether a menu
     // or a field is in use.
     const accept = takesInput(document.activeElement) && document.hasFocus();
     let answer: string;
     try {
-      answer = engine.key(bytes, accept, shownValue, voice ?? undefined, entryMode);
+      if (settingLengths) {
+        // Nor where more than the current note is selected.
+        const alone = !heldBars && engine.lengthsHolds(pickedIds);
+        answer = engine.lengthsKey(bytes, pickedIds, accept && alone);
+      } else {
+        answer = engine.key(bytes, accept, shownValue, voice ?? undefined, entryMode);
+      }
     } catch (error) {
       status = `${error}`;
       return;
     }
-    answered(answer, false);
+    if (settingLengths) stepped(answer);
+    else answered(answer, false);
   }
 
   /// The rest key: a rest of the chosen value goes in at the caret.
@@ -553,6 +584,14 @@
   // resolve them. Selected bars are the notes and rests in them.
   const ids = $derived(heldBars?.ids ?? [...new Set(picks.map((pick) => pick.id))]);
   const pickedIds = $derived(JSON.stringify(ids));
+  /// Whether the palette's value buttons are the digits of the lengths mode,
+  /// rather than the choice of what goes in next.
+  const valuesAreKeys = $derived(settingLengths && !heldBars && lengthsNow.alone);
+  /// The value the palette marks: in the lengths mode the current note's, which
+  /// is none where no one value writes it, else the one that goes in next.
+  const markedValue: NoteValue | null = $derived(
+    !valuesAreKeys ? shownValue : picks.length === 0 ? null : lengthsNow.value,
+  );
   // What the picks resolve to — a note answers for its chord, and two notes of
   // one chord are one stem and one duration. A grace group is its own list
   // because its value is set by a different command: a grace takes no dots and
@@ -799,6 +838,17 @@
     // A grace note's head counts among the notes held, but takes no stem key,
     // dot or rest.
     const gracesAlone = chords.length === 0 && graces.length > 0;
+    const nav = { keys: [...keysFor('next'), ...keysFor('previous')], label: m.hint_navigate() };
+    // A field being typed in has the keys.
+    if (settingLengths && !heldBars && !typing && !along) {
+      const leave = { keys: keysFor('select'), label: m.hint_leave() };
+      if (picks.length === 0) return [leave];
+      if (lengthsNow.alone) {
+        const dot = { keys: keysFor('dot'), label: m.hint_dot() };
+        const before = { keys: keysFor('enterRest'), label: m.hint_rest_before() };
+        return [values, dot, before, nav, leave];
+      }
+    }
     if (entering) {
       return [
         { keys: [], label: m.hint_place() },
@@ -823,9 +873,8 @@
     }
     const stem = { keys: keysFor('stem'), label: m.hint_stem() };
     const dot = { keys: keysFor('dot'), label: m.hint_dot() };
-    // Offered wherever a note, a chord or a rest stands selected: every kind
-    // `Session::adjacent` answers for.
-    const nav = { keys: [...keysFor('next'), ...keysFor('previous')], label: m.hint_navigate() };
+    // `nav` is offered wherever a note, a chord or a rest stands selected:
+    // every kind `Session::adjacent` answers for.
     const move = { keys: [...keysFor('up'), ...keysFor('down')], label: m.hint_move() };
     const accidental = {
       keys: (['sharp', 'flat', 'natural'] as Action[]).flatMap(keysFor),
@@ -1005,6 +1054,7 @@
       view = 'Score';
       pages = engine.pageCount();
       picks = [];
+      settingLengths = false;
       index = 0;
       show(0);
       // Entry mode outlasts the document, and the new engine's keys have no
@@ -1105,9 +1155,175 @@
     }
   }
 
-  /// Switches between entering and selecting. Entering starts with nothing
-  /// held, since a click is about to mean something else.
+  /// Whether a pick is of a note or rest itself, not of a mark written on it.
+  function isNoteInk(pick: Picked): boolean {
+    const ink = [
+      'Notehead',
+      'Rest',
+      'Accidental',
+      'AugmentationDot',
+      'Stem',
+      'Flag',
+      'Beam',
+      'LedgerLine',
+    ];
+    return !engine?.attached(pick.nth) && ink.includes(pick.role);
+  }
+
+  /// Selects the notes or rests the lengths mode names.
+  function selectUnit(select: number[]) {
+    // Left as they are where they are these already: a grace chosen by its
+    // stem is picked no other way.
+    if (!heldBars && select.length === ids.length && select.every((id) => ids.includes(id))) return;
+    picks = select.map((id): Picked => {
+      const reading = readingOf(id);
+      const role = !reading ? 'Rest' : isGrace(reading) ? 'Stem' : 'Notehead';
+      return { key: `${id}.0`, id, nth: 0, role, reading };
+    });
+  }
+
+  /// In the lengths mode, makes what has just been selected the current note,
+  /// so that the caret, the status and the palette show it before a key comes.
+  function followSelection() {
+    if (!engine || !settingLengths) return;
+    // A click on one piece of a note cut at a barline is a click on the note.
+    if (!heldBars && engine.lengthsFollow(pickedIds) && picks.length === 1 && isNoteInk(picks[0])) {
+      const current = engine.lengthsCurrent();
+      const unit: Held = JSON.parse(engine.held(current));
+      if (unit.chords.length + unit.rests.length > 1) selectUnit(JSON.parse(current));
+    }
+    const answer = engine.lengthsDuration();
+    const duration: Duration | undefined = answer ? JSON.parse(answer) : undefined;
+    lengthsNow = {
+      alone: engine.lengthsHolds(pickedIds),
+      value: typeof duration === 'object' && 'Written' in duration ? duration.Written.value : null,
+    };
+    readCaret();
+  }
+
+  /// The status line of the lengths mode: the note it is at, or that none is
+  /// selected. Nothing outside the mode, and where something else or more is
+  /// selected, which is described as while selecting.
+  function lengthStatus(): string | undefined {
+    if (!engine || !settingLengths) return;
+    if (picks.length === 0) return m.status_lengths_none();
+    if (!picks.every(isNoteInk) || !engine.lengthsHolds(pickedIds)) return;
+    const current = engine.lengthsCurrent();
+    // Once for all the pieces of a tied note.
+    const pitches = new Set(
+      (JSON.parse(current) as number[]).flatMap((id) => {
+        const reading = readingOf(id);
+        return reading && isNote(reading) ? [spelled(reading.Note.placement)] : [];
+      }),
+    );
+    let what = [...pitches].join(' ');
+    if (!what) {
+      const unit: Held = JSON.parse(engine.held(current));
+      // A grace chosen by its stem has no pitch to name, and is no rest.
+      if (unit.rests.length === 0 || unit.chords.length > 0) return;
+      what = m.role_Rest();
+    }
+    const duration = engine.lengthsDuration();
+    if (!duration) return;
+    return m.status_lengths({ what, value: durationName(JSON.parse(duration)) });
+  }
+
+  /// The key of the lengths mode `action` is, where it goes to the mode: it is
+  /// on, no bars are selected, and nothing but the current unit, or nothing at
+  /// all, is selected. The arrows go to it from several notes too, to one of
+  /// which they lead. A mark is acted on as while selecting.
+  function lengthKey(action: Action): LengthKey | undefined {
+    if (!engine || !settingLengths || heldBars) return;
+    const arrow = action === 'next' || action === 'previous';
+    const noted = chords.length > 0 || graces.length > 0 || holding.rests.length > 0;
+    if (!(arrow ? picks.length === 0 || noted : engine.lengthsHolds(pickedIds))) return;
+    const value = valueOf(action);
+    if (value !== undefined) return { Value: value };
+    // A selected mark comes off by itself, as while selecting.
+    if (action === 'delete') return engine.erasure(pickedMarks()) ? undefined : 'Delete';
+    return LENGTH_KEYS[action];
+  }
+
+  const LENGTH_KEYS: Partial<Record<Action, LengthKey>> = {
+    dot: 'Dot',
+    tie: 'Tie',
+    tuplet: 'Tuplet',
+    enterRest: 'Rest',
+    next: 'Next',
+    previous: 'Previous',
+  };
+
+  /// Gives the lengths mode `action`, and says whether it took it.
+  function toLengths(action: Action): boolean {
+    const wanted = lengthKey(action);
+    if (!engine || wanted === undefined) return false;
+    let answer: string;
+    try {
+      answer = engine.lengthsAct(pickedIds, JSON.stringify(wanted));
+    } catch (error) {
+      status = `${error}`;
+      return true;
+    }
+    stepped(answer);
+    return true;
+  }
+
+  const LENGTH_REFUSALS: Record<Extract<LengthRefusal, string>, () => string> = {
+    NoRoom: m.status_lengths_no_room,
+    NoRoomInTuplet: m.status_no_room_in_tuplet,
+    NotATuplet: m.status_not_a_tuplet,
+    NoTie: m.status_lengths_no_tie,
+    LastNote: () => m.status_lengths_last({ key: keysFor('enter').join('+') }),
+    NoPlace: m.status_refused,
+  };
+
+  /// Selects and shows what a key of the lengths mode did, or says why it did
+  /// nothing.
+  function stepped(answer: string) {
+    const step: LengthStep = JSON.parse(answer);
+    // The status stays: it may still say why the key before was refused.
+    if (step === 'Ignored') return;
+    if ('Refused' in step) {
+      status =
+        typeof step.Refused === 'object'
+          ? m.status_bars_crossing({ number: step.Refused.Crosses.number })
+          : LENGTH_REFUSALS[step.Refused]();
+      return;
+    }
+    const { changed, select } = step.Done;
+    // Before `settle`, which follows the selection.
+    selectUnit(select);
+    if (changed) settle(changed);
+    else describe();
+    followCaret(select[0]);
+  }
+
+  /// Starts the lengths mode, or starts it anew where it is on with no note or
+  /// rest selected.
+  function startLengths() {
+    commit();
+    if (!engine) return;
+    const noted = chords.length > 0 || graces.length > 0 || holding.rests.length > 0;
+    if (settingLengths && !heldBars && noted) return;
+    const range = heldBars && JSON.stringify(heldBars.range);
+    // Before entry is left, which is what says where playing began.
+    if (!engine.lengthsStart(pickedIds, range, voice ?? undefined, index)) {
+      status = m.status_lengths_none();
+      return;
+    }
+    if (entering) mode(false);
+    settingLengths = true;
+    const current: number[] = JSON.parse(engine.lengthsCurrent());
+    selectUnit(current);
+    describe();
+    followCaret(current[0]);
+  }
+
+  /// Switches between entering and selecting, either of which ends the lengths
+  /// mode. Entering starts with nothing held, since a click is about to mean
+  /// something else.
   function mode(enter: boolean) {
+    settingLengths = false;
     if (enter) {
       // Only on switching on: asking again, with nothing held, would send the
       // caret back to the start of the page. Read before the selection is
@@ -1132,6 +1348,12 @@
     if (gracing) graceValue = chosen;
     else value = chosen;
     if (entering) announce();
+  }
+
+  /// A press on one of the palette's values.
+  function paletteValue(chosen: Enterable) {
+    if (valuesAreKeys) toLengths(`value:${chosen}`);
+    else chooseValue(chosen);
   }
 
   function chooseEntryMode(chosen: EntryMode) {
@@ -1234,10 +1456,12 @@
       else place(x, y, value, alternate);
       return;
     }
+    engine.lengthsTouched();
     const answer = engine.hit(index, x, y, 3 / zoom);
     if (!answer) {
       // A miss with shift down is a miss, not a reason to drop what is held.
       if (!additive) picks = [];
+      followSelection();
       status = m.status_nothing();
       return;
     }
@@ -1245,6 +1469,7 @@
     const found = heldAt(hit, x, y);
     if (!found) {
       if (!additive) picks = [];
+      followSelection();
       status = m.status_nothing();
       return;
     }
@@ -1313,6 +1538,7 @@
       } else {
         picks = [held(grabbedHit.source, grabbedHit.role)];
         dragged = [id];
+        if (settingLengths) describe();
       }
     }
     dragSteps = steps;
@@ -1447,6 +1673,7 @@
       align: anchor === 'middle' ? 'center' : anchor === 'end' ? 'right' : 'left',
     };
     picks = [];
+    followSelection();
     status = m.status_typing({ role: roleName(hit.role) });
     // Focused once the field exists, and selected whole: a double-click on a
     // title means replacing it more often than adding to it. After `tick`
@@ -1466,6 +1693,7 @@
   /// the `ContextMenu.Trigger` wrapped around it opens the menu.
   function contextAt(x: number, y: number) {
     if (!engine) return;
+    engine.lengthsTouched();
     contextPoint = { x, y };
     const answer = engine.hit(index, x, y, 3 / zoom);
     if (!answer) {
@@ -1530,6 +1758,7 @@
     // may no longer be drawn. Nothing is held afterwards either way: the
     // gesture was about the text, not about the ink.
     picks = [];
+    followSelection();
     status = at.text === '' ? m.status_cleared() : m.status_retyped({ text: at.text });
   }
 
@@ -1862,6 +2091,7 @@
   /// accidental and a stem both reachable from the one gesture.
   function sweepIn(box: Box, additive: boolean) {
     if (!engine || entering) return;
+    engine.lengthsTouched();
     const gathered: Hit[] = JSON.parse(
       engine.within(index, box.left, box.top, box.right, box.bottom),
     );
@@ -1908,11 +2138,17 @@
 
   /// What the status line says about the selection.
   function describe() {
+    followSelection();
     if (along) {
       status =
         'Syllable' in along.at
           ? m.status_verse({ number: along.at.Syllable.verse })
           : m.status_typing({ role: roleName('ChordSymbol') });
+      return;
+    }
+    const lengths = lengthStatus();
+    if (lengths !== undefined) {
+      status = lengths;
       return;
     }
     if (picks.length === 0) {
@@ -2136,15 +2372,14 @@
   /// them, unlike `place`, which is what keeps entry free to choose what it
   /// selects next.
   function erase() {
+    if (toLengths('delete')) return;
     if (!engine || picks.length === 0) return;
     // The bars stay selected, as places rather than what filled them.
     if (heldBars) {
       carryOut(engine.deletion(pickedIds));
       return;
     }
-    const marks = engine.erasure(
-      JSON.stringify(picks.map((pick) => [{ id: pick.id, nth: pick.nth }, pick.role])),
-    );
+    const marks = engine.erasure(pickedMarks());
     if (marks) {
       const erasure: Erasure = JSON.parse(marks);
       if (!edit(erasure.commands)) return;
@@ -2165,6 +2400,12 @@
     picks = [];
     if (entering) announce();
     else describe();
+  }
+
+  /// The picks as `erasure` reads them, which tells a mark from what it is
+  /// written on.
+  function pickedMarks(): string {
+    return JSON.stringify(picks.map((pick) => [{ id: pick.id, nth: pick.nth }, pick.role]));
   }
 
   /// Puts empty bars beside the held ones, or takes them out of the score,
@@ -2390,6 +2631,7 @@
   /// caret moves too, and with nothing held the move starts from it.
   function navigate(toward: string) {
     if (!engine) return;
+    engine.lengthsTouched();
     // From selected bars, the side the move leaves them by.
     const anchor = heldBars
       ? heldBars.ids.at(toward === 'Next' || toward === 'NextMeasure' ? -1 : 0)
@@ -2467,11 +2709,19 @@
     commit();
     if (!engine) return;
     // Selected bars are a range, which `settle` reads again.
-    const answer = engine.keysHistory(again, heldBars ? '[]' : pickedIds, entering);
+    const kept = heldBars ? '[]' : pickedIds;
+    const answer = settingLengths
+      ? engine.lengthsHistory(again, kept)
+      : engine.keysHistory(again, kept, entering);
     if (!answer) return;
     const { changed, gone, select, waiting }: Undone = JSON.parse(answer);
-    if (select.length > 0) pickNotes(select);
-    else picks = picks.filter((pick) => pick.bars || !gone.includes(pick.id));
+    if (select.length === 0) {
+      picks = picks.filter((pick) => pick.bars || !gone.includes(pick.id));
+    } else if (settingLengths) {
+      selectUnit(select);
+    } else {
+      pickNotes(select);
+    }
     settle(changed);
     if (waiting) status = m.status_grace_waiting();
     else if (entering && gone.length > 0 && picks.length === 0) announce();
@@ -2642,8 +2892,20 @@
     )
       return;
 
+    if (lengthKey(action) !== undefined) {
+      event.preventDefault();
+      // A key held a moment too long would put several rests in, or make a
+      // triplet and take it off.
+      if (!(event.repeat && (action === 'enterRest' || action === 'tuplet'))) toLengths(action);
+      return;
+    }
+    if (action === 'lengths') {
+      event.preventDefault();
+      if (dragged.length === 0 && !endDrag?.moved) startLengths();
+      return;
+    }
     if (action === 'select' || action === 'enter') {
-      if (action === 'select' && !entering) return;
+      if (action === 'select' && !entering && !settingLengths) return;
       event.preventDefault();
       mode(action === 'enter');
       return;
@@ -2671,6 +2933,7 @@
     }
     if (action === 'deselect') {
       event.preventDefault();
+      engine?.lengthsTouched();
       picks = [];
       if (entering) announce();
       else describe();
@@ -2861,6 +3124,7 @@
   /// The key does not cycle 0, 1, 2, which would make taking a dot off, the
   /// common case, cost two presses; two dots are a menu item of their own.
   function dot() {
+    if (toLengths('dot')) return;
     if (entering && dotEntered()) return;
     rhythmDone(engine?.dotToggle(pickedIds, 1));
   }
@@ -2896,7 +3160,7 @@
 
   /// Makes a triplet of what is selected, or takes its tuplet off.
   function tuplet() {
-    if (!engine) return;
+    if (!engine || toLengths('tuplet')) return;
     retupled(
       marked.tuplet
         ? engine.takeTuplet(pickedIds)
@@ -2955,6 +3219,7 @@
 
   /// Ties the selected notes, or takes the ties off where all are there.
   function tie() {
+    if (toLengths('tie')) return;
     carryOut(engine?.tieToggle(pickedIds));
   }
 
@@ -3625,7 +3890,9 @@
       {#if engine}
         <ToolPalette
           {entering}
-          value={shownValue}
+          lengths={settingLengths}
+          value={markedValue}
+          next={shownValue}
           {voice}
           {entryMode}
           {rests}
@@ -3633,7 +3900,8 @@
           canAccidental={notes.length > 0}
           {canDot}
           onmode={mode}
-          onvalue={chooseValue}
+          onlengths={startLengths}
+          onvalue={paletteValue}
           onvoice={chooseVoice}
           onentrymode={chooseEntryMode}
           onrests={chooseRests}

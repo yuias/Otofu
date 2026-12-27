@@ -3,13 +3,15 @@
   import { m } from '../paraglide/messages.js';
   import { ENTERABLE, keysFor, type Enterable } from '../lib/shortcuts';
   import { valueName } from '../lib/labels';
-  import type { Accidental, EntryMode } from '../lib/commands';
+  import type { Accidental, EntryMode, NoteValue } from '../lib/commands';
   import Icon from './Icon.svelte';
   import Tip from './Tip.svelte';
 
   let {
     entering,
+    lengths,
     value,
+    next,
     voice,
     entryMode,
     rests,
@@ -17,6 +19,7 @@
     canAccidental,
     canDot,
     onmode,
+    onlengths,
     onvalue,
     onvoice,
     onentrymode,
@@ -26,7 +29,14 @@
     ondot,
   }: {
     entering: boolean;
-    value: Enterable;
+    /// Whether the lengths mode is on.
+    lengths: boolean;
+    /// The value marked: what goes in next, or in the lengths mode the current
+    /// note's, none where no one value writes it.
+    value: NoteValue | null;
+    /// What goes in next, which stands for the values when folded with none of
+    /// them marked.
+    next: Enterable;
     /// The voice a new note joins, or nothing for the bar's own.
     voice: number | null;
     /// What a click does to the music it lands on.
@@ -40,6 +50,7 @@
     /// Whether a chord or a rest is selected to take a dot.
     canDot: boolean;
     onmode: (entering: boolean) => void;
+    onlengths: () => void;
     onvalue: (value: Enterable) => void;
     onvoice: (voice: number | null) => void;
     onentrymode: (mode: EntryMode) => void;
@@ -150,6 +161,8 @@
     keep();
   }
 
+  const folded = $derived(ENTERABLE.find((each) => each === value) ?? next);
+
   const VOICES = [1, 2, 3, 4];
 
   const ENTRY_MODES = [
@@ -166,6 +179,15 @@
   ] as const;
 </script>
 
+{#snippet tool(mode: 'select' | 'enter' | 'lengths', label: string)}
+  <Tip {label} keys={keysFor(mode)} side="right">
+    {#snippet trigger(props)}
+      <Toolbar.GroupItem {...props} value={mode} class="tool" aria-label={label}>
+        <Icon name={mode} />
+      </Toolbar.GroupItem>
+    {/snippet}
+  </Tip>
+{/snippet}
 <!-- A pointer press on a control does not take focus, so after a click the
      keys still go to the score. Keyboard users reach the palette with Tab. -->
 <div
@@ -219,25 +241,30 @@
       type="single"
       class="group"
       bind:value={
-        () => (entering ? 'enter' : 'select'),
+        () => (entering ? 'enter' : lengths ? 'lengths' : 'select'),
         (chosen: string) => {
           // A single group turns a press on its pressed item into no value; bound
           // through the mode, that press reads back as the mode still in force.
-          if (chosen) onmode(chosen === 'enter');
+          if (chosen === 'lengths') onlengths();
+          else if (chosen) onmode(chosen === 'enter');
         }
       }
     >
-      {#each [['select', m.tool_select(), keysFor('select')], ['enter', m.tool_enter(), keysFor('enter')]] as const as [mode, label, keys] (mode)}
-        {#if !placement.collapsed || (mode === 'enter') === entering}
-          <Tip {label} {keys} side="right">
-            {#snippet trigger(props)}
-              <Toolbar.GroupItem {...props} value={mode} class="tool" aria-label={label}>
-                <Icon name={mode} />
-              </Toolbar.GroupItem>
-            {/snippet}
-          </Tip>
-        {/if}
-      {/each}
+      {#if !placement.collapsed || (!entering && !lengths)}
+        {@render tool('select', m.tool_select())}
+      {/if}
+      <!-- Entering and the lengths mode share a row, as the rest and grace
+           switches do. Folded, only the one that is on shows. -->
+      {#if !placement.collapsed || entering || lengths}
+        <div class="modes">
+          {#if !placement.collapsed || entering}
+            {@render tool('enter', m.tool_enter())}
+          {/if}
+          {#if !placement.collapsed || lengths}
+            {@render tool('lengths', m.tool_lengths())}
+          {/if}
+        </div>
+      {/if}
     </Toolbar.Group>
 
     {#if !placement.collapsed}
@@ -274,14 +301,17 @@
       type="single"
       class="group"
       bind:value={
-        () => value,
+        () => value ?? '',
         (chosen: string) => {
-          if (chosen) onvalue(chosen as Enterable);
+          // In the lengths mode the value that is on is a digit like the others,
+          // which goes on to the next note.
+          const pressed = chosen || (lengths && value);
+          if (pressed) onvalue(pressed as Enterable);
         }
       }
     >
       {#each ENTERABLE as each (each)}
-        {#if !placement.collapsed || each === value}
+        {#if !placement.collapsed || each === folded}
           <Tip label={valueName(each)} keys={keysFor(`value:${each}`)} side="right">
             {#snippet trigger(props)}
               <Toolbar.GroupItem {...props} value={each} class="value" aria-label={valueName(each)}>
@@ -470,6 +500,23 @@
 
   .palette :global(.tool) {
     height: var(--tool-size);
+  }
+
+  .modes {
+    display: flex;
+    gap: 2px;
+  }
+
+  /* Half the palette each, or all of it alone. */
+  .modes :global(.tool) {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border-radius: var(--radius-sm);
+  }
+
+  .modes :global(.tool:only-child) {
+    border-radius: var(--radius-lg);
   }
 
   .palette :global(.tool[data-state='on']) {
