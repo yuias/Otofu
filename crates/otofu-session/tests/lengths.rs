@@ -9,9 +9,9 @@ use otofu_engrave::EngraveOptions;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Articulation, Barline, Beats, Blank, BreathShape, Chord, Clef, Command, Direction,
-    DirectionKind, Duration, Event, Fermata, Hairpin, Harmony, Id, Key, Lyric, LyricAlign, Note,
-    NoteValue, Pitch, Rest, Score, Spanner, SpannerKind, Step, Syllabic, TimeSignature,
-    TupletRatio, Voice,
+    DirectionKind, Duration, Event, Fermata, GlissandoLine, Hairpin, Harmony, Id, Key, Lyric,
+    LyricAlign, Note, NotePlacement, NoteValue, Pitch, Rest, Score, Spanner, SpannerKind, Step,
+    Syllabic, TimeSignature, Transpose, TupletRatio, Voice,
 };
 use otofu_session::{
     BarAt, BarRange, EntryMode, KeyEntry, KeyEvent, LengthKey, LengthRefusal, LengthStep, Lengths,
@@ -2334,4 +2334,408 @@ fn triplet_of_a_dotted_note_is_refused() {
         LengthStep::Refused(LengthRefusal::NotATuplet)
     );
     assert_eq!(json(&mode.session), before);
+}
+
+impl Mode {
+    /// A key of a keyboard going down and staying down.
+    fn hold(&mut self, pitch: &str) -> LengthStep {
+        let step = self.key(KeyEvent::Down(midi(pitches(pitch)[0])));
+        assert_eq!(lint(self.session.score()), Vec::new());
+        step
+    }
+
+    fn release(&mut self, pitch: &str) {
+        let step = self.key(KeyEvent::Up(midi(pitches(pitch)[0])));
+        assert_eq!(step, LengthStep::Ignored);
+    }
+
+    fn key(&mut self, event: KeyEvent) -> LengthStep {
+        let step = self
+            .lengths
+            .key(&mut self.session, &self.selected, event, true)
+            .expect("a good batch");
+        if let LengthStep::Done { select, heard, .. } = &step {
+            self.selected.clone_from(select);
+            assert!(
+                select
+                    .iter()
+                    .chain(heard)
+                    .all(|&id| self.session.score().locate(id).is_some()),
+                "what is selected and heard is there"
+            );
+        }
+        step
+    }
+
+    /// Keys played one after another, each released before the next.
+    fn play(&mut self, written: &str) {
+        for pitch in written.split_whitespace() {
+            self.presses += 1;
+            let step = self.hold(pitch);
+            assert!(matches!(step, LengthStep::Done { .. }), "{pitch}: {step:?}");
+            self.release(pitch);
+        }
+    }
+
+    /// Starts on the note or rest at `index` of the first bar.
+    fn at_first_bar(written: &str, index: usize, font: SmuflFont) -> Mode {
+        let session = open(common(written), font);
+        let id = at(&session, 0, index);
+        Mode::on(session, id)
+    }
+}
+
+/// Starts on the note at `index` of a score of one staff.
+fn mode_on(score: Score, index: usize, font: SmuflFont) -> Mode {
+    let session = open(score, font);
+    let id = at(&session, 0, index);
+    Mode::on(session, id)
+}
+
+#[test]
+fn played_key_puts_a_wrong_note_right_before_its_length() {
+    let mut mode = Mode::at_first_bar("C4:8 D4:8 E4:8 F4:8 r:2 |", 0, font_or_skip!());
+
+    mode.presses("4");
+    mode.play("G4");
+    // The key stays on the note it was for, and its length goes on.
+    assert_eq!(mode.current(), 1);
+    mode.presses("4");
+    assert_eq!(mode.read(), "C4:4 G4:4 E4:8 F4:8 r:4 | r:w");
+
+    // Two wrong notes in a row.
+    mode.play("A4");
+    mode.presses("4");
+    mode.play("B4");
+    mode.presses("4");
+    assert_eq!(mode.read(), "C4:4 G4:4 A4:4 B4:4 | r:w");
+}
+
+#[test]
+fn played_keys_run_over_a_finished_rhythm() {
+    let mut mode = Mode::at_first_bar(
+        "C4:4 C4:8 C4:8 C4:2 | C4:4. C4:8 C4:2 |",
+        0,
+        font_or_skip!(),
+    );
+
+    mode.play("E4 F4 G4 A4 B4 C5 D5");
+
+    assert_eq!(mode.read(), "E4:4 F4:8 G4:8 A4:2 | B4:4. C5:8 D5:2 | r:w");
+}
+
+#[test]
+fn played_keys_pass_rests() {
+    let mut mode = Mode::at_first_bar("C4:4 r:4 C4:4 r:4 | r:w | r:2 C4:2 |", 0, font_or_skip!());
+
+    mode.play("E4 F4 G4");
+
+    assert_eq!(mode.read(), "E4:4 r:4 F4:4 r:4 | r:w | r:2 G4:2 | r:w");
+    // None is left to go on to, and the last keeps its pitch.
+    let before = json(&mode.session);
+    assert_eq!(
+        mode.hold("A4"),
+        LengthStep::Refused(LengthRefusal::LastNote)
+    );
+    assert_eq!(json(&mode.session), before);
+}
+
+#[test]
+fn played_key_changes_all_of_a_tied_note() {
+    let font = font_or_skip!();
+    let written = "C4:4 D4:4 E4:4 F4:4~ | F4:4~ F4:4 G4:2 |";
+    let mut mode = Mode::at_first_bar(written, 3, font);
+
+    mode.play("A4 B4");
+
+    assert_eq!(mode.read(), "C4:4 D4:4 E4:4 A4:4~ | A4:4~ A4:4 B4:2 | r:w");
+
+    // From a later piece, which an arrow or a click comes to, all change too.
+    let session = open(common(written), font_or_skip!());
+    let later = at(&session, 1, 1);
+    let mut mode = Mode::on(session, later);
+    mode.play("A4");
+    assert_eq!(mode.read(), "C4:4 D4:4 E4:4 A4:4~ | A4:4~ A4:4 G4:2 | r:w");
+}
+
+#[test]
+fn played_keys_held_together_make_a_chord() {
+    let font = font_or_skip!();
+    let mut mode = Mode::at_first_bar("C4:4 D4:4 E4:4 F4:4~ | F4:4 G4:4 r:2 |", 3, font);
+
+    for pitch in ["A4", "C5", "E5"] {
+        let step = mode.hold(pitch);
+        let LengthStep::Done { heard, changed, .. } = step else {
+            panic!("{step:?}");
+        };
+        assert!(changed.is_some());
+        assert_eq!(heard.len(), 1);
+    }
+    // A key the chord has already adds nothing.
+    assert_eq!(mode.hold("C5"), LengthStep::Ignored);
+    for pitch in ["A4", "C5", "E5"] {
+        mode.release(pitch);
+    }
+
+    let score = mode.session.score();
+    for chord in [chord_at(score, 0, 3), chord_at(score, 1, 0)] {
+        assert_eq!(chord.notes.len(), 3);
+    }
+    assert_eq!(score.parts[0].spanners.len(), 3);
+    assert_eq!(mode.selected.len(), 6);
+    // Once released, a key goes on.
+    mode.play("B4");
+    assert_eq!(chord_at(mode.session.score(), 1, 1).notes.len(), 1);
+    // Each key is one step.
+    mode.history(false);
+    mode.history(false);
+    assert_eq!(chord_at(mode.session.score(), 0, 3).notes.len(), 2);
+}
+
+#[test]
+fn played_key_replaces_a_chord() {
+    let font = font_or_skip!();
+    let mut score = common("C4:4 D4:4~ D4:4 E4:4 |");
+    for index in [1, 2] {
+        let chord = chord_at_mut(&mut score, 0, index);
+        let mut upper = chord.notes[0].clone();
+        upper.id = Id::UNASSIGNED;
+        upper.placement = Note::new(pitches("F4")[0]).placement;
+        chord.notes.push(upper);
+    }
+    score.assign_ids();
+    let upper = |score: &Score, index| chord_at(score, 0, index).notes[1].id;
+    let (from, to) = (upper(&score, 1), upper(&score, 2));
+    curve(&mut score, SpannerKind::Tie, from, to);
+    // A glissando from the upper note goes on from the one that is left.
+    let (from, to) = (upper(&score, 2), chord_at(&score, 0, 3).notes[0].id);
+    let line = GlissandoLine::Straight;
+    curve(&mut score, SpannerKind::Glissando { line }, from, to);
+    let lower = chord_at(&score, 0, 1).notes[0].id;
+    let mut mode = mode_on(score, 1, font);
+
+    mode.play("G4");
+
+    assert_eq!(mode.read(), "C4:4 G4:4~ G4:4 E4:4 | r:w");
+    let score = mode.session.score();
+    let part = &score.parts[0];
+    assert_eq!(chord_at(score, 0, 1).notes.len(), 1);
+    assert_eq!(chord_at(score, 0, 1).notes[0].id, lower);
+    assert_eq!(part.spanners.len(), 2);
+    let slide = part
+        .spanners
+        .iter()
+        .find(|curve| curve.kind != SpannerKind::Tie)
+        .expect("the glissando stays");
+    assert_eq!(slide.from, chord_at(score, 0, 2).notes[0].id);
+}
+
+#[test]
+fn played_key_on_a_rest_makes_a_note() {
+    let font = font_or_skip!();
+    let mut mode = Mode::at_first_bar("C4:4 r:4 D4:4 r:4 |", 1, font);
+    mode.play("E4");
+    assert_eq!(mode.read(), "C4:4 E4:4 D4:4 r:4 | r:w");
+    assert_eq!(mode.current(), 1);
+    // The next goes on.
+    mode.play("F4");
+    assert_eq!(mode.read(), "C4:4 E4:4 F4:4 r:4 | r:w");
+
+    // Silence that no one value writes, over a barline.
+    let mut mode = Mode::at_first_bar("C4:4 r:4 r:2 | r:8 D4:8 r:4 r:2 |", 1, font_or_skip!());
+    mode.play("E4");
+    assert_eq!(mode.read(), "C4:4 E4:4~ E4:2~ | E4:8 D4:8 r:4 r:2 | r:w");
+    assert_eq!(mode.selected.len(), 3);
+
+    // A missing note: a rest put in, played on, and given its length.
+    let mut mode = Mode::at_first_bar("C4:4 E4:4 r:2 |", 1, font_or_skip!());
+    mode.presses("0");
+    mode.play("D4");
+    mode.presses("4");
+    assert_eq!(mode.read(), "C4:4 D4:4 E4:4 r:4 | r:w");
+
+    // A bar of silence, and a member of a tuplet.
+    let session = open(common("C4:4 D4:4 E4:4 F4:4 | r:w |"), font_or_skip!());
+    let whole = at(&session, 1, 0);
+    let mut mode = Mode::on(session, whole);
+    mode.play("G4");
+    assert_eq!(mode.read(), "C4:4 D4:4 E4:4 F4:4 | G4:1 | r:w");
+    let mut mode = Mode::at_first_bar("C4:8 r:8 E4:8 F4:8 r:2 |", 0, font_or_skip!());
+    mode.presses("9 < <");
+    assert_eq!(mode.current_token(), (0, "r:8".to_owned()));
+    mode.play("D4");
+    assert_eq!(
+        triplets(&mode.session),
+        "[C4:8 D4:8 E4:8] F4:8 r:8 r:2 | r:w"
+    );
+}
+
+#[test]
+fn played_key_keeps_lyrics_and_slurs() {
+    let font = font_or_skip!();
+    let mut score = common("C4:4 D4:4 E4:4 F4:4 |");
+    chord_at_mut(&mut score, 0, 1).lyrics.push(Lyric {
+        text: "la".to_owned(),
+        syllabic: Syllabic::Single,
+        number: 1,
+        extend: false,
+        align: LyricAlign::default(),
+    });
+    let chord = chord_at_mut(&mut score, 0, 1);
+    chord.articulations.push(Articulation::Accent);
+    let (from, to) = (chord_at(&score, 0, 0).id, chord_at(&score, 0, 1).id);
+    curve(&mut score, SpannerKind::Slur, from, to);
+    let had = chord_at(&score, 0, 1).clone();
+    let mut mode = mode_on(score, 1, font);
+
+    mode.play("G4");
+
+    let chord = chord_at(mode.session.score(), 0, 1);
+    assert_eq!(chord.lyrics, had.lyrics);
+    assert_eq!(chord.articulations, had.articulations);
+    assert_eq!(chord.id, to);
+    assert_eq!(mode.session.score().parts[0].spanners.len(), 1);
+}
+
+#[test]
+fn played_key_prints_the_signs_needed() {
+    let font = font_or_skip!();
+    let mut mode = Mode::at_first_bar("C4:4 D4:4 F4:4 F4:4 |", 1, font);
+
+    mode.play("F#4");
+
+    // The F after it needs a natural now.
+    assert_eq!(mode.read(), "C4:4 F#4!:4 F4!:4 F4:4 | r:w");
+    // And no longer once the sharp is played over.
+    let session = open(common("C4:4 F#4!:4 F4!:4 F4:4 |"), font_or_skip!());
+    let second = at(&session, 0, 1);
+    let mut mode = Mode::on(session, second);
+    mode.play("D4");
+    assert_eq!(mode.read(), "C4:4 D4:4 F4:4 F4:4 | r:w");
+
+    // The same pitch changes nothing, and the next key goes on.
+    let mut mode = Mode::at_first_bar("C4:4 D4:4 E4:4 F4:4 |", 0, font_or_skip!());
+    let before = json(&mode.session);
+    let step = mode.hold("C4");
+    assert!(
+        matches!(&step, LengthStep::Done { changed: None, heard, .. } if heard.len() == 1),
+        "{step:?}"
+    );
+    mode.release("C4");
+    assert_eq!(json(&mode.session), before);
+    mode.play("G4");
+    assert_eq!(mode.read(), "C4:4 G4:4 E4:4 F4:4 | r:w");
+}
+
+#[test]
+fn played_key_on_a_drum_staff() {
+    let font = font_or_skip!();
+    let mut score = common("r:4 r:4 r:2 |");
+    score.parts[0].staves[0].measures[0].attributes.clef = Some(Clef::PERCUSSION);
+    let mut mode = mode_on(score, 0, font);
+
+    let snare = mode.key(KeyEvent::Down(38));
+    assert!(matches!(snare, LengthStep::Done { .. }), "{snare:?}");
+    mode.key(KeyEvent::Up(38));
+    let note = &chord_at(mode.session.score(), 0, 0).notes[0];
+    assert!(matches!(
+        note.placement,
+        NotePlacement::Unpitched {
+            sound: Some(38),
+            ..
+        }
+    ));
+    // A key with no drum.
+    mode.lengths.touched();
+    let before = json(&mode.session);
+    assert_eq!(
+        mode.key(KeyEvent::Down(12)),
+        LengthStep::Refused(LengthRefusal::NoPlace)
+    );
+    assert_eq!(json(&mode.session), before);
+}
+
+#[test]
+fn played_key_in_a_transposing_part() {
+    let font = font_or_skip!();
+    let mut score = common("C4:4 D4:4 E4:4 F4:4 |");
+    // A clarinet in B flat.
+    score.parts[0].transpose = Some(Transpose {
+        diatonic: -1,
+        chromatic: -2,
+        octave_change: 0,
+    });
+    let mut mode = mode_on(score, 0, font);
+
+    mode.play("A#4");
+
+    assert_eq!(mode.read(), "C5:4 D4:4 E4:4 F4:4 | r:w");
+}
+
+#[test]
+fn played_key_after_the_last_length_is_refused() {
+    let font = font_or_skip!();
+    let mut mode = Mode::at_first_bar("C4:8 D4:8 r:4 r:2 |", 0, font);
+    mode.presses("4 4");
+    let before = json(&mode.session);
+
+    assert_eq!(
+        mode.hold("A4"),
+        LengthStep::Refused(LengthRefusal::LastNote)
+    );
+    assert_eq!(json(&mode.session), before);
+    mode.release("A4");
+    // Nor after a dot on it.
+    mode.presses(".");
+    assert_eq!(
+        mode.hold("A4"),
+        LengthStep::Refused(LengthRefusal::LastNote)
+    );
+    mode.release("A4");
+
+    // Before a gap, the music after it is not played over.
+    let mut mode = Mode::at_first_bar(
+        "C4:8 r:8 r:4 r:2 | r:w | D4:4 r:4 r:2 |",
+        0,
+        font_or_skip!(),
+    );
+    mode.presses("4");
+    assert_eq!(
+        mode.hold("A4"),
+        LengthStep::Refused(LengthRefusal::LastNote)
+    );
+    mode.release("A4");
+    // A click on it says it is meant.
+    mode.lengths.touched();
+    mode.play("B4");
+    assert_eq!(mode.read(), "B4:4 r:4 r:2 | r:w | D4:4 r:4 r:2 | r:w");
+}
+
+#[test]
+fn played_key_undone_can_be_played_again() {
+    let font = font_or_skip!();
+    let mut mode = Mode::at_first_bar("C4:4 D4:4 E4:4 F4:4 |", 0, font);
+    let start = json(&mode.session);
+    mode.play("A4");
+    mode.history(false);
+    assert_eq!(json(&mode.session), start);
+    mode.play("G4");
+    assert_eq!(mode.read(), "G4:4 D4:4 E4:4 F4:4 | r:w");
+
+    // One gone on to is gone on to again.
+    mode.play("A4");
+    mode.history(false);
+    mode.play("B4");
+    assert_eq!(mode.read(), "G4:4 B4:4 E4:4 F4:4 | r:w");
+    mode.history(false);
+    mode.history(false);
+    mode.history(true);
+    mode.history(true);
+    mode.play("C5");
+    assert_eq!(mode.read(), "G4:4 B4:4 C5:4 F4:4 | r:w");
+
+    // Any other key and the next one stays on the current note.
+    mode.presses("> <");
+    mode.play("D5");
+    assert_eq!(mode.read(), "G4:4 B4:4 D5:4 F4:4 | r:w");
 }

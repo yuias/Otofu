@@ -1291,7 +1291,7 @@ impl Session {
 
     /// The note a key enters at the caret, or `None` where it has none: no drum
     /// on a percussion staff, or outside the range a pitch is written in.
-    fn keyed_note(&self, caret: Caret, key: u8) -> Option<Note> {
+    pub(crate) fn keyed_note(&self, caret: Caret, key: u8) -> Option<Note> {
         let clef = self.clef_at(caret.part, caret.staff, caret.measure, caret.onset)?;
         let part = &self.score.parts[caret.part];
         if clef.shape == ClefShape::Percussion {

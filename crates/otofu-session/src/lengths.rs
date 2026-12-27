@@ -12,26 +12,27 @@
 //! two-note tremolo.
 //!
 //! [`Lengths`] is the mode in which keys give one unit after another its
-//! length. Its current unit is what is selected.
+//! length, and a keyboard its pitch. Its current unit is what is selected.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
+use otofu_engrave::staffpos;
 use otofu_model::{
-    Beats, ClefShape, Command, Direction, Duration, EditError, Event, EventAt, Id, Located,
-    NoteValue, Rest, Spanner, SpannerKind, TimeSignature, TupletRatio, TupletStyle, Voice,
-    VoiceRef,
+    Beats, Chord, ClefShape, Command, Direction, Duration, EditError, Event, EventAt, Id, Located,
+    Note, NotePlacement, NoteValue, Pitch, Rest, Spanner, SpannerKind, Step, TimeSignature,
+    TupletRatio, TupletStyle, Voice, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::change::needed;
 use crate::insert::{chord_spelling, is_absorbable, parted, parts_blocks, pieces, written_rests};
-use crate::keys::{Caret, History, KeyEntry, sign_context};
+use crate::keys::{Caret, ChordAddition, History, KeyEntry, KeyEvent, sign_context};
 use crate::rebar::{Ends, Item, Source, continues, named};
 use crate::tuplet;
 use crate::{
     BarRange, Changed, Mint, Rewritten, RhythmRefusal, Session, filled_value, is_spacer,
-    is_tuplet_member, rehomed, silence_rest,
+    is_tuplet_member, mended_beams, rehomed, silence_rest,
 };
 
 /// Why a key of the lengths mode did nothing.
@@ -1706,6 +1707,50 @@ impl Session {
         Some(at)
     }
 
+    /// The first chord after `at` in its voice, over rests and empty bars.
+    fn chord_after(&self, at: EventAt) -> Option<EventAt> {
+        let mut next = self.shown_beside(at, true);
+        while let Some(at) = next
+            && !matches!(self.score.event(at), Some(Event::Chord(_)))
+        {
+            next = self.shown_beside(at, true);
+        }
+        next
+    }
+
+    /// Whether a tie leads from a note of the chord at `from` to one of the
+    /// chord at `to`.
+    fn tied(&self, from: EventAt, to: EventAt) -> bool {
+        let (Some(Event::Chord(first)), Some(Event::Chord(later))) =
+            (self.score.event(from), self.score.event(to))
+        else {
+            return false;
+        };
+        self.score.parts[from.part].spanners.iter().any(|tie| {
+            tie.kind == SpannerKind::Tie
+                && first.notes.iter().any(|note| note.id == tie.from)
+                && later.notes.iter().any(|note| note.id == tie.to)
+        })
+    }
+
+    /// The chords tied to the one at `at`, both ways, and itself.
+    fn tied_chain(&self, at: EventAt) -> Vec<EventAt> {
+        let mut head = at;
+        while let Some(before) = self.beside(head, false)
+            && self.tied(before, head)
+        {
+            head = before;
+        }
+        let mut chain = vec![head];
+        while let Some(&end) = chain.last()
+            && let Some(next) = self.beside(end, true)
+            && self.tied(end, next)
+        {
+            chain.push(next);
+        }
+        chain
+    }
+
     /// The unit that starts at `at`, as going right reads it.
     fn unit_from(&self, at: EventAt) -> Vec<EventAt> {
         let voice = self.voice_at(at);
@@ -2048,6 +2093,284 @@ fn untupled(run: &Run, members: Vec<Event>) -> Vec<Laying> {
         .collect()
 }
 
+/// The one note a played key makes of the notes of a chord or grace, under the
+/// first one's id. A note already at that pitch is kept as it is written.
+fn repitched(held: &[Note], key: &Note) -> Note {
+    let first = &held[0];
+    let note = match held.iter().find(|note| note.placement == key.placement) {
+        Some(same) => same.clone(),
+        None => Note {
+            placement: key.placement,
+            // A drum is written with its own head.
+            head: match key.placement {
+                NotePlacement::Unpitched { .. } => key.head,
+                NotePlacement::Pitched(_) => first.head,
+            },
+            accidental: None,
+            accidental_parentheses: false,
+            ..first.clone()
+        },
+    };
+    Note {
+        id: first.id,
+        ..note
+    }
+}
+
+/// Rests made one note, not yet applied.
+struct Sounded {
+    commands: Vec<Command>,
+    /// The notes of its pieces.
+    notes: Vec<Id>,
+    /// The rests that are gone, and the piece that ends the note.
+    removed: Vec<Id>,
+    last: Id,
+}
+
+/// What a played key does to the notes of the chords it is for.
+#[derive(Clone, Copy)]
+enum Struck {
+    /// They become its one note.
+    Replaces,
+    /// Its note joins them, the key before it being held.
+    Joins,
+}
+
+/// What the keys of a keyboard write.
+impl Session {
+    /// The commands of `voices` and `spanners`, or `None` where a staff stops
+    /// short of a bar they are in, which `rewrite` cannot replace.
+    fn rewritten(&self, voices: &[Rewritten], spanners: Vec<Vec<Spanner>>) -> Option<Vec<Command>> {
+        let end = voices.iter().map(|voice| voice.measure + 1).max()?;
+        let staves = self.score.parts.iter().flat_map(|part| &part.staves);
+        staves
+            .into_iter()
+            .all(|staff| staff.measures.len() >= end)
+            .then(|| self.rewrite(voices, spanners))
+    }
+
+    /// The voice of each bar `places` are in, as it stands.
+    fn voices_at(&self, places: &[EventAt]) -> Vec<Rewritten> {
+        let mut voices: Vec<Rewritten> = Vec::new();
+        for &at in places {
+            if voices.last().is_none_or(|held| held.measure != at.measure) {
+                let voice = self.voice_at(at);
+                voices.push(Rewritten {
+                    part: at.part,
+                    staff: at.staff,
+                    measure: at.measure,
+                    number: voice.number,
+                    events: voice.events.clone(),
+                });
+            }
+        }
+        voices
+    }
+
+    fn spanners(&self) -> Vec<Vec<Spanner>> {
+        self.score
+            .parts
+            .iter()
+            .map(|part| part.spanners.clone())
+            .collect()
+    }
+
+    /// What makes `key` the one note of each chord of `places`, or of its grace
+    /// group `grace`, or adds it to them. Curves stay with the note that is
+    /// left, ties between the chords included.
+    fn struck(
+        &self,
+        places: &[EventAt],
+        grace: Option<usize>,
+        key: &Note,
+        struck: Struck,
+    ) -> Option<Vec<Command>> {
+        let mut voices = self.voices_at(places);
+        let mut mint = Mint(self.score.unminted());
+        // Each note there was, with the one it becomes.
+        let mut kept: HashMap<Id, Id> = HashMap::new();
+        let mut changed = false;
+        for &at in places {
+            let voice = voices.iter_mut().find(|held| held.measure == at.measure)?;
+            let Some(Event::Chord(chord)) = voice.events.get_mut(at.event) else {
+                return None;
+            };
+            let notes = match grace {
+                Some(grace) => &mut chord.graces.get_mut(grace)?.notes,
+                None => &mut chord.notes,
+            };
+            match struck {
+                Struck::Replaces => {
+                    let note = repitched(notes, key);
+                    changed |= notes.iter().any(|held| held.placement != note.placement);
+                    kept.extend(notes.iter().map(|held| (held.id, note.id)));
+                    *notes = vec![note];
+                }
+                Struck::Joins => {
+                    notes.push(Note {
+                        id: mint.id(),
+                        ..key.clone()
+                    });
+                    // From the bottom of the chord up.
+                    notes.sort_by_key(|note| {
+                        let alter = note.pitch().map(|pitch| pitch.alter_quarters);
+                        (staffpos::diatonic(note), alter)
+                    });
+                }
+            }
+        }
+        let mut spanners = self.spanners();
+        let curves = &mut spanners[places.first()?.part];
+        let mut tied = HashSet::new();
+        curves.retain_mut(|curve| {
+            let now = |id: Id| *kept.get(&id).unwrap_or(&id);
+            let (from, to) = (now(curve.from), now(curve.to));
+            // Between two notes of one chord there is nothing left to join.
+            let closed = from == to && curve.from != curve.to;
+            let tie = curve.kind == SpannerKind::Tie;
+            // A tie out of the chords would now join two pitches.
+            let parted =
+                tie && changed && kept.contains_key(&curve.from) != kept.contains_key(&curve.to);
+            let touched = kept.contains_key(&curve.from);
+            (curve.from, curve.to) = (from, to);
+            !closed && !parted && !(tie && touched && !tied.insert((from, to)))
+        });
+        self.rewritten(&voices, spanners)
+    }
+
+    /// What makes the rests of `unit` one chord of `note`, as long as they were:
+    /// cut and tied at barlines and beats like any note, and a member of a
+    /// tuplet in its place. The first piece takes the id of the first rest,
+    /// which lines may end on.
+    fn sounded_rests(&self, unit: &[EventAt], note: &Note) -> Option<Sounded> {
+        let first = *unit.first()?;
+        let Some(Event::Rest(rest)) = self.score.event(first) else {
+            return None;
+        };
+        let mut rests = Vec::with_capacity(unit.len());
+        for &at in unit {
+            rests.push((at, self.onset_of(at)?, self.score.event(at)?));
+        }
+        let mut mint = Mint(self.score.unminted());
+
+        // Each piece as its bar, its position there and its value.
+        let mut spelled = Vec::new();
+        let mut used = 0;
+        let free = self.free_at(first.part, first.staff, first.measure);
+        for share in rests.chunk_by(|a, b| a.0.measure == b.0.measure) {
+            let (at, mut position, _) = share[0];
+            let time = self.in_force(at.part, at.staff, at.measure)?.time;
+            // Alone in its voice, a whole-bar rest is as long as the bar.
+            let alone = self.voice_at(at).events.len() == 1;
+            let length: Beats = share
+                .iter()
+                .map(|&(at, _, event)| match event.duration() {
+                    Duration::Measure if alone => self.bar_end(at.measure),
+                    _ => event.whole_notes(&time),
+                })
+                .sum();
+            let end = position + length;
+            used += share.len();
+            // One rest written as a value stays that value.
+            if let (1, written @ Duration::Written { .. }) = (unit.len(), rest.duration) {
+                spelled.push((at.measure, position, written));
+            } else if free {
+                // With no beat to cut at, silence no one value writes gives
+                // its first rest alone.
+                if let Some(value) = filled_value(length, &time) {
+                    spelled.push((at.measure, position, value));
+                } else {
+                    spelled.push((at.measure, position, share[0].2.duration()));
+                    used = 1;
+                }
+            } else {
+                for value in chord_spelling(position, length, &time)? {
+                    spelled.push((at.measure, position, value));
+                    position += value.whole_notes(&time);
+                }
+            }
+            // A voice that stops short of its bar leaves a gap no tie crosses.
+            if free || end < self.bar_end(at.measure) {
+                break;
+            }
+        }
+        // A whole-bar rest is no note value.
+        if spelled
+            .iter()
+            .any(|(.., value)| !matches!(value, Duration::Written { .. }))
+        {
+            return None;
+        }
+        rests.truncate(used);
+        let unit = &unit[..used];
+
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), spelled.first()?.2);
+        chord.id = rest.id;
+        chord.notes = vec![Note {
+            id: mint.id(),
+            ..note.clone()
+        }];
+        chord.tuplet_start = rest.tuplet_start;
+        chord.tuplet_stop = rest.tuplet_stop;
+        chord.tuplet_style = rest.tuplet_style;
+        chord.fermata = rest.fermata;
+        chord.clef_change = rest.clef_change;
+        chord.cue = rest.cue;
+        let mut laid = pieces(&Event::Chord(chord), spelled, &mut mint);
+
+        for &(at, position, event) in &rests {
+            let held = laid
+                .iter()
+                .rposition(|piece| piece.0 == at.measure && piece.1 <= position)
+                .or_else(|| laid.iter().position(|piece| piece.0 == at.measure))?;
+            let (_, start, piece) = &mut laid[held];
+            let moved = rehomed(event.directions().to_vec(), position, *start);
+            piece.directions_mut().extend(moved);
+        }
+
+        let notes: Vec<Id> = laid.iter().flat_map(|piece| named_by(&piece.2)).collect();
+        let last = laid.last()?.2.id();
+        let removed = rests[1..].iter().map(|held| held.2.id()).collect();
+        let mut spanners = self.spanners();
+        spanners[first.part].extend(notes.windows(2).map(|pair| Spanner {
+            id: mint.id(),
+            ..Spanner::new(SpannerKind::Tie, pair[0], pair[1])
+        }));
+
+        let mut voices = self.voices_at(unit);
+        for voice in &mut voices {
+            let mut taken = unit
+                .iter()
+                .filter(|at| at.measure == voice.measure)
+                .map(|at| at.event);
+            let from = taken.next()?;
+            let to = taken.next_back().unwrap_or(from);
+            let held = laid
+                .iter()
+                .filter(|piece| piece.0 == voice.measure)
+                .map(|piece| piece.2.clone());
+            voice.events.splice(from..=to, held);
+            // A new note would split a written beam it stands in.
+            let beams = if self.free_at(voice.part, voice.staff, voice.measure) {
+                mended_beams(&voice.events.iter().collect::<Vec<_>>())
+            } else {
+                vec![Some(Vec::new()); voice.events.len()]
+            };
+            for (event, beams) in voice.events.iter_mut().zip(beams) {
+                if let (Event::Chord(chord), Some(beams)) = (event, beams) {
+                    chord.beams = beams;
+                }
+            }
+        }
+        Some(Sounded {
+            commands: self.rewritten(&voices, spanners)?,
+            notes,
+            removed,
+            last,
+        })
+    }
+}
+
 /// Where the events of a segment went.
 #[derive(Default)]
 struct Written {
@@ -2138,6 +2461,20 @@ struct Place {
     given: Option<Given>,
     /// The event that ends the run.
     last: Option<Id>,
+    played: Played,
+}
+
+/// What the next key played does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Played {
+    /// It gives the current note its pitch.
+    #[default]
+    Here,
+    /// A key has just given it one, so the next goes on first.
+    Onward,
+    /// A digit set it and stayed, as it was the last: there is none to go on
+    /// to.
+    Spent,
 }
 
 #[derive(Debug, Clone)]
@@ -2157,11 +2494,16 @@ pub struct Lengths {
     place: Place,
     /// A digit was just refused: a dot would fall on the note it did not set.
     refused: bool,
+    /// The keys of the chord just played that are still down.
+    held: BTreeSet<u8>,
     /// The revision after the last step; another one means that something else
     /// edited.
     seen: u64,
     /// The depth of the undo stack then.
     depth: usize,
+    /// Something else has edited since the current unit was read, which may
+    /// have parted its pieces.
+    edited: bool,
     /// By depth of the undo stack: the state before and after each step.
     steps: BTreeMap<usize, (Place, Place)>,
 }
@@ -2280,10 +2622,13 @@ impl Lengths {
                     graces
                 },
                 given: None,
+                played: Played::Here,
             },
             refused: false,
+            held: BTreeSet::new(),
             seen: session.revision(),
             depth: session.undo.len(),
+            edited: false,
             steps: BTreeMap::new(),
         })
     }
@@ -2305,7 +2650,7 @@ impl Lengths {
             return Ok(LengthStep::Ignored);
         }
         let refused = std::mem::take(&mut self.refused);
-        match key {
+        let step = match key {
             LengthKey::Value(value) => self.value(session, value),
             LengthKey::Dot if refused => {
                 self.refused = true;
@@ -2318,7 +2663,249 @@ impl Lengths {
             LengthKey::Rest => self.rest(session),
             LengthKey::Delete => self.delete(session),
             LengthKey::Tuplet => self.tuplet(session),
+        };
+        // Any other key ends a run of played ones, though it does nothing.
+        if self.place.played == Played::Onward {
+            self.place.played = Played::Here;
         }
+        step
+    }
+
+    /// A key of a keyboard going down or up, with `ids` selected. A press is
+    /// acted on only where `accept`; a release always is.
+    ///
+    /// It gives the current note its pitch, and makes a rest a note. One played
+    /// straight after goes on to the next note first, so that keys alone run
+    /// over a rhythm. A key played while one of the chord before is held joins
+    /// that chord.
+    pub fn key(
+        &mut self,
+        session: &mut Session,
+        ids: &[Id],
+        event: KeyEvent,
+        accept: bool,
+    ) -> Result<LengthStep, EditError> {
+        let key = match event {
+            KeyEvent::Down(key) if accept => key,
+            KeyEvent::Down(_) => return Ok(LengthStep::Ignored),
+            KeyEvent::Up(key) => {
+                self.held.remove(&key);
+                return Ok(LengthStep::Ignored);
+            }
+        };
+        if !self.follow(session, ids) {
+            return Ok(LengthStep::Ignored);
+        }
+        self.refused = false;
+        if self.place.played == Played::Onward && !self.held.is_empty() {
+            return self.join(session, key);
+        }
+        let current = session.events_named(&self.place.current);
+        let (Some(&first), Some(&end)) = (current.first(), current.last()) else {
+            return Ok(LengthStep::Ignored);
+        };
+        let graced = self.place.current.iter().any(|&id| session.is_grace(id));
+        // The unit the key is for, and the event that ends its run.
+        let (target, kept) = match self.place.played {
+            Played::Here => (current.clone(), self.place.last),
+            Played::Onward => {
+                let next = if graced {
+                    Some(first)
+                } else {
+                    let passed = *session.tied_chain(end).last().unwrap_or(&end);
+                    session.chord_after(passed)
+                };
+                let Some(next) = next else {
+                    return Ok(self.refuse(LengthRefusal::LastNote));
+                };
+                let unit = session.unit_from(next);
+                let last = session.end_of_run(&current, self.place.last);
+                let kept = if session.ends_run(&current, last) {
+                    session.kept_over(last, first, next)
+                } else {
+                    last
+                };
+                (unit, kept)
+            }
+            Played::Spent => return Ok(self.refuse(LengthRefusal::LastNote)),
+        };
+        // A grace just chosen; going on from one leads to its note.
+        let grace = self
+            .place
+            .current
+            .first()
+            .filter(|_| graced && self.place.played == Played::Here)
+            .and_then(|&id| match session.score.locate(id)? {
+                Located::Grace { grace, .. } | Located::GraceNote { grace, .. } => Some(grace),
+                _ => None,
+            });
+        let Some(&at) = target.first() else {
+            return Ok(LengthStep::Ignored);
+        };
+        let Some(note) = session
+            .caret_at(at)
+            .and_then(|caret| session.keyed_note(caret, key))
+        else {
+            return Ok(self.refuse(LengthRefusal::NoPlace));
+        };
+        let kept = session.end_of_run(&target, kept);
+
+        // What is current once the key is in, and where rests are made a note,
+        // those gone and the piece that ends it.
+        let (commands, unit, replaced) = if let Some(grace) = grace {
+            let Some(commands) = session.struck(&[at], Some(grace), &note, Struck::Replaces) else {
+                return Ok(self.refuse(LengthRefusal::NoPlace));
+            };
+            let unit = match session.score.event(at) {
+                Some(Event::Chord(chord)) => chord
+                    .graces
+                    .get(grace)
+                    .and_then(|grace| grace.notes.first())
+                    .map(|note| vec![note.id]),
+                _ => None,
+            };
+            (commands, unit.unwrap_or_default(), None)
+        } else if matches!(session.score.event(at), Some(Event::Chord(_))) {
+            let chain = session.tied_chain(at);
+            let Some(commands) = session.struck(&chain, None, &note, Struck::Replaces) else {
+                return Ok(self.refuse(LengthRefusal::NoPlace));
+            };
+            let unit = target
+                .iter()
+                .filter_map(|&at| Some((at, session.score.event(at)?)))
+                .flat_map(|(at, event)| match event {
+                    Event::Chord(chord) if chain.contains(&at) => vec![chord.notes[0].id],
+                    other => named_by(other),
+                })
+                .collect();
+            (commands, unit, None)
+        } else {
+            let Some(sounded) = session.sounded_rests(&target, &note) else {
+                return Ok(self.refuse(LengthRefusal::NoPlace));
+            };
+            let ends = (sounded.removed, sounded.last);
+            (sounded.commands, sounded.notes, Some(ends))
+        };
+        // The run may end on a rest that is now part of the note.
+        let kept = match replaced {
+            Some((removed, last)) if kept.is_some_and(|id| removed.contains(&id)) => Some(last),
+            _ => kept,
+        };
+        let mut step = self.finish(
+            session,
+            commands,
+            |session, place| {
+                let events = session.events_named(&unit);
+                place.last = session.end_of_run(&events, kept);
+                place.current = unit;
+                place.given = None;
+                place.played = Played::Onward;
+            },
+            false,
+        )?;
+        if let LengthStep::Done { heard, .. } = &mut step {
+            *heard = if grace.is_some() {
+                self.place.current.clone()
+            } else {
+                session.sounded(&self.place.current)
+            };
+        }
+        self.held.insert(key);
+        Ok(step)
+    }
+
+    /// Adds the note of a key to the chord just played, on every piece tied to
+    /// it.
+    fn join(&mut self, session: &mut Session, key: u8) -> Result<LengthStep, EditError> {
+        let current = session.events_named(&self.place.current);
+        let Some(&first) = current.first() else {
+            return Ok(LengthStep::Ignored);
+        };
+        let grace = self
+            .place
+            .current
+            .first()
+            .and_then(|&id| match session.score.locate(id)? {
+                Located::Grace { grace, .. } | Located::GraceNote { grace, .. } => Some(grace),
+                _ => None,
+            });
+        let Some(note) = session
+            .caret_at(first)
+            .and_then(|caret| session.keyed_note(caret, key))
+        else {
+            return Ok(self.refuse(LengthRefusal::NoPlace));
+        };
+        let chain = match grace {
+            Some(_) => vec![first],
+            None => session.tied_chain(first),
+        };
+        let chords: Vec<Chord> = chain
+            .iter()
+            .filter_map(|&at| match session.score.event(at)? {
+                Event::Chord(chord) => Some(chord.clone()),
+                Event::Rest(_) => None,
+            })
+            .collect();
+        // Two drums may share a line and a head, where a second note would only
+        // be drawn over the first.
+        let same = |held: &Note| match (held.placement, note.placement) {
+            (
+                NotePlacement::Unpitched { display, .. },
+                NotePlacement::Unpitched { display: at, .. },
+            ) => display == at && held.head == note.head,
+            (held, new) => held == new,
+        };
+        let had = chords.iter().flat_map(|chord| match grace {
+            Some(grace) => chord
+                .graces
+                .get(grace)
+                .map_or(&[][..], |grace| &grace.notes),
+            None => &chord.notes,
+        });
+        if chords.is_empty() || had.into_iter().any(same) {
+            self.held.insert(key);
+            return Ok(LengthStep::Ignored);
+        }
+        let (commands, added) = if grace.is_some() {
+            let Some(commands) = session.struck(&chain, grace, &note, Struck::Joins) else {
+                return Ok(self.refuse(LengthRefusal::NoPlace));
+            };
+            (commands, None)
+        } else {
+            let ChordAddition {
+                commands, added, ..
+            } = session.chord_addition(&chords, &note);
+            (commands, added.first().copied())
+        };
+        let graced = grace.is_some();
+        let mut step = self.finish(
+            session,
+            commands,
+            |session, place| {
+                if !graced {
+                    let events = session.events_named(&place.current);
+                    place.current = session.names(&events);
+                }
+                place.played = Played::Onward;
+            },
+            false,
+        )?;
+        if let LengthStep::Done { heard, .. } = &mut step {
+            // A grace added to sounds by the note that is selected.
+            *heard = added.map_or_else(|| self.place.current.clone(), |note| vec![note]);
+        }
+        self.held.insert(key);
+        Ok(step)
+    }
+
+    fn refuse(&mut self, refusal: LengthRefusal) -> LengthStep {
+        self.place.given = None;
+        LengthStep::Refused(refusal)
+    }
+
+    /// Forgets which keys are held: mode left, sources changed.
+    pub fn release_all(&mut self) {
+        self.held.clear();
     }
 
     /// Takes over what changed since the last step: an edit made otherwise and
@@ -2331,7 +2918,9 @@ impl Lengths {
                 self.steps.retain(|&depth, _| depth <= kept);
             }
             self.place.given = None;
+            self.place.played = Played::Here;
             self.refused = false;
+            self.edited = true;
             self.seen = session.revision();
             self.depth = session.undo.len();
         }
@@ -2353,10 +2942,12 @@ impl Lengths {
             }
         } else if !was_graced
             && events.iter().all(|at| held.contains(at))
-            && session.one_unit(&held)
+            // A unit a key or a digit made is one, however its pieces read.
+            && (!self.edited || session.one_unit(&held))
         {
             // With any note added to a chord since.
             self.place.current = session.names(&held);
+            self.edited = false;
             return true;
         }
         let unit = session.unit_over(first);
@@ -2367,8 +2958,10 @@ impl Lengths {
             last: session.end_of_run(&unit, kept),
             current: if graced { chosen } else { session.names(&unit) },
             given: None,
+            played: Played::Here,
         };
         self.refused = false;
+        self.edited = false;
         true
     }
 
@@ -2387,6 +2980,7 @@ impl Lengths {
         } else {
             Some(session.apply(commands)?)
         };
+        self.place.played = Played::Here;
         to(session, &mut self.place);
         self.seen = session.revision();
         self.depth = session.undo.len();
@@ -2448,6 +3042,9 @@ impl Lengths {
                     .last()
                     .filter(|_| !session.ends_run(&unit, moved.last))
                     .and_then(|&end| session.shown_beside(end, true));
+                if next.is_none() {
+                    place.played = Played::Spent;
+                }
                 place.current = next.map_or_else(
                     || moved.unit.clone(),
                     |next| session.names(&session.unit_from(next)),
@@ -2493,10 +3090,15 @@ impl Lengths {
         let current = session.events_named(&self.place.current);
         let same = current == target;
         let follows = !same && current.first() == session.shown_beside(end, true).as_ref();
+        // A dot leaves the note a digit ended on the last.
+        let spent = self.place.played == Played::Spent;
         self.finish(
             session,
             moved.commands,
             |session, place| {
+                if spent {
+                    place.played = Played::Spent;
+                }
                 if same {
                     place.current.clone_from(&moved.unit);
                 } else if follows {
@@ -2722,12 +3324,16 @@ impl Lengths {
                 .collect();
             session.tie_toggle(&notes)
         });
+        let spent = self.place.played == Played::Spent;
         match commands {
             Some(commands) => self.finish(
                 session,
                 commands,
                 |_, place| {
                     place.given.take_if(|given| given.tripled);
+                    if spent {
+                        place.played = Played::Spent;
+                    }
                 },
                 false,
             ),
@@ -2798,7 +3404,11 @@ impl Lengths {
                 };
                 let ending = members.last().map_or(&[][..], Vec::as_slice);
                 if block.is_empty() {
-                    place.current = after(ending).map_or_else(|| ending.to_vec(), unit_at);
+                    let next = after(ending);
+                    if next.is_none() {
+                        place.played = Played::Spent;
+                    }
+                    place.current = next.map_or_else(|| ending.to_vec(), unit_at);
                     place.last = last;
                 } else if let Some(ids) = member.and_then(|member| members.get(member)) {
                     let first = ids.first().and_then(|&id| session.event_holding(id));
@@ -2834,13 +3444,7 @@ impl Lengths {
         } else if !session.ends_run(&current, last) {
             (session.shown_beside(end, true), false)
         } else {
-            let mut next = session.shown_beside(end, true);
-            while let Some(at) = next
-                && !matches!(session.score.event(at), Some(Event::Chord(_)))
-            {
-                next = session.shown_beside(at, true);
-            }
-            (next, true)
+            (session.chord_after(end), true)
         };
         let Some(found) = found else {
             return LengthStep::Ignored;
@@ -2866,6 +3470,7 @@ impl Lengths {
                 last
             },
             current,
+            played: Played::Here,
         };
         LengthStep::Done {
             changed: None,
@@ -2896,9 +3501,14 @@ impl Lengths {
             }
             None => {
                 self.place.given = None;
+                self.place.played = Played::Here;
+                // What was redone or undone is an edit made otherwise.
+                self.edited = true;
                 Vec::new()
             }
         };
+        // A held key joins no chord an undo has come back to.
+        self.held.clear();
         self.refused = false;
         self.seen = session.revision();
         self.depth = session.undo.len();
@@ -2917,6 +3527,7 @@ impl Lengths {
     /// under the pointer.
     pub fn touched(&mut self) {
         self.place.given = None;
+        self.place.played = Played::Here;
         self.refused = false;
     }
 
