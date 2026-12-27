@@ -1053,6 +1053,11 @@ const ODE: &str = "E4:4 E4:4 F4:4 G4:4 | G4:4 F4:4 E4:4 D4:4 | C4:4 C4:4 D4:4 E4
      | E4:4. D4:8 D4:2 | E4:4 E4:4 F4:4 G4:4 | G4:4 F4:4 E4:4 D4:4 | C4:4 C4:4 D4:4 E4:4 \
      | D4:4. C4:8 C4:2";
 
+/// Without its first bar, the pickup.
+const GRACE: &str = "G4:2 B4:8 G4:8 | B4:2 A4:4 | G4:2 E4:4 | D4:2 D4:4 | G4:2 B4:8 G4:8 \
+     | B4:2 A4:4 | D5:2.~ | D5:4 r:4 B4:4 | D5:4. B4:8 D5:8 B4:8 | G4:2 D4:4 \
+     | E4:4. G4:8 G4:8 E4:8 | D4:2 D4:4 | G4:2 B4:8 G4:8 | B4:2 A4:4 | G4:2.~ | G4:2";
+
 const ROW: &str = "C4:4. C4:4. | C4:4 D4:8 E4:4. | E4:4 D4:8 E4:4 F4:8 | G4:2. \
      | C5:8 C5:8 C5:8 G4:8 G4:8 G4:8 | E4:8 E4:8 E4:8 C4:8 C4:8 C4:8 \
      | G4:4 F4:8 E4:4 D4:8 | C4:2.";
@@ -1160,6 +1165,9 @@ struct Mode {
     lengths: Lengths,
     selected: Vec<Id>,
     presses: usize,
+    /// Each key pressed, with the bar and the first piece of the unit that was
+    /// current after it.
+    log: Vec<(String, usize, String)>,
 }
 
 impl Mode {
@@ -1170,6 +1178,7 @@ impl Mode {
             session,
             lengths,
             presses: 0,
+            log: Vec::new(),
         }
     }
 
@@ -1198,7 +1207,9 @@ impl Mode {
     }
 
     /// A key that does something: whether it edited.
-    fn press(&mut self, key: &str) -> bool {
+    fn press(&mut self, written: &str) -> bool {
+        let key = written;
+        let name = written.to_owned();
         let key = match key {
             "." => LengthKey::Dot,
             "t" => LengthKey::Tie,
@@ -1210,10 +1221,32 @@ impl Mode {
                 _ => unreachable!("a digit"),
             }),
         };
-        match self.step(key) {
+        let edited = match self.step(key) {
             LengthStep::Done { changed, .. } => changed.is_some(),
             step => panic!("{key:?} did nothing: {step:?}"),
-        }
+        };
+        let (bar, token) = self.current_token();
+        self.log.push((name, bar, token));
+        edited
+    }
+
+    /// The bar and the token of the first selected event.
+    fn current_token(&self) -> (usize, String) {
+        let score = self.session.score();
+        score.parts[0].staves[0]
+            .measures
+            .iter()
+            .enumerate()
+            .flat_map(|(bar, measure)| {
+                let voices = measure.voices.iter().filter(|voice| voice.number == 1);
+                voices.flat_map(move |voice| voice.events.iter().map(move |event| (bar, event)))
+            })
+            .find(|(_, event)| match event {
+                Event::Chord(chord) => self.selected.contains(&chord.notes[0].id),
+                Event::Rest(rest) => self.selected.contains(&rest.id),
+            })
+            .map(|(bar, event)| (bar, token(score, event)))
+            .expect("the current unit is in the voice")
     }
 
     fn presses(&mut self, keys: &str) {
@@ -1759,4 +1792,348 @@ fn mode_digit_on_a_grace_goes_to_its_note() {
         mode.lengths.caret(&mode.session).map(|caret| caret.onset),
         Some(Beats::default())
     );
+}
+
+#[test]
+fn rest_grace_takes_44_steps() {
+    let melody = melody(GRACE);
+    let mut mode = played((3, 4), &melody, 16, font_or_skip!());
+    assert_eq!(melody.len(), 36);
+
+    give_lengths(&mut mode, &melody);
+
+    assert_eq!(mode.presses, 44);
+    // The last note is a half, and a rest fills its bar.
+    assert_eq!(mode.read(), format!("{GRACE} r:4"));
+    // From the first of the two tied notes in the seventh bar on.
+    let from = mode
+        .log
+        .iter()
+        .position(|(key, bar, token)| (key.as_str(), *bar, token.as_str()) == ("4", 6, "D5:8"))
+        .expect("the A before them leads to the first of them")
+        + 1;
+    let table: Vec<(&str, usize, &str)> = mode.log[from..from + 7]
+        .iter()
+        .map(|(key, bar, token)| (key.as_str(), *bar, token.as_str()))
+        .collect();
+    assert_eq!(
+        table,
+        [
+            // The second D, by itself though tied to from the third key on.
+            ("2", 6, "D5:8"),
+            (".", 7, "D5:8"),
+            ("t", 7, "D5:8"),
+            ("4", 7, "B4:8"),
+            ("0", 7, "r:8"),
+            ("4", 7, "B4:8"),
+            ("4", 8, "D5:8"),
+        ]
+    );
+}
+
+#[test]
+fn rest_goes_before_the_current_note() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 D4:4 E4:4 F4:4 |"), font);
+    let third = at(&session, 0, 2);
+    let mut mode = Mode::on(session, third);
+
+    assert!(mode.press("0"));
+
+    assert_eq!(mode.read(), "C4:4 D4:4 r:4 E4:4 | F4:4 r:4 r:2");
+    assert_eq!(mode.current_token(), (0, "r:4".to_owned()));
+    // On a rest it does nothing.
+    assert_eq!(mode.step(LengthKey::Rest), LengthStep::Ignored);
+    // The rest takes its own length, and the note is next.
+    mode.press("8");
+    assert_eq!(mode.read(), "C4:4 D4:4 r:8 E4:4 F4:8~ | F4:8 r:8 r:4 r:2");
+    assert_eq!(mode.current_token(), (0, "E4:4".to_owned()));
+}
+
+#[test]
+fn rest_has_the_value_of_the_whole_note_undotted() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 D4:4 E4:4 F4:4~ | F4:2 r:2 |"), font);
+    let cut = at(&session, 0, 3);
+    let mut mode = Mode::on(session, cut);
+
+    mode.press("0");
+
+    // Three quarters are a dotted half, and the rest a half.
+    assert_eq!(mode.read(), "C4:4 D4:4 E4:4 r:4 | r:4 F4:2. | r:w");
+}
+
+#[test]
+fn rest_in_a_tuplet_is_refused() {
+    let font = font_or_skip!();
+    let session = open(tripled(), font);
+    let member = at(&session, 0, 4);
+    let mut mode = Mode::on(session, member);
+    let before = json(&mode.session);
+
+    assert_eq!(
+        mode.step(LengthKey::Rest),
+        LengthStep::Refused(LengthRefusal::NoRoomInTuplet)
+    );
+    assert_eq!(json(&mode.session), before);
+}
+
+#[test]
+fn rest_twice_puts_in_one() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 D4:4 E4:4 F4:4 |"), font);
+    let third = at(&session, 0, 2);
+    let mut mode = Mode::on(session, third);
+    mode.presses("0 >");
+    let once = json(&mode.session);
+
+    assert!(!mode.press("0"));
+
+    assert_eq!(json(&mode.session), once);
+    assert_eq!(mode.current_token(), (0, "r:4".to_owned()));
+}
+
+#[test]
+fn rest_between_tied_notes_takes_the_tie_off() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 D4:4~ D4:4 E4:4 |"), font);
+    let first = at(&session, 0, 1);
+    let mut mode = Mode::on(session, first);
+    mode.presses("4");
+    assert_eq!(mode.current_token(), (0, "D4:4".to_owned()));
+
+    mode.press("0");
+
+    assert_eq!(mode.read(), "C4:4 D4:4 r:4 D4:4 | E4:4 r:4 r:2");
+    assert!(mode.session.score().parts[0].spanners.is_empty());
+}
+
+#[test]
+fn rest_in_free_time_grows_the_bar() {
+    let font = font_or_skip!();
+    let mut score = common("C4:4 D4:4~ D4:4 E4:4 |");
+    score.parts[0].staves[0].measures[0].attributes.time = Some(TimeSignature::Free);
+    let session = open(score, font);
+    let second = at(&session, 0, 2);
+    let mut mode = Mode::on(session, second);
+
+    mode.press("0");
+
+    assert_eq!(voice(&mode.session, 0, 1), "C4:4 D4:4 r:4 D4:4 E4:4 | r:w");
+    assert!(mode.session.score().parts[0].spanners.is_empty());
+    // And shrinks again.
+    mode.press("<");
+    mode.lengths.touched();
+    let delete = mode.step(LengthKey::Delete);
+    assert!(matches!(
+        delete,
+        LengthStep::Done {
+            changed: Some(_),
+            ..
+        }
+    ));
+    assert_eq!(voice(&mode.session, 0, 1), "C4:4 r:4 D4:4 E4:4 | r:w");
+}
+
+/// Presses Delete, which has no written key.
+fn delete(mode: &mut Mode) -> bool {
+    let before = bar_lengths(mode.session.score());
+    let step = mode.step(LengthKey::Delete);
+    assert_eq!(bar_lengths(mode.session.score())[..before.len()], before);
+    match step {
+        LengthStep::Done { changed, .. } => changed.is_some(),
+        LengthStep::Ignored => false,
+        step => panic!("refused: {step:?}"),
+    }
+}
+
+#[test]
+fn delete_closes_the_gap_over_barlines() {
+    let font = font_or_skip!();
+    let score = common("C4:4 D4:4 E4:4 F4:4 | G4:4 A4:4 r:2 |");
+    let session = open(score.clone(), font);
+    let second = at(&session, 0, 1);
+    let mut mode = Mode::on(session, second);
+
+    assert!(delete(&mut mode));
+
+    assert_eq!(mode.read(), "C4:4 E4:4 F4:4 G4:4 | A4:4 r:4 r:2 | r:w");
+    // The next is current.
+    assert_eq!(mode.current_token(), (0, "E4:4".to_owned()));
+    mode.history(false);
+    same(&mode.session, &score);
+    assert_eq!(mode.current_token(), (0, "D4:4".to_owned()));
+}
+
+#[test]
+fn delete_of_a_rest_pulls_the_music_up() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 r:4 D4:4 E4:4 | F4:4 r:4 r:2 |"), font);
+    let rest = at(&session, 0, 1);
+    let mut mode = Mode::on(session, rest);
+
+    assert!(delete(&mut mode));
+
+    assert_eq!(mode.read(), "C4:4 D4:4 E4:4 F4:4 | r:w | r:w");
+    assert_eq!(mode.current_token(), (0, "D4:4".to_owned()));
+    // The silence after the last note has nothing to pull up.
+    let session = open(common("C4:4 D4:4 r:2 |"), font_or_skip!());
+    let silence = at(&session, 0, 2);
+    let mut mode = Mode::on(session, silence);
+    assert!(!delete(&mut mode));
+    assert_eq!(mode.read(), "C4:4 D4:4 r:2 | r:w");
+}
+
+#[test]
+fn delete_takes_every_piece_of_a_cut_note() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 D4:4 E4:4 F4:4~ | F4:4 G4:4 r:2 |"), font);
+    let tail = at(&session, 1, 0);
+    let mut mode = Mode::on(session, tail);
+
+    assert!(delete(&mut mode));
+
+    assert_eq!(mode.read(), "C4:4 D4:4 E4:4 G4:4 | r:w | r:w");
+    assert!(mode.session.score().parts[0].spanners.is_empty());
+    assert_eq!(mode.current_token(), (0, "G4:4".to_owned()));
+}
+
+#[test]
+fn delete_of_the_last_note_keeps_the_end() {
+    let font = font_or_skip!();
+    let score = common("C4:4 D4:4 E4:4 F4:4 | | G4:4 A4:4 B4:4 C5:4");
+    let session = open(score.clone(), font);
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+    // The run now fills into the gap, up to the music after it.
+    mode.presses("1 > >");
+    assert_eq!(mode.current_token(), (1, "F4:4".to_owned()));
+
+    assert!(delete(&mut mode));
+
+    // The unit before is the last now, and current.
+    assert_eq!(mode.current_token(), (1, "E4:4".to_owned()));
+    mode.press("2");
+    assert_eq!(mode.read(), "C4:1 | D4:4 E4:2 r:4 | G4:4 A4:4 B4:4 C5:4");
+    let after = &mode.session.score().parts[0].staves[0].measures[2];
+    assert_eq!(*after, score.parts[0].staves[0].measures[2]);
+}
+
+#[test]
+fn delete_puts_hyphens_right() {
+    let font = font_or_skip!();
+    let mut score = common("C4:4 D4:4 E4:4 r:4 |");
+    for (index, (text, syllabic)) in [
+        ("al", Syllabic::Begin),
+        ("le", Syllabic::Middle),
+        ("lu", Syllabic::End),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        chord_at_mut(&mut score, 0, index).lyrics = vec![Lyric {
+            number: 1,
+            text: text.to_owned(),
+            syllabic,
+            extend: false,
+            align: LyricAlign::Center,
+        }];
+    }
+    let session = open(score, font);
+    let third = at(&session, 0, 2);
+    let mut mode = Mode::on(session, third);
+
+    assert!(delete(&mut mode));
+
+    let sung = |mode: &Mode| -> Vec<(String, Syllabic)> {
+        let bar = &mode.session.score().parts[0].staves[0].measures[0];
+        bar.voices[0]
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Chord(chord) => chord.lyrics.first(),
+                Event::Rest(_) => None,
+            })
+            .map(|lyric| (lyric.text.clone(), lyric.syllabic))
+            .collect()
+    };
+    assert_eq!(
+        sung(&mode),
+        [
+            ("al".to_owned(), Syllabic::Begin),
+            ("le".to_owned(), Syllabic::End)
+        ]
+    );
+}
+
+#[test]
+fn delete_leaves_chord_names_in_place_and_keeps_a_dynamic() {
+    let font = font_or_skip!();
+    let mut score = common("C4:4 D4:4 E4:4 F4:4 |");
+    let name = mark(DirectionKind::Harmony(
+        Harmony::parse("G").expect("a chord name"),
+    ));
+    let soft = mark(DirectionKind::Dynamic("p".to_owned()));
+    chord_at_mut(&mut score, 0, 1).directions = vec![name.clone(), soft.clone()];
+    let session = open(score, font);
+    let second = at(&session, 0, 1);
+    let mut mode = Mode::on(session, second);
+
+    assert!(delete(&mut mode));
+
+    assert_eq!(mode.read(), "C4:4 E4:4 F4:4 r:4 | r:w");
+    let bar = &mode.session.score().parts[0].staves[0].measures[0];
+    assert_eq!(bar.voices[0].events[1].directions(), [name, soft]);
+}
+
+#[test]
+fn delete_in_a_tuplet_leaves_a_rest() {
+    let font = font_or_skip!();
+    let session = open(tripled(), font);
+    let member = at(&session, 0, 4);
+    let mut mode = Mode::on(session, member);
+
+    assert!(delete(&mut mode));
+
+    let bar = &mode.session.score().parts[0].staves[0].measures[0];
+    assert_eq!(bar.voices[0].events.len(), 6);
+    assert!(matches!(bar.voices[0].events[4], Event::Rest(_)));
+    assert_eq!(mode.selected, [bar.voices[0].events[4].id()]);
+    assert!(!delete(&mut mode));
+}
+
+#[test]
+fn delete_of_a_grace_goes_to_its_note() {
+    let font = font_or_skip!();
+    let mut session = open(common("C4:4 D4:4 E4:4 F4:4 |"), font);
+    let entry = session
+        .grace_toggle(&[at(&session, 0, 0)])
+        .expect("a grace of the next note");
+    session.apply(entry.commands).expect("a good batch");
+    let grace = entry.entered[0];
+    let note = at(&session, 0, 0);
+    let mut mode = Mode::on(session, grace);
+
+    assert!(delete(&mut mode));
+
+    assert_eq!(mode.selected, [note]);
+    assert!(mode.session.score().locate(grace).is_none());
+}
+
+/// Such a line does nothing, and moving its end to a note would turn it on.
+#[test]
+fn delete_drops_an_octave_line_that_ended_on_the_rest() {
+    let font = font_or_skip!();
+    let mut score = common("C5:4 D5:4 r:4 E5:4 |");
+    let from = chord_at(&score, 0, 0).id;
+    let to = score.parts[0].staves[0].measures[0].voices[0].events[2].id();
+    curve(&mut score, SpannerKind::OctaveLine { octaves: 1 }, from, to);
+    let session = open(score, font);
+    let rest = at(&session, 0, 2);
+    let mut mode = Mode::on(session, rest);
+
+    assert!(delete(&mut mode));
+
+    assert_eq!(mode.read(), "C5:4 D5:4 E5:4 r:4 | r:w");
+    assert!(mode.session.score().parts[0].spanners.is_empty());
 }

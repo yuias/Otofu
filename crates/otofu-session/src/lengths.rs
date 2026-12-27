@@ -19,7 +19,7 @@ use std::ops::Range;
 
 use otofu_model::{
     Beats, ClefShape, Command, Direction, Duration, EditError, Event, EventAt, Id, Located,
-    NoteValue, Spanner, SpannerKind, TimeSignature, Voice,
+    NoteValue, Rest, Spanner, SpannerKind, TimeSignature, Voice, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -131,6 +131,16 @@ impl Run {
     }
 }
 
+/// What happens to the first unit of a run.
+#[derive(Debug, Clone, Copy)]
+enum Change {
+    Length(Duration),
+    /// A rest of this length goes in front of it.
+    RestBefore(Duration),
+    /// It is taken out. It is to be silence already.
+    Remove,
+}
+
 /// What one unit is written as where it comes to stand.
 enum Segment {
     /// A chord, or a rest that says something, at the length of one value where
@@ -207,7 +217,13 @@ impl Session {
         }
 
         let mut mint = Mint(self.score.unminted());
-        let plan = self.movement(at, number, extent, duration, last, &mut mint)?;
+        let change = Change::Length(duration);
+        let plan = self.movement(at, number, extent, change, last, &mut mint)?;
+        self.moved(plan)
+    }
+
+    /// The commands that write a plan.
+    fn moved(&mut self, plan: Plan) -> Result<Moved, LengthRefusal> {
         if plan.voices.is_empty() {
             return Ok(Moved {
                 commands: Vec::new(),
@@ -233,6 +249,118 @@ impl Session {
             unit: plan.unit,
             last: plan.last,
         })
+    }
+
+    /// A rest of `duration` in front of the event at `at`, the rest of the run
+    /// moving on by as much.
+    fn rest_before(
+        &mut self,
+        at: EventAt,
+        duration: Duration,
+        last: Option<Id>,
+    ) -> Result<Moved, LengthRefusal> {
+        let voice = self.voice_at(at);
+        let number = voice.number;
+        if self.free_at(at.part, at.staff, at.measure) {
+            // The bar just grows.
+            let mut rest = Event::Rest(Rest::new(duration));
+            Mint(self.score.unminted()).adopt(&mut rest);
+            let unit = vec![rest.id()];
+            let insert = Command::InsertEvent {
+                voice: VoiceRef {
+                    measure: self.score.parts[at.part].staves[at.staff].measures[at.measure].id,
+                    number,
+                },
+                after: at
+                    .event
+                    .checked_sub(1)
+                    .map(|before| voice.events[before].id()),
+                event: rest,
+            };
+            return Ok(Moved {
+                commands: self.mended(vec![insert]),
+                unit,
+                last,
+            });
+        }
+        let extent = self.names(&self.unit_from(at));
+        let mut mint = Mint(self.score.unminted());
+        let change = Change::RestBefore(duration);
+        let plan = self.movement(at, number, Some(&extent), change, last, &mut mint)?;
+        self.moved(plan)
+    }
+
+    /// What takes the unit out: its notes made rests, as anywhere, and then
+    /// that much silence removed, leaving no unit. `None` where nothing would
+    /// move.
+    fn removal_of(
+        &mut self,
+        unit: &[EventAt],
+        chords: &[Id],
+        last: Option<Id>,
+    ) -> Result<Option<Moved>, LengthRefusal> {
+        let Some(&at) = unit.first() else {
+            return Ok(None);
+        };
+        let number = self.voice_at(at).number;
+        // Silence with no note after it in its run.
+        if chords.is_empty()
+            && unit.iter().all(|&at| self.quiet_at(at))
+            && let Some((run, _)) = self.run(at, number, last)
+            && run.items[unit.len().min(run.items.len())..]
+                .iter()
+                .all(|item| run.quiet(&item.event))
+        {
+            return Ok(None);
+        }
+        let mut commands = if chords.is_empty() {
+            Vec::new()
+        } else {
+            self.rest_toggle(chords).ok_or(LengthRefusal::NoPlace)?
+        };
+        let mut mint = Mint(self.score.unminted());
+        let mut rests = Vec::new();
+        for command in &mut commands {
+            if let Command::InsertEvent { event, .. } = command {
+                mint.adopt(event);
+                rests.push(event.id());
+            }
+        }
+        if chords.is_empty() {
+            rests = self.names(unit);
+        }
+
+        if self.free_at(at.part, at.staff, at.measure) {
+            // The bar just shrinks, but a voice is not left with nothing.
+            if self.voice_at(at).events.len() > unit.len() {
+                commands.extend(rests.iter().map(|&id| Command::RemoveEvent { id }));
+            }
+            return Ok(Some(Moved {
+                commands: self.bars_with_lines(commands, &HashMap::new()),
+                unit: Vec::new(),
+                last,
+            }));
+        }
+        // An end named by what is now a rest ends the run at that rest.
+        let gone = last.is_none_or(|id| {
+            self.event_place(id)
+                .is_some_and(|there| unit.contains(&there))
+        });
+        let last = if gone { rests.last().copied() } else { last };
+        let (moved, last) = self
+            .planned(&commands, |silent| {
+                let mut mint = Mint(silent.score.unminted());
+                let plan =
+                    silent.movement(at, number, Some(&rests), Change::Remove, last, &mut mint)?;
+                Ok((silent.rewrite(&plan.voices, plan.spanners), plan.last))
+            })
+            .map_err(|_| LengthRefusal::NoPlace)??;
+        commands.extend(moved);
+        Ok(Some(Moved {
+            commands: self.bars_with_lines(commands, &HashMap::new()),
+            unit: Vec::new(),
+            last,
+        }))
     }
 
     /// The earliest event `ids` name in the voice of the first of them, with
@@ -565,7 +693,7 @@ impl Session {
         at: EventAt,
         number: u8,
         extent: Option<&[Id]>,
-        duration: Duration,
+        change: Change,
         last: Option<Id>,
         mint: &mut Mint<impl Iterator<Item = Id>>,
     ) -> Result<Plan, LengthRefusal> {
@@ -602,8 +730,20 @@ impl Session {
         }
         let end = next - 1;
 
-        let new_length = duration.whole_notes(&run.bars[0].time);
-        let delta = new_length - (run.end_of(changed - 1) - run.items[0].at);
+        let had = run.end_of(changed - 1) - run.items[0].at;
+        // How long the unit, or the rest before it, comes to be, and by how
+        // much that moves what follows.
+        let (new_length, delta) = match change {
+            Change::Length(duration) => {
+                let length = duration.whole_notes(&run.bars[0].time);
+                (length, length - had)
+            }
+            Change::RestBefore(duration) => {
+                let length = duration.whole_notes(&run.bars[0].time);
+                (length, length)
+            }
+            Change::Remove => (zero, -had),
+        };
         if delta == zero {
             let unit: Vec<Id> = run.items[..changed]
                 .iter()
@@ -719,10 +859,28 @@ impl Session {
         let before = self.signs_needed(&run, rewritten.min(scanned));
 
         let mut reached = run.items[0].at;
+        // A clef change of what is taken out, and where it stood.
+        let mut clef = None;
+        if let Change::RestBefore(duration) = change {
+            let rest = Segment::Quiet {
+                spacer: false,
+                directions: Vec::new(),
+                value: Some(duration),
+            };
+            let written = self.lay(&run, rest, reached, new_length, &mut laid, mint)?;
+            for (bar, place) in written.places {
+                unit.extend(named_by(&laid[bar][place].1));
+            }
+        }
         for (order, span) in units.iter().enumerate() {
             let head = &run.items[span.start];
             let length = run.end_of(span.end - 1) - head.at;
-            let shift = if order == 0 { zero } else { delta };
+            // The unit that takes the new length, and those that keep theirs
+            // and move.
+            let resized = order == 0 && matches!(change, Change::Length(_));
+            let taken = order == 0 && matches!(change, Change::Remove);
+            let moved = !resized && !taken;
+            let shift = if resized { zero } else { delta };
             if order > 0 && head.at > reached {
                 self.lay(
                     &run,
@@ -749,6 +907,17 @@ impl Session {
                 run_notes.extend(event.ids());
                 events.push(event);
             }
+            if taken {
+                // What hung on it comes to hang on what moves into its place.
+                let was = run.position(span.start);
+                for event in &events {
+                    stays.push((head.bar, was, event.directions().to_vec()));
+                    if let Some(change) = event.clef_change() {
+                        clef = Some((head.bar, was, change));
+                    }
+                }
+                continue;
+            }
 
             let segment = if run.quiet(&head.event) {
                 Segment::Quiet {
@@ -756,12 +925,15 @@ impl Session {
                         .iter()
                         .all(|event| matches!(event, Event::Rest(rest) if !rest.visible)),
                     directions: travels,
-                    value: (order == 0).then_some(duration),
+                    value: match change {
+                        Change::Length(duration) if resized => Some(duration),
+                        _ => None,
+                    },
                 }
             } else if is_tuplet_member(&head.event) || self.paired(&source, &run, span.start) {
                 Segment::Block(events)
             } else {
-                let value = if order == 0 {
+                let value = if let (true, Change::Length(duration)) = (resized, change) {
                     Some(duration)
                 } else if span.len() == 1 {
                     Some(head.event.duration())
@@ -801,7 +973,7 @@ impl Session {
                 Segment::Sound(Box::new(whole), value)
             };
 
-            let lasts = if order == 0 { new_length } else { length };
+            let lasts = if resized { new_length } else { length };
             let written = self.lay(&run, segment, head.at + shift, lasts, &mut laid, mint)?;
             if written.cut.len() > 1
                 && let (Some(Event::Chord(first)), Some(Event::Chord(final_piece))) =
@@ -824,12 +996,12 @@ impl Session {
             }
             for (bar, place) in &written.places {
                 let event = &mut laid[*bar][*place].1;
-                if order > 0 {
+                if moved {
                     unsign(event, &before);
                     started.extend(event.ids());
                 }
                 ended.extend(event.ids());
-                if order == 0 {
+                if resized {
                     unit.extend(named_by(event));
                 }
                 if !run.quiet(event) {
@@ -929,6 +1101,13 @@ impl Session {
             merged.extend(event.directions().to_vec());
             *event.directions_mut() = merged;
         }
+        if let Some((rel, was, change)) = clef
+            && let Some(held) = laid.get_mut(rel)
+            && let Some((_, event)) = held.iter_mut().rfind(|(start, _)| *start <= was)
+            && event.clef_change().is_none()
+        {
+            *event.clef_change_mut() = Some(change);
+        }
 
         let voices = laid
             .into_iter()
@@ -981,6 +1160,15 @@ impl Session {
                 }
                 SpannerKind::Slur => {}
             }
+        }
+        // A line may end on a rest taken out. The engraver reads an octave line
+        // over chords only, so moving the end to one would change pitches.
+        if matches!(change, Change::Remove) {
+            let gone: HashSet<Id> = run.items[..changed]
+                .iter()
+                .map(|item| item.event.id())
+                .collect();
+            curves.retain(|curve| !gone.contains(&curve.from) && !gone.contains(&curve.to));
         }
         curves.extend(ties.into_iter().map(|(from, to)| Spanner {
             id: mint.id(),
@@ -1776,7 +1964,9 @@ impl Lengths {
             LengthKey::Tie => self.tie(session),
             LengthKey::Next => Ok(self.go(session, true)),
             LengthKey::Previous => Ok(self.go(session, false)),
-            LengthKey::Tuplet | LengthKey::Rest | LengthKey::Delete => Ok(LengthStep::Ignored),
+            LengthKey::Rest => self.rest(session),
+            LengthKey::Delete => self.delete(session),
+            LengthKey::Tuplet => Ok(LengthStep::Ignored),
         }
     }
 
@@ -1972,6 +2162,179 @@ impl Lengths {
                         last: moved.last,
                     });
                 }
+            },
+            false,
+        )
+    }
+
+    /// `0`: a rest of the current note's value before it, or on to the rest
+    /// that stands there.
+    fn rest(&mut self, session: &mut Session) -> Result<LengthStep, EditError> {
+        let current = session.events_named(&self.place.current);
+        let graced = self.place.current.iter().any(|&id| session.is_grace(id));
+        let Some(&first) = current.first() else {
+            return Ok(LengthStep::Ignored);
+        };
+        if graced || matches!(session.score.event(first), Some(Event::Rest(_))) {
+            return Ok(LengthStep::Ignored);
+        }
+        self.place.given = None;
+        // Not one in a bar of silence, which is what is between two runs.
+        let standing = session.shown_beside(first, false).filter(|&before| {
+            matches!(session.score.event(before), Some(Event::Rest(_)))
+                && (before.measure == first.measure
+                    || before.measure + 1 == first.measure && !session.bare(before, before.measure))
+        });
+        if let Some(rest) = standing {
+            let kept = self.place.last;
+            return self.finish(
+                session,
+                Vec::new(),
+                |session, place| {
+                    let unit = session.unit_over(rest);
+                    place.last = session.end_of_run(&unit, kept);
+                    place.current = session.names(&unit);
+                },
+                false,
+            );
+        }
+        if is_tuplet_member(&session.voice_at(first).events[first.event]) {
+            return Ok(LengthStep::Refused(LengthRefusal::NoRoomInTuplet));
+        }
+        let value = session
+            .unit_value(&current)
+            .map_or(NoteValue::Quarter, |(value, _)| value);
+        let last = session.end_of_run(&current, self.place.last);
+        let moved = match session.rest_before(first, Duration::new(value), last) {
+            Ok(moved) => moved,
+            Err(refusal) => return Ok(LengthStep::Refused(refusal)),
+        };
+        self.finish(
+            session,
+            moved.commands,
+            |session, place| {
+                let unit = session.events_named(&moved.unit);
+                place.last = session.end_of_run(&unit, moved.last);
+                place.current = moved.unit;
+            },
+            false,
+        )
+    }
+
+    /// Delete: the current unit out, and the later music up to it. In a tuplet
+    /// a rest is left, as anywhere.
+    fn delete(&mut self, session: &mut Session) -> Result<LengthStep, EditError> {
+        let ids = self.place.current.clone();
+        let current = session.events_named(&ids);
+        let Some(&first) = current.first() else {
+            return Ok(LengthStep::Ignored);
+        };
+        self.place.given = None;
+        // Taken before the edit, which may take the voice out of the bar.
+        let number = session.voice_at(first).number;
+        let before = session
+            .shown_beside(first, false)
+            .and_then(|at| session.score.event(at))
+            .map(Event::id);
+        // Where the voice goes on once the unit is out.
+        let found = |session: &Session| {
+            let measures = &session.score.parts[first.part].staves[first.staff].measures;
+            (first.measure..measures.len()).find_map(|measure| {
+                let voices = &measures[measure].voices;
+                let voice = voices.iter().position(|voice| voice.number == number)?;
+                let event = if measure == first.measure {
+                    first.event
+                } else {
+                    0
+                };
+                (event < voices[voice].events.len()).then_some(EventAt {
+                    measure,
+                    voice,
+                    event,
+                    ..first
+                })
+            })
+        };
+        if ids.iter().any(|&id| session.is_grace(id)) {
+            let Some(commands) = session.deletion(&ids) else {
+                return Ok(LengthStep::Ignored);
+            };
+            return self.finish(
+                session,
+                commands,
+                |session, place| {
+                    let unit = session.unit_over(first);
+                    place.last = session.end_of_run(&unit, place.last);
+                    place.current = session.names(&unit);
+                },
+                false,
+            );
+        }
+        let chords: Vec<Id> = current
+            .iter()
+            .filter_map(|&at| match session.score.event(at)? {
+                Event::Chord(chord) => Some(chord.id),
+                Event::Rest(_) => None,
+            })
+            .collect();
+        if is_tuplet_member(&session.voice_at(first).events[first.event]) {
+            let Some(commands) = (!chords.is_empty())
+                .then(|| session.rest_toggle(&chords))
+                .flatten()
+            else {
+                return Ok(LengthStep::Ignored);
+            };
+            return self.finish(
+                session,
+                commands,
+                |session, place| {
+                    if let Some(rest) = found(session) {
+                        place.current = session.names(&[rest]);
+                    }
+                },
+                false,
+            );
+        }
+
+        let last = session.end_of_run(&current, self.place.last);
+        let was_last = session.ends_run(&current, last);
+        let moved = match session.removal_of(&current, &chords, last) {
+            Ok(Some(moved)) => moved,
+            Ok(None) => return Ok(LengthStep::Ignored),
+            Err(refusal) => return Ok(LengthStep::Refused(refusal)),
+        };
+        self.finish(
+            session,
+            moved.commands,
+            |session, place| {
+                let next = found(session).and_then(|at| match session.score.event(at) {
+                    Some(event) if is_spacer(event) => session.shown_beside(at, true),
+                    _ => Some(at),
+                });
+                let before = before.and_then(|id| session.event_place(id));
+                // The unit before, where the one taken out ended its run and no
+                // silence of a whole bar lies between, or where nothing follows.
+                let back = before
+                    .filter(|&before| {
+                        next.is_none()
+                            || was_last
+                                && (before.measure..first.measure)
+                                    .all(|measure| !session.bare(before, measure))
+                    })
+                    .map(|before| session.unit_over(before));
+                let unit = back
+                    .unwrap_or_else(|| next.map_or_else(Vec::new, |next| session.unit_from(next)));
+                // Where the end was taken out, the unit before is it: found anew
+                // it could reach into the music after a gap just filled.
+                let kept = if was_last {
+                    unit.last()
+                        .and_then(|&at| session.score.event(at))
+                        .map(Event::id)
+                } else {
+                    moved.last
+                };
+                place.last = session.end_of_run(&unit, kept);
+                place.current = session.names(&unit);
             },
             false,
         )
