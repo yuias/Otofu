@@ -1219,10 +1219,11 @@ impl Session {
     /// chord or a grace — or a rest's own id, never a chord's or a group's.
     ///
     /// `None` where there is nowhere to go: past either end of the score for
-    /// [`Toward::Next`] and [`Toward::Previous`], past either end of the
-    /// staff for [`Toward::NextMeasure`] and [`Toward::PreviousMeasure`], and
-    /// where moving [`Toward::Up`] or [`Toward::Down`] off the edge of a
-    /// chord finds no staff above or below to land on.
+    /// [`Toward::Next`] and [`Toward::Previous`], past the end of the staff
+    /// for [`Toward::NextMeasure`], and where moving [`Toward::Up`] or
+    /// [`Toward::Down`] off the edge of a chord finds no staff above or below
+    /// to land on. [`Toward::PreviousMeasure`] in the first measure drawn
+    /// goes to that measure's first event, and is `None` on it.
     pub fn adjacent(&self, id: Id, toward: Toward) -> Option<Id> {
         let (at, note) = self.entry_position(id)?;
         let (grace, note) = match self.score.locate(id)? {
@@ -1252,6 +1253,8 @@ impl Session {
                 .and_then(|found| self.landed(found)),
             Toward::PreviousMeasure => self
                 .measure_start(at, false)
+                // No measure before is drawn: the start of this one.
+                .or_else(|| (at.event > 0).then_some(EventAt { event: 0, ..at }))
                 .and_then(|found| self.landed(found)),
             Toward::Up => self.vertical(at, grace, note, true),
             Toward::Down => self.vertical(at, grace, note, false),

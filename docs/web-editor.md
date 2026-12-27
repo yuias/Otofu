@@ -115,9 +115,9 @@ document colours.
   (`bars_in`), the last two again after every edit.
 - Left and Right move the selection to the previous or next note or rest of the
   voice, stopping on every grace note before the note it leads to. With Ctrl
-  (Cmd on macOS) they move by a bar, onto its first note or rest, and Up and
-  Down walk a chord, a grace chord included, then cross to the staff above or
-  below.
+  (Cmd on macOS) they move by a bar, onto its first note or rest, Left in the
+  first bar going to that bar's own, and Up and Down walk a chord, a grace
+  chord included, then cross to the staff above or below.
 - The selection is view state, kept in the front end as a list. Undo and redo
   drop from it what they removed. While entering, if nothing of it is left, the
   last entry that still stands is selected instead.

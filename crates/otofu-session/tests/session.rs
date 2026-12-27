@@ -2076,6 +2076,27 @@ fn next_measure_and_previous_measure_land_on_the_first_event() {
 }
 
 #[test]
+fn previous_measure_in_the_first_bar_goes_to_its_start() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        graced(quarter_at(Step::C), &[Step::B]),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+    ]]);
+
+    let c = note_id_at(&score, 0, 0, 0, 0);
+    let before_c = graces_at(&score, 0, 0, 0)[0].notes[0].id;
+    let e = note_id_at(&score, 0, 0, 2, 0);
+
+    let session = opened(score, font);
+
+    assert_eq!(session.adjacent(e, Toward::PreviousMeasure), Some(c));
+    assert_eq!(session.adjacent(c, Toward::PreviousMeasure), None);
+    // A grace note of the first chord is at the start already.
+    assert_eq!(session.adjacent(before_c, Toward::PreviousMeasure), None);
+}
+
+#[test]
 fn next_in_voice_two_continues_into_voice_two_or_falls_back_to_voice_one() {
     let font = font_or_skip!();
     let mut score = scored(vec![

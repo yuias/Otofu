@@ -3845,3 +3845,31 @@ fn dotted_makes_one_undo_step() {
     }
     assert!(!session.can_undo());
 }
+
+#[test]
+fn previous_measure_takes_the_caret_to_the_first_note() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(2), font);
+    let mut keys = started(&session);
+    for key in [60, 62, 64] {
+        tap(
+            &mut session,
+            &mut keys,
+            key,
+            with(NoteValue::Quarter, EntryMode::Insert),
+        );
+    }
+    let first = picked(&session, 0, 0, 0);
+    let third = picked(&session, 0, 0, 2);
+    assert_eq!(keys.caret(&session, None), at(0, beats(3, 4)));
+
+    let found = keys.step(&session, Some(third), Toward::PreviousMeasure, None);
+
+    assert_eq!(found, Some(first));
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+    assert_eq!(
+        keys.step(&session, Some(first), Toward::PreviousMeasure, None),
+        None
+    );
+    assert_eq!(keys.caret(&session, None), at(0, zero()));
+}
