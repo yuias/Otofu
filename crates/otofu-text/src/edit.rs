@@ -39,7 +39,7 @@ use otofu_font::SmuflFont;
 use otofu_model::{Command, Event, Id, Score, Spanner, TimeSignature};
 
 use crate::check::check;
-use crate::finding::Finding;
+use crate::finding::{Finding, Severity};
 use crate::form::{self, Line, Script, Statement};
 use crate::place;
 use blocks::blocks;
@@ -47,7 +47,7 @@ use items::items;
 use lost::{Lost, OF_EVENTS, add_lost, bar_of, measure_at, place_named};
 use metre::Metred;
 use score::metres;
-use session::{Work, changed_bars, rewritten};
+use session::{Work, changed_bars, rewritten, runs};
 use shown::{Written, read_shown};
 use voices::{Change, Orphaned};
 use words::words;
@@ -58,7 +58,10 @@ pub struct Outcome {
     pub document: Document,
     /// The runs of bars that changed, as indices into the new score.
     pub changed: Vec<Range<usize>>,
-    /// What was lost, then what the checks find in the bars that changed.
+    /// The runs of bars that the script sent and that are as they were.
+    pub unchanged: Vec<Range<usize>>,
+    /// What was lost, then what the checks find in the bars that changed and
+    /// the errors they find in those sent that did not.
     pub notes: Vec<Finding>,
 }
 
@@ -210,6 +213,9 @@ struct Run {
     findings: Vec<Finding>,
     lost: Lost,
     metred: Metred,
+    /// The measures of the bars that were sent, on every staff, by which a
+    /// bar is found again after the verbs that follow.
+    sent: HashSet<Id>,
 }
 
 /// Carries out the bar lines of `lines` and what stands under them, which
@@ -423,6 +429,14 @@ fn segment(
         );
     }
     words(work, &queued, &mut run.findings);
+    for block in &blocks {
+        let staves = work.score().parts.iter().flat_map(|part| &part.staves);
+        run.sent.extend(
+            staves
+                .filter_map(|staff| staff.measures.get(block.bar))
+                .map(|measure| measure.id),
+        );
+    }
     Ok(())
 }
 
@@ -517,22 +531,32 @@ fn carry_out(
     }
     lost.sort_by_key(|finding| finding.position);
     let changed = changed_bars(&original, &score);
-    if !touched || changed.is_empty() && score == original {
-        return Ok(Outcome {
-            document,
-            changed: Vec::new(),
-            notes: lost,
-        });
-    }
+    let unchanged = runs(
+        (0..score.measure_count())
+            .filter(|&bar| {
+                score
+                    .parts
+                    .iter()
+                    .flat_map(|part| &part.staves)
+                    .filter_map(|staff| staff.measures.get(bar))
+                    .any(|measure| run.sent.contains(&measure.id))
+            })
+            .filter(|bar| !changed.iter().any(|run| run.contains(bar))),
+    );
     let mut notes = lost;
-    notes.extend(parts::follow(&mut document, &original, &score));
-    document.score = score;
+    let same = !touched || changed.is_empty() && score == original;
+    if !same {
+        notes.extend(parts::follow(&mut document, &original, &score));
+        document.score = score;
+    }
+    let within = |runs: &[Range<usize>], at: usize| runs.iter().any(|run| run.contains(&(at - 1)));
     let found: Vec<Finding> = check(&document.score)
         .into_iter()
         .filter(|finding| {
-            finding
-                .position
-                .is_some_and(|at| changed.iter().any(|run| run.contains(&(at - 1))))
+            finding.position.is_some_and(|at| {
+                within(&changed, at)
+                    || finding.severity == Severity::Error && within(&unchanged, at)
+            })
         })
         .collect();
     // A bar told of beside the changed ones is not said twice.
@@ -546,7 +570,8 @@ fn carry_out(
     notes.extend(found);
     Ok(Outcome {
         document,
-        changed,
+        changed: if same { Vec::new() } else { changed },
+        unchanged,
         notes,
     })
 }

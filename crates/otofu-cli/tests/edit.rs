@@ -120,7 +120,7 @@ fn edit_from_stdin_a_file_and_the_command_line() {
     let same = otofu(&["edit", file, "-o", out, "-e", "bar 1", "-e", "P1.2: G2/2."]);
     assert_eq!(
         done(&same),
-        format!("{file}: nothing changed, nothing written\n")
+        format!("{file}: nothing changed, nothing written\nbar 1: as it was\n")
     );
     assert!(!elsewhere.exists());
     let other = otofu(&["edit", file, "-o", out, "-e", "bar 1", "-e", "P1.2: A2/2."]);
@@ -166,6 +166,38 @@ fn edit_from_stdin_a_file_and_the_command_line() {
     }
 
     std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn a_bar_sent_as_it_was_is_named_once() {
+    let dir = scratch("as-it-was");
+    let path = made(&dir, PIECE);
+    let file = text(&path);
+    let kept = "P1.1: D5/4 G4/8 A4 B4 C5";
+    let script = [
+        "-e",
+        "bar 1",
+        "-e",
+        kept,
+        "-e",
+        "bar 2",
+        "-e",
+        "P1.2: C3/2.",
+    ];
+    let out = otofu(&[&["edit", file, "--dry-run"][..], &script].concat());
+    assert!(
+        done(&out).starts_with(&format!(
+            "{file}: bar 2 would change; dry run, nothing written\nbar 1: as it was\n"
+        )),
+        "{out:?}"
+    );
+    // JSON objects alone go to stdout.
+    let out = otofu(&[&["edit", file, "--json"][..], &script].concat());
+    assert_eq!(done(&out), "");
+    assert_eq!(
+        said(&out.stderr),
+        format!("{file}: bar 2 changed\nbar 1: as it was\n")
+    );
 }
 
 #[test]

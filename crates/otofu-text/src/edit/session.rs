@@ -293,8 +293,13 @@ pub(super) fn changed_bars(before: &Score, after: &Score) -> Vec<Range<usize>> {
             }
         }
     }
+    runs(changed)
+}
+
+/// The indices, given in ascending order, as runs.
+pub(super) fn runs(indices: impl IntoIterator<Item = usize>) -> Vec<Range<usize>> {
     let mut runs: Vec<Range<usize>> = Vec::new();
-    for at in changed {
+    for at in indices {
         match runs.last_mut() {
             Some(run) if run.end == at => run.end += 1,
             _ => runs.push(at..at + 1),

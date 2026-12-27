@@ -164,21 +164,24 @@ pub fn edit(args: EditArgs) -> Result<()> {
         }
     }
 
-    let summary = if changed {
-        let names = place::bar_refs(score);
-        let runs: Vec<String> = outcome
-            .changed
+    let names = place::bar_refs(score);
+    // As `bar 4` or `bars 1-3, 5`; nothing for no bar.
+    let named = |runs: &[Range<usize>]| {
+        let said: Vec<String> = runs
             .iter()
             .map(|run| match run.len() {
                 1 => names[run.start].to_string(),
                 _ => format!("{}-{}", names[run.start], names[run.end - 1]),
             })
             .collect();
-        let bars = match outcome.changed.iter().map(Range::len).sum::<usize>() {
-            0 => String::new(),
-            1 => format!("bar {} ", runs[0]),
-            _ => format!("bars {} ", runs.join(", ")),
-        };
+        match runs.iter().map(Range::len).sum::<usize>() {
+            0 => None,
+            1 => Some(format!("bar {}", said[0])),
+            _ => Some(format!("bars {}", said.join(", "))),
+        }
+    };
+    let mut summary = if changed {
+        let bars = named(&outcome.changed).map_or(String::new(), |bars| format!("{bars} "));
         match args.dry_run {
             true => format!(
                 "{}: {bars}would change; dry run, nothing written",
@@ -189,6 +192,9 @@ pub fn edit(args: EditArgs) -> Result<()> {
     } else {
         format!("{file}: nothing changed, nothing written")
     };
+    if let Some(bars) = named(&outcome.unchanged) {
+        summary.push_str(&format!("\n{bars}: as it was"));
+    }
     let bars = match args.dry_run {
         true => shown(score, &outcome.changed),
         false => String::new(),

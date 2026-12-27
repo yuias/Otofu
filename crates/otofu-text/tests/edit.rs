@@ -1288,3 +1288,47 @@ fn a_line_sent_back_closes_an_open_tuplet() {
     assert!(outcome.changed.is_empty(), "{:?}", outcome.changed);
     assert!(outcome.document == short);
 }
+
+#[test]
+fn a_bar_sent_as_it_was_is_told_with_its_errors() {
+    font_or_skip!();
+    let mut piece = built("part P1\nbar 1\nP1: C5/1\nbar 2\nP1: C5/1\nbar 3\nP1: E5/2 F5\n");
+    // A tie between two pitches, which only a file brings.
+    let measure = &piece.score.parts[0].staves[0].measures[2];
+    let id = |event: usize| match &measure.voices[0].events[event] {
+        Event::Chord(chord) => chord.notes[0].id,
+        Event::Rest(_) => panic!("a note"),
+    };
+    let tie = Spanner::new(SpannerKind::Tie, id(0), id(1));
+    piece.score.parts[0].spanners.push(tie);
+    piece.score.assign_ids();
+
+    let kept = |outcome: &Outcome| -> Vec<(usize, usize)> {
+        let runs = outcome.unchanged.iter();
+        runs.map(|run| (run.start, run.end)).collect()
+    };
+
+    let outcome = edited(&piece, "bar 2\nP1: D5/1\nbar 3\nP1: E5/2~ F5\n");
+    assert_eq!(runs(&outcome), [(1, 2)]);
+    assert_eq!(kept(&outcome), [(2, 3)]);
+    let notes = said(&outcome.notes);
+    assert!(
+        notes.starts_with("error tie-pitch: bar 3 P1.1, beat 1:"),
+        "{notes}"
+    );
+
+    // With nothing changed at all, and whatever bars a verb puts before it.
+    let outcome = edited(&piece, "bar 3\nP1: E5/2~ F5\n");
+    assert!(outcome.changed.is_empty());
+    assert_eq!(kept(&outcome), [(2, 3)]);
+    assert_eq!(outcome.notes.len(), 1);
+    let outcome = edited(&piece, "bar 3\nP1: E5/2~ F5\ninsert 1 before 1\n");
+    assert_eq!(kept(&outcome), [(3, 4)]);
+
+    // A bar a verb only passes through was not sent.
+    let outcome = edited(&piece, "transpose 3 +P8\n");
+    assert!(outcome.unchanged.is_empty());
+    let outcome = edited(&piece, "insert 1 after 1\n");
+    assert!(outcome.unchanged.is_empty());
+    assert!(outcome.notes.is_empty(), "{}", said(&outcome.notes));
+}
