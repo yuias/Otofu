@@ -73,6 +73,24 @@ pub(super) fn parts_blocks(voice: &Voice, index: usize) -> bool {
             .is_some_and(|(first, _)| first == index)
 }
 
+/// The directions of an event that moves, as those that stay at their place in
+/// the bar and those that go with it.
+pub(super) fn parted(directions: &[Direction]) -> (Vec<Direction>, Vec<Direction>) {
+    let (mut stays, mut travels) = (Vec::new(), Vec::new());
+    for (index, direction) in directions.iter().enumerate() {
+        // A chord name is the harmony from its beat on, whichever note comes
+        // to sound there.
+        if matches!(direction.kind, DirectionKind::Harmony(_))
+            || is_for_the_score(directions, index)
+        {
+            stays.push(direction.clone());
+        } else {
+            travels.push(direction.clone());
+        }
+    }
+    (stays, travels)
+}
+
 /// The whole-bar rest of a bar in free time, written as the whole rest it
 /// lasts there. `Measure` reads as a bar with nothing else in it, so it stays
 /// only while it is alone.
@@ -671,19 +689,7 @@ impl Session {
                         }
                         blocks
                     });
-                    let directions = held.directions();
-                    let (mut stays, mut travels) = (Vec::new(), Vec::new());
-                    for (index, direction) in directions.iter().enumerate() {
-                        // A chord name is the harmony from its beat on,
-                        // whichever note comes to sound there.
-                        if matches!(direction.kind, DirectionKind::Harmony(_))
-                            || is_for_the_score(directions, index)
-                        {
-                            stays.push(direction.clone());
-                        } else {
-                            travels.push(direction.clone());
-                        }
-                    }
+                    let (stays, travels) = parted(held.directions());
                     let mut pushed = held.clone();
                     *pushed.directions_mut() = travels;
                     bar.spent.push((bar.onsets[at], stays));

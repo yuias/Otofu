@@ -34,12 +34,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 /// An event of a voice, on the run's timeline.
-struct Item {
+pub(super) struct Item {
     /// The old bar it comes from, counted within the run.
-    bar: usize,
-    at: Beats,
-    length: Beats,
-    event: Event,
+    pub(super) bar: usize,
+    pub(super) at: Beats,
+    pub(super) length: Beats,
+    pub(super) event: Event,
 }
 
 /// One voice of a staff over the whole run.
@@ -182,21 +182,21 @@ struct Splits {
 
 /// The curves of a part by what they name: the kind, whether the curve starts
 /// there, and the other end.
-type Ends = HashMap<Id, Vec<(SpannerKind, bool, Id)>>;
+pub(super) type Ends = HashMap<Id, Vec<(SpannerKind, bool, Id)>>;
 
-fn named(ends: &Ends, id: Id) -> &[(SpannerKind, bool, Id)] {
+pub(super) fn named(ends: &Ends, id: Id) -> &[(SpannerKind, bool, Id)] {
     ends.get(&id).map_or(&[], Vec::as_slice)
 }
 
 /// A staff of the score, with what stands on its old bars.
-struct Source<'a> {
-    part: usize,
+pub(super) struct Source<'a> {
+    pub(super) part: usize,
     /// The old bars of the run.
-    old: &'a [Measure],
+    pub(super) old: &'a [Measure],
     /// The metre of each.
-    times: Vec<TimeSignature>,
+    pub(super) times: Vec<TimeSignature>,
     /// What the first one inherits.
-    entering: InForce,
+    pub(super) entering: InForce,
 }
 
 /// A staff as the division leaves it.
@@ -1041,7 +1041,7 @@ fn join(
 
 /// Whether `next` only holds `held` on: every note tied to its like, and
 /// nothing said where they meet that one note would lose.
-fn continues(held: &Item, next: &Item, source: &Source, ends: &Ends) -> bool {
+pub(super) fn continues(held: &Item, next: &Item, source: &Source, ends: &Ends) -> bool {
     let (Event::Chord(first), Event::Chord(later)) = (&held.event, &next.event) else {
         return false;
     };
