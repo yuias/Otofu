@@ -45,6 +45,8 @@ fn guide_examples_all_build() {
         match kind {
             "otofu" => scripts.push(body),
             "text" => outputs.push(body),
+            // Carried out by the tests of `edit`.
+            "edit" | "edit-song" => {}
             other => panic!("a block of the kind {other:?}"),
         }
         blocks.next();

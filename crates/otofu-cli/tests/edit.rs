@@ -391,26 +391,29 @@ fn an_edit_is_told_its_cause_first() {
 }
 
 #[test]
-fn the_guides_edit_is_carried_out() {
+fn the_guides_edits_are_carried_out() {
     let dir = scratch("guide");
     let guide = done(&otofu(&["guide"]));
-    let minuet = guide
-        .split("```otofu\n")
-        .nth(1)
-        .and_then(|block| block.split("```").next())
-        .expect("the guide starts with the minuet");
-    let path = made(&dir, minuet);
-    let script: String = guide
-        .split("<<'END'\n")
-        .nth(1)
-        .and_then(|block| block.split_once("END\n"))
-        .expect("the guide shows an edit")
-        .0
-        .lines()
-        .map(|line| format!("{}\n", line.trim()))
-        .collect();
-
-    let output = with_stdin(&["edit", text(&path), "-"], &script);
-    assert_eq!(done(&output), format!("{}: bar 5 changed\n", text(&path)));
+    let blocks = |kind: &str| -> Vec<String> {
+        guide
+            .split(&format!("```{kind}\n"))
+            .skip(1)
+            .filter_map(|block| block.split("```").next())
+            .map(str::to_string)
+            .collect()
+    };
+    // `edit` blocks change the guide's first piece, `edit-song` its second.
+    let pieces = blocks("otofu");
+    let (edits, song) = (blocks("edit"), blocks("edit-song"));
+    assert!(edits.len() >= 3 && !song.is_empty());
+    let edits = edits.iter().map(|script| (&pieces[0], script));
+    for (piece, script) in edits.chain(song.iter().map(|script| (&pieces[1], script))) {
+        let path = made(&dir, piece);
+        let output = with_stdin(&["edit", text(&path), "-"], script);
+        let said = done(&output);
+        assert!(said.contains(" changed\n"), "{said}\n{script}");
+        let lint = done(&otofu(&["lint", text(&path)]));
+        assert!(lint.ends_with("nothing wrong\n"), "{lint}\n{script}");
+    }
     std::fs::remove_dir_all(dir).ok();
 }
