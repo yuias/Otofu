@@ -37,10 +37,11 @@ enum Command {
     /// Report what Otofu reads from a saved document or a MusicXML or MIDI
     /// file, without engraving it.
     Inspect(InspectArgs),
-    /// Write an empty Otofu document to start writing music in.
+    /// Write a new Otofu document, empty or from a script in the text form.
     ///
-    /// Every bar of it rests. A note entered into one takes the rest's time,
-    /// and what is left of the silence is written again around it.
+    /// Without `--from` every bar of it rests. A note entered into one takes
+    /// the rest's time, and what is left of the silence is written again
+    /// around it.
     New(NewArgs),
     /// Read a MusicXML or MIDI file, or a saved document, and write it as an
     /// Otofu document.
@@ -74,6 +75,8 @@ enum Command {
     /// Print a score of any readable file as text, a line for each voice of
     /// each bar.
     Show(text::ShowArgs),
+    /// Print how to write a score as text, check it and look at it.
+    Guide,
 }
 
 #[derive(Debug, Args)]
@@ -144,6 +147,14 @@ struct NewArgs {
     /// Where to write the document.
     #[arg(short, long)]
     output: PathBuf,
+    /// Build the score from a script in the text form, a file or `-` for
+    /// standard input; `otofu guide` says how one is written.
+    #[arg(
+        long,
+        value_name = "TEXT",
+        conflicts_with_all = ["instrument", "fifths", "time", "measures"]
+    )]
+    from: Option<PathBuf>,
     /// Which staves the one part has.
     #[arg(long, value_enum, default_value_t = Staves::Piano)]
     instrument: Staves,
@@ -482,6 +493,7 @@ fn main() -> Result<()> {
         Command::Lint(args) => lint(args),
         Command::Fix(args) => fix(args),
         Command::Show(args) => text::show(args),
+        Command::Guide => text::guide(),
     }
 }
 
@@ -885,15 +897,18 @@ fn landscape(size: PageSize) -> PageSize {
 }
 
 fn new(args: NewArgs) -> Result<()> {
-    let score = Score::blank(&Blank {
-        key: Key::Fifths(args.fifths),
-        time: parse_time(&args.time)?,
-        measures: args.measures,
-        ..Blank::of(args.instrument.into())
-    });
+    let score = match &args.from {
+        Some(script) => text::score_from(script)?,
+        None => Score::blank(&Blank {
+            key: Key::Fifths(args.fifths),
+            time: parse_time(&args.time)?,
+            measures: args.measures,
+            ..Blank::of(args.instrument.into())
+        }),
+    };
     let mut options = layout_options(&args.layout, &SourceLayout::default());
-    // Every bar of it rests, so consolidating would write one long bar with a
-    // count over it and no measures to put a note into.
+    // Gathered rests are for a part on its own. In an empty score they would
+    // also leave no bars to put a note into.
     options.rests.consolidate = false;
     let document = Document::new(score, options);
     std::fs::write(&args.output, document.to_file())

@@ -1,0 +1,215 @@
+# Writing a score as text for Otofu
+
+## What to do
+
+1. Write the script: a header, then the bars, one line for each voice of each bar.
+2. `otofu new --from piece.txt -o piece.otofu` (`--from -` reads standard input). It prints every
+   error with its line and writes nothing until all are put right. It overwrites `-o`.
+3. `otofu lint piece.otofu`: fix errors, look at hints.
+4. `otofu render piece.otofu -o piece.png` and look at the picture (`--bars 5-8` for some bars; the
+   command prints the files it wrote). Then `-o piece.pdf`.
+
+`otofu show FILE [--bars 5-8] [--part P1]` prints any score as this text. To change a new piece,
+change the script and run `new` again.
+
+## Five rules that matter most
+
+- **Every note says its own sharp or flat. The key changes nothing.** In G major write `F#4`; `F4`
+  is F natural and is printed with a natural.
+- **Every voice line fills its bar exactly.** Add the values up: 3/4 is three `/4`.
+- **A note without a value takes the value before it on that line.** The first note of a line needs one.
+- `C4` is middle C. The octave number goes with the letter: `B#3` sounds as C4, `Cb4` as B3.
+- No barlines `|`, no backslashes. A new bar is a new `bar` line. A comment starts with `%`.
+
+## Examples
+
+A piano piece. `P1.1` is the upper staff, `P1.2` the lower.
+
+```otofu
+title "Minuet in G"
+composer "Christian Petzold"
+part P1 "Piano" clefs=treble,bass
+bar 1 key=G time=3/4
+P1.1: D5/4!mf G4/8( A4 B4 C5)
+P1.2: [G3 B3 D4]/2 A3/4
+bar 2
+P1.1: D5/4 G4!staccato G4!staccato
+P1.2: B3/2.
+bar 3
+P1.1: E5/4 C5/8( D5 E5 F#5)
+P1.2: C4/2.
+bar 4
+P1.1: G5/4 G4!staccato G4!staccato
+P1.2: B3/2.
+bar 5
+P1.1: C5/4 D5/8( C5 B4 A4)
+P1.2: A3/2.
+bar 6
+P1.1: B4/4 C5/8( B4 A4 G4)
+P1.2: G3/2.
+bar 7
+P1.1: F#4/4 G4/8( A4 B4 G4)
+P1.2: D4/4 B3 G3
+bar 8
+P1.1: A4/2.
+P1.2: D4/4 D3/8 C4 B3 A3
+```
+
+A song: pickup, two verses, chord names, first and second endings.
+
+```otofu
+title "Morning"
+part V "Voice"
+part P "Piano" clefs=treble,bass
+bar 0 short key=F time=4/4 tempo="Andante" metronome=4:84
+V: C4/8 E4
+V lyrics: The morn-
+V lyrics2: And by
+P.1: r/4
+bar 1 repeat=start
+V: F4/4 G4 A4 Bb4
+V lyrics: ing light is com-
+V lyrics2: and by the wa-
+V chords: F@1 Bb@4
+P.1: [A3 C4]/1
+P.2: F3/2 Bb2
+bar 2 ending=1 repeat=end
+V: C5/2.( Bb4/4)
+V lyrics: ing. _
+V lyrics2: ter _
+V chords: C7@1
+P.1: [Bb3 C4 E4]/1
+P.2: C3/1
+bar 3 ending=2
+V: F4/2. r/4
+V lyrics: gone.
+V chords: F@1
+P.1: [A3 C4 F4]/1
+P.2: F2/1
+```
+
+Several instruments: a transposing part, a bracket, a second voice, triplets, lines, a change of
+metre and key.
+
+```otofu
+part Cl "Clarinet in Bb" clefs=treble short="Cl." sounds=-M2
+part Va "Viola" clefs=alto short="Va."
+part Vc "Cello" clefs=bass short="Vc."
+group bracket Cl-Vc
+bar 1 key=G time=2/4 tempo="Allegro" rehearsal="A"
+Cl: grace{B4/16 C#5} D5/4!f!accent 3{E5/8 F#5 G5}
+Va: B3/8!p!cresc C4 D4 E4!cresc-end=after
+Vc: G2/2~!tech"pizz."
+bar 2
+Cl: A5/2!fermata!trill
+Va: [D4 F#4]/2!text"dolce"
+Vav2: s/4 A3
+Vc: G2/4 r
+bar 3 key=F time=3/4 tempo-change="rit." line=final sign=fine
+Cl: G5/4(!dim A5 G5/8. F5/16)!dim-end
+Va: F4/2.
+Vc: C3/4!8vb D3 E3!8vb-end
+```
+
+## The lines
+
+| Line | Form |
+| --- | --- |
+| Header | `title` `subtitle` `composer` `arranger` `lyricist` `copyright`, then `"text"`; a quote inside is written twice |
+| Part, before the bars | `part ID "Name" clefs=treble,bass short="Pno." sounds=-M2`. One clef a staff: `treble` `bass` `alto` `tenor` `percussion` `treble-8` `treble+8` `bass-8` `bass+8` |
+| Group | `group bracket Vn-Vc "Strings"`; also `brace`, `line` |
+| Bar | `bar 1 key=G time=3/4`; bars count from 1, or 0 for a pickup. A bar line alone is a bar of rests |
+| Voice | `P1:` or `P1.2:`; a second voice `P1v2:` or `P1.2v2:` |
+| Words | `P1 lyrics:`, `P1 lyrics2:` for the second verse |
+| Chord names | `P1 chords: C@1 G7/B@3` (name@beat); for a piano `P1.1 chords:` |
+
+**Transposing parts**: `key=` is the concert key; the notes are written as the player reads them.
+`sounds=` runs from written to sounding: `-M2` B flat clarinet or trumpet, `-m3` A clarinet, `-M6`
+alto sax, `-M9` tenor sax, `-P5` horn in F, `-P8` double bass.
+
+**Beats** count in the lower number of the metre from 1: in 6/8 beat 4 is the fourth eighth.
+
+## Bar items
+
+| Item | Values |
+| --- | --- |
+| `key=` | `G`, `Cm`, `Bb`, `F#m`, or `2#`, `3b` |
+| `time=` | `3/4`, `6/8`, `3+2/8`, `common`, `cut`, `free` |
+| `short` | a bar meant to be under its metre, as a pickup. Its staves last alike |
+| `tempo="..."` `metronome=4:96` `4.:60` | above the staff; `tempo@3=` puts it on beat 3 |
+| `tempo-change="rit."` `rehearsal="A"` | |
+| `repeat=` | `start`, `end`, `both`; `times=3` |
+| `ending=1`, `ending=2`, `ending=1,2` | on every bar under the bracket |
+| `line=` | `double`, `final`, `regular`; the last bar is `final` by itself |
+| `sign=` | `segno` `coda` (start of bar); `to-coda` `fine` `dc-fine` `dc-coda` `ds-fine` `ds-coda` (end of bar) |
+
+## Notes and marks
+
+| Write | For |
+| --- | --- |
+| `F#4` `Bb3` `C##5` `Ebb2` | pitch; `=` after it prints a sign that is not needed, `?` one in brackets |
+| `/1 /2 /4 /8 /16 /32 /64 /128 /256 /breve /long`, `/4.` | value, with dots |
+| `r/4` `s/4` `r/bar` | rest, rest that is not printed, whole bar of rest |
+| `[C4 E4 G4]/2` | chord: value and marks after the bracket |
+| `C4/2~` | tie to the same pitch next in the voice; `[C4~ E4]` ties one note |
+| `C4/8( D4 E4)` | slur: `(` after the first note, `)` after the last |
+| `3{C4/8 D4 E4}` | triplet; `5{` `6{` `7{`, or `9:8{` |
+| `grace{D5/8} C5/4`, `slash{D5/8} C5/4` | grace notes before a note; they take no time |
+| `clef=bass C3/2` | clef from here on |
+
+Marks follow their note with no space, in the order `~` `)` `(` `!...`: `C5/4)!f!staccato`
+
+| Marks | |
+| --- | --- |
+| Dynamics | `!ppp !pp !p !mp !mf !f !ff !fff !sfz !sf !fp !rfz !fz` |
+| On one note | `!staccato !staccatissimo !accent !marcato !tenuto !up-bow !down-bow !breath !caesura !trill !mordent !inverted-mordent !turn !inverted-turn !fermata !arpeggio !tremolo=3` |
+| Words | `!text"dolce"` italic, `!tech"pizz."` upright |
+| Hairpins, pedal | `!cresc ... !cresc-end`, `!dim ... !dim-end`, `!ped ... !ped-change ... !ped-end`. They end where the `-end` note starts; `-end=after` ends them after it |
+| Octave lines | `!8va ... !8va-end`, `!8vb`, `!15ma`, `!15mb`. Write the pitch that sounds |
+| Other | `!finger=1,3,5` from the lowest note up, `!staff=2` (drawn on the other staff of the part) |
+
+**Lyrics**: one syllable for each note that is struck. Rests, grace notes and notes a tie leads to
+take none. `Twin-` the word goes on, `_` the syllable before is held, `*` no syllable, `~` a space
+within one syllable, `"-"` the letters themselves.
+
+**Not in the form**: drum notes, glissando, trill line, cue notes, two-note tremolo, special
+noteheads, nested tuplets. `show` names them in a comment.
+
+## Errors
+
+```text
+error bar-short: bar 5 P1.1 (line 14): 2 1/2 beats written, 3 needed; 1/2 beat is missing from beat 3.5
+  P1.1: C5/4 D5/8 B4 A4
+```
+
+Here `B4` and `A4` took `/8` from `D5/8`. Meant as a quarter, the last is written `A4/4`.
+
+| Code | Do this |
+| --- | --- |
+| `bar-short` | add the missing length; for a pickup write `bar 0 short` |
+| `bar-long` | take length out, or look for a value carried further than meant |
+| `voice-short` | fill the second voice with `s` |
+| `no-value` | give the first note of the line a value |
+| `unknown-token` | correct the note named; flats are `b`, an octave is needed, marks have no space before them |
+| `bad-mark` | use a mark from the tables, on a note that takes it |
+| `tie-pitch` `tie-open` | write the same pitch, with its sharp or flat, right after `~`; for a phrase use `( )` |
+| `slur-open` `line-open` | give every `(` its `)`, every `!cresc` its `!cresc-end` |
+| `tuplet-count` | `3{}` holds three equal parts: `3{C4/8 D4 E4}` or `3{C4/4 D4/8}` |
+| `lyrics-count` `lyrics-held` | count the struck notes; use `_` and `*` |
+| `chord-name` `beat-range` | write `Am7@3`, on a beat within the bar |
+| `voice-repeated` | one line a voice; a second voice is `v2`, the lower staff `.2` |
+| `bar-order` | bar lines count up by one; every music line stands under one |
+| `no-part` `part-unknown` `staff-unknown` | declare parts first; a piano is written `P1.1`, `P1.2` |
+| `bad-item` | correct the header, part, group or bar item named |
+| `unknown-line` `string-open` | no Markdown fence or other text; close every quote |
+| `unwritable` | replace `x/` from `show` by notes or rests |
+| `bar-unknown` `bar-repeated` `bar-range` | name bars `show --bars` has: `5`, `5-8`, `5-`, `#15` (by position), `all` |
+
+`lint` says these of a file, and:
+
+| Code | Do this |
+| --- | --- |
+| `sign-missing` `structure` | the file is at fault: `structure` is put right by `otofu fix`; a missing sign by writing the bar again |
+| `tuplet-open` | write the tuplet again |
+| `tie-gap` `word-open` | hint: tie to the next note; finish the word |
+| `empty-part` `overlap` | hint: a part with no notes; marks on top of each other (`--overlaps`) |

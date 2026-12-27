@@ -10,4 +10,5 @@ otofu-model.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+otofu-document.workspace = true
 otofu-musicxml.workspace = true

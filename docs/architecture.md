@@ -14,9 +14,9 @@ way:
 - File formats are reached only through `otofu-formats`; see
   [formats.md](formats.md).
 - `otofu-text` is what the command line says about a score: the text form
-  `show` prints, the checks `lint` makes of its music and the names it gives to
-  bars, parts and staves. It has no user-interface code, and no engine crate
-  depends on it.
+  `show` prints and `new --from` reads, the checks `lint` makes of its music and
+  the names it gives to bars, parts and staves. It has no user-interface code,
+  and no engine crate depends on it.
 - Playback is split in two. `otofu-playback` works out the order, timing and
   notes of a performance from the model alone, so it builds for the browser.
   `otofu-audio` hands a performance to the `nod` audio engine and is not an

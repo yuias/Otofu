@@ -53,9 +53,10 @@ cargo run -p otofu-cli -- render score.musicxml --bars 5-8 -o bars.png
 cargo run -p otofu-cli -- save score.musicxml -o score.otofu
 cargo run -p otofu-cli -- export score.otofu -o score.musicxml
 cargo run -p otofu-cli -- export score.otofu --part P2 -o violin.musicxml
+cargo run -p otofu-cli -- new --from piece.txt -o piece.otofu
 ```
 
-Commands: `render`, `inspect`, `new`, `save`, `export`, `lint`, `fix`, `show`. Run
+Commands: `render`, `inspect`, `new`, `save`, `export`, `lint`, `fix`, `show`, `guide`. Run
 `cargo run -p otofu-cli -- help <command>` for options. Layout flags are
 described in [docs/page-layout.md](docs/page-layout.md).
 
@@ -69,6 +70,10 @@ object a finding, and `--overlaps` adds marks that stand on one another.
 as `P1.1: D5/4 G4/8 A4 B4 C5`, and names in a comment what that text cannot say.
 `--bars 5-8` and `--part P1` choose what is printed; without `--bars` it prints
 32 bars at most.
+
+`new --from` builds a score from a script in that text, a file or `-` for
+standard input, and writes nothing where the script has an error. `guide` prints
+how a script is written; it is [docs/text-form.md](docs/text-form.md).
 
 PNG output is one image a page, 1568 pixels wide unless `--width` says
 otherwise. `--page` writes one page alone, and `--bars` only the systems that
