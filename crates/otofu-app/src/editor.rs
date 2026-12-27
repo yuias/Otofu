@@ -2706,7 +2706,11 @@ impl Editor {
                         return if redraw { Effect::Redraw } else { Effect::None };
                     }
                     Some(Ok(Pressed::Refused)) => {
-                        self.status = Status::Refused;
+                        // Worded as for a dot on a selection, which tells a
+                        // full tuplet from a full measure.
+                        let refusal = self.doc.session().dot_toggle(&ids, 1).err();
+                        self.status =
+                            Status::RhythmRefused(refusal.unwrap_or(RhythmRefusal::NoRoom));
                         None
                     }
                     Some(Err(error)) => {

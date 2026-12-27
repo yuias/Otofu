@@ -1069,3 +1069,21 @@ fn dot_follows_the_entry_mode() {
         assert_eq!(bar(&editor, 0), entered, "{insert}");
     }
 }
+
+#[test]
+fn a_dot_with_no_room_says_so() {
+    let Some(mut editor) = blank(2) else { return };
+    editor.choose_value(NoteValue::Quarter);
+    editor.perform(Action::Enter);
+    editor.perform(Action::EntryMode);
+    for key in [60, 62, 64, 65] {
+        strike(&mut editor, key);
+    }
+    let entered = bar(&editor, 0);
+
+    // Overwrite carries nothing over the barline.
+    editor.perform(Action::Dot);
+
+    assert_eq!(bar(&editor, 0), entered);
+    assert_eq!(editor.status(), "There is no room for that in the measure");
+}

@@ -3142,7 +3142,10 @@
     }
     if (pressed === 'Ignored') return false;
     if (pressed === 'Refused') {
-      status = m.status_refused();
+      // Worded as for a dot on a selection, which tells a full tuplet from a
+      // full measure.
+      const answer: RhythmAnswer = JSON.parse(engine.dotToggle(pickedIds, 1));
+      status = RHYTHM_REFUSALS['Err' in answer ? answer.Err : 'NoRoom']();
       return true;
     }
     const { changed, entered } = pressed.Entered;
