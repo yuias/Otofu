@@ -4,9 +4,10 @@
 //! that every bar of every staff is drawn by itself, and [`Work::range`] refuses
 //! a range that would take anything else.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
-use otofu_model::{Score, TimeSignature};
+use otofu_model::{Id, Score, TimeSignature, Voice};
 use otofu_session::{BarChange, BarRefusal};
 
 use super::lost::{Lost, cut};
@@ -250,8 +251,34 @@ fn made_wrong(before: &Score, after: &Score) -> Option<(usize, String)> {
     let was: Vec<_> = faults(before).into_iter().map(|held| held.0).collect();
     faults(after)
         .into_iter()
-        .find(|(reads, ..)| !was.contains(reads))
+        .find(|(reads, ..)| !was.contains(reads) && !left_at_an_end(before, after, reads.0.2))
         .map(|(_, bar, said)| (bar, said))
+}
+
+/// Whether the measure `id` is of the first or the last bar, which reads as it
+/// did on every staff: what that has cost it is seen to once the script is
+/// through.
+fn left_at_an_end(before: &Score, after: &Score, id: Id) -> bool {
+    let staves = || before.parts.iter().flat_map(|part| &part.staves);
+    let Some(at) = staves().find_map(|staff| {
+        staff
+            .measures
+            .iter()
+            .position(|measure| measure.id == id)
+            .filter(|&at| at == 0 || at + 1 == staff.measures.len())
+    }) else {
+        return false;
+    };
+    let held: HashMap<Id, &Vec<Voice>> = after
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .flat_map(|staff| &staff.measures)
+        .map(|measure| (measure.id, &measure.voices))
+        .collect();
+    staves()
+        .filter_map(|staff| staff.measures.get(at))
+        .all(|measure| held.get(&measure.id) == Some(&&measure.voices))
 }
 
 /// The first bar from `from` on that is in free time on some staff.

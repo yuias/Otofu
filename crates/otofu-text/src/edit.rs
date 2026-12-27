@@ -23,6 +23,7 @@ mod metre;
 mod parts;
 mod score;
 mod session;
+mod short_bars;
 mod shown;
 mod tokens;
 mod transpose;
@@ -486,6 +487,22 @@ fn carry_out(
     if whole && run.findings.is_empty() {
         run.metred.settle(&mut work, &original, &mut run.findings);
     }
+    if whole && run.findings.is_empty() && work.touched {
+        // A refusal of a length names the line that brought it about where one
+        // line alone changes more than the notes of its bar.
+        let mut structural = script.lines.iter().filter(|line| match &line.statement {
+            Statement::Verb(_) | Statement::Part { .. } => true,
+            Statement::Bar { items, .. } => !items.is_empty(),
+            _ => false,
+        });
+        let line = match (structural.next(), structural.next()) {
+            (Some(line), None) => Some(line.number).filter(|&number| number > 0),
+            _ => None,
+        };
+        let refused =
+            short_bars::settle(&mut work, &original, &run.metred.short, line, &mut run.lost);
+        run.findings.extend(refused);
+    }
     if !run.findings.is_empty() {
         run.findings.sort_by_key(|finding| finding.line);
         return Err(run.findings);
@@ -513,11 +530,23 @@ fn carry_out(
     let mut notes = lost;
     notes.extend(parts::follow(&mut document, &original, &score));
     document.score = score;
-    notes.extend(check(&document.score).into_iter().filter(|finding| {
-        finding
-            .position
-            .is_some_and(|at| changed.iter().any(|run| run.contains(&(at - 1))))
-    }));
+    let found: Vec<Finding> = check(&document.score)
+        .into_iter()
+        .filter(|finding| {
+            finding
+                .position
+                .is_some_and(|at| changed.iter().any(|run| run.contains(&(at - 1))))
+        })
+        .collect();
+    // A bar told of beside the changed ones is not said twice.
+    notes.retain(|note| {
+        note.code != "bar-short"
+            || !found.iter().any(|finding| {
+                (note.code, note.position, &note.part, note.staff)
+                    == (finding.code, finding.position, &finding.part, finding.staff)
+            })
+    });
+    notes.extend(found);
     Ok(Outcome {
         document,
         changed,

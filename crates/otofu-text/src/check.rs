@@ -39,6 +39,27 @@ pub fn check(score: &Score) -> Vec<Finding> {
     findings
 }
 
+/// The bars of `score` that are too long or too short, those the source hid or
+/// gathered into one rest among them, which an edit can write into.
+pub(crate) fn bar_lengths(score: &Score) -> Vec<Finding> {
+    let mut score = score.clone();
+    score.assign_ids();
+    for measure in score
+        .parts
+        .iter_mut()
+        .flat_map(|part| &mut part.staves)
+        .flat_map(|staff| &mut staff.measures)
+    {
+        measure.hidden_in_source = false;
+        measure.multiple_rest = None;
+    }
+    let bars = Bars::read(&score);
+    let mut findings = Vec::new();
+    lengths(&score, &bars, &mut findings);
+    findings.retain(|finding| finding.code != "voice-short");
+    findings
+}
+
 /// How many places of a finding said once for the file are named.
 const PLACES_NAMED: usize = 3;
 

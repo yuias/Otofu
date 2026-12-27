@@ -657,3 +657,200 @@ fn random_verbs_keep_every_bar_whole() {
         "{done:?} of 20 each"
     );
 }
+
+/// A piece with a pickup and a last bar that makes it up.
+fn upbeat() -> Document {
+    built(
+        "part P1 \"Piano\" clefs=treble,bass\nbar 0 short key=F time=4/4 tempo=\"Andante\"\n\
+         P1.1: C5/8 E5\nP1.2: r/4\nbar 1\nP1.1: F5/1\nP1.2: C3/1\n\
+         bar 2 short\nP1.1: C5/2.\nP1.2: C3/2.\n",
+    )
+}
+
+/// What `lint` says of the lengths of the bars.
+fn lengths(document: &Document) -> Vec<String> {
+    otofu_text::check(&document.score)
+        .iter()
+        .filter(|finding| matches!(finding.code, "bar-long" | "bar-short"))
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn filled(outcome: &Outcome) -> usize {
+    outcome
+        .notes
+        .iter()
+        .filter(|note| note.code == "filled")
+        .count()
+}
+
+fn numbers(document: &Document) -> Vec<u32> {
+    document.score.parts[0].staves[0]
+        .measures
+        .iter()
+        .map(|measure| measure.number)
+        .collect()
+}
+
+#[test]
+fn bars_put_before_a_pickup_fill_it_with_rests() {
+    font_or_skip!();
+    let outcome = edited(&upbeat(), "insert 2 before 0\n");
+    let after = &outcome.document;
+    assert_eq!(lengths(after), Vec::<String>::new());
+    assert_eq!(numbers(after), [1, 2, 3, 4, 5]);
+    // The tempo stays at the head of its bar, before the rests.
+    assert_eq!(head(after, 2), "bar 3 tempo=\"Andante\"");
+    assert_eq!(lines(after, 2), ["P1.1: r/2 r/4 C5/8 E5", "P1.2: r/bar"]);
+    // The pickup, and the count of the bars.
+    assert_eq!(filled(&outcome), 2, "{:?}", outcome.notes);
+    assert!(otofu_document::lint(&after.score).is_empty());
+
+    // A script that writes the bar itself has nothing filled in for it.
+    let outcome = edited(
+        &upbeat(),
+        "insert 1 before 0\nbar 1\nP1.1: C5/2. C5/8 E5\nP1.2: C3/1\n",
+    );
+    assert_eq!(numbers(&outcome.document), [1, 2, 3, 4]);
+    assert_eq!(filled(&outcome), 1, "{:?}", outcome.notes);
+    assert_eq!(
+        lines(&outcome.document, 1),
+        ["P1.1: C5/2. C5/8 E5", "P1.2: C3/1"]
+    );
+
+    // A new pickup before the old one, which it keeps the count of.
+    let outcome = edited(
+        &upbeat(),
+        "insert 1 before 0\nbar 0 short\nP1.1: G4/4\nP1.2: r/4\n",
+    );
+    assert_eq!(numbers(&outcome.document), [0, 1, 2, 3]);
+    assert_eq!(lengths(&outcome.document), Vec::<String>::new());
+}
+
+#[test]
+fn bars_after_a_short_last_bar_fill_it_with_rests() {
+    font_or_skip!();
+    for script in ["bar 3\nP1.1: C5/1\n", "insert 1 after 2\n", "copy 1 to 3\n"] {
+        let outcome = edited(&upbeat(), script);
+        let after = &outcome.document;
+        assert_eq!(lengths(after), Vec::<String>::new(), "{script}");
+        assert_eq!(
+            lines(after, 2),
+            ["P1.1: C5/2. r/4", "P1.2: C3/2. r/4"],
+            "{script}"
+        );
+        assert_eq!(filled(&outcome), 1, "{script}: {:?}", outcome.notes);
+        assert_eq!(numbers(after), [0, 1, 2, 3], "{script}");
+    }
+    // A sign at the barline goes on standing there.
+    let piece = built("part P\nbar 1 time=3/4\nP: C4/2.\nbar 2 short sign=fine\nP: C4/2\n");
+    let after = edited(&piece, "insert 1 after 2\n").document;
+    assert_eq!(head(&after, 1), "bar 2 sign@4=fine");
+}
+
+/// Three quarters, with a bar that is short only for the double bar before it.
+fn parted() -> Document {
+    built(
+        "part P1 \"Piano\" clefs=treble,bass\nbar 1 time=3/4\nP1.1: C5/2.\nP1.2: C3/2.\n\
+         bar 2 line=double\nP1.1: C5/2.\nP1.2: C3/2.\nbar 3 short\nP1.1: E5/2\nP1.2: E3/2\n\
+         bar 4\nP1.1: C5/2.\nP1.2: C3/2.\n",
+    )
+}
+
+#[test]
+fn a_bar_an_edit_would_leave_short_is_refused_with_what_to_do() {
+    font_or_skip!();
+    let piece = parted();
+    let full = "P1.1: E5/2.\nP1.2: E3/2.\n";
+    // Each script, the bar it names, what it says to do, and that done.
+    let cases = [
+        (
+            "insert 1 before 3\n",
+            4,
+            "insert after bar 3 instead",
+            "insert 1 after 3\n".to_string(),
+        ),
+        (
+            "insert 1 before 3\n",
+            4,
+            "write bar 4 in full on every staff after the insert",
+            format!("insert 1 before 3\nbar 4\n{full}"),
+        ),
+        (
+            "delete 2\n",
+            2,
+            "delete bar 3 too",
+            "delete 2-3\n".to_string(),
+        ),
+        (
+            "delete 2\n",
+            2,
+            "write bar 2 in full on every staff",
+            format!("delete 2\nbar 2\n{full}"),
+        ),
+        (
+            "bar 2 line=regular\n",
+            3,
+            "write bar 3 in full on every staff",
+            format!("bar 2 line=regular\nbar 3\n{full}"),
+        ),
+    ];
+    for (script, bar, remedy, instead) in cases {
+        let findings = refused(&piece, script);
+        assert_eq!(findings.len(), 1, "{script}{}", said(&findings));
+        assert_eq!(
+            (findings[0].code, findings[0].bar, findings[0].line),
+            ("bar-short", Some(bar), Some(1)),
+            "{}",
+            said(&findings)
+        );
+        assert!(findings[0].message.contains(remedy), "{}", said(&findings));
+        let after = edited(&piece, &instead).document;
+        assert_eq!(lengths(&after), Vec::<String>::new(), "{instead}");
+    }
+}
+
+#[test]
+fn a_bar_that_was_wrong_already_stops_no_edit() {
+    font_or_skip!();
+    // Short in the middle, as a file may come.
+    let piece = built(
+        "part P\nbar 1 time=4/4\nP: C4/1\nbar 2 short\nP: C4/2\nbar 3\nP: D4/1\nbar 4\nP: C4/1\n",
+    );
+    let wrong = lengths(&piece).len();
+    assert_eq!(wrong, 1);
+    for script in [
+        "bar 3\nP: E4/1\n",
+        "bar 2\nP: E4/2\n",
+        "insert 1 after 3\n",
+        "delete 4\n",
+        "transpose all +M2 with-key\n",
+        "part Vc \"Cello\" clefs=bass\n",
+        "part B before=P\nbar 1\nB: C4/1\n",
+    ] {
+        edited(&piece, script);
+    }
+
+    // Two parts that are two hands: one stops where the other takes over, which
+    // `lint` passes over until there is a third.
+    let mut hands = built(
+        "part R\npart L clefs=bass\nbar 1\nR: C5/1\nL: C3/1\nbar 2\nR: C5/2 s/2\nL: s/2 C3/2\n\
+         bar 3\nR: C5/1\nL: C3/1\n",
+    );
+    hands.score.parts[0].staves[0].measures[1].voices[0]
+        .events
+        .pop();
+    assert_eq!(lengths(&hands), Vec::<String>::new());
+    let outcome = edited(&hands, "part Vc \"Cello\" clefs=bass\n");
+    // What `lint` says of the bar from now on is said.
+    let told: Vec<(&str, Option<u32>)> = outcome
+        .notes
+        .iter()
+        .map(|note| (note.code, note.bar))
+        .collect();
+    assert_eq!(told, [("bar-short", Some(2))], "{:?}", outcome.notes);
+
+    // What the script calls short it has as it wishes.
+    let after = edited(&piece, "bar 3 short\nP: D4/2\n");
+    assert_eq!(filled(&after), 0);
+}
