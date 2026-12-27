@@ -1126,3 +1126,44 @@ fn octave_lines_of_two_voices_keep_their_ends() {
         ]
     );
 }
+
+#[test]
+fn a_clef_is_written_on_the_first_voice() {
+    let text = "part P1 clefs=bass\nbar 1\nP1: C3/2 D3\nP1v2: A2/4 clef=treble A4 B4 C5\n";
+    let findings = from_text(text).expect_err("a clef of the second voice");
+    assert_eq!(findings[0].code, "bad-mark", "{}", said(&findings));
+    assert_eq!(findings[0].line, Some(4), "{}", said(&findings));
+    // The second voice may say what the first says where it says it.
+    built("part P1 clefs=bass\nbar 1\nP1: clef=treble C5/2 D5\nP1v2: clef=treble A4/1\n");
+    // A staff with one voice in the bar has that voice for its first.
+    built("part P1\nbar 1\nP1: C5/1\nP1v2: A4/1\nbar 2\nP1v2: clef=bass C3/1\n");
+
+    font_or_skip!();
+    let piece = built("part P1 clefs=bass\nbar 1\nP1: C3/2 D3\nP1v2: A2/1\nbar 2\n");
+    for script in [
+        "bar 1\nP1v2: A2/2 clef=treble A4\n",
+        "bar 1\nP1v2: clef=treble A4/1\n",
+    ] {
+        let findings = refused(&piece, script);
+        assert_eq!(findings[0].code, "bad-mark", "{}", said(&findings));
+        assert!(
+            findings[0].message.contains("first voice"),
+            "{}",
+            said(&findings)
+        );
+    }
+    // On the first voice, or on both, it goes in and the second comes back
+    // unchanged.
+    let after = edited(
+        &piece,
+        "bar 1\nP1: C3/2 clef=treble D5\nP1v2: A2/2 clef=treble A4\n",
+    )
+    .document;
+    let again = edited(&after, &shown(&after));
+    assert!(again.changed.is_empty(), "{:?}", again.changed);
+    let added = edited(
+        &piece,
+        "bar 2\nP1v2: clef=treble A4/1\nP1: clef=treble C5/1\n",
+    );
+    assert_eq!(lines(&added.document, 1)[0], "P1: clef=treble C5/1");
+}

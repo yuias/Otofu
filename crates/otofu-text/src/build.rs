@@ -96,6 +96,22 @@ pub(crate) struct LaidVoice {
     pub broken: bool,
 }
 
+/// Why a `clef=` of a further voice is refused.
+pub(crate) const CLEF_ON_FIRST: &str =
+    "a clef is the whole staff's: put clef= on the first voice, whose notes it moves";
+
+/// The clefs a laid line writes, each with the moment it stands at.
+fn clefs(voice: &LaidVoice, time: &TimeSignature) -> Vec<(Beats, Clef)> {
+    let mut onset = Beats::default();
+    let mut clefs: Vec<(Beats, Clef)> = voice.clef.map(|clef| (onset, clef)).into_iter().collect();
+    for laid in &voice.events {
+        clefs.extend(laid.event.clef_change().map(|clef| (onset, clef)));
+        onset += laid.event.whole_notes(time);
+    }
+    clefs.extend(voice.closing_clef.map(|clef| (onset, clef)));
+    clefs
+}
+
 /// The events of one voice line in a bar of `time`. A finding has its code,
 /// message and beat; the caller says where the line is.
 pub(crate) fn lay(
@@ -1135,6 +1151,31 @@ impl Assembly<'_> {
                     findings.clear();
                 }
                 laid.push((line, voice, findings));
+            }
+
+            // A clef is the staff's, so it is written where the music of the
+            // staff is read from: on its first voice.
+            let mut misplaced = Vec::new();
+            for (line, voice, _) in &laid {
+                let first = laid
+                    .iter()
+                    .filter(|(other, ..)| {
+                        (other.at.part, other.at.staff) == (line.at.part, line.at.staff)
+                    })
+                    .min_by_key(|(other, ..)| other.at.voice);
+                let Some((first, held, _)) = first else {
+                    continue;
+                };
+                if first.at.voice == line.at.voice {
+                    continue;
+                }
+                let said = clefs(voice, &time);
+                if said.iter().any(|clef| !clefs(held, &time).contains(clef)) {
+                    misplaced.push((line.at, line.line));
+                }
+            }
+            for (at, line) in misplaced {
+                self.error("bad-mark", CLEF_ON_FIRST, index, Some(at), Some(line));
             }
 
             // Voices that rest the whole bar say nothing of a short one.

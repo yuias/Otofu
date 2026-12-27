@@ -5,7 +5,7 @@ use super::marks::{apply_marks, ask_signs, clef_tokens, set_sign, set_tuplet, ta
 use super::score::{clef_before, events_of, from_lowest, onsets, pitches, rhythm, source_voice};
 use super::tokens::{Flat, Grace, Sort, flatten, stood_in};
 use super::{Editing, StaffAt};
-use crate::build::{self, Laid, LaidVoice, Staffing};
+use crate::build::{self, CLEF_ON_FIRST, Laid, LaidVoice, Staffing};
 use crate::drums;
 use crate::finding::Finding;
 use crate::form::{self, Body, Length, SignMark, Token};
@@ -475,6 +475,7 @@ impl Editing {
                 .last()
                 .copied()
         };
+        self.further_clefs(staff, bar, changes);
         let Some(clef) = changes.iter().find_map(|change| {
             let new = leading(&change.new, &change.new_trailing);
             new.filter(|_| new != leading(&change.old, &change.old_trailing))
@@ -495,6 +496,75 @@ impl Editing {
                 if let Event::Rest(rest) = event {
                     rest.position = None;
                 }
+            }
+        }
+    }
+
+    /// Refuses a clef that a line of a further voice writes and did not have,
+    /// unless the first voice of the bar says it there too.
+    fn further_clefs(&mut self, staff: StaffAt, bar: usize, changes: &[&Change]) {
+        let time = self.time(staff, bar);
+        // The clefs of a line: the one it opens with and those within it.
+        let said = |flats: &[Flat], trailing: &[Clef], at: &[Beats]| -> Vec<(Beats, Clef)> {
+            let leading = flats.first().map_or(trailing, |flat| &flat.clefs).last();
+            let mut said: Vec<(Beats, Clef)> = leading
+                .map(|&clef| (Beats::default(), clef))
+                .into_iter()
+                .collect();
+            said.extend(clef_tokens(flats, at));
+            said
+        };
+        let changed = |voice: u8| changes.iter().find(|change| change.voice == voice);
+        // The voices the bar has once the lines are in, the first of them first.
+        let shown = &self.written.bars[bar].voices;
+        let first = shown
+            .keys()
+            .filter(|(at, _)| *at == staff)
+            .map(|&(_, voice)| voice)
+            .filter(|&voice| changed(voice).is_none())
+            .chain(
+                changes
+                    .iter()
+                    .filter(|change| !change.new.is_empty())
+                    .map(|change| change.voice),
+            )
+            .min();
+        let Some(first) = first else {
+            return;
+        };
+        let held = match changed(first) {
+            Some(change) => said(
+                &change.new,
+                &change.new_trailing,
+                &laid_onsets(change, &time),
+            ),
+            None => {
+                let (flats, trailing) =
+                    flatten(shown.get(&(staff, first)).map_or(&[], Vec::as_slice));
+                let number = source_voice(&self.before, staff, first);
+                let measure = &self.before.parts[staff.0].staves[staff.1].measures[bar];
+                let at = onsets(events_of(measure, number), &time);
+                said(&flats, &trailing, &at)
+            }
+        };
+        for change in changes.iter().filter(|change| change.voice != first) {
+            let number = change.number;
+            let measure = &self.before.parts[staff.0].staves[staff.1].measures[bar];
+            let was = said(
+                &change.old,
+                &change.old_trailing,
+                &onsets(events_of(measure, number), &time),
+            );
+            let misplaced = said(
+                &change.new,
+                &change.new_trailing,
+                &laid_onsets(change, &time),
+            )
+            .into_iter()
+            .any(|clef| !was.contains(&clef) && !held.contains(&clef));
+            if misplaced {
+                let finding = Finding::error("bad-mark", CLEF_ON_FIRST);
+                self.fail(finding, bar, staff, change.voice, change.line);
             }
         }
     }
