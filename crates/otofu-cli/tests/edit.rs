@@ -350,6 +350,47 @@ fn edit_refuses_musicxml() {
 }
 
 #[test]
+fn an_edit_is_told_its_cause_first() {
+    let dir = scratch("cause");
+    let path = made(&dir, PIECE);
+    let before = bytes(&path);
+    let refused = |script: &str| {
+        let output = with_stdin(&["edit", text(&path), "-"], script);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        said(&output.stderr)
+    };
+
+    // A bar line left out is one error, not one for each line below it.
+    let error = refused("bar 1\nP1.1: C5/2.\nP1.2: C3/2.\nP1.1: D5/2.\nP1.2: D3/2.\n");
+    assert!(
+        error.starts_with("error voice-repeated: bar 1 P1.1 (line 4): ")
+            && error.contains("is the line `bar 2` missing")
+            && error.contains("1 error(s)"),
+        "{error}"
+    );
+    let error = refused("bar 1\nP1.1: C5/2.\nP1.1: C5/2.\nbar 2\nP1.2: D3/2.\n");
+    assert!(
+        error.contains("is a bar line missing above this one? If not, it is sent twice"),
+        "{error}"
+    );
+    // What a word that is no verb would have done to the bars is not known.
+    let error = refused("add 1 after 2\nbar 3\nP1.1: C5/2.\n");
+    assert!(
+        error.starts_with("error bad-verb: line 1: there is no add:")
+            && error.contains("1 error(s)"),
+        "{error}"
+    );
+    // The unknown part stands before the tie that is wrong above it.
+    let error = refused("bar 1\nP1.1: C5/2.~\nbar 2\nQ: C5/2.\n");
+    assert!(
+        error.starts_with("error part-unknown: line 4: ") && error.contains("tie-pitch"),
+        "{error}"
+    );
+    assert_eq!(bytes(&path), before);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
 fn the_guides_edit_is_carried_out() {
     let dir = scratch("guide");
     let guide = done(&otofu(&["guide"]));

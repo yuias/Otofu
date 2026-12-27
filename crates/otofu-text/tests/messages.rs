@@ -69,3 +69,348 @@ fn a_part_named_none_in_quotes_is_not_taken_for_none() {
     // `show` writes the clefs after a name, so its own line is still read.
     built("part P1 \"none\" clefs=treble\nbar 1\nP1: C4/1\n");
 }
+
+/// That `script`, after a part line, has this one thing wrong with it.
+fn says(script: &str, message: &str) {
+    let said = said(&format!("part P1\n{script}\n"));
+    assert_eq!(said.len(), 1, "{script}\n{said:#?}");
+    assert!(said[0].ends_with(message), "{script}\n{}", said[0]);
+}
+
+fn note(line: &str, message: &str) {
+    says(&format!("bar 1\nP1: {line}"), message);
+}
+
+#[test]
+fn a_misspelt_note_is_shown_as_it_is_written() {
+    for (written, right) in [
+        ("Fis4/1", "a sharp is written #: F#4"),
+        ("Fs4/1", "a sharp is written #: F#4"),
+        ("F♯4/1", "a sharp is written #: F#4"),
+        ("Bes4/1", "a flat is written b: Bb4"),
+        ("B♭4/1", "a flat is written b: Bb4"),
+        ("Cn4/1", "a natural is the letter alone: C4"),
+        ("H4/1", "there is no H, B is meant: B4"),
+        ("Es4/1", "a sharp is written # and a flat b: E#4 or Eb4"),
+    ] {
+        let name = written.strip_suffix("/1").unwrap();
+        note(written, &format!("\"{name}\" is not a note; {right}"));
+    }
+    note("F4#/1", "a sharp goes before the octave: F#4");
+    note("B4b/1", "a flat goes before the octave: Bb4");
+    note("[A3b C4]/1", "a flat goes before the octave: Ab3");
+    note("R/1", "a rest is r: r/4");
+    note("z/1", "a rest is r: r/4");
+}
+
+#[test]
+fn a_misspelt_value_or_separator_is_named() {
+    note(
+        "C4q",
+        "a value is a number after a slash: C4/4 is a quarter, C4/8 an eighth",
+    );
+    note("C4:4", "a value follows a slash, not a colon: C4/4");
+    note(
+        "C4 /1",
+        "\"/1\": a value is written against its note, with no space: C4/4",
+    );
+    note(
+        "C4/1\\f",
+        "there are no backslashes; a mark starts with !, so this is !f",
+    );
+    note("C4/2, D4", "no commas: a space alone separates notes");
+    note("[C4, E4]/1", "no commas: a space alone separates notes");
+    note(
+        "C4/1!p.",
+        "a dot follows the value, before the marks: C4/4.!p",
+    );
+    note(
+        "C4 E4]/1",
+        "] closes no chord: a chord opens with [, as [C4 E4]/2",
+    );
+    note(
+        "3{C4/8 D4 E4}/4 r/2 r/4",
+        "the values stand on the notes within the braces, with none after them: 3{C4/8 D4 E4}",
+    );
+    note(
+        "(3 C4/8 D4 E4",
+        "\"(3\": a triplet is written 3{C4/8 D4 E4}",
+    );
+    note(
+        "grace D5/8 C5/1",
+        "grace notes stand within braces: grace{D5/8} C5/4",
+    );
+}
+
+#[test]
+fn a_bracket_or_a_brace_is_one_mistake() {
+    note(
+        "[E3 G3 Cn4]/2 [E3 G3 C4]",
+        "\"Cn4\" is not a note; a natural is the letter alone: C4",
+    );
+    note("[C4/1 E4]", "the value goes after the bracket: [C4 E4]/2");
+    note("[C4 E4/1", "a [ is never closed with ]: [C4 E4]/2");
+    note("[C4 E4 [G4 B4]/1", "a [ is never closed with ]: [C4 E4]/2");
+    note("grace{D5/8 C5/1", "a { is never closed with }");
+}
+
+#[test]
+fn a_misspelt_mark_is_named() {
+    for name in ["trill", "accent"] {
+        note(
+            &format!("C4/1!{name}=3"),
+            &format!("!{name} takes no value"),
+        );
+    }
+    note(
+        "C4/1!staccato-end",
+        "!staccato has no -end; only hairpins, pedals and octave lines do",
+    );
+    for (mark, value) in [("finger", "1"), ("tremolo", "3"), ("staff", "2")] {
+        note(
+            &format!("C4/1!{mark}"),
+            &format!("!{mark} takes a value: !{mark}={value}"),
+        );
+    }
+    note(
+        "C4/1!forte",
+        "a dynamic is written !f; they are !ppp !pp !p !mp !mf !f !ff !fff !sfz !sf !fp !rfz !fz",
+    );
+    note(
+        "C4/1!slur(",
+        "a slur is ( after its first note and ) after its last: C4/4( D4)",
+    );
+}
+
+#[test]
+fn a_bar_line_spelt_otherwise_is_the_only_error() {
+    for (written, message) in [
+        ("Bar 2", "a bar line is written: bar 2"),
+        ("measure 2", "a bar line is written: bar 2"),
+        ("Bar 2:", "a bar line is written: bar 2"),
+        ("bar 2:", "a bar line takes no colon: bar 2"),
+    ] {
+        says(
+            &format!("bar 1\nP1: C4/1\n{written}\nP1: D4/1\nbar 3\nP1: E4/1"),
+            message,
+        );
+    }
+}
+
+#[test]
+fn a_missing_or_repeated_bar_line_is_the_only_error() {
+    let missing = "is the line `bar 2` missing above this one? A second voice is P1v2";
+    says(
+        "bar 1\nP1: C4/1~\nP1: C4/1\nbar 3\nP1: E4/1",
+        &format!("bar 1 P1 (line 4): bar 1 already has a P1 line (line 3): {missing}"),
+    );
+    says(
+        "bar 1\nP1: C4/1\nP1: D4/1",
+        &format!("bar 1 P1 (line 4): bar 1 already has a P1 line (line 3): {missing}"),
+    );
+    for after in ["\nbar 3\nP1: E4/1", "\nbar 2\nP1: E4/1", ""] {
+        says(
+            &format!("bar 1\nP1: C4/1\nbar 1\nP1: D4/1{after}"),
+            "bar 1 (line 4): bar 1 has its bar line on line 2 already, with other notes under it: \
+             should this be bar 2?",
+        );
+    }
+    says(
+        "bar 1\nP1: C4/1\nP1: C4/1\nbar 2\nP1: E4/1",
+        "bar 1 already has this line (line 3): is a bar line missing above this one? If not, it \
+         is sent twice, or is a second voice (v2), the lower staff of a piano (P1.2) or a second \
+         verse (lyrics2)",
+    );
+}
+
+#[test]
+fn a_quote_with_no_partner_is_the_only_error() {
+    let message = "a quote opened on this line is never closed; a string stands between two, as \
+                   \"Piano\", and a quote inside one is written twice";
+    for script in [
+        "composer \"A\npart P1 \"Flute\"\nbar 1\nP1: C4/1",
+        "part P1 \"Flute clefs=treble,bass\nbar 1\nP1.1: C4/1\nP1.2: C3/1",
+        "part P1 Flute\" short=\"Fl.\"\nbar 1\nP1: C4/1",
+        "part P1\nbar 1 tempo=Lento\"\nP1: C4/1\nbar 2\nP1: C4/1",
+        "part P1\nbar 1\nP1: C4/1!tech\"pizz.\nbar 2\nP1: C4/1",
+    ] {
+        let said = said(script);
+        assert_eq!(said.len(), 1, "{script}\n{said:#?}");
+        assert!(said[0].ends_with(message), "{script}\n{}", said[0]);
+    }
+}
+
+#[test]
+fn a_word_that_is_no_verb_names_the_verbs() {
+    let verbs = "the verbs are insert, delete, copy, rebar and transpose";
+    for (written, instead) in [
+        (
+            "add 2 after 1",
+            "insert 2 after 4 puts in empty bars, part P2 \"Cello\" a part",
+        ),
+        (
+            "remove 1",
+            "delete 9-10 takes bars out, part P1 none a part",
+        ),
+        ("move 1 to 3", "copy 1-4 to 9, then delete 1-4"),
+        (
+            "duplicate 1-2 to 3",
+            "copy 1-4 to 9 writes bars 1 to 4 again from bar 9",
+        ),
+    ] {
+        let word = written.split(' ').next().unwrap();
+        says(
+            &format!("bar 1\nP1: C4/1\n{written}"),
+            &format!("there is no {word}: {instead}; {verbs}"),
+        );
+    }
+}
+
+#[test]
+fn a_wrong_verb_says_what_is_wrong_with_it() {
+    for (written, message) in [
+        ("transpose all −M2", "write the minus as a plain -: -M2"),
+        (
+            "transpose all -M4",
+            "there is no M4: fourths, fifths and octaves are P, as -P4, the others M or m",
+        ),
+        (
+            "transpose all -P2",
+            "there is no P2: fourths, fifths and octaves are P, the others M or m, as -M2",
+        ),
+        ("transpose all M2", "an interval says which way: -M2 or +M2"),
+        ("transpose all -M2 with key", "with-key is one word"),
+        (
+            "transpose P1 all -M2",
+            "the bars or all come first: transpose all P1 -M2",
+        ),
+        (
+            "delete P1",
+            "write delete 9, or delete 9-10; a part is taken out by part P1 none",
+        ),
+    ] {
+        says(&format!("bar 1\nP1: C4/1\n{written}"), message);
+    }
+}
+
+#[test]
+fn a_wrong_part_line_says_what_is_wrong_with_it() {
+    for word in ["remove", "-"] {
+        says(
+            &format!("part P2 {word}\nbar 1\nP1: C4/1"),
+            &format!(
+                "a part line takes a name in quotes, clefs=, short=, sounds= and before=, or none \
+                 alone, which takes the part out; not \"{word}\""
+            ),
+        );
+    }
+    for (written, message) in [
+        ("part P2: \"Flute\"", "a part line takes no colon: part P2"),
+        (
+            "part P2 Clarinet in Bb clefs=treble",
+            "write the name in quotes: part P2 \"Clarinet in Bb\"",
+        ),
+        (
+            "part P2 clef=bass",
+            "a part line takes clefs=, with an s: clefs=bass",
+        ),
+        (
+            "part P2 clefs=treble bass",
+            "clefs= takes one clef a staff, with commas and no spaces: clefs=treble,bass",
+        ),
+        ("part P2 clefs = bass", "no spaces around =: clefs=bass"),
+    ] {
+        says(&format!("{written}\nbar 1\nP1: C4/1"), message);
+    }
+}
+
+#[test]
+fn a_wrong_line_says_what_is_wrong_with_it() {
+    for (written, message) in [
+        ("bar 1 key = G", "no spaces around =: key=G"),
+        ("bar 1 key= G", "no spaces around =: key=G"),
+        (
+            "bar 1 tempo = \"Lento\"",
+            "no spaces around =: tempo=\"Lento\"",
+        ),
+        (
+            "bar 1 key=G major",
+            "key= takes one word: key=G is G major, key=Em is E minor",
+        ),
+        (
+            "bar 1 key=Gmaj",
+            "key= is a name, as G for G major or Em for E minor, or a count, as 2# or 3b, not \
+             \"Gmaj\"",
+        ),
+        ("bar 1 # the start", "a comment starts with %: % the start"),
+    ] {
+        says(&format!("{written}\nP1: C4/1"), message);
+    }
+    for comment in ["# the start", "// the start"] {
+        says(
+            &format!("bar 1\n{comment}\nP1: C4/1"),
+            "a comment starts with %: % the start",
+        );
+    }
+    says(
+        "bar 1\nP1: C4/1\nlyrics: la la",
+        "a line of words starts with its staff, as P1 lyrics: la la",
+    );
+    says(
+        "bar 1\nP1: C4/1\nchords: C@1",
+        "a line of chord names starts with its staff, as P1 chords: C@1",
+    );
+    says(
+        "bar 1\nP1: C4/1\nP1 lyrics 2: la",
+        "a verse number stands against lyrics: P1 lyrics2:",
+    );
+}
+
+#[test]
+fn a_part_with_two_staves_asks_which() {
+    let score = built("part P1 clefs=treble,bass\nbar 1\nP1.1: C4/1\n");
+    let finding = otofu_text::place::staff(&score, "P1").expect_err("two staves");
+    assert_eq!(finding.message, "P1 has 2 staves; name one: P1.1 or P1.2");
+}
+
+#[test]
+fn a_missing_bar_line_names_what_the_line_could_be() {
+    let missing = "is the line `bar 2` missing above this one?";
+    // A line of words twice is no sign of a bar line that is missing.
+    says(
+        "bar 1\nP1: C4/1\nP1 lyrics: a\nP1 lyrics: b",
+        "bar 1 already has this line (line 4): is a bar line missing above this one? If not, it \
+         is sent twice, or is a second voice (v2), the lower staff of a piano (P1.2) or a second \
+         verse (lyrics2)",
+    );
+    says(
+        "bar 1\nP1: C4/1\nP1 chords: C@1\nP1 chords: G@1",
+        &format!(
+            "(line 5): bar 1 already has a P1 chords line (line 4): {missing} A bar's chord names \
+             go on one line"
+        ),
+    );
+}
+
+#[test]
+fn a_rarer_slip_is_named() {
+    note(
+        "Fisis4/1",
+        "\"Fisis4\" is not a note; a double sharp is written ##: F##4",
+    );
+    note(
+        "Beses4/1",
+        "\"Beses4\" is not a note; a double flat is written bb: Bbb4",
+    );
+    note(
+        "C4/1 #x",
+        "\"#x\": a comment starts with %, and a sharp follows its letter: F#4",
+    );
+    note("C4/1!tie", "a tie is ~ right after its note: C4/2~");
+    note("C4/1!triplet", "a triplet is written 3{C4/8 D4 E4}");
+    note(
+        "C4/1!wobble",
+        "there is no mark !wobble; marks are dynamics as !f, !staccato !accent !fermata !trill and \
+         others, !cresc ... !cresc-end, and words as !text\"...\" or !tech\"...\"",
+    );
+}

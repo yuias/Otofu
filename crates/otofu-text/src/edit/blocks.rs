@@ -141,8 +141,9 @@ pub(super) fn blocks<'a>(
                         "voice-repeated",
                         number,
                         format!(
-                            "the bar already has this line (line {first}); a second voice is v2, \
-                             the lower staff of a piano P1.2, a second verse lyrics2"
+                            "the bar already has this line (line {first}): is a bar line missing \
+                             above this one? If not, it is sent twice, or is a second voice (v2), \
+                             the lower staff of a piano (P1.2) or a second verse (lyrics2)"
                         ),
                     ));
                 }

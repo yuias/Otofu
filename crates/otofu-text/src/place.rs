@@ -194,13 +194,16 @@ pub fn staff(score: &Score, text: &str) -> Result<(usize, usize), Finding> {
         Some(staff) => Ok((index, staff)),
         None => {
             let names: Vec<String> = (1..=count).map(|staff| format!("{id}.{staff}")).collect();
-            Err(Finding::error(
-                "staff-unknown",
-                format!(
+            let message = match staff {
+                None if count > 1 => {
+                    format!("{id} has {count} staves; name one: {}", names.join(" or "))
+                }
+                _ => format!(
                     "{text} names no staff of {id}, which has: {}",
                     names.join(", ")
                 ),
-            ))
+            };
+            Err(Finding::error("staff-unknown", message))
         }
     }
 }

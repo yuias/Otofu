@@ -153,3 +153,16 @@ fn new_writes_only_an_otofu_name() {
     }
     std::fs::remove_file(script).ok();
 }
+
+#[test]
+fn new_says_the_cause_first() {
+    let path = scratch("cause.otofu");
+    let file = path.to_str().expect("a printable path");
+    // A tie that the missing bar leaves open, on a line above what is wrong.
+    let script = "part P1\nbar 1\nP1: C4/1~\nbar 3\nP1: D4/1\n";
+    let error = String::from_utf8(new_from_stdin(script, file).stderr).expect("text");
+    assert!(error.starts_with("error bar-order: line 4: "), "{error}");
+    let script = "part P1\nbar 1\nP1: C4/1~\nQ: C4/1\n";
+    let error = String::from_utf8(new_from_stdin(script, file).stderr).expect("text");
+    assert!(error.starts_with("error part-unknown: line 4: "), "{error}");
+}

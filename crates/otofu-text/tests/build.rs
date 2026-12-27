@@ -128,8 +128,8 @@ fn build_reports_every_error_at_once() {
     );
     assert_eq!(
         findings[0].to_string(),
-        "error unknown-token: bar 1 P1 (line 3), beat 2: \"H4\" is not a note; notes are C D E F \
-         G A B with an octave: B4, Bb4"
+        "error unknown-token: bar 1 P1 (line 3), beat 2: \"H4\" is not a note; there is no H, \
+         B is meant: B4"
     );
 }
 
@@ -397,7 +397,7 @@ fn build_explains_the_usual_mistakes() {
         ("P1: [C4 E4]", "no-value", "the first note of a line"),
         ("P1: C4/1 !f", "unknown-token", "no space between"),
         ("P1: (C4/2 D4)", "unknown-token", "after the first note"),
-        ("P1: C4/1\\f", "unknown-token", "left over"),
+        ("P1: C4/1\\f", "unknown-token", "no backslashes"),
         ("P1: C4/2 | D4", "unknown-token", "there is no |"),
         ("P1: C4/1!stacc", "bad-mark", "!staccato"),
         ("P1: C4/1!crescendo", "bad-mark", "!cresc-end"),
@@ -419,7 +419,7 @@ fn build_explains_the_usual_mistakes() {
         ("P1: C4/1\nP1 chords: H7@1", "chord-name", "no chord name"),
         ("P1: C4/1\nP1 chords: C", "chord-name", "C@1"),
         ("P1: C4/1\nP1 chords: C@5", "beat-range", "past the bar"),
-        ("P1: C4/1\nP1: D4/1", "voice-repeated", "second voice is v2"),
+        ("P1: C4/1\nP1: D4/1", "voice-repeated", "second voice (v2)"),
         ("P1.2: C4/1", "staff-unknown", "write P1.1"),
         ("C4/1", "unknown-line", "starts with its staff"),
         ("```", "unknown-line", "Markdown fence"),

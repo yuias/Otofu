@@ -388,7 +388,7 @@ fn transpose_a_passage_writes_signs() {
     for (script, code, what) in [
         ("transpose 2 +M2 P1\n", "bad-verb", "transpose all"),
         ("transpose +M2\n", "bad-verb", "transpose all"),
-        ("transpose all +P3\n", "bad-verb", "transpose all"),
+        ("transpose all +P3\n", "bad-verb", "there is no P3"),
         ("transpose all P7 +M2\n", "part-unknown", "P7"),
         ("transpose all P1.3 +M2\n", "staff-unknown", "P1.3"),
         ("transpose 40 +M2\n", "bar-unknown", "40"),

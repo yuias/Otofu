@@ -129,7 +129,8 @@ pub fn edit(args: EditArgs) -> Result<()> {
     let before = opened.document;
     let outcome = match otofu_text::edit_text(before.clone(), &script, font) {
         Ok(outcome) => outcome,
-        Err(findings) => {
+        Err(mut findings) => {
+            causes_first(&mut findings);
             if args.json {
                 print_whole(&json_lines(findings.iter().take(ERRORS_AT_ONCE))?)?;
             } else {
@@ -312,12 +313,26 @@ pub fn guide() -> Result<()> {
 /// errors go to standard error, each with the line it is about.
 pub fn score_from(path: &Path) -> Result<Score> {
     let text = read_script(path)?;
-    let findings = match otofu_text::from_text(&text) {
+    let mut findings = match otofu_text::from_text(&text) {
         Ok(score) => return Ok(score),
         Err(findings) => findings,
     };
+    causes_first(&mut findings);
     print_errors(&text, &findings);
     bail!("{} error(s), nothing written", findings.len())
+}
+
+/// Puts first the mistakes that others follow from, and last what often
+/// follows from another, so that the one read first is the one to put right.
+fn causes_first(findings: &mut [Finding]) {
+    findings.sort_by_key(|finding| match finding.code {
+        "string-open" => 0,
+        "bar-order" | "voice-repeated" => 1,
+        // A line that was not read leaves curves without their other end, and
+        // a part line that was not read leaves no part.
+        "tie-open" | "tie-pitch" | "slur-open" | "line-open" | "no-part" => 3,
+        _ => 2,
+    });
 }
 
 /// The text of the script at `path`, `-` for standard input.

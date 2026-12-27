@@ -2,6 +2,7 @@
 //! is read. `show` makes these types from a score and `new` reads them from a
 //! script.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use otofu_model::score::is_dynamic_name;
@@ -248,10 +249,19 @@ impl Interval {
 }
 
 /// A bar by the number printed on it, or by its position counted from 1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BarRef {
     Number(u32),
     Position(usize),
+}
+
+impl BarRef {
+    fn later(self, by: u8) -> Self {
+        match self {
+            Self::Number(number) => Self::Number(number.saturating_add(by.into())),
+            Self::Position(position) => Self::Position(position.saturating_add(by.into())),
+        }
+    }
 }
 
 /// A staff: `P1`, or `P1.2` for the second staff of a part with several.
@@ -1098,6 +1108,9 @@ pub(crate) fn read(text: &str) -> Read {
         staff: None,
         onset: None,
         value: None,
+        naming: None,
+        named: HashMap::new(),
+        twice: None,
     };
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -1107,10 +1120,17 @@ pub(crate) fn read(text: &str) -> Read {
         reader.staff = None;
         reader.onset = None;
         let content = content.trim();
-        if Some(number) == unclosed {
+        if unclosed.contains(&number) {
+            // Read as if the quote were closed at its end, so that what the
+            // line declares is there for the lines below. The quote alone is
+            // reported.
+            let said = reader.faults.len();
+            reader.statement(&format!("{content}\""));
+            reader.faults.truncate(said);
             reader.fault(
                 "string-open",
-                "a quote opened on this line is never closed; a quote inside a string is written twice",
+                "a quote opened on this line is never closed; a string stands between two, as \
+                 \"Piano\", and a quote inside one is written twice",
             );
             continue;
         }
@@ -1122,6 +1142,7 @@ pub(crate) fn read(text: &str) -> Read {
         }
         reader.statement(content);
     }
+    reader.settle(None);
     Read {
         script: Script {
             lines: reader.lines,
@@ -1134,12 +1155,32 @@ pub(crate) fn read(text: &str) -> Read {
 /// run over several of the text's lines, which then are one.
 type Logical = (usize, String, Option<String>);
 
-/// The lines of `text`, and the number of the one that opens a string nothing
+/// The lines of `text`, and the numbers of those that open a string nothing
 /// closes.
-fn logical_lines(text: &str) -> (Vec<Logical>, Option<usize>) {
+fn logical_lines(text: &str) -> (Vec<Logical>, Vec<usize>) {
+    let (mut lines, open) = split_lines(text, 1);
+    let Some(open) = open else {
+        return (lines, Vec::new());
+    };
+    // The string has taken in all that follows. It is taken to end with its
+    // line instead, so that the lines after it are still read.
+    if let Some((_, content, _)) = lines.last_mut() {
+        content.truncate(content.find('\n').unwrap_or(content.len()));
+    }
+    let past = text.split_inclusive('\n').take(open).map(str::len).sum();
+    let (rest, again) = split_lines(&text[past..], open + 1);
+    if past < text.len() {
+        lines.extend(rest);
+    }
+    (lines, std::iter::once(open).chain(again).collect())
+}
+
+/// The lines of `text`, the first of which is numbered `first`, and the number
+/// of the one that opens a string nothing closes.
+fn split_lines(text: &str, first: usize) -> (Vec<Logical>, Option<usize>) {
     let mut lines = Vec::new();
     let (mut content, mut comment) = (String::new(), None);
-    let (mut number, mut start) = (1, 1);
+    let (mut number, mut start) = (first, first);
     let mut quoted = false;
     let mut chars = text.chars().peekable();
     while let Some(next) = chars.next() {
@@ -1229,6 +1270,28 @@ impl<'a> Cursor<'a> {
         self.until(char::is_whitespace)
     }
 
+    /// The `=` after a word, and whether spaces stand around it, which the
+    /// form has none of. `None` where no `=` follows.
+    fn equals(&mut self) -> Option<bool> {
+        let word = self.rest;
+        self.spaces();
+        let before = self.rest.len() != word.len();
+        if !self.eat("=") {
+            self.rest = word;
+            return None;
+        }
+        let after = self.rest;
+        self.spaces();
+        let gap = self.rest.len() != after.len() && !self.rest.is_empty();
+        // What follows the gap may be the next item rather than this value.
+        let value = self.rest.split_whitespace().next().unwrap_or_default();
+        if gap && !value.starts_with('"') && value.contains('=') {
+            self.rest = after;
+            return Some(before);
+        }
+        Some(before || gap)
+    }
+
     /// What stands in curly quotes here, or the one word after an opening one
     /// that is never closed, so that it can be shown in straight quotes.
     fn curly(&mut self) -> Option<String> {
@@ -1289,6 +1352,169 @@ const VERBS: [&str; 5] = ["insert", "delete", "copy", "rebar", "transpose"];
 
 const NOTES_ARE: &str = "notes are C D E F G A B with an octave: B4, Bb4";
 
+/// Words for a change of a score that are no verbs, each with what does it.
+const NOT_VERBS: [(&str, &str); 4] = [
+    (
+        "add",
+        "insert 2 after 4 puts in empty bars, part P2 \"Cello\" a part",
+    ),
+    ("remove", "delete 9-10 takes bars out, part P1 none a part"),
+    ("move", "copy 1-4 to 9, then delete 1-4"),
+    (
+        "duplicate",
+        "copy 1-4 to 9 writes bars 1 to 4 again from bar 9",
+    ),
+];
+
+/// The number on a line that opens with `Bar` or `measure` for `bar`, and the
+/// line from it on.
+fn bar_spelt_otherwise(content: &str) -> Option<(BarRef, String)> {
+    let (word, rest) = content.split_once(char::is_whitespace)?;
+    let name = word.trim_end_matches(':').to_ascii_lowercase();
+    if word == "bar" || !matches!(name.as_str(), "bar" | "measure") {
+        return None;
+    }
+    let mut cursor = Cursor::new(rest);
+    let number = cursor.word().trim_end_matches(':');
+    Some((bar_of(number)?, format!("{number}{}", cursor.rest)))
+}
+
+/// What is wrong with the words after `transpose`, where more can be said than
+/// how the verb is written.
+fn transposition_fault(words: &[&str]) -> Option<String> {
+    const MINUS: [char; 3] = ['−', '–', '—'];
+    if let Some(word) = words.iter().find(|word| word.starts_with(MINUS)) {
+        return Some(format!(
+            "write the minus as a plain -: {}",
+            word.replace(MINUS, "-")
+        ));
+    }
+    if words.windows(2).any(|pair| pair == ["with", "key"])
+        || words
+            .iter()
+            .any(|&word| matches!(word, "with-keys" | "withkey" | "with_key"))
+    {
+        return Some("with-key is one word".to_string());
+    }
+    let interval = words.iter().rfind(|&&word| word != "with-key")?;
+    let unsigned = interval.strip_prefix(['+', '-']);
+    let bare = unsigned.unwrap_or(interval);
+    let quality = bare.chars().next()?;
+    if let Ok(number) = bare[quality.len_utf8()..].parse::<u32>()
+        && matches!(quality, 'P' | 'M' | 'm' | 'A' | 'd')
+        && number > 0
+    {
+        if unsigned.is_none() {
+            // A word such as P1 is a part's id rather than an interval.
+            let signed = words.iter().any(|word| word.starts_with(['+', '-']));
+            return (quality != 'P' && !signed)
+                .then(|| format!("an interval says which way: -{bare} or +{bare}"));
+        }
+        let perfect = matches!((number - 1) % 7, 0 | 3 | 4);
+        let sign = &interval[..1];
+        if perfect && matches!(quality, 'M' | 'm') {
+            return Some(format!(
+                "there is no {bare}: fourths, fifths and octaves are P, as {sign}P{number}, the \
+                 others M or m"
+            ));
+        }
+        if !perfect && quality == 'P' {
+            return Some(format!(
+                "there is no {bare}: fourths, fifths and octaves are P, the others M or m, as \
+                 {sign}M{number}"
+            ));
+        }
+    }
+    if let [staff, "all", rest @ ..] = words {
+        return Some(format!(
+            "the bars or all come first: transpose all {staff} {}",
+            rest.join(" ")
+        ));
+    }
+    None
+}
+
+/// What a word meant as a note or a rest, and spelt otherwise, should be.
+fn slip(token: &str) -> Option<String> {
+    let name = token.split(['/', '!', '~', '(', ')', ']', ',']).next()?;
+    if matches!(name, "R" | "z" | "Z" | "rest") {
+        return Some(format!("\"{name}\" is not a note; a rest is r: r/4"));
+    }
+    let mut chars = name.chars();
+    let written = chars.next()?.to_ascii_uppercase();
+    if !('A'..='H').contains(&written) {
+        return None;
+    }
+    let rest = chars.as_str();
+    let (sign, octave) = rest.split_at(
+        rest.find(|c: char| c.is_ascii_digit())
+            .unwrap_or(rest.len()),
+    );
+    if octave.len() > 1 || !octave.bytes().all(|next| next.is_ascii_digit()) {
+        return None;
+    }
+    let octave = if octave.is_empty() { "4" } else { octave };
+    // What German calls H.
+    let letter = if written == 'H' { 'B' } else { written };
+    let (sign, rule) = match sign {
+        "" if written == 'H' => ("", "there is no H, B is meant"),
+        "is" | "♯" | "sharp" => ("#", "a sharp is written #"),
+        "es" | "♭" | "flat" => ("b", "a flat is written b"),
+        "isis" => ("##", "a double sharp is written ##"),
+        "eses" => ("bb", "a double flat is written bb"),
+        "n" | "♮" => ("", "a natural is the letter alone"),
+        // German Es and As are flats, and English-built programs write s for
+        // a sharp.
+        "s" if matches!(letter, 'A' | 'E') => {
+            return Some(format!(
+                "\"{name}\" is not a note; a sharp is written # and a flat b: {letter}#{octave} or \
+                 {letter}b{octave}"
+            ));
+        }
+        "s" => ("#", "a sharp is written #"),
+        _ => return None,
+    };
+    Some(format!(
+        "\"{name}\" is not a note; {rule}: {letter}{sign}{octave}"
+    ))
+}
+
+/// What to say of `left`, which stands against a note or a rest that was read,
+/// `head` where it is one pitched note.
+fn left_over(left: &str, head: Option<&Head>, valued: bool, marked: bool) -> Option<String> {
+    let mut chars = left.chars();
+    let first = chars.next()?;
+    let alone = chars.next().is_none_or(|next| !next.is_alphanumeric());
+    Some(match first {
+        '?' | '=' => "? and = go right after the octave: F#4=/4".to_string(),
+        '.' if marked => "a dot follows the value, before the marks: C4/4.!p".to_string(),
+        '.' => "a dot follows the value: C4/4.".to_string(),
+        '#' | '♯' | 'b' | '♭' if alone => {
+            let head = head.filter(|head| head.drum.is_none() && head.pitch.alter_quarters == 0)?;
+            let (name, sign) = match first {
+                '#' | '♯' => ("sharp", "#"),
+                _ => ("flat", "b"),
+            };
+            format!(
+                "a {name} goes before the octave: {}{sign}{}",
+                head.pitch.step.as_str(),
+                head.pitch.octave
+            )
+        }
+        ',' => "no commas: a space alone separates notes".to_string(),
+        '\\' => format!(
+            "there are no backslashes; a mark starts with !, so this is {}",
+            left.replace('\\', "!")
+        ),
+        ':' => "a value follows a slash, not a colon: C4/4".to_string(),
+        ']' => "] closes no chord: a chord opens with [, as [C4 E4]/2".to_string(),
+        _ if first.is_alphabetic() && !valued => {
+            "a value is a number after a slash: C4/4 is a quarter, C4/8 an eighth".to_string()
+        }
+        _ => return None,
+    })
+}
+
 /// A staff line's staff, and the voice it names.
 #[derive(Clone)]
 struct LineStaff {
@@ -1308,6 +1534,38 @@ struct Reader {
     onset: Option<Beats>,
     /// The value carried along a voice line.
     value: Option<Length>,
+    /// The bar line the lines being read stand under, and where it is among
+    /// them.
+    naming: Option<(BarRef, usize)>,
+    /// What has been read of each bar since the last line that changes more
+    /// than the music of one.
+    named: HashMap<BarRef, Named>,
+    twice: Option<Twice>,
+}
+
+struct Named {
+    /// Of its first bar line.
+    line: usize,
+    /// The music lines, by what stands before their colons, and where each is
+    /// among the lines.
+    heads: Vec<(String, usize)>,
+}
+
+/// Lines held back from the first that its bar already has, until the next bar
+/// line tells whose they are.
+struct Twice {
+    bar: BarRef,
+    /// The bar's line among the lines, where it is not the first of the bar.
+    again: Option<usize>,
+    /// The line that is repeated, among the lines.
+    was: usize,
+    lines: Vec<Line>,
+}
+
+/// What stands before the colon of a music line.
+fn head_text(statement: &Statement) -> String {
+    let line = statement.to_string();
+    line.split(':').next().unwrap_or_default().to_string()
 }
 
 /// The name and dots of a value, as `4.`.
@@ -1533,9 +1791,170 @@ fn head_of(text: &str) -> Option<LineStaff> {
 
 impl Reader {
     fn push(&mut self, statement: Statement) {
+        match &statement {
+            Statement::Bar { bar, .. } => {
+                let bar = *bar;
+                self.settle(Some(bar));
+                self.naming = Some((bar, self.lines.len()));
+                self.named.entry(bar).or_insert(Named {
+                    line: self.line,
+                    heads: Vec::new(),
+                });
+            }
+            Statement::Voice { .. } | Statement::Lyrics { .. } | Statement::Chords { .. } => {
+                let line = Line {
+                    number: self.line,
+                    statement,
+                };
+                if let Some(twice) = &mut self.twice {
+                    twice.lines.push(line);
+                    return;
+                }
+                if let Some((bar, at)) = self.naming
+                    && let Some(named) = self.named.get_mut(&bar)
+                {
+                    let head = head_text(&line.statement);
+                    match named.heads.iter().find(|held| held.0 == head) {
+                        Some(&(_, was)) => {
+                            let again = self.lines[at].number != named.line;
+                            self.twice = Some(Twice {
+                                bar,
+                                again: again.then_some(at),
+                                was,
+                                lines: vec![line],
+                            });
+                            return;
+                        }
+                        None => named.heads.push((head, self.lines.len())),
+                    }
+                }
+                self.lines.push(line);
+                return;
+            }
+            Statement::Comment(_) => {}
+            _ => self.forget_bars(),
+        }
         self.lines.push(Line {
             number: self.line,
             statement,
+        });
+    }
+
+    /// After a verb or a change of the score a bar may rightly be written anew.
+    fn forget_bars(&mut self) {
+        self.settle(None);
+        self.naming = None;
+        self.named.clear();
+    }
+
+    /// Says what the lines held back are, `next` being the bar line that
+    /// follows them. A number passed over, or other notes with nothing after
+    /// them, mean a bar line that is missing or misnumbered: they are then read
+    /// as the bar after, so that nothing else follows from it. A line that only
+    /// comes twice is left to what builds the bars.
+    fn settle(&mut self, next: Option<BarRef>) {
+        let Some(twice) = self.twice.take() else {
+            return;
+        };
+        let Some(first) = twice.lines.first() else {
+            return;
+        };
+        let differs = twice.lines.iter().any(|line| {
+            let head = head_text(&line.statement);
+            self.named[&twice.bar]
+                .heads
+                .iter()
+                .any(|(held, at)| *held == head && self.lines[*at].statement != line.statement)
+        });
+        let after = twice.bar.later(1);
+        let shifted = match next {
+            Some(next) => next == twice.bar.later(2),
+            None => differs,
+        };
+        let mut lines = Vec::new();
+        match twice.again {
+            Some(at) if shifted || differs => {
+                let line = self.lines[at].number;
+                let message = format!(
+                    "bar {} has its bar line on line {} already, with other notes under it: \
+                     should this be bar {after}?",
+                    twice.bar, self.named[&twice.bar].line
+                );
+                self.say("bar-order", message, line, twice.bar, None);
+                if shifted {
+                    if let Statement::Bar { bar, .. } = &mut self.lines[at].statement {
+                        *bar = after;
+                    }
+                    lines = twice.lines;
+                }
+            }
+            // Words come after their notes, which would have come twice before
+            // them where a bar line were missing.
+            None if shifted && !matches!(first.statement, Statement::Lyrics { .. }) => {
+                let head = head_text(&first.statement);
+                let (staff, instead) = match &first.statement {
+                    Statement::Voice { staff, voice, .. } => {
+                        let mut instead =
+                            format!("A second voice is {staff}v{}", voice.saturating_add(1));
+                        if staff.staff == Some(1) {
+                            instead.push_str(&format!(
+                                ", the lower staff of a piano {}.2",
+                                staff.part
+                            ));
+                        }
+                        (Some((staff.clone(), *voice)), instead)
+                    }
+                    _ => (None, "A bar's chord names go on one line".to_string()),
+                };
+                let message = format!(
+                    "bar {} already has a {head} line (line {}): is the line `bar {after}` missing \
+                     above this one? {instead}",
+                    twice.bar, self.lines[twice.was].number
+                );
+                let at = first.number;
+                self.say("voice-repeated", message, at, twice.bar, staff);
+                self.lines.push(Line {
+                    number: at,
+                    statement: Statement::Bar {
+                        bar: after,
+                        short: false,
+                        items: Vec::new(),
+                    },
+                });
+                lines = twice.lines;
+            }
+            _ => lines = twice.lines,
+        }
+        self.lines.extend(lines);
+    }
+
+    /// A fault of a line that is not the one being read.
+    fn say(
+        &mut self,
+        code: &'static str,
+        message: String,
+        line: usize,
+        bar: BarRef,
+        on: Option<(StaffRef, u8)>,
+    ) {
+        let mut finding = Finding::error(code, message);
+        finding.line = Some(line);
+        match bar {
+            BarRef::Number(number) => finding.bar = Some(number),
+            BarRef::Position(position) => {
+                finding.position = Some(position);
+                finding.by_position = true;
+            }
+        }
+        if let Some((staff, voice)) = on {
+            finding.part = Some(staff.part);
+            finding.staff = staff.staff;
+            finding.voice = Some(voice);
+        }
+        self.faults.push(Fault {
+            finding,
+            onset: None,
+            metre: false,
         });
     }
 
@@ -1573,6 +1992,19 @@ impl Reader {
             return;
         }
 
+        for comment in ["#", "//"] {
+            if content.starts_with(comment) {
+                self.comment_sign(content);
+                return;
+            }
+        }
+        if let Some((bar, line)) = bar_spelt_otherwise(content) {
+            self.bar = None;
+            self.fault("bar-order", format!("a bar line is written: bar {bar}"));
+            self.bar_line(Cursor::new(&line));
+            return;
+        }
+
         let word = first.split([':', '=']).next().unwrap_or(first);
         let header = HEADERS.into_iter().find(|field| field.name() == word);
         let keyword =
@@ -1607,18 +2039,40 @@ impl Reader {
                 "part" => self.part(cursor),
                 "group" => self.group(cursor),
                 "bar" => self.bar_line(cursor),
-                _ => self.fault(
-                    "unknown-line",
-                    "not a line of the form; a line of notes starts with its staff and a colon \
-                     (P1: C4/4 D4), and a bar with `bar 1`",
-                ),
+                _ => match NOT_VERBS.iter().find(|(name, _)| *name == word) {
+                    // As of a verb that cannot be read, the numbers of the
+                    // bars after it are not known.
+                    Some((name, instead)) => {
+                        self.bar = None;
+                        self.forget_bars();
+                        self.fault(
+                            "bad-verb",
+                            format!(
+                                "there is no {name}: {instead}; the verbs are insert, delete, \
+                                 copy, rebar and transpose"
+                            ),
+                        );
+                    }
+                    None => self.fault(
+                        "unknown-line",
+                        "not a line of the form; a line of notes starts with its staff and a \
+                         colon (P1: C4/4 D4), and a bar with `bar 1`",
+                    ),
+                },
             }
         }
+    }
+
+    /// Says that `written` opens a comment as other languages do.
+    fn comment_sign(&mut self, written: &str) {
+        let said = written.trim_start_matches(['#', '/']).trim();
+        self.fault("unknown-line", format!("a comment starts with %: % {said}"));
     }
 
     fn verb(&mut self, word: &str, rest: &str) {
         // The lines that follow are not those of the bar before.
         self.bar = None;
+        self.forget_bars();
         let words: Vec<&str> = rest.split_whitespace().collect();
         let (verb, usage) = match word {
             "insert" => (
@@ -1642,7 +2096,7 @@ impl Reader {
                     [bars] => bars_of(bars).map(Verb::Delete),
                     _ => None,
                 },
-                "delete 9, or delete 9-10",
+                "delete 9, or delete 9-10; a part is taken out by part P1 none",
             ),
             "copy" => (
                 copy_of(&words),
@@ -1673,7 +2127,12 @@ impl Reader {
         };
         match verb {
             Some(verb) => self.push(Statement::Verb(verb)),
-            None => self.fault("bad-verb", format!("write {usage}")),
+            None => {
+                let said = (word == "transpose")
+                    .then(|| transposition_fault(&words))
+                    .flatten();
+                self.fault("bad-verb", said.unwrap_or_else(|| format!("write {usage}")));
+            }
         }
     }
 
@@ -1701,7 +2160,11 @@ impl Reader {
     }
 
     fn part(&mut self, mut cursor: Cursor) {
-        let id = cursor.word();
+        let mut id = cursor.word();
+        if let Some(bare) = id.strip_suffix(':').filter(|bare| is_id(bare)) {
+            id = bare;
+            self.fault("bad-item", format!("a part line takes no colon: part {id}"));
+        }
         if !is_id(id) {
             self.fault(
                 "bad-item",
@@ -1738,12 +2201,14 @@ impl Reader {
                 break;
             }
             let key = cursor.until(|next| next == '=' || next.is_whitespace());
-            let given = cursor.eat("=");
+            let spaced = cursor.equals();
+            let given = spaced.is_some();
             if given && let Some(text) = cursor.curly() {
                 let written = format!("{key}=");
                 self.fault("bad-item", straight_quotes(&written, &text));
                 continue;
             }
+            let string = cursor.rest.starts_with('"');
             let value = match given {
                 true => match cursor.string() {
                     Some(text) => Some(text),
@@ -1751,6 +2216,14 @@ impl Reader {
                 },
                 false => None,
             };
+            if spaced == Some(true) {
+                let value = value.as_deref().unwrap_or_default();
+                let written = match string {
+                    true => quoted(value),
+                    false => value.to_string(),
+                };
+                self.fault("bad-item", format!("no spaces around =: {key}={written}"));
+            }
             let item = match (key, value.as_deref()) {
                 ("clefs", Some(value)) => value
                     .split(',')
@@ -1774,8 +2247,45 @@ impl Reader {
                                      a B flat clarinet or trumpet, -P5 for a horn in F, -P8 for \
                                      a double bass"
                             .to_string(),
+                        "clef" => format!(
+                            "a part line takes clefs=, with an s: clefs={}",
+                            value.unwrap_or_default()
+                        ),
+                        _ if !given
+                            && clef_of(key).is_some()
+                            && let Some(PartItem::Clefs(clefs)) = part.items.last() =>
+                        {
+                            let held = clefs.iter().filter_map(|&clef| clef_name(clef));
+                            format!(
+                                "clefs= takes one clef a staff, with commas and no spaces: \
+                                 clefs={},{key}",
+                                held.collect::<Vec<_>>().join(",")
+                            )
+                        }
+                        // A name without its quotes, whose words are one fault.
+                        _ if !given
+                            && part.name.is_none()
+                            && part.items.is_empty()
+                            && key.starts_with(char::is_uppercase) =>
+                        {
+                            let mut name = key.to_string();
+                            loop {
+                                let before = cursor.rest;
+                                let word = cursor.word();
+                                if word.is_empty() || word.contains('=') {
+                                    cursor.rest = before;
+                                    break;
+                                }
+                                name = format!("{name} {word}");
+                            }
+                            let said =
+                                format!("write the name in quotes: part {id} {}", quoted(&name));
+                            part.name = Some(name);
+                            said
+                        }
                         _ => format!(
-                            "a part line takes a name in quotes, clefs=, short= and sounds=, not \"{key}\""
+                            "a part line takes a name in quotes, clefs=, short=, sounds= and \
+                             before=, or none alone, which takes the part out; not \"{key}\""
                         ),
                     };
                     self.fault("bad-item", message);
@@ -1820,8 +2330,15 @@ impl Reader {
     }
 
     fn bar_line(&mut self, mut cursor: Cursor) {
-        let Some(bar) = bar_of(cursor.word()) else {
+        let number = cursor.word();
+        let colon = number.strip_suffix(':').and_then(bar_of);
+        if let Some(bar) = colon {
             self.bar = None;
+            self.fault("bar-order", format!("a bar line takes no colon: bar {bar}"));
+        }
+        let Some(bar) = bar_of(number).or(colon) else {
+            self.bar = None;
+            self.forget_bars();
             self.fault("bar-order", "a bar line starts with its number: bar 1");
             return;
         };
@@ -1832,17 +2349,25 @@ impl Reader {
             if cursor.rest.is_empty() {
                 break;
             }
+            if cursor.rest.starts_with('#') || cursor.rest.starts_with("//") {
+                self.comment_sign(cursor.rest);
+                break;
+            }
             let word = cursor.until(|next| next == '=' || next.is_whitespace());
-            if !cursor.eat("=") {
+            let Some(spaced) = cursor.equals() else {
                 match word {
                     "short" => short = true,
+                    "major" | "minor" => self.fault(
+                        "bad-item",
+                        "key= takes one word: key=G is G major, key=Em is E minor",
+                    ),
                     _ => self.fault(
                         "bad-item",
                         format!("\"{word}\" is nothing a bar line takes; items are written as key=G time=3/4"),
                     ),
                 }
                 continue;
-            }
+            };
             if let Some(text) = cursor.curly() {
                 let written = format!("{word}=");
                 self.fault("bad-item", straight_quotes(&written, &text));
@@ -1853,6 +2378,13 @@ impl Reader {
                 Some(text) => text.clone(),
                 None => cursor.until(char::is_whitespace).to_string(),
             };
+            if spaced {
+                let written = match string.is_some() {
+                    true => quoted(&value),
+                    false => value.clone(),
+                };
+                self.fault("bad-item", format!("no spaces around =: {word}={written}"));
+            }
             let (word, beat) = match word.split_once('@') {
                 Some((word, beat)) => (word, Some(beat)),
                 None => (word, None),
@@ -1878,7 +2410,7 @@ impl Reader {
         let (parsed, remedy): (Option<ItemValue>, &str) = match word {
             "key" => (
                 key_of(value).map(ItemValue::Key),
-                "key= is a name, as G or Cm, or a count, as 2# or 3b",
+                "key= is a name, as G for G major or Em for E minor, or a count, as 2# or 3b",
             ),
             "time" => (
                 metre_of(value).map(ItemValue::Time),
@@ -2015,6 +2547,42 @@ impl Reader {
     }
 
     fn staff_line(&mut self, head: &[&str], body: &str) {
+        if let [staff, "lyrics", verse] = head
+            && verse.parse::<u8>().is_ok()
+        {
+            self.fault(
+                "unknown-line",
+                format!("a verse number stands against lyrics: {staff} lyrics{verse}:"),
+            );
+            return;
+        }
+        // Alone it reads as the notes of a part of that name; where they are no
+        // notes, it is a line of words or chord names without its staff.
+        if let [word] = *head
+            && (word == "chords"
+                || word
+                    .strip_prefix("lyrics")
+                    .is_some_and(|verse| verse.is_empty() || verse.parse::<u8>().is_ok()))
+        {
+            let said = self.faults.len();
+            self.value = None;
+            self.sequence(&mut Cursor::new(body), false, Beats::from_integer(1));
+            if self.faults.len() > said {
+                self.faults.truncate(said);
+                let (what, staff) = match word {
+                    "chords" => ("chord names", "P1 chords"),
+                    _ => ("words", "P1 lyrics"),
+                };
+                self.fault(
+                    "unknown-line",
+                    format!(
+                        "a line of {what} starts with its staff, as {staff}: {}",
+                        body.trim()
+                    ),
+                );
+                return;
+            }
+        }
         let parsed = head.first().copied().and_then(head_of);
         let Some(parsed) = parsed.filter(|_| head.len() <= 2) else {
             self.fault(
@@ -2183,6 +2751,7 @@ impl Reader {
     /// The tokens of a voice line, or of what stands within braces where each
     /// event lasts `factor` of its written value.
     fn sequence(&mut self, cursor: &mut Cursor, braced: bool, factor: Beats) -> Vec<Token> {
+        let said = self.faults.len();
         let mut tokens = Vec::new();
         let mut graces: Vec<GraceGroup> = Vec::new();
         loop {
@@ -2202,8 +2771,9 @@ impl Reader {
             }
             let slash = cursor.rest.starts_with("slash{");
             if cursor.eat("grace{") || cursor.eat("slash{") {
-                let notes = self.graces(cursor);
-                graces.push(GraceGroup { slash, notes });
+                if let Some(notes) = self.graces(cursor) {
+                    graces.push(GraceGroup { slash, notes });
+                }
                 continue;
             }
             if cursor.eat("clef=") {
@@ -2219,6 +2789,14 @@ impl Reader {
             }
             if let Some(tuplet) = self.tuplet(cursor, braced, factor) {
                 tokens.extend(tuplet);
+                if cursor.rest.starts_with('/') {
+                    self.fault(
+                        "unknown-token",
+                        "the values stand on the notes within the braces, with none after them: \
+                         3{C4/8 D4 E4}",
+                    );
+                    Self::skip(cursor);
+                }
                 continue;
             }
             let Some(mut event) = self.event(cursor) else {
@@ -2244,7 +2822,8 @@ impl Reader {
             }
             tokens.push(Token::Event(event));
         }
-        if !graces.is_empty() {
+        // The note they lead to may be the one that could not be read.
+        if !graces.is_empty() && self.faults.len() == said {
             self.fault(
                 "unknown-token",
                 "grace notes stand before the note they lead to",
@@ -2296,8 +2875,9 @@ impl Reader {
         Some(Some(Token::Tuplet { ratio, events }))
     }
 
-    /// The notes within one pair of grace braces.
-    fn graces(&mut self, cursor: &mut Cursor) -> Vec<Event> {
+    /// The notes within one pair of grace braces; `None` where they are not
+    /// closed, which is then all there is to say.
+    fn graces(&mut self, cursor: &mut Cursor) -> Option<Vec<Event>> {
         let mut notes = Vec::new();
         loop {
             cursor.spaces();
@@ -2306,7 +2886,7 @@ impl Reader {
             }
             if cursor.rest.is_empty() {
                 self.fault("unknown-token", "a { is never closed with }");
-                break;
+                return None;
             }
             match self.event(cursor) {
                 Some(event) if matches!(event.body, Body::Notes(_)) => notes.push(event),
@@ -2317,7 +2897,7 @@ impl Reader {
         if notes.is_empty() {
             self.fault("unknown-token", "grace braces hold at least one note");
         }
-        notes
+        Some(notes)
     }
 
     /// Leaves what is left of a token that could not be read.
@@ -2346,7 +2926,10 @@ impl Reader {
             head.sign = self.drum_sign(cursor)?;
             Body::Notes(vec![head])
         } else if matches!(first.to_ascii_uppercase(), 'A'..='G') {
-            let mut head = self.pitch(cursor)?;
+            let Some(mut head) = self.pitch(cursor) else {
+                Self::skip(cursor);
+                return None;
+            };
             head.sign = sign_of(cursor);
             Body::Notes(vec![head])
         } else {
@@ -2402,11 +2985,14 @@ impl Reader {
         let marks = self.marks(cursor)?;
         if !cursor.at_end_of_token() {
             let left = cursor.until(|next| next.is_whitespace() || next == '}');
-            let message = match left.chars().next() {
-                Some('?' | '=') => "? and = go right after the octave: F#4=/4".to_string(),
-                Some('.') => "a dot follows the value: C4/4.".to_string(),
-                _ => format!("\"{left}\" is left over after a note; separate notes with spaces"),
+            let head = match &body {
+                Body::Notes(heads) if heads.len() == 1 => heads.first(),
+                _ => None,
             };
+            let message = left_over(left, head, length.is_some(), !marks.is_empty())
+                .unwrap_or_else(|| {
+                    format!("\"{left}\" is left over after a note; separate notes with spaces")
+                });
             self.fault("unknown-token", message);
             return None;
         }
@@ -2418,45 +3004,49 @@ impl Reader {
         })
     }
 
+    /// The notes of the chord that starts here. One bracket is one mistake:
+    /// the first thing wrong in it is all that is said.
     fn chord(&mut self, cursor: &mut Cursor) -> Option<Vec<Head>> {
+        const UNCLOSED: &str = "a [ is never closed with ]: [C4 E4]/2";
         cursor.eat("[");
+        if !cursor.rest.contains(']') {
+            self.fault("unknown-token", UNCLOSED);
+            cursor.until(|next| next == '}');
+            return None;
+        }
+        let token_end = |next: char| next.is_whitespace() || next == ']' || next == '}';
         let mut heads = Vec::new();
-        let mut failed = false;
         loop {
             cursor.spaces();
             if cursor.eat("]") {
-                break;
-            }
-            if cursor.rest.is_empty() || cursor.rest.starts_with('}') {
-                self.fault("unknown-token", "a [ is never closed with ]");
+                if !heads.is_empty() {
+                    return Some(heads);
+                }
+                self.fault("unknown-token", "[ ] holds at least one note");
+                Self::skip(cursor);
                 return None;
             }
-            let token_end = |next: char| next.is_whitespace() || next == ']' || next == '}';
-            let mut head = match drum_of(cursor) {
-                Some(head) => head,
-                None if matches!(cursor.peek(), Some('a'..='g' | 'A'..='G')) => {
-                    let Some(head) = self.pitch(cursor) else {
-                        cursor.until(token_end);
-                        failed = true;
-                        continue;
-                    };
-                    head
-                }
+            if cursor.rest.is_empty() || cursor.rest.starts_with(['}', '[']) {
+                self.fault("unknown-token", UNCLOSED);
+                break;
+            }
+            let head = match drum_of(cursor) {
+                Some(head) => Some(head),
+                None if matches!(cursor.peek(), Some('a'..='g' | 'A'..='G')) => self.pitch(cursor),
                 None => {
                     let token = cursor.until(token_end);
                     self.fault("unknown-token", no_token(token));
-                    failed = true;
-                    continue;
+                    None
                 }
+            };
+            let Some(mut head) = head else {
+                break;
             };
             head.tie = cursor.eat("~");
             head.sign = match head.drum {
                 Some(_) => match self.drum_sign(cursor) {
                     Some(sign) => sign,
-                    None => {
-                        failed = true;
-                        continue;
-                    }
+                    None => break,
                 },
                 None => sign_of(cursor),
             };
@@ -2464,21 +3054,19 @@ impl Reader {
                 let left = cursor.until(token_end);
                 let message = match left.starts_with('/') {
                     true => "the value goes after the bracket: [C4 E4]/2".to_string(),
-                    false => format!("\"{left}\" does not go within a chord; marks follow the ]"),
+                    false => left_over(left, Some(&head), true, false).unwrap_or_else(|| {
+                        format!("\"{left}\" does not go within a chord; marks follow the ]")
+                    }),
                 };
                 self.fault("unknown-token", message);
-                failed = true;
+                break;
             }
             heads.push(head);
         }
-        if heads.is_empty() && !failed {
-            self.fault("unknown-token", "[ ] holds at least one note");
-        }
-        if failed || heads.is_empty() {
-            Self::skip(cursor);
-            return None;
-        }
-        Some(heads)
+        cursor.until(|next| next == ']');
+        cursor.eat("]");
+        Self::skip(cursor);
+        None
     }
 
     fn pitch(&mut self, cursor: &mut Cursor) -> Option<Head> {
@@ -2512,6 +3100,7 @@ impl Reader {
             let letter = step.as_str();
             let message = match cursor.peek() {
                 Some('-') => format!("\"{whole}\" is not a note; a flat is written b: {letter}b4"),
+                _ if digits.len() <= 1 && slip(whole).is_some() => slip(whole).unwrap_or_default(),
                 _ if digits.len() > 1 => format!(
                     "there is no octave {digits}; a value goes after a slash: {letter}4/{}",
                     &digits[1..]
@@ -2524,7 +3113,6 @@ impl Reader {
                 _ => format!("\"{whole}\" is not a note; {NOTES_ARE}"),
             };
             self.fault("unknown-token", message);
-            Self::skip(cursor);
             return None;
         };
         Some(Head {
@@ -2600,7 +3188,24 @@ fn sign_of(cursor: &mut Cursor) -> SignMark {
 
 /// What to say of a token that is nothing, by what it looks like.
 fn no_token(token: &str) -> String {
+    if let Some(message) = slip(token) {
+        return message;
+    }
+    let after_slash = token
+        .strip_prefix('/')
+        .is_some_and(|rest| rest.starts_with(|next: char| next.is_ascii_digit()));
     match token.chars().next() {
+        Some('(') if token[1..].starts_with(|next: char| next.is_ascii_digit()) => {
+            format!("\"{token}\": a triplet is written 3{{C4/8 D4 E4}}")
+        }
+        Some(']') => "] closes no chord: a chord opens with [, as [C4 E4]/2".to_string(),
+        Some(',') => "no commas: a space alone separates notes".to_string(),
+        Some('/') if after_slash => {
+            format!("\"{token}\": a value is written against its note, with no space: C4/4")
+        }
+        Some('g' | 's') if matches!(token, "grace" | "slash") => {
+            format!("{token} notes stand within braces: {token}{{D5/8}} C5/4")
+        }
         Some('!') => {
             format!("\"{token}\": a mark follows its note with no space between: C4/4!f")
         }
@@ -2611,9 +3216,10 @@ fn no_token(token: &str) -> String {
         Some('~') => "~ goes right after the note it holds: C4/2~".to_string(),
         Some('|') => "there is no |; each bar is under its own `bar` line".to_string(),
         Some('\\') => format!("\"{token}\": there are no backslashes; a mark starts with !, as !f"),
-        Some('/' | '#') => {
-            format!("\"{token}\": a comment starts with %, a value follows its note")
+        Some('#') => {
+            format!("\"{token}\": a comment starts with %, and a sharp follows its letter: F#4")
         }
+        Some('/') => format!("\"{token}\": a comment starts with %"),
         // A word, rather than one letter and what follows it.
         _ if token
             .chars()
@@ -2660,6 +3266,16 @@ fn mark_of(name: &str, value: Option<&str>, string: Option<String>) -> Result<Ma
     }
     if string.is_some() {
         return Err(format!("!{name} takes no words"));
+    }
+    if value.is_none()
+        && let Some(usual) = match name {
+            "finger" => Some(1),
+            "tremolo" => Some(3),
+            "staff" => Some(2),
+            _ => None,
+        }
+    {
+        return Err(format!("!{name} takes a value: !{name}={usual}"));
     }
     match (name, value) {
         ("finger", Some(value)) => {
@@ -2711,6 +3327,7 @@ fn mark_of(name: &str, value: Option<&str>, string: Option<String>) -> Result<Ma
         });
     }
 
+    const DYNAMICS: &str = "!ppp !pp !p !mp !mf !f !ff !fff !sfz !sf !fp !rfz !fz";
     let plain = !end && value.is_none();
     let mark = match name {
         "ped-change" => Some(Mark::PedalChange),
@@ -2728,16 +3345,38 @@ fn mark_of(name: &str, value: Option<&str>, string: Option<String>) -> Result<Ma
                     .map(|&(_, ornament)| Mark::Ornament(ornament))
             }),
     };
+    let known = mark.is_some();
     mark.filter(|_| plain).ok_or_else(|| {
+        let dynamic = match name {
+            "forte" => Some("f"),
+            "piano" => Some("p"),
+            "mezzoforte" | "mezzo-forte" => Some("mf"),
+            "mezzopiano" | "mezzo-piano" => Some("mp"),
+            "fortissimo" => Some("ff"),
+            "pianissimo" => Some("pp"),
+            "sforzando" | "sforzato" => Some("sfz"),
+            _ => None,
+        };
+        if let Some(dynamic) = dynamic {
+            return format!("a dynamic is written !{dynamic}; they are {DYNAMICS}");
+        }
         let end = if end { "-end" } else { "" };
         match name {
+            _ if known && !end.is_empty() => format!(
+                "!{name} has no -end; only hairpins, pedals and octave lines do"
+            ),
+            _ if known => format!("!{name} takes no value"),
             "stacc" => "the mark is !staccato".to_string(),
+            "slur" => "a slur is ( after its first note and ) after its last: C4/4( D4)".to_string(),
+            "tie" => "a tie is ~ right after its note: C4/2~".to_string(),
+            "triplet" => "a triplet is written 3{C4/8 D4 E4}".to_string(),
             "crescendo" | "<" => "a crescendo is !cresc on its first note and !cresc-end on its last".to_string(),
             "decresc" | "diminuendo" | "decrescendo" => {
                 "a diminuendo is !dim on its first note and !dim-end on its last".to_string()
             }
             _ => format!(
-                "there is no mark !{name}{end}; words are !text\"...\" (italic) or !tech\"...\" (upright)"
+                "there is no mark !{name}{end}; marks are dynamics as !f, !staccato !accent !fermata \
+                 !trill and others, !cresc ... !cresc-end, and words as !text\"...\" or !tech\"...\""
             ),
         }
     })
