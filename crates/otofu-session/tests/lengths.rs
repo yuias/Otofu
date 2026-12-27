@@ -1216,6 +1216,7 @@ impl Mode {
             ">" => LengthKey::Next,
             "<" => LengthKey::Previous,
             "0" => LengthKey::Rest,
+            "9" => LengthKey::Tuplet,
             written => LengthKey::Value(match value(written) {
                 Duration::Written { value, .. } => value,
                 _ => unreachable!("a digit"),
@@ -2136,4 +2137,201 @@ fn delete_drops_an_octave_line_that_ended_on_the_rest() {
 
     assert_eq!(mode.read(), "C5:4 D5:4 E5:4 r:4 | r:w");
     assert!(mode.session.score().parts[0].spanners.is_empty());
+}
+
+/// One-token events, a tuplet between brackets.
+fn triplets(session: &Session) -> String {
+    let score = session.score();
+    let mut written = Vec::new();
+    for (bar, measure) in score.parts[0].staves[0].measures.iter().enumerate() {
+        if bar > 0 {
+            written.push("|".to_owned());
+        }
+        for event in measure.voices.iter().flat_map(|voice| &voice.events) {
+            let (starts, stops) = match event {
+                Event::Chord(chord) => (chord.tuplet_start, chord.tuplet_stop),
+                Event::Rest(rest) => (rest.tuplet_start, rest.tuplet_stop),
+            };
+            let token = token(score, event);
+            written.push(format!(
+                "{}{token}{}",
+                if starts { "[" } else { "" },
+                if stops { "]" } else { "" }
+            ));
+        }
+    }
+    written.join(" ")
+}
+
+#[test]
+fn triplet_takes_the_next_two_notes() {
+    let font = font_or_skip!();
+    let session = open(common("C4:8 D4:8 E4:8 F4:8 r:2 |"), font);
+    let before = json(&session);
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+
+    mode.presses("8");
+    assert!(mode.press("9"));
+
+    assert_eq!(
+        triplets(&mode.session),
+        "[C4:8 D4:8 E4:8] F4:8 r:8 r:2 | r:w"
+    );
+    // The note after it is current.
+    assert_eq!(mode.current_token(), (0, "F4:8".to_owned()));
+    assert_eq!(
+        bar_lengths(mode.session.score()),
+        vec![Beats::from_integer(1); 2]
+    );
+    mode.history(false);
+    assert_eq!(json(&mode.session), before);
+    // The note left is left again.
+    assert_eq!(mode.current_token(), (0, "D4:8".to_owned()));
+    mode.press("9");
+    assert_eq!(
+        triplets(&mode.session),
+        "[C4:8 D4:8 E4:8] F4:8 r:8 r:2 | r:w"
+    );
+}
+
+#[test]
+fn triplet_gives_them_its_value() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 D4:2 E4:8 F4:8 |"), font);
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+
+    mode.press("9");
+
+    assert_eq!(
+        triplets(&mode.session),
+        "[C4:4 D4:4 E4:4] F4:8 r:8 r:4 | r:w"
+    );
+    assert_eq!(mode.current_token(), (0, "F4:8".to_owned()));
+}
+
+#[test]
+fn triplet_takes_a_rest_as_a_member() {
+    let font = font_or_skip!();
+    // A rest of one member's value becomes it.
+    let session = open(common("C4:8 r:8 E4:8 F4:8 r:2 |"), font);
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+    mode.press("9");
+    assert_eq!(
+        triplets(&mode.session),
+        "[C4:8 r:8 E4:8] F4:8 r:8 r:2 | r:w"
+    );
+
+    // What a longer one has over stays behind the triplet.
+    let session = open(common("C4:8 r:4 E4:8 F4:2 |"), font_or_skip!());
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+    mode.press("9");
+    assert_eq!(
+        triplets(&mode.session),
+        "[C4:8 r:8 E4:8] r:8 F4:2 r:8 | r:w"
+    );
+
+    // At the end of the music the silence is the last member.
+    let session = open(common("C4:8 D4:8 r:4 r:2 |"), font_or_skip!());
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+    mode.press("9");
+    assert_eq!(triplets(&mode.session), "[C4:8 D4:8 r:8] r:4 r:2 | r:w");
+    assert_eq!(mode.current_token(), (0, "r:8".to_owned()));
+}
+
+#[test]
+fn triplet_moves_what_follows_up() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 D4:4 E4:4 F4:4 | G4:4 A4:4 r:2 |"), font);
+    let score = session.score().clone();
+    let second = at(&session, 0, 1);
+    let mut mode = Mode::on(session, second);
+
+    mode.press("9");
+
+    assert_eq!(
+        triplets(&mode.session),
+        "C4:4 [D4:4 E4:4 F4:4] G4:4 | A4:4 r:4 r:2 | r:w"
+    );
+    assert_eq!(mode.current_token(), (0, "G4:4".to_owned()));
+    mode.history(false);
+    same(&mode.session, &score);
+}
+
+#[test]
+fn triplet_again_takes_it_off() {
+    let font = font_or_skip!();
+    let session = open(common("C4:8 D4:8 E4:8 F4:8 r:2 |"), font);
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+    mode.presses("9");
+    assert_eq!(mode.current_token(), (0, "F4:8".to_owned()));
+
+    mode.press("9");
+
+    // Every value is kept, and what follows moves back.
+    assert_eq!(mode.read(), "C4:8 D4:8 E4:8 F4:8 r:2 | r:w");
+    assert_eq!(triplets(&mode.session), mode.read());
+    assert_eq!(mode.current_token(), (0, "F4:8".to_owned()));
+    // And once more puts it back.
+    mode.press("9");
+    assert_eq!(
+        triplets(&mode.session),
+        "[C4:8 D4:8 E4:8] F4:8 r:8 r:2 | r:w"
+    );
+
+    // On a member, which stays current.
+    let member = at(&mode.session, 0, 1);
+    mode.selected = vec![member];
+    mode.press("9");
+    assert_eq!(mode.read(), "C4:8 D4:8 E4:8 F4:8 r:2 | r:w");
+    assert_eq!(mode.current(), 1);
+}
+
+#[test]
+fn triplet_over_a_barline_is_refused() {
+    let font = font_or_skip!();
+    let session = open(common("C4:2. D4:8 E4:8 | F4:4 r:4 r:2 |"), font);
+    let last = at(&session, 0, 2);
+    let before = json(&session);
+    let mut mode = Mode::on(session, last);
+
+    assert_eq!(
+        mode.step(LengthKey::Tuplet),
+        LengthStep::Refused(LengthRefusal::Crosses { number: 1 })
+    );
+    assert_eq!(json(&mode.session), before);
+
+    // The notes may stand in two bars, where the triplet does not.
+    mode.selected = vec![at(&mode.session, 0, 1)];
+    mode.press("9");
+    assert_eq!(
+        triplets(&mode.session),
+        "C4:2. [D4:8 E4:8 F4:8] | r:w | r:w"
+    );
+}
+
+#[test]
+fn triplet_of_a_dotted_note_is_refused() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4. D4:8 E4:4 F4:4 |"), font);
+    let before = json(&session);
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+    assert_eq!(
+        mode.step(LengthKey::Tuplet),
+        LengthStep::Refused(LengthRefusal::NotATuplet)
+    );
+
+    // Nor where two more are not there.
+    mode.selected = vec![at(&mode.session, 0, 3)];
+    assert_eq!(
+        mode.step(LengthKey::Tuplet),
+        LengthStep::Refused(LengthRefusal::NotATuplet)
+    );
+    assert_eq!(json(&mode.session), before);
 }

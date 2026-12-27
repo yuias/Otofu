@@ -19,7 +19,8 @@ use std::ops::Range;
 
 use otofu_model::{
     Beats, ClefShape, Command, Direction, Duration, EditError, Event, EventAt, Id, Located,
-    NoteValue, Rest, Spanner, SpannerKind, TimeSignature, Voice, VoiceRef,
+    NoteValue, Rest, Spanner, SpannerKind, TimeSignature, TupletRatio, TupletStyle, Voice,
+    VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +28,7 @@ use crate::change::needed;
 use crate::insert::{chord_spelling, is_absorbable, parted, parts_blocks, pieces, written_rests};
 use crate::keys::{Caret, History, KeyEntry, sign_context};
 use crate::rebar::{Ends, Item, Source, continues, named};
+use crate::tuplet;
 use crate::{
     BarRange, Changed, Mint, Rewritten, RhythmRefusal, Session, filled_value, is_spacer,
     is_tuplet_member, rehomed, silence_rest,
@@ -139,6 +141,27 @@ enum Change {
     RestBefore(Duration),
     /// It is taken out. It is to be silence already.
     Remove,
+    /// It and the two units after it become a triplet of this value.
+    Triplet(NoteValue),
+    /// It is a tuplet, which is taken off, every written value kept.
+    Untuplet,
+}
+
+/// One segment to write: where it starts on the run's timeline, how long it
+/// lasts, and whether that is not where it stood.
+struct Laying {
+    segment: Segment,
+    at: Beats,
+    length: Beats,
+    moved: bool,
+}
+
+/// A triplet made or a tuplet taken off, not yet applied.
+struct Tupled {
+    commands: Vec<Command>,
+    /// What each member is written as: its notes, or the rest.
+    members: Vec<Vec<Id>>,
+    last: Option<Id>,
 }
 
 /// What one unit is written as where it comes to stand.
@@ -163,6 +186,8 @@ struct Plan {
     voices: Vec<Rewritten>,
     spanners: Vec<Vec<Spanner>>,
     unit: Vec<Id>,
+    /// The members of a tuplet made or taken off, which `unit` lists as one.
+    members: Vec<Vec<Id>>,
     last: Option<Id>,
 }
 
@@ -705,7 +730,7 @@ impl Session {
         let ends = self.curve_ends(run.part);
         let source = self.run_source(&run).ok_or(NOWHERE)?;
 
-        let changed = match extent {
+        let mut changed = match extent {
             Some(extent) => {
                 1 + run
                     .items
@@ -714,6 +739,15 @@ impl Session {
                     .ok_or(NOWHERE)?
             }
             None => self.unit_length(&run, &source, &ends, 0, run.items.len()),
+        };
+        // A triplet takes in the two units after the first.
+        let triplet = match change {
+            Change::Triplet(_) => {
+                let spans = self.triplet_spans(&run, &source, &ends, changed)?;
+                changed = spans[2].end;
+                Some(spans)
+            }
+            _ => None,
         };
         // The last item of the run: the one named, or the last that is not
         // silence.
@@ -743,8 +777,34 @@ impl Session {
                 (length, length)
             }
             Change::Remove => (zero, -had),
+            Change::Triplet(value) => {
+                let one = Duration::new(value).whole_notes(&run.bars[0].time);
+                // What a silence has beyond one member stays behind the
+                // triplet, where there is music to keep it from.
+                let follows = run.items[changed..]
+                    .iter()
+                    .any(|item| !run.quiet(&item.event));
+                let spare: Beats = triplet
+                    .iter()
+                    .flatten()
+                    .filter(|span| follows && run.quiet(&run.items[span.start].event))
+                    .map(|span| run.end_of(span.end - 1) - run.items[span.start].at - one)
+                    .filter(|&over| over > zero)
+                    .sum();
+                let length = one * Beats::from_integer(2) + spare;
+                (length, length - had)
+            }
+            Change::Untuplet => {
+                let time = &run.bars[0].time;
+                let length = run.items[..changed]
+                    .iter()
+                    .map(|item| plain(item.event.duration()).whole_notes(time))
+                    .sum();
+                (length, length - had)
+            }
         };
-        if delta == zero {
+        let reshaped = matches!(change, Change::Triplet(_) | Change::Untuplet);
+        if delta == zero && !reshaped {
             let unit: Vec<Id> = run.items[..changed]
                 .iter()
                 .flat_map(|item| named_by(&item.event))
@@ -757,6 +817,7 @@ impl Session {
                 blank: Vec::new(),
                 voices: Vec::new(),
                 spanners: Vec::new(),
+                members: Vec::new(),
                 last: last.or_else(|| unit.last().copied()),
                 unit,
             });
@@ -854,6 +915,7 @@ impl Session {
         let mut last_piece: HashMap<Id, Id> = HashMap::new();
         let mut ties: Vec<(Id, Id)> = Vec::new();
         let mut unit = Vec::new();
+        let mut members = Vec::new();
         let mut stands = None;
         // What each note needed printed where it was.
         let before = self.signs_needed(&run, rewritten.min(scanned));
@@ -881,6 +943,7 @@ impl Session {
             let taken = order == 0 && matches!(change, Change::Remove);
             let moved = !resized && !taken;
             let shift = if resized { zero } else { delta };
+            let remade = order == 0 && reshaped;
             if order > 0 && head.at > reached {
                 self.lay(
                     &run,
@@ -919,93 +982,112 @@ impl Session {
                 continue;
             }
 
-            let segment = if run.quiet(&head.event) {
-                Segment::Quiet {
-                    spacer: events
-                        .iter()
-                        .all(|event| matches!(event, Event::Rest(rest) if !rest.visible)),
-                    directions: travels,
-                    value: match change {
-                        Change::Length(duration) if resized => Some(duration),
-                        _ => None,
-                    },
+            let layings = match change {
+                Change::Triplet(value) if remade => {
+                    let spans = triplet.as_ref().ok_or(NOWHERE)?;
+                    let one = Duration::new(value).whole_notes(&run.bars[0].time);
+                    let block = triplet_of(&run, spans, value, &ends, &mut joined);
+                    let span = one * Beats::from_integer(2);
+                    let mut layings = vec![Laying {
+                        segment: Segment::Block(block),
+                        at: head.at,
+                        length: span,
+                        moved: false,
+                    }];
+                    if new_length > span {
+                        layings.push(Laying {
+                            segment: Segment::Quiet {
+                                spacer: false,
+                                directions: Vec::new(),
+                                value: None,
+                            },
+                            at: head.at + span,
+                            length: new_length - span,
+                            moved: false,
+                        });
+                    }
+                    layings
                 }
-            } else if is_tuplet_member(&head.event) || self.paired(&source, &run, span.start) {
-                Segment::Block(events)
-            } else {
-                let value = if let (true, Change::Length(duration)) = (resized, change) {
-                    Some(duration)
-                } else if span.len() == 1 {
-                    Some(head.event.duration())
-                } else {
-                    filled_value(length, &run.bars[head.bar].time)
-                };
-                let mut whole = events.remove(0);
-                *whole.directions_mut() = travels;
-                if let Event::Chord(first) = &mut whole {
-                    // The later pieces stand for notes of the first, matched by
-                    // the ties between them.
-                    let mut tied: Vec<Id> = first.notes.iter().map(|note| note.id).collect();
-                    for piece in &events {
-                        let Event::Chord(piece) = piece else {
-                            continue;
-                        };
-                        joined.insert(piece.id, first.id);
-                        for (note, reached) in first.notes.iter().zip(&mut tied) {
-                            if let Some(&(.., to)) = named(&ends, *reached)
+                Change::Untuplet if remade => untupled(&run, events),
+                _ => {
+                    let segment = if run.quiet(&head.event) {
+                        Segment::Quiet {
+                            spacer: events
                                 .iter()
-                                .find(|&&(kind, starts, _)| kind == SpannerKind::Tie && starts)
-                            {
-                                joined.insert(to, note.id);
-                                *reached = to;
-                            }
+                                .all(|event| matches!(event, Event::Rest(rest) if !rest.visible)),
+                            directions: travels,
+                            value: match change {
+                                Change::Length(duration) if resized => Some(duration),
+                                _ => None,
+                            },
                         }
-                    }
-                    if let Some(Event::Chord(tail)) = events.pop() {
-                        first.fermata = tail.fermata;
-                        first.articulations.extend(
-                            tail.articulations
-                                .into_iter()
-                                .filter(|mark| mark.follows_the_note()),
-                        );
-                    }
+                    } else if is_tuplet_member(&head.event)
+                        || self.paired(&source, &run, span.start)
+                    {
+                        Segment::Block(events)
+                    } else {
+                        let value = if let (true, Change::Length(duration)) = (resized, change) {
+                            Some(duration)
+                        } else if span.len() == 1 {
+                            Some(head.event.duration())
+                        } else {
+                            filled_value(length, &run.bars[head.bar].time)
+                        };
+                        let whole = one_event(events, travels, &ends, &mut joined);
+                        Segment::Sound(Box::new(whole), value)
+                    };
+                    vec![Laying {
+                        segment,
+                        at: head.at + shift,
+                        length: if resized { new_length } else { length },
+                        moved,
+                    }]
                 }
-                Segment::Sound(Box::new(whole), value)
             };
 
-            let lasts = if resized { new_length } else { length };
-            let written = self.lay(&run, segment, head.at + shift, lasts, &mut laid, mint)?;
-            if written.cut.len() > 1
-                && let (Some(Event::Chord(first)), Some(Event::Chord(final_piece))) =
-                    (written.cut.first(), written.cut.last())
-            {
-                last_piece.insert(first.id, final_piece.id);
-                for (note, ending) in first.notes.iter().zip(&final_piece.notes) {
-                    last_piece.insert(note.id, ending.id);
-                }
-                for pair in written.cut.windows(2) {
-                    if let [Event::Chord(from), Event::Chord(to)] = pair {
-                        ties.extend(
-                            from.notes
-                                .iter()
-                                .zip(&to.notes)
-                                .map(|(from, to)| (from.id, to.id)),
-                        );
+            for (laying, one) in layings.into_iter().enumerate() {
+                let written = self.lay(&run, one.segment, one.at, one.length, &mut laid, mint)?;
+                if written.cut.len() > 1
+                    && let (Some(Event::Chord(first)), Some(Event::Chord(final_piece))) =
+                        (written.cut.first(), written.cut.last())
+                {
+                    last_piece.insert(first.id, final_piece.id);
+                    for (note, ending) in first.notes.iter().zip(&final_piece.notes) {
+                        last_piece.insert(note.id, ending.id);
+                    }
+                    for pair in written.cut.windows(2) {
+                        if let [Event::Chord(from), Event::Chord(to)] = pair {
+                            ties.extend(
+                                from.notes
+                                    .iter()
+                                    .zip(&to.notes)
+                                    .map(|(from, to)| (from.id, to.id)),
+                            );
+                        }
                     }
                 }
-            }
-            for (bar, place) in &written.places {
-                let event = &mut laid[*bar][*place].1;
-                if moved {
-                    unsign(event, &before);
-                    started.extend(event.ids());
+                let mut names = Vec::new();
+                for (bar, place) in &written.places {
+                    let event = &mut laid[*bar][*place].1;
+                    if one.moved {
+                        unsign(event, &before);
+                        started.extend(event.ids());
+                    }
+                    ended.extend(event.ids());
+                    if resized {
+                        unit.extend(named_by(event));
+                    }
+                    names.push(named_by(event));
+                    if !run.quiet(event) {
+                        stands = Some(event.id());
+                    }
                 }
-                ended.extend(event.ids());
-                if resized {
-                    unit.extend(named_by(event));
-                }
-                if !run.quiet(event) {
-                    stands = Some(event.id());
+                // Each place of a triplet is a member; a member taken out of
+                // a tuplet may be cut into several.
+                match change {
+                    Change::Triplet(_) if remade && laying == 0 => members.extend(names),
+                    Change::Untuplet if remade => members.push(names.concat()),
+                    _ => {}
                 }
             }
         }
@@ -1175,12 +1257,154 @@ impl Session {
             ..Spanner::new(SpannerKind::Tie, from, to)
         }));
 
+        if reshaped {
+            unit = members.concat();
+        }
         Ok(Plan {
             blank,
             voices,
             spanners,
             last: stands.or_else(|| unit.last().copied()),
             unit,
+            members,
+        })
+    }
+
+    /// The items of the three units of a triplet, the first of which ends
+    /// before the item `first`.
+    fn triplet_spans(
+        &self,
+        run: &Run,
+        source: &Source,
+        ends: &Ends,
+        first: usize,
+    ) -> Result<[Range<usize>; 3], LengthRefusal> {
+        let mut spans = [0..first, 0..0, 0..0];
+        for member in 1..3 {
+            let from = spans[member - 1].end;
+            if from >= run.items.len() {
+                return Err(LengthRefusal::NotATuplet);
+            }
+            spans[member] = from..from + self.unit_length(run, source, ends, from, run.items.len());
+        }
+        let taken = &run.items[..spans[2].end];
+        let unfit = taken.iter().enumerate().any(|(index, item)| {
+            is_tuplet_member(&item.event)
+                || is_spacer(&item.event)
+                || self.paired(source, run, index)
+        });
+        // A voice that stops short of its bar leaves a gap the tuplet cannot
+        // close.
+        let apart = taken
+            .windows(2)
+            .any(|pair| pair[0].at + pair[0].length != pair[1].at);
+        if unfit || apart {
+            return Err(LengthRefusal::NotATuplet);
+        }
+        Ok(spans)
+    }
+
+    /// What makes the unit and the two after it one triplet of its value.
+    fn tripled(&mut self, unit: &[EventAt], last: Option<Id>) -> Result<Tupled, LengthRefusal> {
+        const NOT: LengthRefusal = LengthRefusal::NotATuplet;
+        let first = *unit.first().ok_or(NOT)?;
+        let Some((value, 0)) = self.unit_value(unit) else {
+            return Err(NOT);
+        };
+        if self.free_at(first.part, first.staff, first.measure) {
+            // The bar grows or shrinks, so the next two events just take the
+            // value.
+            let events = &self.voice_at(first).events;
+            let taken = events.get(first.event..first.event + 3).ok_or(NOT)?;
+            if unit.len() > 1 || taken.iter().any(is_spacer) {
+                return Err(NOT);
+            }
+            let duration = Duration::new(value);
+            let ids: Vec<Id> = taken.iter().map(Event::id).collect();
+            let members = taken.iter().map(named_by).collect();
+            let mut commands: Vec<Command> = taken
+                .iter()
+                .filter(|event| event.duration() != duration)
+                .map(|event| Command::SetDuration {
+                    event: event.id(),
+                    duration,
+                })
+                .collect();
+            let made = self
+                .planned(&commands, |set| set.make_tuplet(&ids, TRIPLET, None))
+                .map_err(|_| NOT)?
+                .map_err(|_| NOT)?;
+            commands.extend(made);
+            return Ok(Tupled {
+                commands,
+                members,
+                last,
+            });
+        }
+        let number = self.voice_at(first).number;
+        let extent = self.names(unit);
+        let mut mint = Mint(self.score.unminted());
+        let change = Change::Triplet(value);
+        let plan = self.movement(first, number, Some(&extent), change, last, &mut mint)?;
+        let members = plan.members.clone();
+        let moved = self.moved(plan)?;
+        Ok(Tupled {
+            commands: moved.commands,
+            members,
+            last: moved.last,
+        })
+    }
+
+    /// What takes off the tuplet whose members are `block`.
+    fn taken_off(&mut self, block: &[EventAt], last: Option<Id>) -> Result<Tupled, LengthRefusal> {
+        const NOT: LengthRefusal = LengthRefusal::NotATuplet;
+        let first = *block.first().ok_or(NOT)?;
+        let voice = self.voice_at(first);
+        let events = &voice.events[first.event..first.event + block.len()];
+        if voice.tremolo_pair_of(first.event).is_some()
+            || events
+                .iter()
+                .any(|event| event.duration().tuplet().is_none())
+        {
+            return Err(NOT);
+        }
+        if self.free_at(first.part, first.staff, first.measure) {
+            let members = events.iter().map(named_by).collect();
+            let mut commands = Vec::new();
+            for event in events {
+                commands.push(Command::SetDuration {
+                    event: event.id(),
+                    duration: plain(event.duration()),
+                });
+                let flagged = match event {
+                    Event::Chord(chord) => chord.tuplet_start || chord.tuplet_stop,
+                    Event::Rest(rest) => rest.tuplet_start || rest.tuplet_stop,
+                };
+                if flagged {
+                    commands.push(Command::SetTuplet {
+                        event: event.id(),
+                        start: false,
+                        stop: false,
+                    });
+                }
+            }
+            return Ok(Tupled {
+                commands: self.mended(commands),
+                members,
+                last,
+            });
+        }
+        let number = voice.number;
+        let extent = self.names(block);
+        let mut mint = Mint(self.score.unminted());
+        let change = Change::Untuplet;
+        let plan = self.movement(first, number, Some(&extent), change, last, &mut mint)?;
+        let members = plan.members.clone();
+        let moved = self.moved(plan)?;
+        Ok(Tupled {
+            commands: moved.commands,
+            members,
+            last: moved.last,
         })
     }
 
@@ -1699,6 +1923,131 @@ impl Session {
     }
 }
 
+const TRIPLET: TupletRatio = TupletRatio::new(3, 2);
+
+/// A duration without its tuplet ratio.
+fn plain(duration: Duration) -> Duration {
+    match duration {
+        Duration::Written { value, dots, .. } => Duration::dotted(value, dots),
+        other => other,
+    }
+}
+
+/// The pieces of a unit as one event, which takes the `directions` given.
+fn one_event(
+    mut pieces: Vec<Event>,
+    directions: Vec<Direction>,
+    ends: &Ends,
+    joined: &mut HashMap<Id, Id>,
+) -> Event {
+    let mut whole = pieces.remove(0);
+    *whole.directions_mut() = directions;
+    if let Event::Chord(first) = &mut whole {
+        // The later pieces stand for notes of the first, matched by the ties
+        // between them.
+        let mut tied: Vec<Id> = first.notes.iter().map(|note| note.id).collect();
+        for piece in &pieces {
+            let Event::Chord(piece) = piece else {
+                continue;
+            };
+            joined.insert(piece.id, first.id);
+            for (note, reached) in first.notes.iter().zip(&mut tied) {
+                if let Some(&(.., to)) = named(ends, *reached)
+                    .iter()
+                    .find(|&&(kind, starts, _)| kind == SpannerKind::Tie && starts)
+                {
+                    joined.insert(to, note.id);
+                    *reached = to;
+                }
+            }
+        }
+        if let Some(Event::Chord(tail)) = pieces.pop() {
+            first.fermata = tail.fermata;
+            first.articulations.extend(
+                tail.articulations
+                    .into_iter()
+                    .filter(|mark| mark.follows_the_note()),
+            );
+        }
+    }
+    whole
+}
+
+fn set_tuplet(event: &mut Event, duration: Duration, start: bool, stop: bool) {
+    match event {
+        Event::Chord(chord) => {
+            chord.duration = duration;
+            (chord.tuplet_start, chord.tuplet_stop) = (start, stop);
+            chord.tuplet_style = TupletStyle::default();
+        }
+        Event::Rest(rest) => {
+            rest.duration = duration;
+            (rest.tuplet_start, rest.tuplet_stop) = (start, stop);
+            rest.tuplet_style = TupletStyle::default();
+        }
+    }
+}
+
+/// The members of a triplet of `value` made of the items in `spans`. A silence
+/// gives one rest.
+fn triplet_of(
+    run: &Run,
+    spans: &[Range<usize>; 3],
+    value: NoteValue,
+    ends: &Ends,
+    joined: &mut HashMap<Id, Id>,
+) -> Vec<Event> {
+    let duration = Duration::new(value).with_tuplet(TRIPLET);
+    spans
+        .iter()
+        .enumerate()
+        .map(|(member, span)| {
+            let items = &run.items[span.clone()];
+            let at = items[0].at;
+            let directions = items
+                .iter()
+                .flat_map(|item| rehomed(item.event.directions().to_vec(), item.at, at))
+                .collect();
+            let pieces = items.iter().map(|item| item.event.clone()).collect();
+            let mut event = one_event(pieces, directions, ends, joined);
+            set_tuplet(&mut event, duration, member == 0, member == 2);
+            event
+        })
+        .collect()
+}
+
+/// The members of a tuplet, the events of the first items of the run, each to
+/// be written at its plain value.
+fn untupled(run: &Run, members: Vec<Event>) -> Vec<Laying> {
+    let mut at = run.items[0].at;
+    members
+        .into_iter()
+        .enumerate()
+        .map(|(member, mut event)| {
+            let duration = plain(event.duration());
+            set_tuplet(&mut event, duration, false, false);
+            let length = duration.whole_notes(&run.bars[0].time);
+            let segment = if run.quiet(&event) {
+                Segment::Quiet {
+                    spacer: matches!(&event, Event::Rest(rest) if !rest.visible),
+                    directions: std::mem::take(event.directions_mut()),
+                    value: Some(duration),
+                }
+            } else {
+                Segment::Sound(Box::new(event), Some(duration))
+            };
+            let laying = Laying {
+                segment,
+                at,
+                length,
+                moved: member > 0,
+            };
+            at += length;
+            laying
+        })
+        .collect()
+}
+
 /// Where the events of a segment went.
 #[derive(Default)]
 struct Written {
@@ -1784,8 +2133,8 @@ struct Place {
     /// Every note of every piece of the unit, or its rests; grace notes where
     /// one was chosen.
     current: Vec<Id>,
-    /// What `.` and `t` act on: the unit the last key left. Gone after any
-    /// other key, click or edit.
+    /// What `.`, `t` and `9` act on: the unit the last key left. Gone after
+    /// any other key, click or edit.
     given: Option<Given>,
     /// The event that ends the run.
     last: Option<Id>,
@@ -1797,6 +2146,8 @@ struct Given {
     /// Of its own run, which is another than the current one's once Right has
     /// gone over empty bars.
     last: Option<Id>,
+    /// Left by `9`, which alone acts on it: again, it takes the triplet off.
+    tripled: bool,
 }
 
 /// The mode that gives notes their lengths one after another, moving the later
@@ -1966,7 +2317,7 @@ impl Lengths {
             LengthKey::Previous => Ok(self.go(session, false)),
             LengthKey::Rest => self.rest(session),
             LengthKey::Delete => self.delete(session),
-            LengthKey::Tuplet => Ok(LengthStep::Ignored),
+            LengthKey::Tuplet => self.tuplet(session),
         }
     }
 
@@ -2104,6 +2455,7 @@ impl Lengths {
                 place.given = Some(Given {
                     unit: moved.unit,
                     last: moved.last,
+                    tripled: false,
                 });
                 place.last = moved.last;
             },
@@ -2114,8 +2466,8 @@ impl Lengths {
     /// A dot, or its taking off, on the unit just left or else the current one.
     fn dot(&mut self, session: &mut Session) -> Result<LengthStep, EditError> {
         let (ids, kept, left) = match &self.place.given {
-            Some(given) => (given.unit.clone(), given.last, true),
-            None => (self.place.current.clone(), self.place.last, false),
+            Some(given) if !given.tripled => (given.unit.clone(), given.last, true),
+            _ => (self.place.current.clone(), self.place.last, false),
         };
         let target = session.events_named(&ids);
         let Some(&end) = target.last() else {
@@ -2131,7 +2483,10 @@ impl Lengths {
         let duration = Duration::dotted(value, u8::from(dots == 0));
         let moved = match session.relength_unit(&ids, duration, last) {
             Ok(moved) => moved,
-            Err(refusal) => return Ok(LengthStep::Refused(refusal)),
+            Err(refusal) => {
+                self.place.given.take_if(|given| given.tripled);
+                return Ok(LengthStep::Refused(refusal));
+            }
         };
         // Where the current unit is: the one changed, the one right after it,
         // which the change may cut anew, or one the change does not reach.
@@ -2156,12 +2511,11 @@ impl Lengths {
                 if same || follows {
                     place.last = moved.last;
                 }
-                if left {
-                    place.given = Some(Given {
-                        unit: moved.unit,
-                        last: moved.last,
-                    });
-                }
+                place.given = left.then_some(Given {
+                    unit: moved.unit,
+                    last: moved.last,
+                    tripled: false,
+                });
             },
             false,
         )
@@ -2344,8 +2698,8 @@ impl Lengths {
     /// one, to the next chord; or that tie taken off.
     fn tie(&mut self, session: &mut Session) -> Result<LengthStep, EditError> {
         let ids = match &self.place.given {
-            Some(given) => &given.unit,
-            None => &self.place.current,
+            Some(given) if !given.tripled => &given.unit,
+            _ => &self.place.current,
         };
         if ids.iter().any(|&id| session.is_grace(id)) {
             return Ok(LengthStep::Ignored);
@@ -2369,9 +2723,99 @@ impl Lengths {
             session.tie_toggle(&notes)
         });
         match commands {
-            Some(commands) => self.finish(session, commands, |_, _| {}, false),
-            None => Ok(LengthStep::Refused(LengthRefusal::NoTie)),
+            Some(commands) => self.finish(
+                session,
+                commands,
+                |_, place| {
+                    place.given.take_if(|given| given.tripled);
+                },
+                false,
+            ),
+            None => {
+                self.place.given.take_if(|given| given.tripled);
+                Ok(LengthStep::Refused(LengthRefusal::NoTie))
+            }
         }
+    }
+
+    /// `9`: a triplet of the unit just left, or else of the current one, and
+    /// the two after it. On a member its tuplet is taken off.
+    fn tuplet(&mut self, session: &mut Session) -> Result<LengthStep, EditError> {
+        let (ids, kept) = match &self.place.given {
+            Some(given) => (given.unit.clone(), given.last),
+            None => (self.place.current.clone(), self.place.last),
+        };
+        if ids.iter().any(|&id| session.is_grace(id)) {
+            return Ok(LengthStep::Ignored);
+        }
+        let target = session.events_named(&ids);
+        let Some(&first) = target.first() else {
+            return Ok(LengthStep::Ignored);
+        };
+        let voice = session.voice_at(first);
+        let block: Vec<EventAt> = if is_tuplet_member(&voice.events[first.event]) {
+            tuplet::block(voice, first.event)
+                .map(|event| EventAt { event, ..first })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let whole = if block.is_empty() { &target } else { &block };
+        let last = session.end_of_run(whole, kept);
+        let made = if block.is_empty() {
+            session.tripled(&target, last)
+        } else {
+            session.taken_off(&block, last)
+        };
+        let Tupled {
+            commands,
+            members,
+            last,
+        } = match made {
+            Ok(tupled) => tupled,
+            Err(refusal) => {
+                self.place.given = None;
+                return Ok(LengthStep::Refused(refusal));
+            }
+        };
+        // Where the current unit is in a tuplet taken off: a member of it, or
+        // right after it.
+        let current = session.events_named(&self.place.current);
+        let member = block.iter().position(|at| current.first() == Some(at));
+        let follows = block
+            .last()
+            .is_some_and(|&end| current.first() == session.shown_beside(end, true).as_ref());
+        self.finish(
+            session,
+            commands,
+            |session, place| {
+                let unit_at = |at: EventAt| session.names(&session.unit_from(at));
+                let after = |ids: &[Id]| {
+                    let unit = session.events_named(ids);
+                    unit.last()
+                        .filter(|_| !session.ends_run(&unit, last))
+                        .and_then(|&end| session.shown_beside(end, true))
+                };
+                let ending = members.last().map_or(&[][..], Vec::as_slice);
+                if block.is_empty() {
+                    place.current = after(ending).map_or_else(|| ending.to_vec(), unit_at);
+                    place.last = last;
+                } else if let Some(ids) = member.and_then(|member| members.get(member)) {
+                    let first = ids.first().and_then(|&id| session.event_holding(id));
+                    place.current = first.map_or_else(|| ids.clone(), unit_at);
+                    place.last = last;
+                } else if follows {
+                    place.current = after(ending).map_or_else(|| ending.to_vec(), unit_at);
+                    place.last = last;
+                }
+                place.given = members.first().map(|unit| Given {
+                    unit: unit.clone(),
+                    last,
+                    tripled: true,
+                });
+            },
+            false,
+        )
     }
 
     /// Right or Left: from unit to unit, and past the end of a run on to the
@@ -2414,6 +2858,7 @@ impl Lengths {
             given: (forward && !graced).then(|| Given {
                 unit: std::mem::take(&mut self.place.current),
                 last,
+                tripled: false,
             }),
             last: if over {
                 session.end_of_run(&unit, session.kept_over(last, first, start))
