@@ -1,12 +1,13 @@
 //! The one place that turns the names a person or a script gives to places in
 //! a score into indices, and indices back into those names.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use otofu_model::{Beats, Score, Staff, TimeSignature};
 
 use crate::finding::Finding;
+use crate::form::BarRef;
 
 /// The number printed on the bar at `index`, as the first staff that has the
 /// bar gives it.
@@ -17,6 +18,26 @@ pub fn number(score: &Score, index: usize) -> Option<u32> {
         .flat_map(|part| &part.staves)
         .find_map(|staff| staff.measures.get(index))
         .map(|measure| measure.number)
+}
+
+/// What the bar at `index` is called: its number, or its position where
+/// another bar has that number too.
+pub fn bar_refs(score: &Score) -> Vec<BarRef> {
+    let numbers: Vec<Option<u32>> = (0..score.measure_count())
+        .map(|index| number(score, index))
+        .collect();
+    let mut held: HashMap<u32, usize> = HashMap::new();
+    for &number in numbers.iter().flatten() {
+        *held.entry(number).or_default() += 1;
+    }
+    numbers
+        .into_iter()
+        .enumerate()
+        .map(|(index, number)| match number {
+            Some(number) if held[&number] == 1 => BarRef::Number(number),
+            _ => BarRef::Position(index + 1),
+        })
+        .collect()
 }
 
 /// The bars named by `text`, as indices: `5`, `5-8`, `5-`, `#15` or `all`.
@@ -200,10 +221,13 @@ pub fn voice_number(staff: &Staff, source: u8) -> u8 {
 }
 
 /// The beat `onset` falls on, counted from 1 in the lower number of the metre,
-/// quarters where there is none: `3`, `3.5`, or `2+1/3` where no decimal is
-/// exact.
+/// quarters where there is none.
 pub fn beat(onset: Beats, time: &TimeSignature) -> String {
-    let at = onset * i64::from(time.beat_type().max(1)) + 1;
+    beat_number(onset * i64::from(time.beat_type().max(1)) + 1)
+}
+
+/// A beat as it is written: `3`, `3.5`, or `2+1/3` where no decimal is exact.
+pub fn beat_number(at: Beats) -> String {
     let (whole, rest) = (at.to_integer(), at.fract());
     if rest == Beats::from_integer(0) {
         return whole.to_string();

@@ -8,3 +8,6 @@ rust-version.workspace = true
 [dependencies]
 otofu-model.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+otofu-musicxml.workspace = true

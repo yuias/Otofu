@@ -9,6 +9,7 @@ use otofu_model::{
 };
 
 use crate::finding::Finding;
+use crate::form::pitch_name;
 use crate::place;
 
 /// Checks the music of `score`. A finding about one bar says which; the order
@@ -421,19 +422,6 @@ fn notes(score: &Score, bars: &Bars) -> HashMap<Id, NoteAt> {
         }
     }
     notes
-}
-
-/// A pitch as the text form writes it: `F#4`, `Bb3`.
-fn pitch_name(pitch: Pitch) -> String {
-    let sign = match pitch.alter_quarters {
-        -4 => "bb",
-        -2 => "b",
-        0 => "",
-        2 => "#",
-        4 => "##",
-        _ => " (a quarter tone)",
-    };
-    format!("{}{sign}{}", pitch.step.as_str(), pitch.octave)
 }
 
 fn note_name(placement: NotePlacement) -> String {

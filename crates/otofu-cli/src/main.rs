@@ -1,5 +1,7 @@
 //! Command line front end for the Otofu engraver.
 
+mod text;
+
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
@@ -68,6 +70,9 @@ enum Command {
     /// Anything that would need music invented is left alone and still
     /// reported.
     Fix(FixArgs),
+    /// Print a score of any readable file as text, a line for each voice of
+    /// each bar.
+    Show(text::ShowArgs),
 }
 
 #[derive(Debug, Args)]
@@ -472,6 +477,7 @@ fn main() -> Result<()> {
         Command::Export(args) => export(args),
         Command::Lint(args) => lint(args),
         Command::Fix(args) => fix(args),
+        Command::Show(args) => text::show(args),
     }
 }
 
