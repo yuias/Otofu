@@ -4125,26 +4125,38 @@ impl Session {
     /// [`Command::SetGraceValue`] on each held group of graces, which undo
     /// together.
     ///
-    /// The chords take the written value without dots. A tuplet member keeps
-    /// its ratio.
+    /// The chords take the written value without dots, and so do the rests
+    /// with a written value where neither a chord nor a grace is held: the
+    /// rule of the dot, since a rest beside them would mostly have no room. A
+    /// tuplet member keeps its ratio.
     ///
     /// An empty batch where nothing held would change, and a refusal where a
     /// measure or a tuplet cannot take the change.
     pub fn revaluing(&self, ids: &[Id], value: NoteValue) -> Result<Vec<Command>, RhythmRefusal> {
         let held = self.held(ids);
         let plain = Duration::new(value);
+        let mut rests = held.rests;
+        // A whole-bar rest has no written value to change.
+        rests.retain(|&id| {
+            held.chords.is_empty()
+                && held.graces.is_empty()
+                && matches!(
+                    self.event_of(id).map(Event::duration),
+                    Some(Duration::Written { .. })
+                )
+        });
         let changes: Vec<(Id, Duration)> = held
             .chords
-            .into_iter()
-            .filter_map(|chord| match self.read(chord)? {
-                Reading::Chord { duration: had, .. } => {
-                    let duration = had.tuplet().map_or(plain, |ratio| plain.with_tuplet(ratio));
-                    (had != duration).then_some((chord, duration))
-                }
-                _ => None,
+            .iter()
+            .chain(&rests)
+            .filter_map(|&event| {
+                let had = self.event_of(event)?.duration();
+                let duration = had.tuplet().map_or(plain, |ratio| plain.with_tuplet(ratio));
+                (had != duration).then_some((event, duration))
             })
             .collect();
-        let mut commands = self.resized(&changes, &HashSet::new())?;
+        // A selected rest must not give up its room to a push from another.
+        let mut commands = self.resized(&changes, &rests.into_iter().collect())?;
         commands.extend(
             held.graces
                 .into_iter()

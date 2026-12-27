@@ -129,7 +129,9 @@ stems, and swap a note and a rest. The bindings, and the reason for each, are in
 `web/shortcuts.json`; the menus, tooltips and status line read the same table.
 A digit sets a duration by what it divides a whole note into (`1`, `2`, `4`,
 `8`, then `6` for a sixteenth and `3` for a thirty-second); the numpad follows
-Finale's layout.
+Finale's layout. It goes to the selected chords and grace notes, and, where
+neither is selected, to the selected rests; a whole-bar rest has no value to
+change.
 
 The sharp, flat and natural keys change the pitch as well as the sign: each held
 note takes that alteration on its own line or space and prints the sign. Where

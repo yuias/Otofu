@@ -11632,3 +11632,151 @@ fn overwrite_graces_stay_where_they_stood_under_an_octave_line() {
         );
     }
 }
+
+/// The first bar of one staff as whether each event is a rest, and its value.
+fn first_bar(session: &Session) -> Vec<(bool, Duration)> {
+    session.score().parts[0].staves[0].measures[0].voices[0]
+        .events
+        .iter()
+        .map(|event| (matches!(event, Event::Rest(_)), event.duration()))
+        .collect()
+}
+
+/// A bar of four-four: a quarter, a quarter rest, a quarter and a quarter rest.
+fn rested(second: Event) -> Score {
+    let mut score = Score::blank(&Blank {
+        clefs: vec![Clef::TREBLE],
+        measures: 1,
+        ..Blank::default()
+    });
+    score.parts[0].staves[0].measures[0].voices[0].events = vec![
+        quarter(),
+        second,
+        quarter(),
+        Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))),
+    ];
+    score.assign_ids();
+    score
+}
+
+fn quarter_rest() -> Event {
+    Event::Rest(Rest::new(Duration::new(NoteValue::Quarter)))
+}
+
+fn written_as(value: NoteValue) -> (bool, Duration) {
+    (false, Duration::new(value))
+}
+
+fn silent_for(value: NoteValue) -> (bool, Duration) {
+    (true, Duration::new(value))
+}
+
+#[test]
+fn digit_on_a_rest_makes_it_longer() {
+    let score = rested(quarter_rest());
+    let held = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font_or_skip!());
+    let change = session.revaluing(&[held], NoteValue::Half);
+    rewrite(&mut session, change);
+    assert_eq!(
+        first_bar(&session),
+        [
+            written_as(NoteValue::Quarter),
+            silent_for(NoteValue::Half),
+            written_as(NoteValue::Quarter),
+        ]
+    );
+}
+
+#[test]
+fn digit_on_a_rest_makes_it_shorter() {
+    let score = rested(quarter_rest());
+    let held = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font_or_skip!());
+    let change = session.revaluing(&[held], NoteValue::Eighth);
+    rewrite(&mut session, change);
+    assert_eq!(
+        first_bar(&session),
+        [
+            written_as(NoteValue::Quarter),
+            silent_for(NoteValue::Eighth),
+            written_as(NoteValue::Quarter),
+            silent_for(NoteValue::Eighth),
+            silent_for(NoteValue::Quarter),
+        ]
+    );
+}
+
+#[test]
+fn digit_on_a_rest_without_room_is_refused() {
+    let score = rested(quarter_rest());
+    let held = event_id(&score, 0, 0, 1);
+    let session = opened(score, font_or_skip!());
+    assert_eq!(
+        session.revaluing(&[held], NoteValue::Whole),
+        Err(RhythmRefusal::NoRoom)
+    );
+    // A selected rest gives the other no room.
+    let other = event_id(session.score(), 0, 0, 3);
+    assert_eq!(
+        session.revaluing(&[held, other], NoteValue::Half),
+        Err(RhythmRefusal::NoRoom)
+    );
+}
+
+#[test]
+fn digit_on_a_rest_of_a_tuplet_stays_inside() {
+    let score = tuplet_bar(
+        flagged(vec![
+            member(Some(Step::C), NoteValue::Eighth),
+            member(None, NoteValue::Eighth),
+            member(Some(Step::E), NoteValue::Eighth),
+        ]),
+        vec![quarter_at(Step::F), rest_of(NoteValue::Half)],
+    );
+    let held = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font_or_skip!());
+    let change = session.revaluing(&[held], NoteValue::Sixteenth);
+    rewrite(&mut session, change);
+    assert_eq!(
+        rhythm(&session)[..4],
+        [
+            (false, in_triplet(NoteValue::Eighth, 0)),
+            (true, in_triplet(NoteValue::Sixteenth, 0)),
+            (false, in_triplet(NoteValue::Eighth, 0)),
+            (true, in_triplet(NoteValue::Sixteenth, 0)),
+        ]
+    );
+}
+
+#[test]
+fn digit_on_a_rest_beside_a_chord_leaves_the_rest() {
+    let score = rested(quarter_rest());
+    let chord = event_id(&score, 0, 0, 2);
+    let held = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font_or_skip!());
+    let change = session.revaluing(&[held, chord], NoteValue::Eighth);
+    rewrite(&mut session, change);
+    assert_eq!(
+        first_bar(&session)[..3],
+        [
+            written_as(NoteValue::Quarter),
+            silent_for(NoteValue::Quarter),
+            written_as(NoteValue::Eighth),
+        ]
+    );
+}
+
+#[test]
+fn digit_on_a_rest_of_a_whole_bar_does_nothing() {
+    let mut score = rested(quarter_rest());
+    score.parts[0].staves[0].measures[0].voices[0].events =
+        vec![Event::Rest(Rest::new(Duration::Measure))];
+    score.assign_ids();
+    let held = event_id(&score, 0, 0, 0);
+    let session = opened(score, font_or_skip!());
+    assert_eq!(
+        session.revaluing(&[held], NoteValue::Quarter),
+        Ok(Vec::new())
+    );
+}

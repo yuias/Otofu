@@ -235,7 +235,7 @@ pub fn hints(held: &Held, entering: Option<bool>, mode: Option<EntryMode>, mac: 
     } else if !held.chords.is_empty() {
         vec![stem, values, dot, navigate, delete, rest]
     } else if !held.rests.is_empty() {
-        vec![dot, navigate, delete, rest]
+        vec![values, dot, navigate, delete, rest]
     } else if !held.curves.is_empty() || !held.lines.is_empty() {
         vec![delete]
     } else {

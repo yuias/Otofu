@@ -831,7 +831,7 @@
     // staff line — is not a selection a deletion or a toggle touches, so the
     // keys are offered only where a rest is actually among what is held. A tie,
     // a slur or a line can only be deleted.
-    if (holding.rests.length > 0) return [dot, nav, del, rest];
+    if (holding.rests.length > 0) return [values, dot, nav, del, rest];
     if (holding.curves.length > 0 || holding.lines.length > 0) return [del];
     return [];
   });
@@ -2731,7 +2731,7 @@
       chooseValue(value as Enterable);
       return;
     }
-    if (value !== undefined && (chords.length > 0 || graces.length > 0)) {
+    if (value !== undefined && (chords.length > 0 || graces.length > 0 || holding.rests.length > 0)) {
       event.preventDefault();
       rhythmDone(engine?.revaluing(pickedIds, value));
       return;
