@@ -55,6 +55,7 @@ mod keys;
 mod lines;
 mod marks;
 mod rebar;
+mod rewrite;
 mod tuplet;
 mod typing;
 
@@ -69,6 +70,7 @@ pub use lines::{GripEnd, LineGrip, LineKind, LineMove, LineStop};
 pub use marks::{
     MarkChange, PlaceMarks, RehearsalStyle, RepeatSign, StaffText, TempoText, TextKind,
 };
+pub use rewrite::Rewritten;
 pub use typing::{
     Leave, TypeLine, TypePlace, TypeRefusal, TypeSpot, Typed, chord_name_paste, lyric_paste,
 };
