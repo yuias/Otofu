@@ -48,8 +48,10 @@ A melody can be played at one value and given its lengths afterwards. `M` after
 playing starts [Setting lengths](web-editor.md#setting-lengths) on the first note
 entered since entry was switched on, in the voice of the latest one, where
 nothing or just the latest note is selected. An arrow key forgets what was
-entered before it, so after one the start is the first note played since. The
-keyboard stays in use in the mode, to put a pitch right.
+entered before it, so after one the start is the first note played since. Starting
+the mode uses this up: `M` again starts on the selection, until entry is switched
+on or something is played. The keyboard stays in use in the mode, to put a pitch
+right.
 
 ## The caret
 

@@ -668,10 +668,12 @@ pieces is current as a whole, every piece selected. Clicks, menus, `=`, `-`,
 `N`, Up and Down, slurs, marks and `R` work as while selecting.
 
 `M` starts on the first note of the selected bars; else on the first note entered
-since note entry was last switched on, where nothing or just the last entry is
-selected; else on the selection; else at the caret, or on the first note of the
-page. Where there is no note to start on, the status line says so and nothing
-changes. Escape leaves the current note selected.
+since note entry was last switched on and since the mode last started, where
+nothing or just the last entry is selected; else on the selection; else at the
+caret, or on the first note of the page. So `M` pressed again after Escape goes
+on from the selection rather than from the first note played. Where there is no
+note to start on, the status line says so and nothing changes. Escape leaves the
+current note selected.
 
 | Key | What it does | Current afterwards |
 | --- | --- | --- |

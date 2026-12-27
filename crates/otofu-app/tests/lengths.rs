@@ -573,6 +573,35 @@ fn editor_events(editor: &Editor, bar: usize) -> usize {
 }
 
 #[test]
+fn lengths_pressed_again_goes_on_from_the_selection() {
+    let Some(mut editor) = blank((4, 4), 4) else {
+        return;
+    };
+    play(&mut editor, "C4 D4 E4 F4");
+    editor.perform(Action::Lengths);
+    for _ in 0..4 {
+        editor.perform(digit("4"));
+    }
+    editor.perform(Action::Select);
+
+    // The last note entered is selected, which is where the mode starts now.
+    let last = at(&editor, 0, 3);
+    assert_eq!(picked(&editor), [last]);
+    editor.perform(Action::Lengths);
+    assert_eq!(picked(&editor), [last]);
+    editor.perform(digit("8"));
+    assert_eq!(read(&editor), "C4:4 D4:4 E4:4 F4:8 r:8");
+
+    // What is played afterwards is where it starts again.
+    editor.perform(Action::Enter);
+    for pitch in ["G4", "A4"] {
+        strike(&mut editor, pitch);
+    }
+    editor.perform(Action::Lengths);
+    assert_eq!(editor.status(), "Lengths \u{b7} G4 \u{b7} Eighth note");
+}
+
+#[test]
 fn lengths_goes_on_in_entry_after_the_last_note() {
     let Some(mut editor) = blank((4, 4), 4) else {
         return;

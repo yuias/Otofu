@@ -915,7 +915,7 @@ impl Editor {
         // Before entry is left, which is what says where playing began.
         let started = Lengths::start(
             self.doc.session(),
-            &self.keys,
+            &mut self.keys,
             &ids,
             bars.as_ref(),
             self.voice,

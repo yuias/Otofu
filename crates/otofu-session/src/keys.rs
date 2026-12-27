@@ -160,7 +160,9 @@ pub struct KeyEntry {
     /// Each entry, latest last. Those whose events no longer exist stay, since
     /// a redo brings them back.
     trail: Vec<Trailed>,
-    /// How long the trail was when entry was last switched on.
+    /// How long the trail was when entry was last switched on, or when the
+    /// lengths mode last started: what was played since is still to be given
+    /// its lengths.
     mark: usize,
     /// The keys of the last entered chord that are still down.
     held: BTreeSet<u8>,
@@ -508,6 +510,12 @@ impl KeyEntry {
             .iter()
             .flat_map(places)
             .find(|&at| voice(at) == wanted)
+    }
+
+    /// The lengths mode has started, so that starting it again does not go back
+    /// to what [`KeyEntry::first_played`] named.
+    pub(crate) fn spend_played(&mut self) {
+        self.mark = self.trail.len();
     }
 
     /// Where the next key goes in `voice`, or `None` before [`KeyEntry::start`].

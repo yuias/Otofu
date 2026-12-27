@@ -2509,12 +2509,12 @@ pub struct Lengths {
 }
 
 impl Lengths {
-    /// Starts on the first note played since entry was switched on, else on the
-    /// selection, else at the caret or the page's first note. `None` where there
-    /// is no note there.
+    /// Starts on the first note played since entry was switched on and since
+    /// the mode last started, else on the selection, else at the caret or the
+    /// page's first note. `None` where there is no note there.
     pub fn start(
         session: &Session,
-        keys: &KeyEntry,
+        keys: &mut KeyEntry,
         ids: &[Id],
         bars: Option<&BarRange>,
         voice: Option<u8>,
@@ -2613,6 +2613,7 @@ impl Lengths {
         } else {
             session.unit_over(at)
         };
+        keys.spend_played();
         Some(Self {
             place: Place {
                 last: session.end_of_run(&unit, None),

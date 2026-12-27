@@ -1427,7 +1427,14 @@ impl Otofu {
             .map(|range| serde_json::from_str(&range))
             .transpose()
             .map_err(refused)?;
-        let started = Lengths::start(&self.session, &self.keys, &ids, range.as_ref(), voice, page);
+        let started = Lengths::start(
+            &self.session,
+            &mut self.keys,
+            &ids,
+            range.as_ref(),
+            voice,
+            page,
+        );
         let found = started.is_some();
         if found {
             self.lengths = started;

@@ -1171,7 +1171,7 @@ struct Mode {
 }
 
 impl Mode {
-    fn new(session: Session, keys: &KeyEntry, selected: &[Id]) -> Self {
+    fn new(session: Session, keys: &mut KeyEntry, selected: &[Id]) -> Self {
         let lengths = Lengths::start(&session, keys, selected, None, None, 0).expect("a note");
         Mode {
             selected: lengths.current().to_vec(),
@@ -1184,7 +1184,7 @@ impl Mode {
 
     /// Starts on `id` with nothing played.
     fn on(session: Session, id: Id) -> Self {
-        Self::new(session, &KeyEntry::default(), &[id])
+        Self::new(session, &mut KeyEntry::default(), &[id])
     }
 
     fn step(&mut self, key: LengthKey) -> LengthStep {
@@ -1293,8 +1293,8 @@ fn played(time: (u8, u8), melody: &[(Played, Option<&str>)], bars: usize, font: 
     let empty = vec![""; bars].join("|");
     let mut session = open(scored(time, &[&empty]), font);
     let pitches: Vec<Pitch> = melody.iter().map(|(note, _)| note.pitch).collect();
-    let (keys, selected) = play(&mut session, &pitches);
-    Mode::new(session, &keys, &selected)
+    let (mut keys, selected) = play(&mut session, &pitches);
+    Mode::new(session, &mut keys, &selected)
 }
 
 /// Gives the played melody its lengths, a rest where one comes before a note,
@@ -1386,20 +1386,24 @@ fn pitches(written: &str) -> Vec<Pitch> {
 #[test]
 fn mode_starts_on_the_first_note_played() {
     let font = font_or_skip!();
-    let mut session = open(common("| |"), font);
-    let (keys, selected) = play(&mut session, &pitches("C4 D4 E4"));
-    let first = at(&session, 0, 0);
-    let second = at(&session, 0, 1);
-    let started = |session: &Session, keys: &KeyEntry, ids: &[Id]| {
-        let lengths = Lengths::start(session, keys, ids, None, None, 0).expect("a note");
-        lengths.current().to_vec()
+    // Each on a fresh entry, since starting the mode uses up what was played.
+    let started = |font: SmuflFont, selected: fn(&Session, Vec<Id>) -> Vec<Id>| {
+        let mut session = open(common("| |"), font);
+        let (mut keys, last) = play(&mut session, &pitches("C4 D4 E4"));
+        let ids = selected(&session, last);
+        let lengths = Lengths::start(&session, &mut keys, &ids, None, None, 0).expect("a note");
+        let current = lengths.current().to_vec();
+        (current, [at(&session, 0, 0)], [at(&session, 0, 1)])
     };
 
     // With the last note selected, as entry leaves it, or with nothing.
-    assert_eq!(started(&session, &keys, &selected), [first]);
-    assert_eq!(started(&session, &keys, &[]), [first]);
+    let (current, first, _) = started(font, |_, last| last);
+    assert_eq!(current, first);
+    let (current, first, _) = started(font_or_skip!(), |_, _| Vec::new());
+    assert_eq!(current, first);
     // Another selection is where the user wants to be.
-    assert_eq!(started(&session, &keys, &[second]), [second]);
+    let (current, _, second) = started(font_or_skip!(), |session, _| vec![at(session, 0, 1)]);
+    assert_eq!(current, second);
 }
 
 #[test]
@@ -1409,12 +1413,12 @@ fn mode_starts_anew_after_entry_was_switched_on_again() {
     let (mut keys, selected) = play(&mut session, &pitches("C4 D4"));
     keys.start(&session, &selected, None, 0);
     // Nothing is played yet, so the selection says where.
-    let lengths = Lengths::start(&session, &keys, &selected, None, None, 0).expect("a note");
+    let lengths = Lengths::start(&session, &mut keys, &selected, None, None, 0).expect("a note");
     assert_eq!(lengths.current(), selected);
 
     let selected = play_on(&mut session, &mut keys, &pitches("E4 F4"));
 
-    let lengths = Lengths::start(&session, &keys, &selected, None, None, 0).expect("a note");
+    let lengths = Lengths::start(&session, &mut keys, &selected, None, None, 0).expect("a note");
     assert_eq!(lengths.current(), [at(&session, 0, 2)]);
 }
 
@@ -1422,9 +1426,10 @@ fn mode_starts_anew_after_entry_was_switched_on_again() {
 fn mode_starts_on_the_selection() {
     let font = font_or_skip!();
     let session = open(common("C4:4 D4:4 E4:4 F4:4~ | F4:4 G4:4 r:2 |"), font);
-    let keys = KeyEntry::default();
-    let start =
-        |ids: &[Id], bars: Option<&BarRange>| Lengths::start(&session, &keys, ids, bars, None, 0);
+    let mut keys = KeyEntry::default();
+    let mut start = |ids: &[Id], bars: Option<&BarRange>| {
+        Lengths::start(&session, &mut keys, ids, bars, None, 0)
+    };
     let current = |lengths: Option<Lengths>| lengths.expect("a note").current().to_vec();
 
     let chosen = [at(&session, 1, 1), at(&session, 0, 2)];
