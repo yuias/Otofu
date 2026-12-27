@@ -127,7 +127,7 @@ struct Laying<'a> {
     voice: LaidVoice,
 }
 
-fn direction(kind: DirectionKind) -> Direction {
+pub(crate) fn direction(kind: DirectionKind) -> Direction {
     Direction {
         kind,
         placement: None,
@@ -510,10 +510,10 @@ struct BarDraft<'a> {
 
 /// Where a staff line stands, all counted from 0 but the voice.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct At {
-    part: usize,
-    staff: usize,
-    voice: u8,
+pub(crate) struct At {
+    pub part: usize,
+    pub staff: usize,
+    pub voice: u8,
 }
 
 struct VoiceLine<'a> {
@@ -543,17 +543,17 @@ struct Drafts<'a> {
 }
 
 /// A note or rest of the score, and what its line says reaches from it.
-struct Element<'a> {
-    bar: usize,
-    voice: usize,
-    event: usize,
-    grace: Option<usize>,
-    onset: Beats,
-    length: Beats,
-    line: Option<usize>,
-    pitches: Vec<Pitch>,
-    around: Option<&'a Around>,
-    lines: &'a [Mark],
+pub(crate) struct Element<'a> {
+    pub bar: usize,
+    pub voice: usize,
+    pub event: usize,
+    pub grace: Option<usize>,
+    pub onset: Beats,
+    pub length: Beats,
+    pub line: Option<usize>,
+    pub pitches: Vec<Pitch>,
+    pub around: Option<&'a Around>,
+    pub lines: &'a [Mark],
 }
 
 /// What a voice line has become, by bar and staff.
@@ -563,26 +563,50 @@ struct Written {
 }
 
 /// What joins notes, by the places of its ends.
-struct Curve {
-    kind: SpannerKind,
-    from: Spot,
-    to: Spot,
+pub(crate) struct Curve {
+    pub kind: SpannerKind,
+    pub from: Spot,
+    pub to: Spot,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Spot {
-    part: usize,
-    staff: usize,
-    bar: usize,
-    voice: usize,
-    event: usize,
-    grace: Option<usize>,
+pub(crate) struct Spot {
+    pub part: usize,
+    pub staff: usize,
+    pub bar: usize,
+    pub voice: usize,
+    pub event: usize,
+    pub grace: Option<usize>,
     /// A note of a chord, for a tie; the chord itself otherwise.
-    note: Option<usize>,
+    pub note: Option<usize>,
+}
+
+/// An octave line, a hairpin or a pedal with both its ends.
+pub(crate) struct Joined {
+    pub line: LineKind,
+    pub from: Spot,
+    pub to: Spot,
+    /// The bar and moment it starts at, and those it ends at.
+    pub starts: (usize, Beats),
+    pub ends: (usize, Beats),
+    /// How far past the onset of its last note a hairpin or pedal ends.
+    pub offset: Beats,
+    /// Tells hairpins that overlap apart.
+    pub number: u8,
+    /// Whether the pedal changes on the way.
+    pub changed: bool,
+}
+
+/// What the line marks of a staff join, and where its pedal changes.
+#[derive(Default)]
+pub(crate) struct Lines {
+    pub joined: Vec<Joined>,
+    /// Each with its moment and how many lines had been joined before it.
+    pub changes: Vec<(Spot, (usize, Beats), usize)>,
 }
 
 impl Element<'_> {
-    fn spot(&self, part: usize, staff: usize, note: Option<usize>) -> Spot {
+    pub fn spot(&self, part: usize, staff: usize, note: Option<usize>) -> Spot {
         Spot {
             part,
             staff,
@@ -1470,17 +1494,36 @@ impl Assembly<'_> {
                         line: element.line,
                         reach,
                     };
-                    self.ties(at, elements, &mut found, &error);
-                    self.slurs(at, elements, &mut found, &error);
+                    ties(
+                        at,
+                        elements,
+                        &mut self.curves,
+                        &mut self.reached,
+                        &mut found,
+                        &error,
+                    );
+                    slurs(at, elements, &mut self.curves, &mut found, &error);
                 }
-                Self::lines(
-                    part,
-                    staff,
-                    &voices,
-                    &mut self.curves,
-                    &mut hung,
-                    &mut found,
-                );
+                let paired = lines(part, staff, &voices, &mut found);
+                let mut changes = paired.changes.into_iter().peekable();
+                let pedal_change = || direction(DirectionKind::PedalChange);
+                for (before, joined) in paired.joined.into_iter().enumerate() {
+                    while let Some((spot, ..)) = changes.next_if(|change| change.2 <= before) {
+                        hung.push((spot, pedal_change()));
+                    }
+                    if let LineKind::Octave(octaves) = joined.line {
+                        self.curves.push(Curve {
+                            kind: SpannerKind::OctaveLine { octaves },
+                            from: joined.from,
+                            to: joined.to,
+                        });
+                        continue;
+                    }
+                    let (start, stop) = line_ends(&joined);
+                    hung.push((joined.from, start));
+                    hung.push((joined.to, stop));
+                }
+                hung.extend(changes.map(|(spot, ..)| (spot, pedal_change())));
                 found.retain(|error| {
                     !self.unsure(part, staff, |bar| match error.reach {
                         Reach::Near => bar == error.bar || bar == error.bar + 1,
@@ -1509,314 +1552,6 @@ impl Assembly<'_> {
                 .directions_mut()
                 .push(direction);
         }
-    }
-
-    fn ties(
-        &mut self,
-        at: At,
-        elements: &[Element],
-        errors: &mut Vec<Error>,
-        error: &impl Fn(&'static str, String, Reach, &Element) -> Error,
-    ) {
-        for (index, element) in elements.iter().enumerate() {
-            let Some(around) = element.around else {
-                continue;
-            };
-            for (note, _) in around.tied.iter().enumerate().filter(|(_, tied)| **tied) {
-                let Some(&pitch) = element.pitches.get(note) else {
-                    continue;
-                };
-                let name = pitch_name(pitch);
-                let mut bar = element.bar;
-                let mut failed = None;
-                let mut reached = None;
-                for next in &elements[index + 1..] {
-                    // A voice that leaves out a bar has nothing to hold into.
-                    if next.bar > bar + 1 {
-                        break;
-                    }
-                    bar = next.bar;
-                    if let Some(to) = next.pitches.iter().position(|&held| held == pitch) {
-                        reached = Some(next.spot(at.part, at.staff, Some(to)));
-                        break;
-                    }
-                    if next.grace.is_some() {
-                        continue;
-                    }
-                    if next.pitches.is_empty() {
-                        failed = Some(("tie-open", format!("{name}~ is followed by a rest")));
-                        break;
-                    }
-                    // Notes held one by one into a chord stand between a tie
-                    // and its end; any other note ends the search.
-                    if !next
-                        .around
-                        .is_some_and(|around| around.tied.contains(&true))
-                    {
-                        let names: Vec<String> =
-                            next.pitches.iter().copied().map(pitch_name).collect();
-                        failed = Some((
-                            "tie-pitch",
-                            format!(
-                                "{name}~ is followed by {}; a tie holds one pitch: write {name} \
-                                 next, or ( ) for a slur",
-                                names.join(" ")
-                            ),
-                        ));
-                        break;
-                    }
-                }
-                match reached {
-                    Some(to) => {
-                        self.reached.insert(to);
-                        self.curves.push(Curve {
-                            kind: SpannerKind::Tie,
-                            from: element.spot(at.part, at.staff, Some(note)),
-                            to,
-                        });
-                    }
-                    None => {
-                        let (code, message) = failed.unwrap_or_else(|| {
-                            ("tie-open", format!("{name}~ has no note after it to hold"))
-                        });
-                        errors.push(error(code, message, Reach::Near, element));
-                    }
-                }
-            }
-        }
-    }
-
-    fn slurs(
-        &mut self,
-        at: At,
-        elements: &[Element],
-        errors: &mut Vec<Error>,
-        error: &impl Fn(&'static str, String, Reach, &Element) -> Error,
-    ) {
-        let mut open: Vec<&Element> = Vec::new();
-        for element in elements {
-            let Some(around) = element.around else {
-                continue;
-            };
-            for _ in 0..around.slur_ends {
-                match open.pop() {
-                    Some(from) if std::ptr::eq(from, element) => errors.push(error(
-                        "slur-open",
-                        "a slur starts and ends on one note".to_string(),
-                        Reach::Near,
-                        element,
-                    )),
-                    // A slur is held by chords. The one from a grace note to
-                    // the note it leads to is drawn without being held.
-                    Some(from) if from.grace.is_some() || element.grace.is_some() => {
-                        let own = (from.bar, from.voice, from.event)
-                            == (element.bar, element.voice, element.event);
-                        if !own {
-                            errors.push(error(
-                                "bad-mark",
-                                "a slur starts and ends on a full note: put ( or ) on the note \
-                                 after the grace braces"
-                                    .to_string(),
-                                Reach::Near,
-                                element,
-                            ));
-                        }
-                    }
-                    Some(from) => self.curves.push(Curve {
-                        kind: SpannerKind::Slur,
-                        from: from.spot(at.part, at.staff, None),
-                        to: element.spot(at.part, at.staff, None),
-                    }),
-                    None => errors.push(error(
-                        "slur-open",
-                        ") closes no slur; put ( after the first note of the phrase".to_string(),
-                        Reach::Before,
-                        element,
-                    )),
-                }
-            }
-            open.extend(std::iter::repeat_n(element, around.slur_starts));
-        }
-        errors.extend(open.into_iter().map(|element| {
-            error(
-                "slur-open",
-                "a slur is never closed; put ) after its last note".to_string(),
-                Reach::After,
-                element,
-            )
-        }));
-    }
-
-    /// Octave lines, hairpins and pedals, which pair over the voices of their
-    /// staff in the order of time.
-    fn lines(
-        part: usize,
-        staff: usize,
-        voices: &BTreeMap<u8, Vec<Element>>,
-        curves: &mut Vec<Curve>,
-        hung: &mut Vec<(Spot, Direction)>,
-        errors: &mut Vec<Error>,
-    ) {
-        struct Open<'e, 'w> {
-            line: LineKind,
-            start: &'e Element<'w>,
-            voice: u8,
-            number: u8,
-            changed: bool,
-        }
-        let mut marked: Vec<(u8, &Element)> = voices
-            .iter()
-            .flat_map(|(&voice, elements)| {
-                elements
-                    .iter()
-                    .filter(|element| !element.lines.is_empty())
-                    .map(move |element| (voice, element))
-            })
-            .collect();
-        // At one moment, what ends a line goes before what starts one.
-        marked.sort_by_key(|&(voice, element)| {
-            let starts = !matches!(element.lines.first(), Some(Mark::End { .. }));
-            (element.bar, element.onset, starts, voice)
-        });
-        let error = |code, message: String, voice, reach, element: &Element| Error {
-            code,
-            message,
-            at: At { part, staff, voice },
-            bar: element.bar,
-            onset: element.onset,
-            line: element.line,
-            reach,
-        };
-        let name = |line: LineKind| line.name().unwrap_or("8va");
-
-        let mut open: Vec<Open> = Vec::new();
-        for (voice, element) in marked {
-            for mark in element.lines {
-                match *mark {
-                    Mark::Start(line) => {
-                        let number = (1..=u8::MAX)
-                            .find(|&number| {
-                                !open.iter().any(|held| {
-                                    held.number == number
-                                        && matches!(held.line, LineKind::Cresc | LineKind::Dim)
-                                })
-                            })
-                            .unwrap_or(1);
-                        open.push(Open {
-                            line,
-                            start: element,
-                            voice,
-                            number,
-                            changed: false,
-                        });
-                    }
-                    Mark::PedalChange => {
-                        match open.iter_mut().rfind(|held| held.line == LineKind::Pedal) {
-                            Some(held) => {
-                                held.changed = true;
-                                hung.push((
-                                    element.spot(part, staff, None),
-                                    direction(DirectionKind::PedalChange),
-                                ));
-                            }
-                            None => errors.push(error(
-                                "line-open",
-                                "!ped-change with no pedal down; start it with !ped".to_string(),
-                                voice,
-                                Reach::Before,
-                                element,
-                            )),
-                        }
-                    }
-                    Mark::End { line, after } => {
-                        let Some(at) = open.iter().rposition(|held| held.line == line) else {
-                            errors.push(error(
-                                "line-open",
-                                format!("!{0}-end has no !{0} before it", name(line)),
-                                voice,
-                                Reach::Before,
-                                element,
-                            ));
-                            continue;
-                        };
-                        let held = open.remove(at);
-                        let from = held.start.spot(part, staff, None);
-                        let to = element.spot(part, staff, None);
-                        if let LineKind::Octave(octaves) = line {
-                            if held.start.pitches.is_empty() || element.pitches.is_empty() {
-                                errors.push(error(
-                                    "bad-mark",
-                                    format!("!{} starts and ends on notes, not rests", name(line)),
-                                    voice,
-                                    Reach::Near,
-                                    element,
-                                ));
-                                continue;
-                            }
-                            curves.push(Curve {
-                                kind: SpannerKind::OctaveLine { octaves },
-                                from,
-                                to,
-                            });
-                            continue;
-                        }
-                        // Ended on its first note, or said to take in the note,
-                        // the line runs to where the note ends.
-                        let offset = match after || from == to {
-                            true => element.length,
-                            false => Beats::from_integer(0),
-                        };
-                        if (element.bar, element.onset + offset)
-                            <= (held.start.bar, held.start.onset)
-                        {
-                            errors.push(error(
-                                "line-open",
-                                format!("!{} ends where it starts", name(line)),
-                                voice,
-                                Reach::Near,
-                                element,
-                            ));
-                            continue;
-                        }
-                        let shape = match line {
-                            LineKind::Cresc => Hairpin::Crescendo,
-                            _ => Hairpin::Diminuendo,
-                        };
-                        let (start, stop) = match line {
-                            LineKind::Pedal => (
-                                DirectionKind::PedalDown { line: held.changed },
-                                DirectionKind::PedalUp,
-                            ),
-                            _ => (
-                                DirectionKind::HairpinStart {
-                                    number: held.number,
-                                    shape,
-                                },
-                                DirectionKind::HairpinStop {
-                                    number: held.number,
-                                },
-                            ),
-                        };
-                        hung.push((from, direction(start)));
-                        hung.push((
-                            to,
-                            Direction {
-                                offset,
-                                ..direction(stop)
-                            },
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        errors.extend(open.into_iter().map(|held| {
-            let message = format!(
-                "!{0} never ends; put !{0}-end on its last note",
-                name(held.line)
-            );
-            error("line-open", message, held.voice, Reach::After, held.start)
-        }));
     }
 
     /// The syllables of each verse, one for each note that is struck.
@@ -2043,20 +1778,333 @@ impl Assembly<'_> {
     }
 }
 
-/// An error of something that reaches from one event to others.
-struct Error {
-    code: &'static str,
-    message: String,
+pub(crate) fn ties(
     at: At,
-    bar: usize,
-    onset: Beats,
-    line: Option<usize>,
-    reach: Reach,
+    elements: &[Element],
+    curves: &mut Vec<Curve>,
+    reached: &mut HashSet<Spot>,
+    errors: &mut Vec<Error>,
+    error: &impl Fn(&'static str, String, Reach, &Element) -> Error,
+) {
+    for (index, element) in elements.iter().enumerate() {
+        let Some(around) = element.around else {
+            continue;
+        };
+        for (note, _) in around.tied.iter().enumerate().filter(|(_, tied)| **tied) {
+            let Some(&pitch) = element.pitches.get(note) else {
+                continue;
+            };
+            let name = pitch_name(pitch);
+            let mut bar = element.bar;
+            let mut failed = None;
+            let mut held_to = None;
+            for next in &elements[index + 1..] {
+                // A voice that leaves out a bar has nothing to hold into.
+                if next.bar > bar + 1 {
+                    break;
+                }
+                bar = next.bar;
+                if let Some(to) = next.pitches.iter().position(|&held| held == pitch) {
+                    held_to = Some(next.spot(at.part, at.staff, Some(to)));
+                    break;
+                }
+                if next.grace.is_some() {
+                    continue;
+                }
+                if next.pitches.is_empty() {
+                    failed = Some(("tie-open", format!("{name}~ is followed by a rest")));
+                    break;
+                }
+                // Notes held one by one into a chord stand between a tie
+                // and its end; any other note ends the search.
+                if !next
+                    .around
+                    .is_some_and(|around| around.tied.contains(&true))
+                {
+                    let names: Vec<String> = next.pitches.iter().copied().map(pitch_name).collect();
+                    failed = Some((
+                        "tie-pitch",
+                        format!(
+                            "{name}~ is followed by {}; a tie holds one pitch: write {name} \
+                             next, or ( ) for a slur",
+                            names.join(" ")
+                        ),
+                    ));
+                    break;
+                }
+            }
+            match held_to {
+                Some(to) => {
+                    reached.insert(to);
+                    curves.push(Curve {
+                        kind: SpannerKind::Tie,
+                        from: element.spot(at.part, at.staff, Some(note)),
+                        to,
+                    });
+                }
+                None => {
+                    let (code, message) = failed.unwrap_or_else(|| {
+                        ("tie-open", format!("{name}~ has no note after it to hold"))
+                    });
+                    errors.push(error(code, message, Reach::Near, element));
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn slurs(
+    at: At,
+    elements: &[Element],
+    curves: &mut Vec<Curve>,
+    errors: &mut Vec<Error>,
+    error: &impl Fn(&'static str, String, Reach, &Element) -> Error,
+) {
+    let mut open: Vec<&Element> = Vec::new();
+    for element in elements {
+        let Some(around) = element.around else {
+            continue;
+        };
+        for _ in 0..around.slur_ends {
+            match open.pop() {
+                Some(from) if std::ptr::eq(from, element) => errors.push(error(
+                    "slur-open",
+                    "a slur starts and ends on one note".to_string(),
+                    Reach::Near,
+                    element,
+                )),
+                // A slur is held by chords. The one from a grace note to
+                // the note it leads to is drawn without being held.
+                Some(from) if from.grace.is_some() || element.grace.is_some() => {
+                    let own = (from.bar, from.voice, from.event)
+                        == (element.bar, element.voice, element.event);
+                    if !own {
+                        errors.push(error(
+                            "bad-mark",
+                            "a slur starts and ends on a full note: put ( or ) on the note \
+                             after the grace braces"
+                                .to_string(),
+                            Reach::Near,
+                            element,
+                        ));
+                    }
+                }
+                Some(from) => curves.push(Curve {
+                    kind: SpannerKind::Slur,
+                    from: from.spot(at.part, at.staff, None),
+                    to: element.spot(at.part, at.staff, None),
+                }),
+                None => errors.push(error(
+                    "slur-open",
+                    ") closes no slur; put ( after the first note of the phrase".to_string(),
+                    Reach::Before,
+                    element,
+                )),
+            }
+        }
+        open.extend(std::iter::repeat_n(element, around.slur_starts));
+    }
+    errors.extend(open.into_iter().map(|element| {
+        error(
+            "slur-open",
+            "a slur is never closed; put ) after its last note".to_string(),
+            Reach::After,
+            element,
+        )
+    }));
+}
+
+/// Octave lines, hairpins and pedals, which pair over the voices of their
+/// staff in the order of time.
+pub(crate) fn lines(
+    part: usize,
+    staff: usize,
+    voices: &BTreeMap<u8, Vec<Element>>,
+    errors: &mut Vec<Error>,
+) -> Lines {
+    let mut paired = Lines::default();
+    struct Open<'e, 'w> {
+        line: LineKind,
+        start: &'e Element<'w>,
+        voice: u8,
+        number: u8,
+        changed: bool,
+    }
+    let mut marked: Vec<(u8, &Element)> = voices
+        .iter()
+        .flat_map(|(&voice, elements)| {
+            elements
+                .iter()
+                .filter(|element| !element.lines.is_empty())
+                .map(move |element| (voice, element))
+        })
+        .collect();
+    // At one moment, what ends a line goes before what starts one.
+    marked.sort_by_key(|&(voice, element)| {
+        let starts = !matches!(element.lines.first(), Some(Mark::End { .. }));
+        (element.bar, element.onset, starts, voice)
+    });
+    let error = |code, message: String, voice, reach, element: &Element| Error {
+        code,
+        message,
+        at: At { part, staff, voice },
+        bar: element.bar,
+        onset: element.onset,
+        line: element.line,
+        reach,
+    };
+    let name = |line: LineKind| line.name().unwrap_or("8va");
+
+    let mut open: Vec<Open> = Vec::new();
+    for (voice, element) in marked {
+        for mark in element.lines {
+            match *mark {
+                Mark::Start(line) => {
+                    let number = (1..=u8::MAX)
+                        .find(|&number| {
+                            !open.iter().any(|held| {
+                                held.number == number
+                                    && matches!(held.line, LineKind::Cresc | LineKind::Dim)
+                            })
+                        })
+                        .unwrap_or(1);
+                    open.push(Open {
+                        line,
+                        start: element,
+                        voice,
+                        number,
+                        changed: false,
+                    });
+                }
+                Mark::PedalChange => {
+                    match open.iter_mut().rfind(|held| held.line == LineKind::Pedal) {
+                        Some(held) => {
+                            held.changed = true;
+                            paired.changes.push((
+                                element.spot(part, staff, None),
+                                (element.bar, element.onset),
+                                paired.joined.len(),
+                            ));
+                        }
+                        None => errors.push(error(
+                            "line-open",
+                            "!ped-change with no pedal down; start it with !ped".to_string(),
+                            voice,
+                            Reach::Before,
+                            element,
+                        )),
+                    }
+                }
+                Mark::End { line, after } => {
+                    let Some(at) = open.iter().rposition(|held| held.line == line) else {
+                        errors.push(error(
+                            "line-open",
+                            format!("!{0}-end has no !{0} before it", name(line)),
+                            voice,
+                            Reach::Before,
+                            element,
+                        ));
+                        continue;
+                    };
+                    let held = open.remove(at);
+                    let mut joined = Joined {
+                        line,
+                        from: held.start.spot(part, staff, None),
+                        to: element.spot(part, staff, None),
+                        starts: (held.start.bar, held.start.onset),
+                        ends: (element.bar, element.onset),
+                        offset: Beats::default(),
+                        number: held.number,
+                        changed: held.changed,
+                    };
+                    if let LineKind::Octave(_) = line {
+                        if held.start.pitches.is_empty() || element.pitches.is_empty() {
+                            errors.push(error(
+                                "bad-mark",
+                                format!("!{} starts and ends on notes, not rests", name(line)),
+                                voice,
+                                Reach::Near,
+                                element,
+                            ));
+                            continue;
+                        }
+                        paired.joined.push(joined);
+                        continue;
+                    }
+                    // Ended on its first note, or said to take in the note,
+                    // the line runs to where the note ends.
+                    if after || joined.from == joined.to {
+                        joined.offset = element.length;
+                        joined.ends.1 += element.length;
+                    }
+                    if joined.ends <= joined.starts {
+                        errors.push(error(
+                            "line-open",
+                            format!("!{} ends where it starts", name(line)),
+                            voice,
+                            Reach::Near,
+                            element,
+                        ));
+                        continue;
+                    }
+                    paired.joined.push(joined);
+                }
+                _ => {}
+            }
+        }
+    }
+    errors.extend(open.into_iter().map(|held| {
+        let message = format!(
+            "!{0} never ends; put !{0}-end on its last note",
+            name(held.line)
+        );
+        error("line-open", message, held.voice, Reach::After, held.start)
+    }));
+    paired
+}
+
+/// The directions at the two ends of a hairpin or pedal.
+pub(crate) fn line_ends(joined: &Joined) -> (Direction, Direction) {
+    let number = joined.number;
+    let (start, stop) = match joined.line {
+        LineKind::Pedal => (
+            DirectionKind::PedalDown {
+                line: joined.changed,
+            },
+            DirectionKind::PedalUp,
+        ),
+        line => (
+            DirectionKind::HairpinStart {
+                number,
+                shape: match line {
+                    LineKind::Cresc => Hairpin::Crescendo,
+                    _ => Hairpin::Diminuendo,
+                },
+            },
+            DirectionKind::HairpinStop { number },
+        ),
+    };
+    let stop = Direction {
+        offset: joined.offset,
+        ..direction(stop)
+    };
+    (direction(start), stop)
+}
+
+/// An error of something that reaches from one event to others.
+pub(crate) struct Error {
+    pub code: &'static str,
+    pub message: String,
+    pub at: At,
+    pub bar: usize,
+    pub onset: Beats,
+    pub line: Option<usize>,
+    pub reach: Reach,
 }
 
 /// Which bars what is missing may stand in.
 #[derive(Clone, Copy)]
-enum Reach {
+pub(crate) enum Reach {
     /// The bar itself and the next.
     Near,
     Before,
@@ -2123,7 +2171,7 @@ fn whole_rest(tokens: &[Token]) -> bool {
 
 /// What to say of a voice that does not last as long as its bar. `longest` is
 /// whether no other voice of its staff lasts longer.
-fn length_finding(
+pub(crate) fn length_finding(
     length: Beats,
     expected: Beats,
     time: &TimeSignature,

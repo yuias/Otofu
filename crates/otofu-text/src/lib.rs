@@ -8,6 +8,7 @@
 
 pub mod build;
 pub mod check;
+pub mod edit;
 pub mod finding;
 pub mod form;
 pub mod place;
@@ -15,5 +16,6 @@ pub mod show;
 
 pub use build::{build, from_text};
 pub use check::check;
+pub use edit::{Outcome, edit, edit_text};
 pub use finding::{Finding, Severity};
 pub use show::show;

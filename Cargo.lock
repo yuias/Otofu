@@ -3288,8 +3288,10 @@ name = "otofu-text"
 version = "0.1.0"
 dependencies = [
  "otofu-document",
+ "otofu-font",
  "otofu-model",
  "otofu-musicxml",
+ "otofu-session",
  "serde",
 ]
 

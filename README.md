@@ -186,7 +186,7 @@ see [docs/formats.md](docs/formats.md).
 | `otofu-audio` | Turns a performance into what the `nod` engine plays; kept out of the engine crates |
 | `otofu-midi-input` | Finds the connected MIDI keyboards and hands over their keys; kept out of the engine crates |
 | `otofu-session` | A document being edited: pages, undo stacks, hit testing |
-| `otofu-text` | Scores in words, for the command line: findings, names of places and checks of the music |
+| `otofu-text` | Scores in words, for the command line: the text form and edits written in it, findings, names of places and checks of the music |
 | `otofu-cli` | The `otofu` command |
 | `otofu-app` | The desktop editor |
 | `otofu-wasm` | The engine as called from JavaScript |

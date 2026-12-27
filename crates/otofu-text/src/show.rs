@@ -672,7 +672,10 @@ enum Turn {
 
 /// The mark a direction of one staff is on a note, what stops it from being
 /// one, or `None` where it is not for a note at all.
-fn voice_mark(directions: &[Direction], index: usize) -> Option<Result<Mark, &'static str>> {
+pub(crate) fn voice_mark(
+    directions: &[Direction],
+    index: usize,
+) -> Option<Result<Mark, &'static str>> {
     match &directions[index].kind {
         DirectionKind::Dynamic(name) => Some(match is_dynamic_name(name) {
             true => Ok(Mark::Dynamic(name.clone())),

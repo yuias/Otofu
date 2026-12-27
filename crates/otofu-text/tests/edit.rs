@@ -1,0 +1,831 @@
+//! A script carried out on a score that exists: what changes, and what stays.
+
+use std::path::Path;
+
+use otofu_document::Document;
+use otofu_font::SmuflFont;
+use otofu_model::{
+    Accidental, Event, GlissandoLine, Id, Measure, Pitch, Score, Spanner, SpannerKind,
+    StemDirection, Step,
+};
+use otofu_text::form::{self, Body, Statement, Token};
+use otofu_text::{Finding, Outcome, edit_text, from_text, show};
+
+fn font() -> Option<SmuflFont> {
+    let assets = otofu_font::assets_dir()?;
+    Some(SmuflFont::load_bravura(&assets).expect("assets are there but unreadable"))
+}
+
+macro_rules! font_or_skip {
+    () => {
+        if otofu_font::assets_dir().is_none() {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        }
+    };
+}
+
+fn document(score: Score) -> Document {
+    Document::new(score, Default::default())
+}
+
+fn built(text: &str) -> Document {
+    let score = from_text(text).unwrap_or_else(|findings| panic!("{}\n{text}", said(&findings)));
+    document(score)
+}
+
+fn said(findings: &[Finding]) -> String {
+    findings
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn tried(document: &Document, script: &str) -> Result<Outcome, Vec<Finding>> {
+    edit_text(document.clone(), script, font().expect("assets"))
+}
+
+/// The outcome of a script that is sound, on a document that still opens.
+fn edited(document: &Document, script: &str) -> Outcome {
+    let outcome =
+        tried(document, script).unwrap_or_else(|findings| panic!("{}\n{script}", said(&findings)));
+    let problems = otofu_document::lint(&outcome.document.score);
+    assert!(problems.is_empty(), "{problems:?}\n{script}");
+    outcome
+}
+
+fn refused(document: &Document, script: &str) -> Vec<Finding> {
+    match tried(document, script) {
+        Ok(_) => panic!("not refused:\n{script}"),
+        Err(findings) => findings,
+    }
+}
+
+/// The runs of changed bars, each by its first index and the one after it.
+fn runs(outcome: &Outcome) -> Vec<(usize, usize)> {
+    outcome
+        .changed
+        .iter()
+        .map(|run| (run.start, run.end))
+        .collect()
+}
+
+fn shown(document: &Document) -> String {
+    let score = &document.score;
+    show(score, 0..score.measure_count(), &[])
+}
+
+/// The lines `show` writes under the bar line of the bar at `index`.
+fn lines(document: &Document, index: usize) -> Vec<String> {
+    show(&document.score, index..index + 1, &[])
+        .lines()
+        .skip_while(|line| !line.starts_with("bar "))
+        .skip(1)
+        .map(str::to_string)
+        .collect()
+}
+
+/// The measure with its ids, which equality of music passes over.
+fn exact(measure: &Measure) -> (Measure, Vec<Id>) {
+    let ids = measure
+        .voices
+        .iter()
+        .flat_map(|voice| &voice.events)
+        .flat_map(Event::ids)
+        .collect();
+    (measure.clone(), ids)
+}
+
+/// The bars, by part, staff and bar, that are not as they were.
+fn differing(before: &Document, after: &Document) -> Vec<(usize, usize, usize)> {
+    let mut differing = Vec::new();
+    for (part, (was, is)) in before
+        .score
+        .parts
+        .iter()
+        .zip(&after.score.parts)
+        .enumerate()
+    {
+        for (staff, (was, is)) in was.staves.iter().zip(&is.staves).enumerate() {
+            for (bar, (was, is)) in was.measures.iter().zip(&is.measures).enumerate() {
+                if exact(was) != exact(is) {
+                    differing.push((part, staff, bar));
+                }
+            }
+        }
+    }
+    differing
+}
+
+const MINUET: &str = r#"title "Minuet in G"
+part P1 "Piano" clefs=treble,bass
+bar 1 key=G time=3/4
+P1.1: D5/4!mf G4/8( A4 B4 C5)
+P1.2: [G3 B3 D4]/2 A3/4
+bar 2
+P1.1: D5/4 G4!staccato G4!staccato
+P1.2: B3/2.
+bar 3
+P1.1: E5/4 C5/8( D5 E5 F#5)
+P1.2: C4/2.
+bar 4
+P1.1: G5/4 G4!staccato G4!staccato
+P1.2: B3/2.
+bar 5
+P1.1: C5/4 D5/8( C5 B4 A4)
+P1.2: A3/2.
+"#;
+
+fn fixtures() -> Vec<(String, Score)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../otofu-musicxml/tests/fixtures");
+    let mut fixtures: Vec<(String, Score)> = std::fs::read_dir(dir)
+        .expect("the fixtures are there")
+        .map(|entry| entry.expect("a readable entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "musicxml"))
+        .map(|path| {
+            let text = std::fs::read_to_string(&path).expect("a readable fixture");
+            let score = otofu_musicxml::parse_score(&text).expect("the fixture reads");
+            let name = path.file_stem().expect("a name").to_string_lossy();
+            (name.into_owned(), score)
+        })
+        .collect();
+    fixtures.sort_by(|a, b| a.0.cmp(&b.0));
+    fixtures
+}
+
+#[test]
+fn every_fixture_takes_its_own_text_unchanged() {
+    font_or_skip!();
+    let fixtures = fixtures();
+    assert!(fixtures.len() > 50, "{} fixtures", fixtures.len());
+    let mut wrong = Vec::new();
+    for (name, score) in fixtures {
+        let document = document(score);
+        let bytes = document.to_file();
+        let score = &document.score;
+        for bar in 0..score.measure_count() {
+            let whole = show(score, bar..bar + 1, &[]);
+            // The bar line with each of its lines alone.
+            let at = whole.find("\nbar ").map_or(0, |at| at + 1);
+            let (head, body) = whole.split_at(at);
+            let mut body = body.lines();
+            let line = body.next().unwrap_or_default();
+            let alone = body
+                .filter(|held| !held.starts_with('%'))
+                .map(|held| format!("{head}{line}\n{held}\n"));
+            for script in std::iter::once(whole.clone()).chain(alone) {
+                let same = match tried(&document, &script) {
+                    Ok(outcome) => {
+                        outcome.changed.is_empty() && outcome.document.to_file() == bytes
+                    }
+                    Err(findings) => {
+                        wrong.push(format!("{name}:\n{script}{}", said(&findings)));
+                        continue;
+                    }
+                };
+                if !same {
+                    wrong.push(format!("{name} changed:\n{script}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn one_voice_leaves_the_others() {
+    font_or_skip!();
+    let before = built(MINUET);
+    let outcome = edited(&before, "bar 5\nP1.2: A3/4 E3 A2\n");
+    assert_eq!(runs(&outcome), [(4, 5)]);
+    let after = outcome.document.clone();
+    assert_eq!(differing(&before, &after), [(0, 1, 4)]);
+    assert!(outcome.notes.is_empty(), "{}", said(&outcome.notes));
+    assert_eq!(
+        shown(&after),
+        shown(&before).replace("P1.2: A3/2.", "P1.2: A3/4 E3 A2")
+    );
+
+    // A second voice beside the first, and gone again.
+    let two = edited(&after, "bar 2\nP1.1v2: B3/2.\n").document;
+    assert_eq!(
+        lines(&two, 1),
+        [
+            "P1.1: D5/4 G4!staccato G4!staccato",
+            "P1.1v2: B3/2.",
+            "P1.2: B3/2."
+        ]
+    );
+    let one = edited(&two, "bar 2\nP1.1v2: -\n").document;
+    assert_eq!(shown(&one), shown(&after));
+    // A staff keeps its first voice.
+    let rest = edited(&one, "bar 2\nP1.2: -\n").document;
+    assert_eq!(lines(&rest, 1)[1], "P1.2: r/bar");
+}
+
+#[test]
+fn a_changed_pitch_keeps_the_slur() {
+    font_or_skip!();
+    let before = built(MINUET);
+    let slurs = before.score.parts[0].spanners.clone();
+    // The notes the slur of bar 3 starts and ends on.
+    for script in [
+        "bar 3\nP1.1: E5/4 C5/8( D5 E5 G5)\n",
+        "bar 3\nP1.1: E5/4 B4/8( D5 E5 F#5)\n",
+    ] {
+        let outcome = edited(&before, script);
+        let after = &outcome.document.score.parts[0].spanners;
+        assert_eq!(
+            after.iter().map(|slur| slur.id).collect::<Vec<_>>(),
+            slurs.iter().map(|slur| slur.id).collect::<Vec<_>>()
+        );
+        assert_ne!(after, &slurs);
+        assert_eq!(
+            lines(&outcome.document, 2)[0],
+            script.lines().nth(1).expect("the line")
+        );
+        assert!(outcome.notes.is_empty(), "{}", said(&outcome.notes));
+    }
+}
+
+#[test]
+fn a_slur_from_the_bar_before_pairs_again() {
+    font_or_skip!();
+    let before =
+        built("part P1\nbar 1\nP1: C4/4 D4( E4 F4\nbar 2\nP1: G4/4) A4 B4 C5\nbar 3\nP1: C5/1\n");
+    let slur = before.score.parts[0].spanners[0];
+
+    // The end moves to another note.
+    let outcome = edited(&before, "bar 2\nP1: G4/4 F4) E4 D4\n");
+    assert_eq!(lines(&outcome.document, 1), ["P1: G4/4 F4) E4 D4"]);
+    let spanners = &outcome.document.score.parts[0].spanners;
+    assert_eq!(spanners.len(), 1);
+    assert_eq!(
+        (spanners[0].id, spanners[0].from),
+        (slur.id, slur.from),
+        "the same slur"
+    );
+    assert!(outcome.notes.is_empty(), "{}", said(&outcome.notes));
+
+    // Left out, it goes and is named.
+    let outcome = edited(&before, "bar 2\nP1: G4/4 F4 E4 D4\n");
+    assert!(outcome.document.score.parts[0].spanners.is_empty());
+    assert_eq!(lines(&outcome.document, 0), ["P1: C4/4 D4 E4 F4"]);
+    assert_eq!(
+        said(&outcome.notes),
+        "hint lost: bar 2 P1.1: the slur from bar 1"
+    );
+
+    // One that would be left open is an error.
+    let findings = refused(&before, "bar 3\nP1: C5/1(\n");
+    assert_eq!(findings[0].code, "slur-open", "{}", said(&findings));
+}
+
+#[test]
+fn a_lost_glissando_is_named() {
+    font_or_skip!();
+    let mut before = built("part P1\nbar 1\nP1: C4/4 D4 G4 E4\nbar 2\nP1: C4/1\n");
+    let score = &mut before.score;
+    let notes: Vec<Id> = score.parts[0].staves[0].measures[0].voices[0]
+        .events
+        .iter()
+        .map(|event| match event {
+            Event::Chord(chord) => chord.notes[0].id,
+            Event::Rest(rest) => rest.id,
+        })
+        .collect();
+    let kind = SpannerKind::Glissando {
+        line: GlissandoLine::Straight,
+    };
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(kind, notes[1], notes[2]));
+    score.assign_ids();
+    assert!(shown(&before).contains("% P1 also has: a glissando"));
+
+    // It stays with notes that stay.
+    let outcome = edited(&before, "bar 1\nP1: B3/4 D4 G4 E4\n");
+    assert_eq!(outcome.document.score.parts[0].spanners.len(), 1);
+    assert!(outcome.notes.is_empty(), "{}", said(&outcome.notes));
+
+    let outcome = edited(&before, "bar 1\nP1: C4/4 D4 A4 E4\n");
+    assert!(outcome.document.score.parts[0].spanners.is_empty());
+    assert_eq!(said(&outcome.notes), "hint lost: bar 1 P1.1: a glissando");
+}
+
+#[test]
+fn tempo_survives_a_new_voice() {
+    font_or_skip!();
+    let before = built(
+        "part P1\nbar 1 tempo=\"Allegro\" metronome=4:96 rehearsal=\"A\" sign=fine\n\
+         P1: C4/4!p D4 E4 F4\n",
+    );
+    let after = edited(&before, "bar 1\nP1: G4/2!p A4\n").document;
+    assert_eq!(
+        shown(&after),
+        shown(&before).replace("C4/4!p D4 E4 F4", "G4/2!p A4")
+    );
+}
+
+#[test]
+fn chord_names_stay_on_their_beat() {
+    font_or_skip!();
+    let before = built("part P1\nbar 1\nP1: C4/4 D4 E4 F4\nP1 chords: C@1 G7@3\n");
+    let after = edited(&before, "bar 1\nP1: C4/1\n").document;
+    assert_eq!(lines(&after, 0), ["P1: C4/1", "P1 chords: C@1 G7@3"]);
+
+    let after = edited(&after, "bar 1\nP1 chords: F@1 G7@3 C@4\n").document;
+    assert_eq!(lines(&after, 0), ["P1: C4/1", "P1 chords: F@1 G7@3 C@4"]);
+    let after = edited(&after, "bar 1\nP1 chords: -\n").document;
+    assert_eq!(lines(&after, 0), ["P1: C4/1"]);
+
+    let findings = refused(&before, "bar 1\nP1 chords: H@1 C@9\n");
+    let codes: Vec<&str> = findings.iter().map(|finding| finding.code).collect();
+    assert_eq!(codes, ["chord-name", "beat-range"], "{}", said(&findings));
+}
+
+/// The printed signs of the first staff of the bar at `index`.
+fn signs(document: &Document, index: usize) -> Vec<Option<Accidental>> {
+    document.score.parts[0].staves[0].measures[index].voices[0]
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord.notes[0].accidental),
+            Event::Rest(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_tie_over_the_barline_prints_no_sign() {
+    font_or_skip!();
+    let before = built("part P1\nbar 1\nP1: C4/2. F#4/4\nbar 2\nP1: F#4/2 G4\n");
+    assert_eq!(signs(&before, 1), [Some(Accidental::Sharp), None]);
+    let outcome = edited(&before, "bar 1\nP1: C4/2. F#4/4~\n");
+    assert_eq!(signs(&outcome.document, 1), [None, None]);
+    assert_eq!(runs(&outcome), [(0, 2)]);
+
+    // Taken away again, the sign is back.
+    let after = edited(&outcome.document, "bar 1\nP1: C4/2. F#4/4\n").document;
+    assert_eq!(signs(&after, 1), [Some(Accidental::Sharp), None]);
+
+    // A new first note of the second bar ends the tie, which is said.
+    let outcome = edited(&outcome.document, "bar 2\nP1: E4/2 G4\n");
+    assert!(outcome.document.score.parts[0].spanners.is_empty());
+    assert_eq!(
+        said(&outcome.notes),
+        "hint lost: bar 2 P1.1: the tie from bar 1"
+    );
+    let findings = refused(&before, "bar 1\nP1: C4/2. G4/4~\n");
+    assert_eq!(findings[0].code, "tie-pitch", "{}", said(&findings));
+}
+
+#[test]
+fn a_bar_under_a_multi_bar_rest_splits_it() {
+    font_or_skip!();
+    let mut before = built("part P1\nbar 1\nbar 2\nbar 3\nbar 4\n");
+    before.score.parts[0].staves[0].measures[0].multiple_rest = Some(4);
+    let outcome = edited(&before, "bar 2\nP1: C4/1\n");
+    let counts: Vec<Option<u32>> = outcome.document.score.parts[0].staves[0]
+        .measures
+        .iter()
+        .map(|measure| measure.multiple_rest)
+        .collect();
+    // A piece of one bar keeps its count.
+    assert_eq!(counts, [Some(1), Some(1), Some(2), None]);
+    assert!(outcome.notes.is_empty(), "{}", said(&outcome.notes));
+}
+
+#[test]
+fn an_overfull_bar_takes_a_new_pitch_but_no_new_rhythm() {
+    font_or_skip!();
+    let mut before = built("part P1\nbar 1\nP1: C4/4 D4 E4 F4\n");
+    let voice = &mut before.score.parts[0].staves[0].measures[0].voices[0];
+    let mut fifth = voice.events[3].clone();
+    if let Event::Chord(chord) = &mut fifth {
+        chord.id = Id::UNASSIGNED;
+        chord.notes[0].id = Id::UNASSIGNED;
+    }
+    voice.events.push(fifth);
+    before.score.assign_ids();
+
+    let after = edited(&before, "bar 1\nP1: G4/4 D4 E4 F4 F4\n").document;
+    assert_eq!(lines(&after, 0), ["P1: G4/4 D4 E4 F4 F4"]);
+    let findings = refused(&before, "bar 1\nP1: C4/4 D4 E4 F4 F4/8\n");
+    assert_eq!(findings[0].code, "bar-long", "{}", said(&findings));
+    // Put right, it is taken.
+    edited(&before, "bar 1\nP1: C4/4 D4 E4 F4\n");
+}
+
+#[test]
+fn one_error_changes_nothing() {
+    font_or_skip!();
+    let before = built(MINUET);
+    let findings = refused(
+        &before,
+        "bar 1\nP1.1: C5/2.\nbar 2\nP1.2: B3/2\nbar 3\nP1.1: H5/4 D5 D5\nbar 9\nP1.1: r/bar\n",
+    );
+    let found: Vec<(&str, Option<usize>)> = findings
+        .iter()
+        .map(|finding| (finding.code, finding.line))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("bar-short", Some(4)),
+            ("unknown-token", Some(6)),
+            ("bar-unknown", Some(7)),
+        ],
+        "{}",
+        said(&findings)
+    );
+    assert_eq!(
+        findings[0].to_string(),
+        "error bar-short: bar 2 P1.2 (line 4): 2 beats written, 3 needed; 1 beat is missing from \
+         beat 3"
+    );
+}
+
+#[test]
+fn what_is_not_supported_is_refused() {
+    font_or_skip!();
+    let before = built(MINUET);
+    for script in [
+        "title \"Another\"\n",
+        "part P2 \"Cello\" clefs=bass\n",
+        "part P1 clefs=bass,bass\n",
+        "bar 1 key=D\n",
+        "bar 2 time=4/4\n",
+        "bar 2 tempo=\"Fast\"\n",
+        "bar 2 repeat=start\n",
+        "delete 2\n",
+    ] {
+        let findings = refused(&before, script);
+        assert!(
+            findings[0].message.contains("not supported yet"),
+            "{script}{}",
+            said(&findings)
+        );
+    }
+    // What is so already is no change.
+    let outcome = edited(
+        &before,
+        "title \"Minuet in G\"\npart P1 \"Piano\"\nbar 2 key=G time=3/4 repeat=none line=regular\n",
+    );
+    assert!(outcome.changed.is_empty());
+}
+
+#[test]
+fn a_bar_not_every_staff_has_is_refused() {
+    font_or_skip!();
+    let mut before = built("part A\npart B\nbar 1\nbar 2\nbar 3\n");
+    before.score.parts[1].staves[0].measures.truncate(1);
+    for script in ["bar 3\nA: C4/1\n", "bar 4\nA: C4/1\n"] {
+        let findings = refused(&before, script);
+        assert_eq!(findings[0].code, "refused", "{}", said(&findings));
+    }
+    edited(&before, "bar 1\nA: C4/1\n");
+}
+
+#[test]
+fn bars_are_added_at_the_end() {
+    font_or_skip!();
+    let before = built(MINUET);
+    let outcome = edited(&before, "bar 6\nP1.1: B4/2.\nbar 7\nbar 8\nP1.2: G3/2.\n");
+    let after = &outcome.document;
+    assert_eq!(after.score.measure_count(), 8);
+    assert_eq!(runs(&outcome), [(4, 8)]);
+    assert_eq!(lines(after, 5), ["P1.1: B4/2.", "P1.2: r/bar"]);
+    assert_eq!(lines(after, 7), ["P1.1: r/bar", "P1.2: G3/2."]);
+    assert!(shown(after).contains("bar 8 line=final\n"));
+    // A gap is an error, and a short line of a new bar too.
+    let findings = refused(&before, "bar 7\nP1.1: B4/2.\n");
+    assert_eq!(findings[0].code, "bar-unknown", "{}", said(&findings));
+    let findings = refused(&before, "bar 6\nP1.1: B4/2\n");
+    assert_eq!(findings[0].code, "bar-short", "{}", said(&findings));
+    let short = edited(&before, "bar 6 short\nP1.1: B4/4\n").document;
+    assert_eq!(lines(&short, 5), ["P1.1: B4/4", "P1.2: r/4"]);
+}
+
+#[test]
+fn lines_and_words_are_neither_doubled_nor_lost() {
+    font_or_skip!();
+    let before = built(
+        "part P1\nbar 1\nP1: C4/4!p!cresc D4!ped E4 F4!8va\n\
+         bar 2\nP1: G5/4!cresc-end!f A5!ped-change B5!8va-end C5!ped-end\n\
+         bar 3\nP1: C4/4!dim!text\"dolce\" D4 E4!dim-end F4\n",
+    );
+    // Other notes, and another rhythm, under the same marks.
+    for script in [
+        "bar 2\nP1: E5/4!cresc-end!f F5!ped-change G5!8va-end C4!ped-end\n",
+        "bar 2\nP1: G5/4!cresc-end!f A5!ped-change B5!8va-end C5/8!ped-end C5\n",
+        "bar 3\nP1: A3/4!text\"dolce\"!dim B3 C4!dim-end D4\n",
+    ] {
+        let outcome = edited(&before, script);
+        let bar = usize::from(script.starts_with("bar 3")) + 1;
+        let line = script.lines().nth(1).expect("the line");
+        let mut expected = [0, 1, 2].map(|at| lines(&before, at)[0].clone());
+        expected[bar] = line.to_string();
+        let now = [0, 1, 2].map(|at| lines(&outcome.document, at)[0].clone());
+        assert_eq!(now, expected, "{script}");
+        assert!(outcome.notes.is_empty(), "{script}{}", said(&outcome.notes));
+    }
+
+    // A mark left out goes, one written anew is there.
+    let outcome = edited(&before, "bar 3\nP1: C4/4!mf D4 E4!cresc F4!cresc-end\n");
+    assert_eq!(
+        lines(&outcome.document, 2),
+        ["P1: C4/4!mf D4 E4!cresc F4!cresc-end"]
+    );
+    // Lines that reach into a bar that no longer ends them go, and are named.
+    let outcome = edited(&before, "bar 2\nP1: G5/4 A5 B5 C5\n");
+    assert_eq!(lines(&outcome.document, 0), ["P1: C4/4!p D4 E4 F4"]);
+    assert_eq!(lines(&outcome.document, 1), ["P1: G5/4 A5 B5 C5"]);
+    let said = said(&outcome.notes);
+    for lost in ["crescendo", "pedal", "octave line"] {
+        assert!(said.contains(lost), "{said}");
+    }
+}
+
+#[test]
+fn lyrics_follow_their_notes() {
+    font_or_skip!();
+    let before = built(
+        "part V\nbar 1\nV: C4/4 D4 E4 F4\nV lyrics: one two Twin- kle\n\
+         bar 2\nV: G4/2 A4\nV lyrics: lit- tle\n",
+    );
+    // New pitches keep the words.
+    let after = edited(&before, "bar 1\nV: D4/4 E4 F4 G4\n").document;
+    assert_eq!(
+        lines(&after, 0),
+        ["V: D4/4 E4 F4 G4", "V lyrics: one two Twin- kle"]
+    );
+    // Words alone, with a syllable held over the barline.
+    let after = edited(&before, "bar 1\nV lyrics: a b c d-\nbar 2\nV lyrics: e _\n").document;
+    assert_eq!(lines(&after, 0)[1], "V lyrics: a b c d-");
+    assert_eq!(lines(&after, 1)[1], "V lyrics: e _");
+    // A note that goes takes its syllable, which is named.
+    let outcome = edited(&before, "bar 1\nV: C4/2 E4/4 F4\n");
+    assert_eq!(
+        lines(&outcome.document, 0)[1],
+        "V lyrics: one Twin- kle",
+        "{}",
+        said(&outcome.notes)
+    );
+    assert_eq!(
+        said(&outcome.notes),
+        "hint lost: bar 1 V.1: the syllable \"two\""
+    );
+    let findings = refused(&before, "bar 2\nV lyrics: one\n");
+    assert_eq!(findings[0].code, "lyrics-count", "{}", said(&findings));
+}
+
+#[test]
+fn clefs_graces_and_tuplets_are_rewritten() {
+    font_or_skip!();
+    let before = built("part P1 clefs=bass\nbar 1\nP1: C3/1\nbar 2\nP1: C3/4 D3 E3 F3\n");
+    for line in [
+        "P1: clef=treble C4/4 D4 E4 F4",
+        "P1: C3/4 D3 clef=tenor E3 F3",
+        "P1: grace{B2/8} C3/4 3{D3/8 E3 F3} E3?/4!trill G3=",
+        "P1: [C3 E3]/2~ [C3 E3]/4( F3)",
+    ] {
+        let after = edited(&before, &format!("bar 2\n{line}\n")).document;
+        assert_eq!(lines(&after, 1), [line], "{}", shown(&after));
+        // And back, to what it was.
+        let back = edited(&after, "bar 2\nP1: clef=bass C3/4 D3 E3 F3\n").document;
+        assert_eq!(lines(&back, 1), ["P1: C3/4 D3 E3 F3"], "{line}");
+    }
+    let clefs = edited(&before, "bar 2\nP1: C3/4 D3 clef=tenor E3 F3\n").document;
+    let after = edited(&clefs, "bar 2\nP1: C3/4 D3 clef=tenor G3 F3\n").document;
+    assert_eq!(lines(&after, 1), ["P1: C3/4 D3 clef=tenor G3 F3"]);
+
+    // A clef on the first bar is the one the part starts in.
+    let after = edited(&before, "bar 1\nP1: clef=treble C5/1\n").document;
+    assert!(shown(&after).contains("part P1 clefs=treble\n"));
+}
+
+/// The voice lines of the bar at `index`, as `show` writes them.
+fn voice_lines(score: &Score, index: usize) -> Vec<form::Statement> {
+    otofu_text::show::script(score, index..index + 1, &[])
+        .lines
+        .into_iter()
+        .map(|line| line.statement)
+        .filter(|statement| matches!(statement, Statement::Voice { .. }))
+        .collect()
+}
+
+/// Moves the `pick`th head of the line a step up, and answers whether there
+/// was one that no tie touches.
+fn move_one(tokens: &mut [Token], pick: &mut usize, held: &mut bool) -> bool {
+    for token in tokens {
+        match token {
+            Token::Tuplet { events, .. } => {
+                if move_one(events, pick, held) {
+                    return true;
+                }
+            }
+            Token::Event(event) => {
+                // A note a tie leads to has to stay as the tie says.
+                let reached = *held;
+                let tied = event.marks.contains(&form::Mark::Tie);
+                *held = tied
+                    || matches!(&event.body, Body::Notes(heads) if heads.iter().any(|head| head.tie));
+                if let Body::Notes(heads) = &mut event.body {
+                    for at in 0..heads.len() {
+                        let head = &mut heads[at];
+                        if *pick > 0 {
+                            *pick -= 1;
+                            continue;
+                        }
+                        if reached || tied || head.tie {
+                            return false;
+                        }
+                        head.pitch = step_up(head.pitch);
+                        // As `show` orders the heads of a chord.
+                        heads.sort_by_key(|head| {
+                            (head.pitch.diatonic_position(), head.pitch.alter_quarters)
+                        });
+                        return true;
+                    }
+                }
+            }
+            Token::Clef(_) => {}
+        }
+    }
+    false
+}
+
+fn step_up(pitch: Pitch) -> Pitch {
+    let steps = [
+        Step::C,
+        Step::D,
+        Step::E,
+        Step::F,
+        Step::G,
+        Step::A,
+        Step::B,
+    ];
+    let next = steps
+        .iter()
+        .position(|&step| step == pitch.step)
+        .unwrap_or(0)
+        + 1;
+    Pitch::altered(
+        steps[next % 7],
+        pitch.alter_quarters,
+        pitch.octave + i8::from(next == 7),
+    )
+}
+
+/// What a change of one pitch may touch in its bar, taken off.
+fn settled(mut measure: Measure, voice: u8) -> Measure {
+    for held in &mut measure.voices {
+        for event in &mut held.events {
+            if let Event::Chord(chord) = event {
+                let graces = chord.graces.iter_mut().flat_map(|grace| &mut grace.notes);
+                for note in graces.chain(&mut chord.notes) {
+                    note.accidental = None;
+                    note.accidental_parentheses = false;
+                }
+                if held.number == voice {
+                    chord.stem = StemDirection::Automatic;
+                }
+            }
+        }
+    }
+    measure
+}
+
+#[test]
+fn a_random_note_changes_only_itself() {
+    font_or_skip!();
+    let mut seed = 1u64;
+    let mut next = |bound: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as usize % bound.max(1)
+    };
+    let mut sources = fixtures();
+    sources.push(("minuet".to_string(), built(MINUET).score));
+    let (mut changed, mut wrong) = (0, Vec::new());
+    for (name, score) in &sources {
+        let before = document(score.clone());
+        let mut bars = before.score.parts.iter().flat_map(|part| &part.staves);
+        let count = before.score.measure_count();
+        // Refused, as `a_bar_not_every_staff_has_is_refused` has it.
+        if bars.any(|staff| staff.measures.len() != count) {
+            continue;
+        }
+        for _ in 0..6 {
+            let bar = next(before.score.measure_count());
+            let mut voices = voice_lines(&before.score, bar);
+            if voices.is_empty() {
+                continue;
+            }
+            let at = next(voices.len());
+            let Statement::Voice { events, .. } = &mut voices[at] else {
+                continue;
+            };
+            if !move_one(events, &mut next(6), &mut false) {
+                continue;
+            }
+            let line = voices[at].to_string();
+            let header = show(&before.score, bar..bar + 1, &[]);
+            let bar_line = header
+                .lines()
+                .find(|held| held.starts_with("bar "))
+                .expect("a bar line");
+            let script = format!("{bar_line}\n{line}\n");
+            let outcome = match tried(&before, &script) {
+                Ok(outcome) => outcome,
+                Err(findings) => {
+                    wrong.push(format!("{name}:\n{script}{}", said(&findings)));
+                    continue;
+                }
+            };
+            changed += 1;
+            let after = &outcome.document;
+            let touched = differing(&before, after);
+            let problems = otofu_document::lint(&after.score);
+            let mut fault = String::new();
+            if !problems.is_empty() && otofu_document::lint(&before.score).is_empty() {
+                fault = format!("{problems:?}");
+            }
+            // A sign asked for where none was needed may be needed now.
+            let unasked = |line: &str| {
+                let mut said = String::new();
+                for next in line.chars() {
+                    if next != '=' || !said.ends_with(|last: char| last.is_ascii_digit()) {
+                        said.push(next);
+                    }
+                }
+                said
+            };
+            if unasked(&voice_lines(&after.score, bar)[at].to_string()) != unasked(&line) {
+                fault = format!("reads {}", voice_lines(&after.score, bar)[at]);
+            }
+            for &(part, staff, index) in &touched {
+                let was = &before.score.parts[part].staves[staff].measures[index];
+                let is = &after.score.parts[part].staves[staff].measures[index];
+                if index != bar {
+                    // A tie that no longer leads here gives the next note its
+                    // sign.
+                    if settled(was.clone(), 0) != settled(is.clone(), 0) {
+                        fault = format!("bar #{} changed", index + 1);
+                    }
+                    continue;
+                }
+                // One event of one voice, and no more than that.
+                let differ: Vec<(u8, usize)> = was
+                    .voices
+                    .iter()
+                    .zip(&is.voices)
+                    .flat_map(|(was, is)| {
+                        let number = was.number;
+                        let a = settled(measure_of(was), number);
+                        let b = settled(measure_of(is), number);
+                        a.voices[0]
+                            .events
+                            .iter()
+                            .zip(&b.voices[0].events)
+                            .enumerate()
+                            .filter(|(_, (was, is))| was != is || was.ids() != is.ids())
+                            .map(|(at, _)| (number, at))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                if differ.len() > 1 || was.voices.len() != is.voices.len() {
+                    fault = format!("events {differ:?} of bar #{} changed", index + 1);
+                }
+            }
+            let ends = |document: &Document| -> Vec<Vec<(Id, SpannerKind)>> {
+                document
+                    .score
+                    .parts
+                    .iter()
+                    .map(|part| {
+                        part.spanners
+                            .iter()
+                            .map(|spanner| (spanner.id, spanner.kind))
+                            .collect()
+                    })
+                    .collect()
+            };
+            if ends(&before) != ends(after) && outcome.notes.is_empty() {
+                fault = "curves changed and nothing is said".to_string();
+            }
+            if !fault.is_empty() {
+                wrong.push(format!("{name}:\n{script}{fault}"));
+            }
+        }
+    }
+    assert!(changed > 100, "{changed} notes changed");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+fn measure_of(voice: &otofu_model::Voice) -> Measure {
+    let mut measure = Measure::new(1);
+    measure.voices.push(voice.clone());
+    measure
+}
