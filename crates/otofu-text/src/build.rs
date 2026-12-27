@@ -1958,7 +1958,7 @@ pub(crate) fn lines(
     let name = |line: LineKind| line.name().unwrap_or("8va");
 
     let mut open: Vec<Open> = Vec::new();
-    for (voice, element) in marked {
+    for &(voice, element) in &marked {
         for mark in element.lines {
             match *mark {
                 Mark::Start(line) => {
@@ -1998,7 +1998,19 @@ pub(crate) fn lines(
                     }
                 }
                 Mark::End { line, after } => {
-                    let Some(at) = open.iter().rposition(|held| held.line == line) else {
+                    // There is one pedal, so the one lifted is the one that was
+                    // down before this moment, whichever voice writes next.
+                    let down = (line == LineKind::Pedal)
+                        .then(|| {
+                            open.iter().position(|held| {
+                                held.line == line
+                                    && (held.start.bar, held.start.onset)
+                                        < (element.bar, element.onset)
+                            })
+                        })
+                        .flatten();
+                    let Some(at) = down.or_else(|| open.iter().rposition(|held| held.line == line))
+                    else {
                         errors.push(error(
                             "line-open",
                             format!("!{0}-end has no !{0} before it", name(line)),
@@ -2053,6 +2065,42 @@ pub(crate) fn lines(
                 }
                 _ => {}
             }
+        }
+    }
+    // A pedal cannot be put down while it is down, whichever voice says so.
+    let mut pedals: Vec<&Joined> = paired
+        .joined
+        .iter()
+        .filter(|joined| joined.line == LineKind::Pedal)
+        .collect();
+    pedals.sort_by_key(|joined| (joined.starts, joined.ends));
+    let mut down: Option<&Joined> = None;
+    for &joined in &pedals {
+        if let Some(held) = down.filter(|held| joined.starts < held.ends) {
+            // Said on both lines where they are of two voices, since only one
+            // of them may be a line that an edit sends.
+            let voice = |joined: &Joined| {
+                marked
+                    .iter()
+                    .find(|(_, element)| element.spot(part, staff, None) == joined.from)
+                    .copied()
+            };
+            let both = [voice(joined), voice(held)];
+            let same = both[0].map(|held| held.0) == both[1].map(|held| held.0);
+            for (number, element) in both.into_iter().flatten().take(if same { 1 } else { 2 }) {
+                errors.push(error(
+                    "line-open",
+                    "!ped while the pedal is down: a staff has one pedal at a time, so end the \
+                     one with !ped-end before the next, or write !ped-change"
+                        .to_string(),
+                    number,
+                    Reach::Near,
+                    element,
+                ));
+            }
+        }
+        if down.is_none_or(|held| joined.ends > held.ends) {
+            down = Some(joined);
         }
     }
     errors.extend(open.into_iter().map(|held| {

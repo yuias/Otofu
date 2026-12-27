@@ -597,11 +597,21 @@ impl Analysis {
                 self.name(names, part, start.spot, "a line of no length");
                 continue;
             }
-            // A line that swells and fades under one long note has no notes of
-            // its own to run between.
-            let within = start.bar == stop.bar
+            // A line that swells and fades under one long note of its voice has
+            // no notes of its own to run between, unless its ends fall on notes
+            // all the same: a long note of another voice says nothing of that.
+            let on_notes = bars[start.bar]
+                .iter()
+                .any(|note| note.spot.voice == start.spot.voice && note.onset == start.moment)
+                && bars[stop.bar].iter().any(|note| {
+                    note.spot.voice == stop.spot.voice
+                        && (note.onset == stop.moment || note.end == stop.moment)
+                });
+            let within = !on_notes
+                && start.bar == stop.bar
                 && bars[start.bar].iter().any(|note| {
-                    note.onset <= start.moment
+                    note.spot.voice == start.spot.voice
+                        && note.onset <= start.moment
                         && stop.moment <= note.end
                         && (stop.moment - start.moment) * 4 < (note.end - note.onset) * 3
                 });

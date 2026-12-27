@@ -811,3 +811,93 @@ fn measure_of(voice: &otofu_model::Voice) -> Measure {
     measure.voices.push(voice.clone());
     measure
 }
+
+/// How many directions of the score `wanted` picks.
+fn directions(document: &Document, wanted: fn(&otofu_model::DirectionKind) -> bool) -> usize {
+    document
+        .score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .flat_map(|staff| &staff.measures)
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .flat_map(Event::directions)
+        .filter(|direction| wanted(&direction.kind))
+        .count()
+}
+
+#[test]
+fn a_line_under_a_held_note_of_another_voice_is_shown_and_replaced() {
+    font_or_skip!();
+    let piece = built(
+        "part P1 \"Piano\" clefs=treble,bass\nbar 1\nP1.1: C5/1\n\
+         P1.1v2: E4/4!cresc F4 G4!cresc-end F4\nP1.2: C3/4!ped D3 E3!ped-end F3\n\
+         P1.2v2: C2/1\n",
+    );
+    assert_eq!(
+        lines(&piece, 0),
+        [
+            "P1.1: C5/1",
+            "P1.1v2: E4/4!cresc F4 G4!cresc-end F4",
+            "P1.2: C3/4!ped D3 E3!ped-end F3",
+            "P1.2v2: C2/1",
+        ]
+    );
+    // The hairpin written again takes the place of the one there.
+    let after = edited(&piece, "bar 1\nP1.1v2: E4/4 F4!cresc G4 F4!cresc-end\n").document;
+    let hairpins = |kind: &otofu_model::DirectionKind| {
+        matches!(kind, otofu_model::DirectionKind::HairpinStart { .. })
+    };
+    assert_eq!(directions(&after, hairpins), 1);
+    assert_eq!(lines(&after, 0)[1], "P1.1v2: E4/4 F4!cresc G4 F4!cresc-end");
+}
+
+#[test]
+fn a_line_from_a_held_note_to_a_note_of_another_voice_is_shown() {
+    let piece = built("part P1\nbar 1\nP1: C5/1!cresc\nP1v2: E4/4 F4 G4!cresc-end F4\n");
+    assert_eq!(
+        lines(&piece, 0),
+        ["P1: C5/1!cresc", "P1v2: E4/4 F4 G4!cresc-end F4"]
+    );
+}
+
+#[test]
+fn a_pedal_is_not_put_down_while_it_is_down() {
+    let text = "part P1\nbar 1\nP1: C5/4!ped D5 E5!ped-end F5\n\
+                P1v2: C4/4 D4!ped E4 F4!ped-end\n";
+    let findings = from_text(text).expect_err("two pedals at once");
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.code == "line-open" && finding.message.contains("one pedal")),
+        "{}",
+        said(&findings)
+    );
+
+    font_or_skip!();
+    // Whether the line sent has the pedal that starts first or the one that
+    // starts later.
+    let piece = built("part P1\nbar 1\nP1: C5/4 D5!ped E5!ped-end=after F5\nP1v2: C4/4 D4 E4 F4\n");
+    for script in [
+        "bar 1\nP1v2: C4/4!ped D4 E4!ped-end F4\n",
+        "bar 1\nP1v2: C4/4 D4 E4!ped F4!ped-end=after\n",
+    ] {
+        let findings = refused(&piece, script);
+        assert!(
+            findings[0].message.contains("one pedal"),
+            "{}",
+            said(&findings)
+        );
+    }
+    // One lifted where the next goes down, whichever voice says so first.
+    let after = edited(&piece, "bar 1\nP1v2: C4/4!ped D4!ped-end E4 F4\n");
+    assert_eq!(
+        lines(&after.document, 0)[1],
+        "P1v2: C4/4!ped D4!ped-end E4 F4"
+    );
+    edited(
+        &built("part P1\nbar 1\nP1: C5/4 D5 E5!ped F5!ped-end=after\nP1v2: C4/4 D4 E4 F4\n"),
+        "bar 1\nP1v2: C4/4!ped D4 E4!ped-end F4\n",
+    );
+}
