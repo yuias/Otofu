@@ -843,7 +843,19 @@ fn same_sound(one: NotePlacement, other: NotePlacement) -> bool {
     };
     match (one.pitch(), other.pitch()) {
         (Some(one), Some(other)) => quarters(one) == quarters(other),
-        _ => one == other,
+        _ => match (one, other) {
+            (
+                NotePlacement::Unpitched {
+                    display: one,
+                    sound: a,
+                },
+                NotePlacement::Unpitched {
+                    display: other,
+                    sound: b,
+                },
+            ) => one == other && (a.is_none() || b.is_none() || a == b),
+            _ => one == other,
+        },
     }
 }
 

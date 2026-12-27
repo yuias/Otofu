@@ -6,11 +6,12 @@ use super::score::{clef_before, events_of, from_lowest, onsets, pitches, rhythm,
 use super::tokens::{Flat, Grace, Sort, flatten, stood_in};
 use super::{Editing, StaffAt};
 use crate::build::{self, Laid, LaidVoice, Staffing};
+use crate::drums;
 use crate::finding::Finding;
 use crate::form::{self, Body, Length, SignMark, Token};
 use otofu_model::score::is_for_the_score;
 use otofu_model::{
-    Beats, Clef, Direction, DirectionKind, Duration, Event, Lyric, NotePlacement, StemDirection,
+    Beats, Clef, ClefShape, Direction, DirectionKind, Duration, Event, Lyric, Score, StemDirection,
     TimeSignature, Voice,
 };
 use std::collections::HashSet;
@@ -252,7 +253,7 @@ impl Editing {
                                         == new
                                             .heads
                                             .iter()
-                                            .map(|head| head.pitch)
+                                            .map(|head| (head.pitch, head.drum))
                                             .collect::<Vec<_>>()
                             }
                             (Sort::Rest | Sort::Space, Event::Rest(_)) => true,
@@ -539,7 +540,7 @@ impl Editing {
                         .heads
                         .iter()
                         .zip(&flat.heads)
-                        .all(|(a, b)| a.pitch == b.pitch)
+                        .all(|(a, b)| (a.pitch, a.drum) == (b.pitch, b.drum))
             };
             let found = (0..held.len())
                 .find(|&at| held[at].is_some() && old.graces.get(at).is_some_and(same));
@@ -581,26 +582,54 @@ fn laid_onsets(change: &Change, time: &TimeSignature) -> Vec<Beats> {
 }
 
 impl Editing {
-    /// Refuses a new note on a staff of drums, which the form cannot write yet.
-    pub(super) fn drums(&mut self, changes: &[Change]) {
+    /// Refuses a drum's name under a pitched clef, and a pitch on a staff
+    /// where names are written, among the lines that change something. The
+    /// clefs are those of the bars as the lines leave them.
+    pub(super) fn drums(&mut self, blocks: &[Block], changes: &[Change]) {
         for change in changes {
             let (part, staff) = change.staff;
-            let measures = &self.before.parts[part].staves[staff].measures;
-            let drums = measures
+            let at = (part, staff, change.voice);
+            let tokens = blocks
                 .iter()
-                .flat_map(|measure| &measure.voices)
-                .flat_map(|voice| &voice.events)
-                .any(|event| {
-                    matches!(event, Event::Chord(chord) if chord
-                        .notes
-                        .iter()
-                        .any(|note| matches!(note.placement, NotePlacement::Unpitched { .. })))
-                });
-            let pitched = |flats: &[Flat]| flats.iter().any(|flat| flat.sort == Sort::Notes);
-            if drums && pitched(&change.new) && !pitched(&change.old) {
-                let finding = Finding::error("unwritable", "drum notes cannot be written yet");
+                .filter(|block| block.bar == change.bar)
+                .flat_map(|block| &block.voices)
+                .find(|(held, ..)| (held.part, held.staff, held.voice) == at)
+                .map_or(&[][..], |&(_, tokens, _)| tokens);
+            let measure = &self.next.parts[part].staves[staff].measures[change.bar];
+            let clef = measure
+                .attributes
+                .clef
+                .unwrap_or_else(|| clef_before(&self.next, change.staff, change.bar));
+            let mut percussion = clef.shape == ClefShape::Percussion;
+            // A file may have pitches on a percussion staff, which stay
+            // writable there.
+            let pitches = pitched_under_percussion(&self.before, change.staff);
+            if let Some(message) = drums::misplaced(tokens, &mut percussion, pitches) {
+                let finding = Finding::error("drum-staff", message);
                 self.fail(finding, change.bar, change.staff, change.voice, change.line);
             }
         }
     }
+}
+
+fn pitched_under_percussion(score: &Score, (part, staff): StaffAt) -> bool {
+    let mut clef = Clef::TREBLE;
+    score.parts[part].staves[staff]
+        .measures
+        .iter()
+        .any(|measure| {
+            clef = measure.attributes.clef.unwrap_or(clef);
+            measure
+                .voices
+                .iter()
+                .flat_map(|voice| &voice.events)
+                .any(|event| {
+                    clef = event.clef_change().unwrap_or(clef);
+                    clef.shape == ClefShape::Percussion
+                        && matches!(event, Event::Chord(chord) if chord
+                            .notes
+                            .iter()
+                            .any(|note| note.pitch().is_some()))
+                })
+        })
 }

@@ -15,6 +15,7 @@ use otofu_model::{
     TimeSignature, Transpose, Tremolo, TupletRatio, Voice,
 };
 
+use crate::drums::{self, Tone};
 use crate::finding::Finding;
 use crate::form::{
     self, BarRef, Body, ChordName, Field, Interval, Item, ItemValue, Length, LineKind, Mark,
@@ -428,13 +429,13 @@ fn fermata() -> Fermata {
 /// The notes of a chord from the lowest up, with what each asks for.
 fn chord_of(heads: &[form::Head]) -> (Vec<Note>, Around) {
     let mut heads = heads.to_vec();
-    heads.sort_by_key(|head| (head.pitch.diatonic_position(), head.pitch.alter_quarters));
+    heads.sort_by_key(|head| drums::order((head.pitch, head.drum)));
     let around = Around {
         tied: heads.iter().map(|head| head.tie).collect(),
         signs: heads.iter().map(|head| head.sign).collect(),
         ..Around::default()
     };
-    let notes = heads.iter().map(|head| Note::new(head.pitch)).collect();
+    let notes = heads.iter().map(drums::note).collect();
     (notes, around)
 }
 
@@ -551,7 +552,7 @@ pub(crate) struct Element<'a> {
     pub onset: Beats,
     pub length: Beats,
     pub line: Option<usize>,
-    pub pitches: Vec<Pitch>,
+    pub pitches: Vec<Tone>,
     pub around: Option<&'a Around>,
     pub lines: &'a [Mark],
 }
@@ -1065,6 +1066,18 @@ impl Assembly<'_> {
 
         let mut time = TimeSignature::new(4, 4);
         let mut key = 0;
+        // Whether the clef in force on each staff of each part is percussion.
+        let mut percussion: Vec<Vec<bool>> = self
+            .drafts
+            .parts
+            .iter()
+            .map(|part| {
+                part.clefs
+                    .iter()
+                    .map(|clef| clef.shape == ClefShape::Percussion)
+                    .collect()
+            })
+            .collect();
         let bars = &self.drafts.bars;
         for (index, bar) in bars.iter().enumerate() {
             let mut stated_time = (index == 0).then(|| time.clone());
@@ -1088,6 +1101,16 @@ impl Assembly<'_> {
             }
             self.times.push(time.clone());
 
+            // A clef that opens a line is the bar's, for every voice of it.
+            for line in &bar.voices {
+                if let Some(Token::Clef(clef)) = line.tokens.first() {
+                    percussion[line.at.part][line.at.staff] = clef.shape == ClefShape::Percussion;
+                }
+            }
+
+            // Each voice starts the bar under that, whatever another changes to.
+            let at_start = percussion.clone();
+
             // The lines of the bar, laid out, and the findings of each.
             let mut laid = Vec::new();
             for line in &bar.voices {
@@ -1099,6 +1122,13 @@ impl Assembly<'_> {
                 };
                 let mut findings = Vec::new();
                 let mut voice = lay(line.tokens, &time, on, &mut findings);
+                let mut held = at_start[at.part][at.staff];
+                if let Some(message) = drums::misplaced(line.tokens, &mut held, false) {
+                    findings.push(Finding::error("drum-staff", message));
+                }
+                if held != at_start[at.part][at.staff] {
+                    percussion[at.part][at.staff] = held;
+                }
                 if broken_lines.contains(&line.line) {
                     voice.broken = true;
                     self.broken.insert((at.part, at.staff, index));
@@ -1412,7 +1442,7 @@ impl Assembly<'_> {
                             _ => &[],
                         },
                     };
-                    let pitches = |notes: &[Note]| notes.iter().filter_map(Note::pitch).collect();
+                    let pitches = |notes: &[Note]| notes.iter().map(drums::tone).collect();
                     match held {
                         Event::Chord(chord) => {
                             for (index, grace) in chord.graces.iter().enumerate() {
@@ -1766,7 +1796,7 @@ pub(crate) fn ties(
             let Some(&pitch) = element.pitches.get(note) else {
                 continue;
             };
-            let name = pitch_name(pitch);
+            let name = tone_name(pitch);
             let mut bar = element.bar;
             let mut failed = None;
             let mut held_to = None;
@@ -1793,7 +1823,7 @@ pub(crate) fn ties(
                     .around
                     .is_some_and(|around| around.tied.contains(&true))
                 {
-                    let names: Vec<String> = next.pitches.iter().copied().map(pitch_name).collect();
+                    let names: Vec<String> = next.pitches.iter().copied().map(tone_name).collect();
                     failed = Some((
                         "tie-pitch",
                         format!(
@@ -2183,6 +2213,13 @@ fn whole_rest(tokens: &[Token]) -> bool {
             ..
         })]
     )
+}
+
+fn tone_name((pitch, drum): Tone) -> String {
+    match drum {
+        Some(key) => drums::name(key).unwrap_or("a drum").to_string(),
+        None => pitch_name(pitch),
+    }
 }
 
 /// What to say of a voice that does not last as long as its bar. `longest` is

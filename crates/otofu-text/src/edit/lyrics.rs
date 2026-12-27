@@ -3,10 +3,11 @@ use super::score::{events_of, metres, onsets, source_voice};
 use super::voices::Orphaned;
 use super::{Editing, StaffAt};
 use crate::build::At;
+use crate::drums::{self, Tone};
 use crate::finding::Finding;
 use crate::form::Syllable;
 use crate::place;
-use otofu_model::{Beats, Event, Id, Lyric, LyricAlign, Pitch, Score, SpannerKind, Syllabic};
+use otofu_model::{Beats, Event, Id, Lyric, LyricAlign, Score, SpannerKind, Syllabic};
 use std::collections::{HashMap, HashSet};
 
 /// A note of one voice of a staff, in the order they are sung.
@@ -43,7 +44,7 @@ fn lyrics_at(score: &mut Score, (part, staff): StaffAt, at: Sung) -> &mut Vec<Ly
 
 /// The notes a tie of the text leads to.
 fn tied_into(score: &Score, part: usize) -> HashSet<Id> {
-    let pitches: HashMap<Id, Option<Pitch>> = score.parts[part]
+    let pitches: HashMap<Id, Tone> = score.parts[part]
         .staves
         .iter()
         .flat_map(|staff| &staff.measures)
@@ -57,7 +58,7 @@ fn tied_into(score: &Score, part: usize) -> HashSet<Id> {
             let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
             graces.chain(&chord.notes)
         })
-        .map(|note| (note.id, note.pitch()))
+        .map(|note| (note.id, drums::tone(note)))
         .collect();
     score.parts[part]
         .spanners

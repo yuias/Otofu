@@ -8,6 +8,7 @@
 
 pub mod build;
 pub mod check;
+pub mod drums;
 pub mod edit;
 pub mod finding;
 pub mod form;

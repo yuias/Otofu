@@ -7,11 +7,11 @@ use std::ops::Range;
 use otofu_model::score::{is_dynamic_name, is_for_the_score, is_position, is_tempo_words};
 use otofu_model::{
     Arpeggio, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionKind, Duration, Event,
-    FermataShape, GroupSymbol, Id, Key, Measure, Note, NoteValue, NoteheadShape, Part, Pitch,
-    Placement, Score, SpannerKind, Staff, Syllabic, TimeSignature, TupletNumber, TupletRatio,
-    Voice,
+    FermataShape, GroupSymbol, Id, Key, Measure, Note, NoteValue, NoteheadShape, Part, Placement,
+    Score, SpannerKind, Staff, Syllabic, TimeSignature, TupletNumber, TupletRatio, Voice,
 };
 
+use crate::drums;
 use crate::form::{self, BarRef, Body, Field, Head, ItemValue, Length, LineKind, Mark, Statement};
 use crate::place;
 
@@ -44,7 +44,7 @@ pub fn script(score: &Score, bars: Range<usize>, parts: &[Id]) -> form::Script {
         .parts
         .iter()
         .enumerate()
-        .map(|(index, part)| Analysis::read(index, part, &mut names))
+        .map(|(index, part)| Analysis::read(&score, index, part, &mut names))
         .collect();
 
     let mut writer = Writer {
@@ -176,6 +176,8 @@ struct Analysis {
     /// The number the text gives each voice, by staff and source number.
     voices: Vec<HashMap<u8, u8>>,
     extras: HashMap<Spot, Extra>,
+    /// Why an event has no token of its own, by the spot of its main note.
+    refused: HashMap<Spot, &'static str>,
     /// The notes with a tie the text writes, and those such a tie leads to.
     tied: HashSet<Id>,
     reached: HashSet<Id>,
@@ -219,7 +221,7 @@ fn timed(staff: usize, bar: usize, measure: &Measure, time: &TimeSignature) -> V
 }
 
 impl Analysis {
-    fn read(part: usize, held: &Part, names: &mut Names) -> Self {
+    fn read(score: &Score, part: usize, held: &Part, names: &mut Names) -> Self {
         let metres: Vec<Vec<TimeSignature>> = held.staves.iter().map(metres).collect();
         let voices = held
             .staves
@@ -241,6 +243,7 @@ impl Analysis {
             metres,
             voices,
             extras: HashMap::new(),
+            refused: refusals(score, part, held),
             tied: HashSet::new(),
             reached: HashSet::new(),
         };
@@ -273,7 +276,7 @@ impl Analysis {
                             event,
                             grace,
                         };
-                        let written = unwritable(held).is_none();
+                        let written = !self.refused.contains_key(&spot(MAIN));
                         match held {
                             Event::Chord(chord) => {
                                 for (index, grace) in chord.graces.iter().enumerate() {
@@ -345,17 +348,17 @@ impl Analysis {
                         continue;
                     };
                     let end = &order[&(to.staff, to.voice)][index_of[&to]];
-                    let pitch = line[at].notes[from_note].pitch();
+                    let pitch = drums::tone(&line[at].notes[from_note]);
                     let refusal = if !line[at].written || !end.written {
                         Some("a tie on a note without a token")
                     } else if !same_voice {
                         Some("a tie between voices")
-                    } else if pitch.is_none() || pitch != end.notes[to_note].pitch() {
+                    } else if pitch != drums::tone(&end.notes[to_note]) {
                         Some("a tie to another pitch")
                     } else {
                         let next = line[at + 1..]
                             .iter()
-                            .find(|next| next.notes.iter().any(|note| note.pitch() == pitch));
+                            .find(|next| next.notes.iter().any(|note| drums::tone(note) == pitch));
                         (next.map(|next| next.spot) != Some(to))
                             .then_some("a tie that skips a note")
                     };
@@ -774,9 +777,39 @@ fn length_of(duration: Duration) -> Length {
     }
 }
 
+/// The events of a part that have no token of their own, each with why.
+fn refusals(score: &Score, part: usize, held: &Part) -> HashMap<Spot, &'static str> {
+    let mut refused = HashMap::new();
+    for (staff, held) in held.staves.iter().enumerate() {
+        let mut clef = Clef::TREBLE;
+        for (bar, measure) in held.measures.iter().enumerate() {
+            clef = measure.attributes.clef.unwrap_or(clef);
+            for voice in &measure.voices {
+                for (event, held) in voice.events.iter().enumerate() {
+                    clef = held.clef_change().unwrap_or(clef);
+                    let percussion = clef.shape == ClefShape::Percussion;
+                    if let Some(why) = unwritable(score, part, percussion, held) {
+                        let spot = Spot {
+                            staff,
+                            bar,
+                            voice: voice.number,
+                            event,
+                            grace: MAIN,
+                        };
+                        refused.insert(spot, why);
+                    }
+                }
+            }
+            clef = measure.closing_clef.unwrap_or(clef);
+        }
+    }
+    refused
+}
+
 /// Why an event has no token of its own. A rest always has one, so that what
-/// is written `x` takes a syllable as any note does.
-fn unwritable(event: &Event) -> Option<&'static str> {
+/// is written `x` takes a syllable as any note does. A drum has a name only on
+/// a percussion staff.
+fn unwritable(score: &Score, part: usize, percussion: bool, event: &Event) -> Option<&'static str> {
     let Event::Chord(chord) = event else {
         return None;
     };
@@ -793,11 +826,13 @@ fn unwritable(event: &Event) -> Option<&'static str> {
     let notes = chord.graces.iter().flat_map(|grace| &grace.notes);
     for note in notes.chain(&chord.notes) {
         match note.pitch() {
-            None => return Some("drum notes"),
+            None if !percussion || drums::written(score, part, note).is_none() => {
+                return Some("drum notes");
+            }
             Some(pitch) if !matches!(pitch.alter_quarters, -4 | -2 | 0 | 2 | 4) => {
                 return Some("quarter tones");
             }
-            Some(_) => {}
+            None | Some(_) => {}
         }
     }
     None
@@ -1418,7 +1453,11 @@ impl Writer<'_> {
         let staves = score.parts[part].staves.len();
         let event = &voice.events[spot.event];
         let mut unsaid: Vec<&'static str> = Vec::new();
-        let refusal = unwritable(event);
+        let at = Spot {
+            grace: MAIN,
+            ..spot
+        };
+        let refusal = self.analyses[part].refused.get(&at).copied();
         unsaid.extend(refusal);
 
         let extra = self.analyses[part].extras.get(&spot);
@@ -1442,7 +1481,7 @@ impl Writer<'_> {
                     ..spot
                 };
                 let extra = self.analyses[part].extras.get(&at);
-                let mut heads = self.heads(&grace.notes, tied, &mut unsaid);
+                let mut heads = self.heads(part, &grace.notes, tied, &mut unsaid);
                 let mut marks = Vec::new();
                 curve_marks(&mut marks, &mut heads, extra);
                 marks.extend(staff_mark(grace.staff_shift));
@@ -1468,7 +1507,7 @@ impl Writer<'_> {
                     group.notes.push(note);
                 }
             }
-            heads = self.heads(&chord.notes, tied, &mut unsaid);
+            heads = self.heads(part, &chord.notes, tied, &mut unsaid);
         }
 
         curve_marks(&mut marks, &mut heads, extra);
@@ -1565,32 +1604,41 @@ impl Writer<'_> {
     /// The heads of a chord from the lowest up.
     fn heads(
         &self,
+        part: usize,
         notes: &[Note],
         tied: &HashSet<Id>,
         unsaid: &mut Vec<&'static str>,
     ) -> Vec<Head> {
-        let mut heads: Vec<(Pitch, Head)> = notes
+        let mut heads: Vec<Head> = notes
             .iter()
             .filter_map(|note| {
-                let pitch = note.pitch()?;
-                if note.head != NoteheadShape::Normal || note.filled.is_some() {
+                let (pitch, drum) = match note.pitch() {
+                    Some(pitch) => (pitch, None),
+                    None => {
+                        let head = drums::head(drums::written(self.score, part, note)?);
+                        (head.pitch, head.drum)
+                    }
+                };
+                // A drum's name says its head.
+                if drum.is_none() && note.head != NoteheadShape::Normal || note.filled.is_some() {
                     unsaid.push("noteheads of another shape");
                 }
                 let sign = match note.accidental {
+                    _ if drum.is_some() => form::SignMark::Needed,
                     Some(_) if note.accidental_parentheses => form::SignMark::Bracketed,
                     Some(_) if self.unneeded.contains(&note.id) => form::SignMark::Printed,
                     _ => form::SignMark::Needed,
                 };
-                let head = Head {
+                Some(Head {
                     pitch,
+                    drum,
                     sign,
                     tie: tied.contains(&note.id),
-                };
-                Some((pitch, head))
+                })
             })
             .collect();
-        heads.sort_by_key(|(pitch, _)| (pitch.diatonic_position(), pitch.alter_quarters));
-        heads.into_iter().map(|(_, head)| head).collect()
+        heads.sort_by_key(|head| drums::order((head.pitch, head.drum)));
+        heads
     }
 
     /// The word lines of one voice in one bar.
@@ -1719,10 +1767,7 @@ fn articulation_marks(marks: &mut Vec<Mark>, chord: &Chord, unsaid: &mut Vec<&'s
 
 fn fingering(marks: &mut Vec<Mark>, chord: &Chord, unsaid: &mut Vec<&'static str>) {
     let mut notes: Vec<&Note> = chord.notes.iter().collect();
-    notes.sort_by_key(|note| {
-        note.pitch()
-            .map(|pitch| (pitch.diatonic_position(), pitch.alter_quarters))
-    });
+    notes.sort_by_key(|note| drums::order(drums::tone(note)));
     let mut fingers: Vec<String> = notes
         .iter()
         .map(|note| {

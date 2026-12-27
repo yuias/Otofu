@@ -5,11 +5,12 @@ use super::tokens::flatten;
 use super::voices::Change;
 use super::{Editing, StaffAt};
 use crate::build::{self, At, Element, Spot};
+use crate::drums::Tone;
 use crate::finding::Finding;
 use crate::form::{Head, LineKind, Mark};
 use crate::place;
 use otofu_model::{
-    Beats, Direction, DirectionKind, Event, Id, Pitch, Score, Spanner, SpannerKind, TimeSignature,
+    Beats, Direction, DirectionKind, Event, Id, Score, Spanner, SpannerKind, TimeSignature,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -23,7 +24,7 @@ struct Noted {
     onset: Beats,
     length: Beats,
     line: Option<usize>,
-    pitches: Vec<Pitch>,
+    pitches: Vec<Tone>,
     around: build::Around,
     lines: Vec<Mark>,
 }

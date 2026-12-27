@@ -304,7 +304,6 @@ fn segment(
     for block in &blocks {
         changes.extend(editing.changes(block, &sung));
     }
-    editing.drums(&changes);
     let touched: BTreeSet<(usize, StaffAt)> = changes
         .iter()
         .map(|change| (change.bar, change.staff))
@@ -316,6 +315,7 @@ fn segment(
             .collect();
         editing.merge(staff, bar, &here, sung.contains(&staff));
     }
+    editing.drums(&blocks, &changes);
     editing.joins(&changes);
     editing.carry_lyrics(&blocks);
     editing.lyrics(&blocks);

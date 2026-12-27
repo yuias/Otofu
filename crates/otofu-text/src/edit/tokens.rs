@@ -1,3 +1,4 @@
+use crate::drums;
 use crate::form::{self, Body, Head, Length, Mark, SignMark, Token};
 use otofu_model::{Clef, Pitch, Step, TupletRatio};
 
@@ -37,7 +38,7 @@ pub(super) struct Grace {
 /// The heads from the lowest up, with a tie of the whole chord put on each.
 fn normal(heads: &[Head], marks: &[Mark]) -> (Vec<Head>, Vec<Mark>) {
     let mut heads = heads.to_vec();
-    heads.sort_by_key(|head| (head.pitch.diatonic_position(), head.pitch.alter_quarters));
+    heads.sort_by_key(|head| drums::order((head.pitch, head.drum)));
     let mut marks = marks.to_vec();
     if marks.contains(&Mark::Tie) && !heads.is_empty() {
         heads.iter_mut().for_each(|head| head.tie = true);
@@ -133,6 +134,7 @@ pub(super) fn stood_in(tokens: &[Token]) -> Vec<Token> {
             Token::Event(event) if event.body == Body::Unwritable => Token::Event(form::Event {
                 body: Body::Notes(vec![Head {
                     pitch: Pitch::new(Step::C, 0, 4),
+                    drum: None,
                     sign: SignMark::Needed,
                     tie: false,
                 }]),

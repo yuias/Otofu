@@ -172,8 +172,47 @@ Marks follow their note with no space, in the order `~` `)` `(` `!...`: `C5/4)!f
 take none. `Twin-` the word goes on, `_` the syllable before is held, `*` no syllable, `~` a space
 within one syllable, `"-"` the letters themselves.
 
-**Not in the form**: drum notes, glissando, trill line, cue notes, two-note tremolo, special
-noteheads, nested tuplets. `show` names them in a comment.
+**Not in the form**: glissando, trill line, cue notes, two-note tremolo, special noteheads (ghost
+notes among them), nested tuplets, drums other than those below. `show` names them in a comment.
+
+## Drums
+
+On a staff with `clefs=percussion` a drum's name stands where a pitch would. Values, chords, ties,
+grace notes and marks are those of notes; there is no `?` or `=`.
+
+| Name | Drum | Name | Drum |
+| --- | --- | --- | --- |
+| `bd` | bass drum | `tom-high` | high tom |
+| `sn` | snare | `tom-mid` | middle tom |
+| `stick` | side stick | `tom-low` | low tom |
+| `clap` | hand clap | `tom-floor` | floor tom |
+| `hh` | closed hi-hat | `crash` | crash cymbal |
+| `hh-open` | open hi-hat | `ride` `bell` | ride cymbal, its bell |
+| `hh-pedal` | hi-hat, foot | `splash` `china` | splash, china cymbal |
+| `cowbell` | cowbell | `tambourine` | tambourine |
+
+`kick`, `snare`, `hihat`, `hihat-open` and `hihat-pedal` are read too.
+
+Write the hi-hat and cymbals in one voice and the drums in a second: the stems then part, and each
+keeps its shape of head. A chord of both kinds, as `[sn hh]`, is printed with one shape.
+
+```otofu
+title "Rock beat"
+part D "Drums" clefs=percussion
+bar 1 time=4/4
+D: hh/8 hh hh hh hh hh hh hh-open
+Dv2: bd/4 sn bd/8 bd sn/4
+bar 2
+D: sn/16 sn sn sn tom-high tom-high tom-mid tom-mid tom-low tom-low tom-floor tom-floor grace{sn/8} sn/4!accent
+Dv2: bd/4 bd bd bd
+bar 3
+D: crash/4 r sn/2!tremolo=3
+Dv2: bd/4 s/2.
+```
+
+A flam is `grace{sn/8} sn/4`, a roll `sn/2!tremolo=3`. Timpani and mallet instruments are pitched:
+give them `treble` or `bass` and write notes. In a file read from elsewhere, a drum that no name
+says all of (another drum, or another line or head) is `x/`; keep the `x/` to keep it.
 
 ## Bar items and whole bars with `edit`
 
@@ -248,6 +287,7 @@ Here `B4` and `A4` took `/8` from `D5/8`. Meant as a quarter, the last is writte
 | `bad-mark` | use a mark from the tables, on a note that takes it |
 | `tie-pitch` `tie-open` | write the same pitch, with its sharp or flat, right after `~`; for a phrase use `( )` |
 | `slur-open` `line-open` | give every `(` its `)`, every `!cresc` its `!cresc-end` |
+| `drum-staff` | drum names go on a staff with `clefs=percussion`, and pitches do not |
 | `tuplet-count` | `3{}` holds three equal parts: `3{C4/8 D4 E4}` or `3{C4/4 D4/8}` |
 | `lyrics-count` `lyrics-held` | count the struck notes; use `_` and `*` |
 | `chord-name` `beat-range` | write `Am7@3`, on a beat within the bar |

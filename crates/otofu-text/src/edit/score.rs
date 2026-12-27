@@ -1,5 +1,6 @@
 use super::StaffAt;
-use otofu_model::{Beats, Clef, Event, Measure, Note, Pitch, Score, TimeSignature, TupletRatio};
+use crate::drums::{self, Tone};
+use otofu_model::{Beats, Clef, Event, Measure, Note, Score, TimeSignature, TupletRatio};
 
 /// The metre of each bar of a staff.
 pub(super) fn metres(staff: &otofu_model::Staff) -> Vec<TimeSignature> {
@@ -61,20 +62,16 @@ pub(super) fn rhythm(events: &[Event], time: &TimeSignature) -> Vec<(Beats, Opti
         .collect()
 }
 
-pub(super) fn pitches(notes: &[Note]) -> Vec<Pitch> {
-    let mut pitches: Vec<Pitch> = notes.iter().filter_map(Note::pitch).collect();
-    pitches.sort_by_key(|pitch| (pitch.diatonic_position(), pitch.alter_quarters));
+pub(super) fn pitches(notes: &[Note]) -> Vec<Tone> {
+    let mut pitches: Vec<Tone> = notes.iter().map(drums::tone).collect();
+    pitches.sort_by_key(|&tone| drums::order(tone));
     pitches
 }
 
 /// The notes of a chord from the lowest up, as the heads of its token are.
 pub(super) fn from_lowest(notes: &[Note]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..notes.len()).collect();
-    order.sort_by_key(|&at| {
-        notes[at]
-            .pitch()
-            .map(|pitch| (pitch.diatonic_position(), pitch.alter_quarters))
-    });
+    order.sort_by_key(|&at| drums::order(drums::tone(&notes[at])));
     order
 }
 

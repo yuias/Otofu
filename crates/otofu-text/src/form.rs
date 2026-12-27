@@ -10,6 +10,7 @@ use otofu_model::{
     NoteValue, OrnamentKind, Pitch, Step, TimeSignature, TimeSymbol, Transpose, TupletRatio,
 };
 
+use crate::drums;
 use crate::finding::Finding;
 use crate::place;
 
@@ -415,7 +416,10 @@ pub enum Body {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Head {
+    /// Of a drum, the place on the staff it is written at.
     pub pitch: Pitch,
+    /// The General MIDI key of a drum named in place of a pitch.
+    pub drum: Option<u8>,
     pub sign: SignMark,
     /// A tie on this pitch alone, within a chord.
     pub tie: bool,
@@ -922,7 +926,10 @@ impl fmt::Display for Event {
 
 impl fmt::Display for Head {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(&pitch_name(self.pitch))?;
+        match self.drum.and_then(drums::name) {
+            Some(name) => out.write_str(name)?,
+            None => out.write_str(&pitch_name(self.pitch))?,
+        }
         if self.tie {
             out.write_str("~")?;
         }
@@ -2264,6 +2271,9 @@ impl Reader {
             }
         } else if first == '[' {
             Body::Notes(self.chord(cursor)?)
+        } else if let Some(mut head) = drum_of(cursor) {
+            head.sign = self.drum_sign(cursor)?;
+            Body::Notes(vec![head])
         } else if matches!(first.to_ascii_uppercase(), 'A'..='G') {
             let mut head = self.pitch(cursor)?;
             head.sign = sign_of(cursor);
@@ -2351,19 +2361,34 @@ impl Reader {
                 return None;
             }
             let token_end = |next: char| next.is_whitespace() || next == ']' || next == '}';
-            if !matches!(cursor.peek(), Some('a'..='g' | 'A'..='G')) {
-                let token = cursor.until(token_end);
-                self.fault("unknown-token", no_token(token));
-                failed = true;
-                continue;
-            }
-            let Some(mut head) = self.pitch(cursor) else {
-                cursor.until(token_end);
-                failed = true;
-                continue;
+            let mut head = match drum_of(cursor) {
+                Some(head) => head,
+                None if matches!(cursor.peek(), Some('a'..='g' | 'A'..='G')) => {
+                    let Some(head) = self.pitch(cursor) else {
+                        cursor.until(token_end);
+                        failed = true;
+                        continue;
+                    };
+                    head
+                }
+                None => {
+                    let token = cursor.until(token_end);
+                    self.fault("unknown-token", no_token(token));
+                    failed = true;
+                    continue;
+                }
             };
             head.tie = cursor.eat("~");
-            head.sign = sign_of(cursor);
+            head.sign = match head.drum {
+                Some(_) => match self.drum_sign(cursor) {
+                    Some(sign) => sign,
+                    None => {
+                        failed = true;
+                        continue;
+                    }
+                },
+                None => sign_of(cursor),
+            };
             if !cursor.peek().is_none_or(token_end) {
                 let left = cursor.until(token_end);
                 let message = match left.starts_with('/') {
@@ -2423,6 +2448,8 @@ impl Reader {
                 _ if digits.is_empty() && whole.len() == 1 => {
                     format!("\"{whole}\" needs an octave: {letter}4; C4 is middle C")
                 }
+                // A word this long was meant as something else.
+                _ if whole.len() > 2 => no_token(whole),
                 _ => format!("\"{whole}\" is not a note; {NOTES_ARE}"),
             };
             self.fault("unknown-token", message);
@@ -2431,9 +2458,23 @@ impl Reader {
         };
         Some(Head {
             pitch: Pitch::new(step, alter, octave),
+            drum: None,
             sign: SignMark::Needed,
             tie: false,
         })
+    }
+
+    /// A drum takes no `?` or `=`, having no sharp or flat.
+    fn drum_sign(&mut self, cursor: &mut Cursor) -> Option<SignMark> {
+        if sign_of(cursor) == SignMark::Needed {
+            return Some(SignMark::Needed);
+        }
+        self.fault(
+            "unknown-token",
+            "? and = are of sharps and flats; a drum has none",
+        );
+        Self::skip(cursor);
+        None
     }
 
     /// The marks written right after a note or a rest.
@@ -2497,8 +2538,36 @@ fn no_token(token: &str) -> String {
         Some('/' | '#') => {
             format!("\"{token}\": a comment starts with %, a value follows its note")
         }
+        // A word, rather than one letter and what follows it.
+        _ if token
+            .chars()
+            .take_while(|next| next.is_alphabetic())
+            .count()
+            > 1 =>
+        {
+            format!(
+                "\"{token}\" is not a note or a drum; {NOTES_ARE}; the drums are {}",
+                drums::list()
+            )
+        }
         _ => format!("\"{token}\" is not a note; {NOTES_ARE}"),
     }
+}
+
+/// The head of the drum the next word names, which the cursor passes over. A
+/// word with a number or a sharp after it is no drum's name.
+fn drum_of(cursor: &mut Cursor) -> Option<Head> {
+    let end = cursor
+        .rest
+        .find(|next: char| !(next.is_ascii_alphabetic() || next == '-'))
+        .unwrap_or(cursor.rest.len());
+    let (word, rest) = cursor.rest.split_at(end);
+    if rest.starts_with(|next: char| next.is_ascii_digit() || next == '#') {
+        return None;
+    }
+    let head = drums::head(drums::key(word)?);
+    cursor.rest = rest;
+    Some(head)
 }
 
 /// The mark called `name`, with what follows its `=` or in quotes.
