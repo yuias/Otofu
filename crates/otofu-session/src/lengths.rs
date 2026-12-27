@@ -2720,6 +2720,10 @@ impl Lengths {
             return Ok(LengthStep::Ignored);
         }
         let refused = std::mem::take(&mut self.refused);
+        session.keeping = session
+            .events_named(&self.place.current)
+            .first()
+            .map(|&at| (at.part, at.staff, session.voice_at(at).number));
         let step = match key {
             LengthKey::Value(value) => self.value(session, value),
             LengthKey::Dot if refused => {
@@ -2734,6 +2738,7 @@ impl Lengths {
             LengthKey::Delete => self.delete(session),
             LengthKey::Tuplet => self.tuplet(session),
         };
+        session.keeping = None;
         // Any other key ends a run of played ones, though it does nothing.
         if self.place.played == Played::Onward {
             self.place.played = Played::Here;

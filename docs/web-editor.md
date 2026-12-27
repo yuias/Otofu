@@ -209,6 +209,8 @@ pitches change, in the same undo step. So do the pitches of pasted notes, which
 stand as they did in the bars they were copied from, and a clicked note stands
 where it was clicked. Where this would part two tied notes, the line goes on
 over the tie.
+[Setting lengths](#setting-lengths) differs for the voice being set, which keeps
+its pitches.
 
 Where an edit brings two octave lines over the same notes, one stays as it is and
 the other is cut back to the notes it covers outside it: those before it or after
@@ -744,10 +746,11 @@ further key is refused; press `E` to enter more.
 | Chord names, tempo, rehearsal marks, segno, coda | stay at their place in the bar, as do marks on rests that give way |
 | A note cut at a barline | the first piece keeps what belongs to the attack; the last keeps the fermata, breath mark and outgoing tie |
 | Pieces that join into one note again | the note keeps the first piece's marks and takes the slurs of the later ones |
-| Octave and trill lines | stay over their notes; no note moves on the page |
+| Octave and trill lines | stay over their notes |
 | A clef change inside a bar | with its note |
 | Key and time signatures, barlines, repeats, endings | stay with their bar; notes move across them, pitches stay and accidentals are written again |
-| Another voice or staff | never moves |
+| Another voice or staff | never moves in time or on the page; under an octave line that moves with the voice being set, its pitches follow the line |
+| The voice being set, under another voice's octave line | keeps its pitches: a note that comes under the line, or out from under it, sounds as before and is written where it then has to stand. The line does not grow over a tie of this voice |
 | Written beams | cleared in the bars written, except in free time |
 | Ties | kept while the two notes stay neighbours; a rest put between them takes the tie off |
 

@@ -847,6 +847,10 @@ impl Session {
     /// names pasted notes with the octaves a line displaced them by where they
     /// were copied, so that they stand as they did there.
     ///
+    /// The voice the lengths mode is setting is the exception: its pitches are
+    /// the ones played, so they stay and the notes move on the page instead,
+    /// and only a line with an end in it goes on over one of its ties.
+    ///
     /// Where that would part two tied notes, the line goes on over the tie, as
     /// one drawn there would. Where the batch brings two lines over the same
     /// notes, one stays as it is and the other is cut back to what it covers
@@ -865,14 +869,14 @@ impl Session {
             })
             .collect();
         let mut kept = Vec::new();
-        for (was, is) in self.score.parts.iter().zip(&after.parts) {
+        for (part, (was, is)) in self.score.parts.iter().zip(&after.parts).enumerate() {
             if !has_octave_lines(was)
                 && !has_octave_lines(is)
                 && carried.values().all(|&by| by == 0)
             {
                 continue;
             }
-            for (was_staff, is_staff) in was.staves.iter().zip(&is.staves) {
+            for (staff, (was_staff, is_staff)) in was.staves.iter().zip(&is.staves).enumerate() {
                 let had = timed(was_staff);
                 let had_chords = moments(&had);
                 let before = Displacement::over(&was.spanners, &had_chords);
@@ -893,6 +897,22 @@ impl Session {
                 }
                 let (had_at, had) = (note_moments(&had), note_placements(&had));
                 let (at, is_now) = (note_moments(&chords), note_placements(&chords));
+                // The chords and notes of the voice being set, where it is here.
+                let kept_voice = || {
+                    chords
+                        .iter()
+                        .filter(|timed| self.keeping == Some((part, staff, timed.voice)))
+                };
+                let own_chords: HashSet<Id> = kept_voice().map(|timed| timed.chord.id).collect();
+                let own: HashSet<Id> = kept_voice()
+                    .flat_map(|timed| sounded(timed.chord).map(|note| note.id))
+                    .collect();
+                // Whether a line may go on over a tie.
+                let grows = |line: &Spanner, tie: &Spanner| {
+                    !own.contains(&tie.from)
+                        || own_chords.contains(&line.from)
+                        || own_chords.contains(&line.to)
+                };
 
                 let mut ties: Vec<&Spanner> = is
                     .spanners
@@ -989,9 +1009,19 @@ impl Session {
                                 || !bases.contains_key(&from)
                                     && !bases.contains_key(&to)
                                     && shifts.at(at[&from]) != shifts.at(at[&to]))
+                            && (!own.contains(&from)
+                                || lines.iter().any(|line| {
+                                    grows(line, tie)
+                                        && reach(line, &by_chord).is_some_and(|reach| {
+                                            let covers =
+                                                |id| (reach.from..=reach.to).contains(&at[&id]);
+                                            covers(from) != covers(to)
+                                        })
+                                }))
                     });
                     let Some(parted) = parted else {
                         let notes = chords.iter().flat_map(|timed| sounded(timed.chord));
+                        let notes = notes.filter(|note| !own.contains(&note.id));
                         kept.extend(notes.filter_map(|note| {
                             let placement = placed(note.id);
                             (placement != note.placement).then_some(Command::SetPlacement {
@@ -1006,7 +1036,7 @@ impl Session {
                     let wider = cut.iter().find_map(|(_, line)| {
                         let reach = reach(line, &by_chord)?;
                         let covers = |moment| (reach.from..=reach.to).contains(&moment);
-                        if covers(ends[0]) == covers(ends[1]) {
+                        if covers(ends[0]) == covers(ends[1]) || !grows(line, ties[parted]) {
                             return None;
                         }
                         let from = reach.from.min(ends[0]).min(ends[1]);

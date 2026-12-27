@@ -555,6 +555,9 @@ pub struct Session {
     revision: u64,
     /// How many of those changes were of sounds.
     sound_changes: u64,
+    /// The voice, by part, staff and number, that the lengths mode is setting,
+    /// while it plans an edit. See [`Session::held_in_place`].
+    keeping: Option<(usize, usize, u8)>,
 }
 
 impl Session {
@@ -600,6 +603,7 @@ impl Session {
             redo: Vec::new(),
             revision: 0,
             sound_changes: 0,
+            keeping: None,
         }
     }
 

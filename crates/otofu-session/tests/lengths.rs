@@ -804,6 +804,157 @@ fn move_keeps_octave_lines_over_their_notes() {
     assert_eq!(line(&session), (from, to));
 }
 
+const UPPER: &str = "C5:4 D5:4 E5:4 F5:4 | G5:4 F5:4 E5:4 D5:4 |";
+
+/// Two bars of quarters with an octave line between two of them, each named by
+/// its bar and place, and `second` as the second voice. The mode starts on the
+/// first note of `voice`.
+fn under_a_line(second: &str, line: [(usize, usize); 2], voice: u8, font: SmuflFont) -> Mode {
+    let mut score = scored((4, 4), &[UPPER]);
+    fill(&mut score, 0, 2, second);
+    let [from, to] = line.map(|(bar, index)| chord_at(&score, bar, index).id);
+    curve(&mut score, SpannerKind::OctaveLine { octaves: 1 }, from, to);
+    let session = open(score, font);
+    let first = id(&session, 0, 0, voice, 0);
+    Mode::on(session, first)
+}
+
+fn octave_lines(session: &Session) -> Vec<(Id, Id)> {
+    session.score().parts[0]
+        .spanners
+        .iter()
+        .filter(|spanner| matches!(spanner.kind, SpannerKind::OctaveLine { .. }))
+        .map(|line| (line.from, line.to))
+        .collect()
+}
+
+/// The pitches of a voice, pieces and all.
+fn pitched(session: &Session, number: u8) -> Vec<Pitch> {
+    session.score().parts[0].staves[0]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices)
+        .filter(|voice| voice.number == number)
+        .flat_map(|voice| &voice.events)
+        .filter_map(|event| match event {
+            Event::Chord(chord) => chord.notes[0].pitch(),
+            Event::Rest(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn mode_keeps_the_pitches_set_under_another_voices_line() {
+    let played = "C4:8 D4:8 E4:8 F4:8 G4:8 F4:8 E4:8 D4:8 | |";
+    let mut mode = under_a_line(played, [(0, 2), (0, 3)], 2, font_or_skip!());
+    let (first, lines, upper) = (
+        pitched(&mode.session, 2),
+        octave_lines(&mode.session),
+        mode.read(),
+    );
+
+    // Notes leave the line and others come under it.
+    for _ in 0..8 {
+        mode.press("4");
+        assert_eq!(pitched(&mode.session, 2), first);
+        assert_eq!(octave_lines(&mode.session), lines);
+        assert_eq!(mode.read(), upper);
+    }
+}
+
+#[test]
+fn mode_does_not_stretch_another_voices_line_over_a_cut_note() {
+    let second = "C4:8 D4:8 E4:8 r:8 r:2 | |";
+    let mut mode = under_a_line(second, [(1, 0), (1, 1)], 2, font_or_skip!());
+    let (lines, upper) = (octave_lines(&mode.session), mode.read());
+
+    // The D is cut at the barline the line starts on, and is whole again.
+    mode.presses("2 .");
+    mode.press("2");
+    assert_eq!(
+        voice(&mode.session, 0, 2),
+        "C4:2. D4:4~ | D4:4 E4:8 r:8 r:2 | -"
+    );
+    assert_eq!(octave_lines(&mode.session), lines);
+    assert_eq!(mode.read(), upper);
+
+    mode.presses("< < 2");
+    mode.presses("4");
+    assert_eq!(octave_lines(&mode.session), lines);
+    assert_eq!(mode.read(), upper);
+    assert_eq!(pitched(&mode.session, 2).len(), 3);
+}
+
+#[test]
+fn mode_ties_over_the_end_of_another_voices_line() {
+    let second = "D4:2 r:4 D4:4 | D4:4 r:4 r:2 |";
+    let mut mode = under_a_line(second, [(1, 0), (1, 1)], 2, font_or_skip!());
+    let (first, lines, upper) = (
+        pitched(&mode.session, 2),
+        octave_lines(&mode.session),
+        mode.read(),
+    );
+
+    mode.presses("> >");
+    // Not the rest just left: `t` means the current note.
+    mode.lengths.touched();
+    mode.press("t");
+
+    assert_eq!(
+        voice(&mode.session, 0, 2),
+        "D4:2 r:4 D4:4~ | D4:4 r:4 r:2 | -"
+    );
+    assert_eq!(pitched(&mode.session, 2), first);
+    assert_eq!(octave_lines(&mode.session), lines);
+    assert_eq!(mode.read(), upper);
+}
+
+#[test]
+fn mode_keeps_a_line_over_a_cut_note_of_its_own_voice() {
+    let mut mode = under_a_line("", [(0, 2), (0, 3)], 1, font_or_skip!());
+    let (own, lines) = (pitched(&mode.session, 1), octave_lines(&mode.session));
+
+    // The F it ends on is cut, and whole again.
+    mode.presses("4 .");
+
+    let tail = id(&mode.session, 0, 1, 1, 0);
+    let held = mode.session.score().parts[0]
+        .spanners
+        .iter()
+        .find(|spanner| matches!(spanner.kind, SpannerKind::OctaveLine { .. }))
+        .expect("the line");
+    let Some(Event::Chord(tail)) = mode.session.score().parts[0].staves[0].measures[1].voices[0]
+        .events
+        .first()
+    else {
+        panic!("the second piece of {tail:?}");
+    };
+    assert_eq!(held.to, tail.id);
+    let mut pieces = own.clone();
+    pieces.insert(4, own[3]);
+    // And so is the last note of the next bar.
+    pieces.push(own[7]);
+    assert_eq!(pitched(&mode.session, 1), pieces);
+
+    mode.presses(".");
+    assert_eq!(pitched(&mode.session, 1), own);
+    assert_eq!(octave_lines(&mode.session), lines);
+}
+
+#[test]
+fn mode_leaves_other_voices_in_place_under_a_line_that_moves() {
+    let second = "C4:4 D4:4 E4:4 F4:4 | |";
+    let mut mode = under_a_line(second, [(0, 1), (0, 2)], 1, font_or_skip!());
+    let own = pitched(&mode.session, 1);
+
+    // The line goes with the D and the E, a quarter later: the other voice
+    // keeps its place on the page, and so changes pitch.
+    mode.press("2");
+
+    assert_eq!(pitched(&mode.session, 1), own);
+    assert_eq!(voice(&mode.session, 0, 2), "C4:4 D3:4 E4:4 F5:4 | - | -");
+}
+
 /// A block of three eighths, C, D and E, in the time of two.
 fn triplet() -> Vec<Event> {
     let ratio = TupletRatio {
@@ -1239,7 +1390,7 @@ impl Mode {
             .iter()
             .enumerate()
             .flat_map(|(bar, measure)| {
-                let voices = measure.voices.iter().filter(|voice| voice.number == 1);
+                let voices = measure.voices.iter();
                 voices.flat_map(move |voice| voice.events.iter().map(move |event| (bar, event)))
             })
             .find(|(_, event)| match event {
