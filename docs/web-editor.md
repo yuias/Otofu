@@ -429,8 +429,9 @@ run out. The pasted bars are selected, and one undo reverses the paste. To
 insert a copy rather than replace, insert empty bars and paste into them.
 
 What belongs to the place stays: barlines, repeats, endings, key, metre, bar
-numbers, rehearsal marks, metronome marks, tempo words (bold and upright, or
-right before their metronome mark), segno and coda are neither copied nor
+numbers, rehearsal marks, metronome marks, tempo words (bold and upright, a
+guitar position such as "VII" excepted, or right before their metronome mark),
+segno and coda are neither copied nor
 replaced. Other words are copied with the bars, tempo alterations such as "rit."
 among them. Clef changes inside the copied bars come along; the clef the copy
 opens in does not. Slurs, hairpins and other lines are copied only where both
@@ -581,9 +582,10 @@ same staff later by its length:
   line starts the line. Chord names stay on their beat, and marks for the whole
   score at their place in the bar, on whatever now stands there. Those marks are
   rehearsal marks, metronome marks, segno, coda, tempo words (bold and upright,
-  or right before their metronome mark) and tempo alterations such as "rit."
-  (italic, set above). Words that open dashes or a bracket travel with their
-  line. A dynamic on an absorbed rest stays at its place too. A tie that would
+  a guitar position such as "VII" excepted, or right before their metronome
+  mark) and tempo alterations such as "rit." (italic, set above, and naming no
+  technique such as "pizz."). Words that open dashes or a bracket travel with
+  their line. A dynamic on an absorbed rest stays at its place too. A tie that would
   jump over the entered note is removed. The notes of a bar in free time are not
   taken out to be moved, so everything on them, chord names and whole-score
   marks included, goes with them.

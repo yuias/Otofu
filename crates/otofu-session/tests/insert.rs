@@ -3598,6 +3598,31 @@ fn score_marks_apart_a_dynamic_and_dolce_travel() {
     assert_eq!(json(&session), before);
 }
 
+#[test]
+fn a_staff_s_technique_travels_with_its_note() {
+    let font = font_or_skip!();
+    let pizzicato = words("pizz.", true, false, Some(Placement::Above));
+    let position = words("VII", false, true, None);
+    let slowing = words("rit.", true, false, Some(Placement::Above));
+    let mut session = opened(
+        scored(vec![vec![
+            carrying(
+                quarter_at(Step::C),
+                &[pizzicato.clone(), position.clone(), slowing.clone()],
+            ),
+            rest_of(NoteValue::Quarter),
+            rest_of(NoteValue::Half),
+        ]]),
+        font,
+    );
+
+    push_from_the_start(&mut session);
+
+    let bar = events(&session, 0);
+    assert_eq!(bar[0].directions(), [slowing]);
+    assert_eq!(bar[1].directions(), [pizzicato, position]);
+}
+
 fn chord_name(typed: &str, offset: Beats) -> Direction {
     let harmony = Harmony::parse(typed).expect("a chord name");
     mark(DirectionKind::Harmony(harmony), offset)

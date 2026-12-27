@@ -500,3 +500,24 @@ fn show_writes_a_rest_of_no_value_as_a_rest() {
         ]
     );
 }
+
+#[test]
+fn show_writes_technique_words_and_positions_with_their_note() {
+    let mut first = chord(Step::C, 0, 4, NoteValue::Half);
+    first.directions = vec![words("pizz.", true, false)];
+    first.directions[0].placement = Some(otofu_model::Placement::Above);
+    let mut second = chord(Step::C, 0, 4, NoteValue::Half);
+    second.directions = vec![words("VII", false, true)];
+    let score = score(vec![vec![measure(vec![
+        Event::Chord(first),
+        Event::Chord(second),
+    ])]]);
+
+    let lines = bars(&score);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(!lines[0].contains("tempo"), "{lines:?}");
+    assert!(
+        lines[1].contains("pizz.") && lines[1].contains("VII"),
+        "{lines:?}"
+    );
+}

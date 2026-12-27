@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
-use otofu_model::score::{is_dynamic_name, is_for_the_score, is_tempo_words};
+use otofu_model::score::{is_dynamic_name, is_for_the_score, is_position, is_tempo_words};
 use otofu_model::{
     Arpeggio, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionKind, Duration, Event,
     FermataShape, GroupSymbol, Id, Key, Measure, Note, NoteValue, NoteheadShape, Part, Pitch,
@@ -690,6 +690,7 @@ pub(crate) fn voice_mark(
             Some(match (italic, bold) {
                 (true, false) => Ok(Mark::Text(text.clone())),
                 (false, false) => Ok(Mark::Tech(text.clone())),
+                (false, true) if is_position(text) => Ok(Mark::Tech(text.clone())),
                 _ => Err("words in another style"),
             })
         }

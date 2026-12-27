@@ -137,6 +137,9 @@ part is engraved or written out; the document holds each only once.
   (bold and upright), tempo alterations such as "rit." (italic, set above) and
   the words of repeats such as "D.C. al Fine". A bold "Solo" lower down is
   therefore not repeated, and nor are words that open dashes or a bracket.
+  A guitar position in bold ("VII", a Roman numeral from II to XIX) is no
+  tempo, and italic words that name a technique ("pizz.", "arco", "div.",
+  "unis.", "sim." and the few others the model lists) are no alteration of one.
 - A mark the part already has is left out: a rehearsal or metronome mark at the
   same moment, a segno or coda in the same bar, or the same words in the same
   bar, in any style and either case. What several other parts hold comes once.

@@ -922,12 +922,53 @@ pub struct Direction {
     pub align: Option<DirectionAlign>,
 }
 
+/// Words that tell the players of one staff how to play, without their full
+/// stops. Printed like an alteration of the tempo, but never one.
+const TECHNIQUE_WORDS: [&str; 16] = [
+    "arco",
+    "div",
+    "divisi",
+    "legato",
+    "legno",
+    "pizz",
+    "pizzicato",
+    "pont",
+    "sim",
+    "simile",
+    "solo",
+    "sord",
+    "stacc",
+    "staccato",
+    "tasto",
+    "unis",
+];
+
+/// Whether any whole word of `text` is one of [`TECHNIQUE_WORDS`].
+fn names_a_technique(text: &str) -> bool {
+    text.split(|ch: char| !ch.is_alphabetic()).any(|word| {
+        TECHNIQUE_WORDS
+            .iter()
+            .any(|known| word.eq_ignore_ascii_case(known))
+    })
+}
+
+/// Whether `text` is a guitar position alone, a Roman numeral that is printed
+/// bold as tempo words are. "I" is left out, which more often labels a part of
+/// the piece.
+pub fn is_position(text: &str) -> bool {
+    [
+        "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII", "XIV", "XV",
+        "XVI", "XVII", "XVIII", "XIX",
+    ]
+    .contains(&text.trim().trim_end_matches('.'))
+}
+
 /// Whether `directions[index]` is for every player rather than for its staff.
 ///
 /// The model has no category for words, so they are told by what is printed:
 /// tempo words are as [`is_tempo_words`] has them, and an alteration such as
-/// "rit." is italic and set above. Words that open a line of dashes or a
-/// bracket belong to that line.
+/// "rit." is italic and set above, unless it names a technique such as
+/// "pizz.". Words that open a line of dashes or a bracket belong to that line.
 pub fn is_for_the_score(directions: &[Direction], index: usize) -> bool {
     let Some(direction) = directions.get(index) else {
         return false;
@@ -937,21 +978,35 @@ pub fn is_for_the_score(directions: &[Direction], index: usize) -> bool {
         | DirectionKind::Metronome { .. }
         | DirectionKind::Segno
         | DirectionKind::Coda => true,
-        DirectionKind::Words { italic, bold, .. } => {
-            let alteration = italic && !bold && direction.placement == Some(Placement::Above);
+        DirectionKind::Words {
+            ref text,
+            italic,
+            bold,
+            ..
+        } => {
+            let alteration = italic
+                && !bold
+                && direction.placement == Some(Placement::Above)
+                && !names_a_technique(text);
             is_tempo_words(directions, index) || alteration && !opens_a_line(directions, index)
         }
         _ => false,
     }
 }
 
-/// Whether `directions[index]` is the words of a tempo: bold and upright, or
-/// right before their metronome mark.
+/// Whether `directions[index]` is the words of a tempo: bold and upright but
+/// for a guitar position, or right before their metronome mark.
 pub fn is_tempo_words(directions: &[Direction], index: usize) -> bool {
     let Some(direction) = directions.get(index) else {
         return false;
     };
-    let DirectionKind::Words { italic, bold, .. } = direction.kind else {
+    let DirectionKind::Words {
+        ref text,
+        italic,
+        bold,
+        ..
+    } = direction.kind
+    else {
         return false;
     };
     let beside_metronome = directions.get(index + 1).is_some_and(|next| {
@@ -959,7 +1014,8 @@ pub fn is_tempo_words(directions: &[Direction], index: usize) -> bool {
             && next.offset == direction.offset
             && next.align.is_none()
     });
-    (bold && !italic || beside_metronome) && !opens_a_line(directions, index)
+    let marked = bold && !italic && !is_position(text);
+    (marked || beside_metronome) && !opens_a_line(directions, index)
 }
 
 fn opens_a_line(directions: &[Direction], index: usize) -> bool {
@@ -3416,6 +3472,49 @@ mod tests {
         attributes.remove("time_hidden");
         let read: Measure = serde_json::from_value(json).expect("an older measure reads");
         assert_eq!(read, shown);
+    }
+
+    #[test]
+    fn technique_words_and_guitar_positions_are_for_their_staff() {
+        let words = |text: &str, italic, bold| Direction {
+            kind: DirectionKind::Words {
+                text: text.to_owned(),
+                italic,
+                bold,
+                size: None,
+            },
+            placement: Some(Placement::Above),
+            source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
+        };
+        let alteration = |text| is_for_the_score(&[words(text, true, false)], 0);
+        for technique in [
+            "pizz.",
+            "arco",
+            "Div.",
+            "unis.",
+            "sim.",
+            "con sord.",
+            "sempre legato",
+            "pizz./arco",
+        ] {
+            assert!(!alteration(technique), "{technique}");
+        }
+        // Whole words only; what is not known stays as it was.
+        for other in ["rit.", "a tempo", "Archaic", "simply", "dolce", "rubato"] {
+            assert!(alteration(other), "{other}");
+        }
+
+        let tempo = |text| is_tempo_words(&[words(text, false, true)], 0);
+        for position in ["II", "V", "VII", "XII", "XII."] {
+            assert!(!tempo(position), "{position}");
+            assert!(!is_for_the_score(&[words(position, false, true)], 0));
+        }
+        for other in ["I", "Vivace", "V time"] {
+            assert!(tempo(other), "{other}");
+        }
     }
 
     #[test]

@@ -732,6 +732,41 @@ fn tempo_words_stay_with_their_place_and_a_rit_is_copied() {
 }
 
 #[test]
+fn a_guitar_position_is_copied_with_its_passage() {
+    assets_or_skip!();
+    let position = |text: &str| {
+        mark(
+            DirectionKind::Words {
+                text: text.to_owned(),
+                italic: false,
+                bold: true,
+                size: None,
+            },
+            Beats::from_integer(0),
+        )
+    };
+    let mut copied = numbered(2);
+    copied[0].voices[0].events[0]
+        .directions_mut()
+        .push(position("VII"));
+    let mut bars = numbered(2);
+    bars[0].voices[0].events[0]
+        .directions_mut()
+        .push(position("II"));
+    let text = opened(score_of(vec![copied]))
+        .copy_bars(&range(0, 0, 0))
+        .expect("bars are drawn");
+    let mut session = opened(score_of(vec![bars]));
+
+    pasted(&mut session, &range(0, 0, 0), &text);
+
+    assert_eq!(
+        events(bar(session.score(), 0, 0))[0].directions(),
+        [position("VII")]
+    );
+}
+
+#[test]
 fn paste_leaves_out_staves_past_the_last() {
     assets_or_skip!();
     let mut source = numbered(3);
