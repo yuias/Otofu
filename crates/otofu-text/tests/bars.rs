@@ -854,3 +854,17 @@ fn a_bar_that_was_wrong_already_stops_no_edit() {
     let after = edited(&piece, "bar 3 short\nP: D4/2\n");
     assert_eq!(filled(&after), 0);
 }
+
+#[test]
+fn a_sign_at_the_end_of_a_bar_of_very_short_notes_is_put_there() {
+    font_or_skip!();
+    let before = built("part P\nbar 1 time=2/4\nP: C4/4 D4/8 E4/16 F4/32 G4/64 A4\n");
+    let after = edited(&before, "bar 1 sign=fine\n").document;
+    assert_eq!(
+        head(&after, 0),
+        "bar 1 key=C time=2/4 line=final sign@3=fine"
+    );
+    // What `show` writes of it changes nothing.
+    let again = edited(&after, "bar 1 sign@3=fine\n");
+    assert!(again.changed.is_empty(), "{:?}", again.changed);
+}

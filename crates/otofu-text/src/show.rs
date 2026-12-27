@@ -160,13 +160,27 @@ fn nudge() -> Beats {
     Beats::new(1, 16)
 }
 
-/// `moment` as a beat can say it: the start of a note a hair away, else the
-/// nearest ninety-sixth, which has the halves and the triplets.
-pub(crate) fn tidy(moment: Beats, mut onsets: impl Iterator<Item = Beats>) -> Beats {
+/// `moment` as a beat can say it: the start of the nearest note a hair away,
+/// else the nearest ninety-sixth, which has the halves and the triplets.
+pub(crate) fn tidy(moment: Beats, onsets: impl Iterator<Item = Beats>) -> Beats {
     let hair = Beats::new(1, 64);
     onsets
-        .find(|&onset| distance(onset, moment) <= hair)
+        .filter(|&onset| distance(onset, moment) <= hair)
+        // Two may be a hair away where the notes are as short as that.
+        .min_by_key(|&onset| (distance(onset, moment), onset))
         .unwrap_or_else(|| (moment * 96).round() / 96)
+}
+
+/// [`tidy`] for a bar item. A sign in words may stand at the end of its bar,
+/// which is no note's start and may be a hair after the last.
+pub(crate) fn tidy_item(
+    value: &ItemValue,
+    moment: Beats,
+    onsets: impl Iterator<Item = Beats>,
+    end: Beats,
+) -> Beats {
+    let at_the_end = matches!(value, ItemValue::Sign(Some(sign)) if sign.words().is_some());
+    tidy(moment, onsets.chain(at_the_end.then_some(end)))
 }
 
 /// What of a part has to be worked out before its bars are written.
@@ -1154,7 +1168,7 @@ impl Writer<'_> {
         }
 
         let mut marks: Vec<form::Item> = Vec::new();
-        let onsets: Vec<Beats> = score
+        let events: Vec<Timed> = score
             .parts
             .iter()
             .enumerate()
@@ -1176,8 +1190,12 @@ impl Writer<'_> {
                     &self.analyses[part].metres[staff][index],
                 )
             })
-            .map(|event| event.onset)
             .collect();
+        let end = events
+            .iter()
+            .map(|event| event.end)
+            .max()
+            .unwrap_or_default();
         let mut longest = Beats::from_integer(0);
         for (part, held) in score.parts.iter().enumerate() {
             for (staff, held) in held.staves.iter().enumerate() {
@@ -1207,7 +1225,12 @@ impl Writer<'_> {
                         let directions = event.directions();
                         for at in 0..directions.len() {
                             if let Some((value, offset)) = score_item(directions, at) {
-                                let moment = tidy(onset + offset, onsets.iter().copied());
+                                let moment = tidy_item(
+                                    &value,
+                                    onset + offset,
+                                    events.iter().map(|event| event.onset),
+                                    end,
+                                );
                                 let beat = moment * i64::from(metre.beat_type().max(1)) + one;
                                 let mark = form::Item { beat, value };
                                 if !marks.contains(&mark) {

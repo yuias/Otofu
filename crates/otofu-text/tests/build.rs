@@ -552,3 +552,21 @@ fn every_fixture_shows_builds_and_shows_the_same() {
     assert!(count > 50, "{count} fixtures");
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
+
+#[test]
+fn a_sign_beside_very_short_notes_stays_where_it_is() {
+    let bar = "P: C4/4 D4/8 E4/16 F4/32 G4/64 A4\n";
+    // At the end of the bar, a hair after the last note, on that note, and on
+    // the one before it, a hair earlier.
+    for (sign, shown_as) in [
+        ("sign=fine", "sign@3=fine"),
+        ("sign@3=fine", "sign@3=fine"),
+        ("sign@2.9375=to-coda", "sign@2.9375=to-coda"),
+        ("sign@2.875=to-coda", "sign@2.875=to-coda"),
+    ] {
+        let score = built(&format!("part P\nbar 1 time=2/4 {sign}\n{bar}"));
+        let text = shown(&score);
+        assert!(text.contains(shown_as), "{sign}: {text}");
+        assert_eq!(shown(&built(&text)), text, "{sign}");
+    }
+}

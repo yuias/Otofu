@@ -19,7 +19,7 @@ use crate::build::score_mark;
 use crate::finding::Finding;
 use crate::form::{Item, ItemValue};
 use crate::place;
-use crate::show::{score_item, tidy};
+use crate::show::{score_item, tidy_item};
 
 /// Where the items of a bar stand among those at one moment.
 fn rank(value: &ItemValue) -> u8 {
@@ -56,6 +56,11 @@ fn found(score: &Score, bar: usize) -> Vec<Found> {
         }
     }
     let starts: Vec<Beats> = timed.iter().map(|held| held.1).collect();
+    let end = timed
+        .iter()
+        .map(|(event, onset, time)| *onset + event.whole_notes(time))
+        .max()
+        .unwrap_or_default();
     let mut found = Vec::new();
     for (event, onset, time) in timed {
         let directions = event.directions();
@@ -63,7 +68,7 @@ fn found(score: &Score, bar: usize) -> Vec<Found> {
             let Some((value, offset)) = score_item(directions, index) else {
                 continue;
             };
-            let moment = tidy(onset + offset, starts.iter().copied());
+            let moment = tidy_item(&value, onset + offset, starts.iter().copied(), end);
             found.push(Found {
                 event: event.id(),
                 index,
