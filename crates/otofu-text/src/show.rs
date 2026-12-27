@@ -926,7 +926,7 @@ struct InForce {
 }
 
 /// The clef at the start of a staff.
-fn first_clef(staff: &Staff) -> Clef {
+pub(crate) fn first_clef(staff: &Staff) -> Clef {
     let Some(measure) = staff.measures.first() else {
         return Clef::TREBLE;
     };

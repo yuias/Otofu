@@ -147,7 +147,7 @@ fn staves(score: &Score) -> impl Iterator<Item = &otofu_model::Staff> {
 
 /// The voice of `measure` that says how long it is, one that rests the whole
 /// bar saying nothing of it.
-fn longest(measure: &Measure, time: &TimeSignature) -> Option<(u8, Beats)> {
+pub(super) fn longest(measure: &Measure, time: &TimeSignature) -> Option<(u8, Beats)> {
     measure
         .voices
         .iter()

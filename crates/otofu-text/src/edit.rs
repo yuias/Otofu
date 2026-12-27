@@ -5,8 +5,9 @@
 //! share stays as the score holds it, so a line sent back changes nothing, and
 //! what the form cannot write lasts as long as the note that has it.
 //!
-//! The script is carried out from the top. A verb changes the bars themselves,
-//! and what stands between two verbs is done together: see `segment`.
+//! The script is carried out from the top. A verb changes the bars themselves
+//! and a header, `part` or `group` line the score around them, and what stands
+//! between two of these is done together: see `segment`.
 
 mod barlines;
 mod blocks;
@@ -19,6 +20,7 @@ mod lost;
 mod lyrics;
 mod marks;
 mod metre;
+mod parts;
 mod score;
 mod session;
 mod shown;
@@ -206,8 +208,8 @@ struct Run {
     metred: Metred,
 }
 
-/// Carries out the bar lines of `lines` and what stands under them, which no
-/// verb parts. The bar items come first, since the lines are laid out under the
+/// Carries out the bar lines of `lines` and what stands under them, which
+/// nothing parts. The bar items come first, since the lines are laid out under the
 /// metre and into the bars they leave. The lines go in together, so that a slur
 /// or a tie reaches over a barline whatever stands on it. What is written over
 /// the staff comes last, among the notes that are there then.
@@ -222,7 +224,7 @@ fn segment(
     }
     let count = work.score().measure_count();
     let mut written = read_shown(work.score());
-    let (blocks, added) = blocks(work.score(), &written, lines, broken, &mut run.findings);
+    let (blocks, added) = blocks(work.score(), lines, broken, &mut run.findings);
 
     // Bars are added as far as an item needs them, so that an item of an
     // earlier bar is read before the final barline moves.
@@ -438,28 +440,43 @@ fn carry_out(
     let mut work = Work::new(&document, font);
     let original = work.score().clone();
     let mut run = Run::default();
+    let mut groups = HashSet::new();
     let mut rest = &script.lines[..];
     loop {
-        let verb = rest
-            .iter()
-            .position(|line| matches!(line.statement, Statement::Verb(_)));
-        let (here, from_verb) = rest.split_at(verb.unwrap_or(rest.len()));
+        let step = rest.iter().position(|line| {
+            matches!(
+                line.statement,
+                Statement::Verb(_)
+                    | Statement::Header { .. }
+                    | Statement::Part { .. }
+                    | Statement::Group { .. }
+            )
+        });
+        let (here, from_step) = rest.split_at(step.unwrap_or(rest.len()));
         if let Err(refused) = segment(&mut work, here, broken, &mut run) {
             run.findings.extend(refused);
             break;
         }
-        let Some((
-            Line {
-                number,
-                statement: Statement::Verb(verb),
-            },
-            after,
-        )) = from_verb.split_first()
-        else {
+        let Some((Line { number, statement }, after)) = from_step.split_first() else {
             break;
         };
-        // What follows a verb that did nothing would speak of other bars.
-        if let Err(finding) = verbs::carry(&mut work, verb, *number, &mut run.metred, &mut run.lost)
+        let done = match statement {
+            Statement::Verb(verb) => {
+                verbs::carry(&mut work, verb, *number, &mut run.metred, &mut run.lost)
+            }
+            _ => parts::carry(
+                &mut work,
+                statement,
+                *number,
+                &mut groups,
+                &mut run.metred,
+                &mut run.lost,
+            ),
+        };
+        // What follows a line that did nothing would speak of other bars or
+        // parts. One that was not all read has had its error said.
+        if let Err(finding) = done
+            && !broken.contains(number)
         {
             run.findings.push(finding);
             break;
@@ -493,8 +510,9 @@ fn carry_out(
             notes: lost,
         });
     }
-    document.score = score;
     let mut notes = lost;
+    notes.extend(parts::follow(&mut document, &original, &score));
+    document.score = score;
     notes.extend(check(&document.score).into_iter().filter(|finding| {
         finding
             .position

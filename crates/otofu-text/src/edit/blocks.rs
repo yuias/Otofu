@@ -1,12 +1,9 @@
 use super::script_error;
-use super::shown::Written;
 use crate::build::At;
 use crate::finding::Finding;
-use crate::form::{
-    self, BarRef, ChordName, Field, Item, Line, PartItem, StaffRef, Statement, Syllable, Token,
-};
+use crate::form::{BarRef, ChordName, Item, Line, StaffRef, Statement, Syllable, Token};
 use crate::place;
-use otofu_model::{Clef, Score};
+use otofu_model::Score;
 use std::collections::HashSet;
 
 /// What the lines under one bar line of the script say.
@@ -21,28 +18,10 @@ pub(super) struct Block<'a> {
     pub(super) chords: Vec<(At, &'a [ChordName], usize)>,
 }
 
-fn unsupported(line: usize, what: &str) -> Finding {
-    script_error(
-        "bad-item",
-        line,
-        format!("changing {what} is not supported yet"),
-    )
-}
-
-fn same_item(held: &PartItem, said: &PartItem) -> bool {
-    let names = |clefs: &[Clef]| -> Vec<_> { clefs.iter().copied().map(form::clef_name).collect() };
-    match (held, said) {
-        (PartItem::Clefs(held), PartItem::Clefs(said)) => names(held) == names(said),
-        _ => held == said,
-    }
-}
-
 /// The blocks of the script, the bars it names found in `score`, and how many
-/// bars it adds after the last. A line that would change the header, a part or
-/// a group is refused.
+/// bars it adds after the last.
 pub(super) fn blocks<'a>(
     score: &Score,
-    written: &Written,
     lines: &'a [Line],
     broken: &HashSet<usize>,
     findings: &mut Vec<Finding>,
@@ -62,67 +41,6 @@ pub(super) fn blocks<'a>(
             continue;
         }
         match &line.statement {
-            Statement::Header { field, value } => {
-                let info = &score.info;
-                let held = match field {
-                    Field::Title => &info.title,
-                    Field::Subtitle => &info.subtitle,
-                    Field::Composer => &info.composer,
-                    Field::Arranger => &info.arranger,
-                    Field::Lyricist => &info.lyricist,
-                    Field::Copyright => &info.copyright,
-                };
-                let held = held.as_ref().filter(|held| !held.is_empty());
-                if value.as_ref().filter(|value| !value.is_empty()) != held {
-                    findings.push(unsupported(number, &format!("the {}", field.name())));
-                }
-            }
-            Statement::Part { id, part } => {
-                let shown = written.header.iter().find_map(|statement| match statement {
-                    Statement::Part {
-                        id: held,
-                        part: Some(spec),
-                    } if held == id => Some(spec),
-                    _ => None,
-                });
-                // What a line leaves out stays.
-                let same = match (part, shown) {
-                    (Some(part), Some(shown)) => {
-                        part.name
-                            .as_ref()
-                            .is_none_or(|name| shown.name.as_ref() == Some(name))
-                            && part
-                                .items
-                                .iter()
-                                .all(|item| shown.items.iter().any(|held| same_item(held, item)))
-                    }
-                    _ => false,
-                };
-                if !same {
-                    findings.push(unsupported(number, &format!("the part {id}")));
-                }
-            }
-            Statement::Group {
-                symbol,
-                first,
-                last,
-                name,
-            } => {
-                let same = written.header.iter().any(|statement| {
-                    matches!(statement, Statement::Group {
-                        symbol: held,
-                        first: from,
-                        last: to,
-                        name: called,
-                    } if held == symbol
-                        && from == first
-                        && to == last
-                        && (name.is_none() || called == name))
-                });
-                if !same {
-                    findings.push(unsupported(number, &format!("the group {first}-{last}")));
-                }
-            }
             Statement::Bar { bar, short, items } => {
                 let next = last.map_or(1, |last| last.saturating_add(added as u32 + 1));
                 let new = (added > 0)
@@ -252,8 +170,12 @@ pub(super) fn blocks<'a>(
                 }
                 block.chords.push((at, chords, number));
             }
-            // A verb ends the lines it is given.
-            Statement::Verb(_) | Statement::Comment(_) => {}
+            // The rest end the lines that are given.
+            Statement::Header { .. }
+            | Statement::Part { .. }
+            | Statement::Group { .. }
+            | Statement::Verb(_)
+            | Statement::Comment(_) => {}
         }
     }
     (blocks, added)

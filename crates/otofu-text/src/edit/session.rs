@@ -56,6 +56,18 @@ impl<'a> Work<'a> {
         })
     }
 
+    /// Changes the score where no command of the session does, which the
+    /// session is closed for and opened anew when next needed.
+    pub(super) fn change(&mut self, change: impl FnOnce(&mut Score)) {
+        if let Some(session) = self.session.take() {
+            self.score = session.score().clone();
+            self.font = Some(session.into_font());
+        }
+        change(&mut self.score);
+        self.score.assign_ids();
+        self.touched = true;
+    }
+
     pub(super) fn apply(&mut self, commands: Vec<Command>) -> Result<(), Vec<Finding>> {
         if commands.is_empty() {
             return Ok(());
@@ -216,7 +228,27 @@ pub(super) fn changed_bars(before: &Score, after: &Score) -> Vec<Range<usize>> {
             .flat_map(Event::ids)
             .collect()
     };
-    for (was, is) in before.parts.iter().zip(&after.parts) {
+    for is in &after.parts {
+        // Parts come and go, so they are told by their ids too.
+        let Some(was) = before.parts.iter().find(|was| was.id == is.id) else {
+            // A part that came in rests; what has been written into it counts.
+            for staff in &is.staves {
+                for (at, measure) in staff.measures.iter().enumerate() {
+                    let written =
+                        measure
+                            .voices
+                            .iter()
+                            .flat_map(|voice| &voice.events)
+                            .any(|event| {
+                                matches!(event, Event::Chord(_)) || !event.directions().is_empty()
+                            });
+                    if written {
+                        changed.insert(at);
+                    }
+                }
+            }
+            continue;
+        };
         for (was, is) in was.staves.iter().zip(&is.staves) {
             let held: HashMap<Id, &Measure> = was
                 .measures

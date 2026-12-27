@@ -17,8 +17,6 @@ pub(super) struct Shown {
 }
 
 pub(super) struct Written {
-    /// The lines before the first bar.
-    pub(super) header: Vec<Statement>,
     pub(super) bars: Vec<Shown>,
 }
 
@@ -32,10 +30,7 @@ pub(super) fn read_shown(score: &Score) -> Written {
             .expect("show names the parts there are");
         (part, staff.staff.map_or(0, |staff| staff - 1))
     };
-    let mut written = Written {
-        header: Vec::new(),
-        bars: Vec::new(),
-    };
+    let mut written = Written { bars: Vec::new() };
     for line in show::script(score, 0..score.measure_count(), &[]).lines {
         if let Statement::Bar { items, .. } = line.statement {
             written.bars.push(Shown {
@@ -44,8 +39,8 @@ pub(super) fn read_shown(score: &Score) -> Written {
             });
             continue;
         }
+        // The lines before the first bar are read from the score itself.
         let Some(bar) = written.bars.last_mut() else {
-            written.header.push(line.statement);
             continue;
         };
         match line.statement {

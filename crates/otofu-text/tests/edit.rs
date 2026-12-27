@@ -448,22 +448,9 @@ fn one_error_changes_nothing() {
 }
 
 #[test]
-fn what_is_not_supported_is_refused() {
+fn what_is_so_already_changes_nothing() {
     font_or_skip!();
     let before = built(MINUET);
-    for script in [
-        "title \"Another\"\n",
-        "part P2 \"Cello\" clefs=bass\n",
-        "part P1 clefs=bass,bass\n",
-    ] {
-        let findings = refused(&before, script);
-        assert!(
-            findings[0].message.contains("not supported yet"),
-            "{script}{}",
-            said(&findings)
-        );
-    }
-    // What is so already is no change.
     let outcome = edited(
         &before,
         "title \"Minuet in G\"\npart P1 \"Piano\"\nbar 2 key=G time=3/4 repeat=none line=regular\n",

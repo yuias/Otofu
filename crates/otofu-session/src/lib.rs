@@ -29,7 +29,7 @@ use otofu_engrave::layout::{Attached, MarkKind, MarkRole, Source};
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::place::{self, Spot};
 use otofu_engrave::staffpos;
-use otofu_engrave::{EngraveOptions, Layout, PageStyle, Parts, RestStyle, engrave, to_drawlist};
+use otofu_engrave::{EngraveOptions, Layout, PageStyle, RestStyle, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, BeamAction, Beats, Blank, BreathShape, CaesuraShape, Chord,
@@ -72,7 +72,7 @@ pub use marks::{
     MarkChange, PlaceMarks, RehearsalStyle, RepeatSign, StaffText, TempoText, TextKind,
 };
 // What a caller that addresses bars sets before it opens a session.
-pub use otofu_engrave::HideEmptyStaves;
+pub use otofu_engrave::{HideEmptyStaves, Parts};
 pub use rewrite::Rewritten;
 pub use typing::{
     Leave, TypeLine, TypePlace, TypeRefusal, TypeSpot, Typed, chord_name_paste, lyric_paste,
@@ -575,6 +575,11 @@ impl Session {
         session.layout = session.engrave();
         session.drawing = to_drawlist(&session.layout, &session.font);
         session
+    }
+
+    /// Closes the session and gives its font back, to open another with.
+    pub fn into_font(self) -> SmuflFont {
+        self.font
     }
 
     /// How many changes the document has had since it was opened: each applied

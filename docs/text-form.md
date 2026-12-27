@@ -193,8 +193,7 @@ grace notes and marks are those of notes; there is no `?` or `=`.
 
 `kick`, `snare`, `hihat`, `hihat-open` and `hihat-pedal` are read too.
 
-Write the hi-hat and cymbals in one voice and the drums in a second: the stems then part, and each
-keeps its shape of head. A chord of both kinds, as `[sn hh]`, is printed with one shape.
+Write the hi-hat and cymbals in one voice and the drums in a second, so that their stems part.
 
 ```otofu
 title "Rock beat"
@@ -336,9 +335,7 @@ Here `B4` and `A4` took `/8` from `D5/8`. Meant as a quarter, the last is writte
   `!cresc-end` in the other.
 - `P1.2v2: -` takes a voice out, `P1 lyrics: -` its lyrics, `P1.1 chords: -` the chord names.
 - The number after the last bar adds a bar, and the final barline moves to it.
-- `edit` cannot yet change titles, parts or groups. A header line that repeats what
-  is there is accepted. For such a change to a piece of your own, change the script and run `new`
-  again.
+- Titles, parts and groups are changed by their lines: see "Titles, parts and groups with `edit`".
 
 `--dry-run` writes nothing, and also prints the changed bars as they would read. `-o other.otofu`
 writes the result there and leaves the file. On any error nothing is written; put the lines named
@@ -353,3 +350,50 @@ In the web editor, they open the file again.
 | --- | --- |
 | `lost` | hint: this went with the edit, such as a glissando on a note you changed; tell the person. Where `show` has an `also has:` comment on a bar, `--dry-run` first names what would go |
 | `refused` | the score cannot take the change; the message says why, at times without naming a bar. Send fewer bars to find which |
+
+## Titles, parts and groups with `edit`
+
+Header, `part` and `group` lines are written as in a new script. What a line leaves out stays, and a
+line that says what is there changes nothing.
+
+| Write | Does |
+| --- | --- |
+| `title "New"`, `composer none` | sets a title line, or takes it off |
+| `part Vc "Cello" clefs=bass short="Vc."` | an id the score does not have adds a part, at the end; `before=Va` puts it above Va |
+| `part P1 "Vocals" short="Vo."` | renames; `short=` is the name beside later systems, so change it too |
+| `part Va clefs=alto` | the clef the part starts in. Notes keep their pitch, later clef changes stay |
+| `part Cl sounds=-M2` | a part that exists keeps its sound: notes and keys are written anew. `sounds=+P1` is concert pitch |
+| `part P1 none` | takes the part out |
+| `group bracket Vn-Vc "Strings"` | adds a group, or names the one there |
+
+- A new part rests in every bar, with the key, metre, barlines and endings of the others. Lines
+  further down the same script write into it, or `copy` does.
+- Add first and take out last: a score keeps one part at least.
+- After such a line, music needs its `bar` line again.
+- A group takes a new part in only where it lands between two of its parts. A new last part stands
+  outside: send the group line with the new last id. A group line takes the place of the groups of
+  its symbol that lie within it or cross it, so a bracket is widened by naming it anew; one around
+  it stays. Groups go only with their parts.
+- A part cannot be moved, nor be given more or fewer staves. Add a new part, copy the music over
+  and take the old one out.
+
+A piano piece of 16 bars for clarinet and cello instead, in one script:
+
+    part Cl "Clarinet in Bb" short="Cl." sounds=-M2
+    part Vc "Cello" clefs=bass short="Vc."
+    group bracket Cl-Vc
+    copy 1-16 P1.1 to 1 Cl
+    copy 1-16 P1.2 to 1 Vc
+    part P1 none
+
+`copy` keeps the sound, so the clarinet's notes are written a tone higher; after a pickup copy from
+bar 0 (`copy 0-16 P1.1 to 0 Cl`). Chords are copied as they are: `show` the file afterwards and
+write anew the bars where an instrument that plays one note at a time has one. Words copied with the
+notes stay with them; chord names of the part taken out go with it unless their staff was copied.
+
+For a piano on one staff, add `part P2 "Piano"`, copy `P1.1` to it, write the left hand as `P2v2:`
+lines, and take `P1` out.
+
+| Code | Do this |
+| --- | --- |
+| `respelled` | hint: the part's notes were written anew for its `sounds=`. To keep the written notes instead, send their lines again |
