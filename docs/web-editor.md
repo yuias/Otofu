@@ -711,6 +711,8 @@ current note selected.
 - A digit, `.`, `t` or `M` held down acts once, here and everywhere else.
 
 A wrong note is put right by playing the right one and then giving the length.
+A note missing right after a rest cannot be put in with `0`, which goes to that
+rest: put the note in first, then the rest before it.
 Where the rhythm is written first, press `M` on its first note and play the
 pitches one after the other. Playing again without Undo changes the next note.
 One key replaces a chord by one note, and keys held together make a chord; a tied
