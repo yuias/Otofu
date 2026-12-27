@@ -57,7 +57,7 @@ V lyrics2: And when
 P.1: r/4
 bar 1
 V: F4/4 G4 A4 Bb4
-V lyrics: ing light is com-
+V lyrics: ing light com- _
 V lyrics2: the eve- ning comes
 V chords: F@1 Bb@4
 P.1: [A3 C4]/1
@@ -76,9 +76,9 @@ P.1: [A3 C4 F4]/2.
 P.2: F2/2.
 ```
 
-`render --bars 5-8` draws the whole systems with those bars, so often more bars; it also takes
-`--page 2`, `--part P1` and `--paper letter`. `otofu export piece.otofu -o piece.musicxml` makes a
-file for other programs.
+Otofu breaks lines and pages; the text cannot set them. `render --bars 5-8` draws the whole systems
+with those bars; it also takes `--page 2`, `--part P1` and `--paper letter`.
+`otofu export piece.otofu -o piece.musicxml` writes MusicXML.
 
 ## 2. The form
 
@@ -98,7 +98,8 @@ in 6/8, beat 4 is the fourth eighth.
 
 **Transposing parts**: `key=` is the concert key; the notes are written as the player reads them.
 `sounds=` runs from written to sounding: `-M2` B flat clarinet or trumpet, `-m3` A clarinet, `-M6`
-alto sax, `-M9` tenor sax, `-P5` horn in F, `-P8` double bass.
+alto sax, `-M9` tenor sax, `-P5` horn in F, `-P8` double bass. Chord names over such a part are in
+its written pitch too, so put concert ones on the piano.
 
 ### Items on the bar line
 
@@ -130,7 +131,7 @@ No spaces around `=`; words go in straight quotes.
 | `grace{D5/8} C5/4`, `slash{D5/8} C5/4` | grace notes; they take no time |
 | `clef=bass C3/2` | clef from here on, on the first voice of a staff |
 
-Marks follow their note with no space, in the order `~` `)` `(` `!...`: `C5/4)!f!staccato`
+Marks follow their note unspaced, in the order `~` `)` `(` `!...`: `C5/4)!f!staccato`
 
 | Marks | |
 | --- | --- |
@@ -141,27 +142,27 @@ Marks follow their note with no space, in the order `~` `)` `(` `!...`: `C5/4)!f
 | Octave lines | `!8va ... !8va-end`, `!8vb`, `!15ma`, `!15mb`. Write the pitch that sounds |
 | Other | `!finger=1,3,5` from the lowest note up, `!staff=2` (drawn on the other staff of the part) |
 
-**Lyrics**: one syllable for each note that is struck in the voice. Rests, grace notes and notes a
+**Lyrics**: one syllable for each struck note of the voice. Rests, grace notes and notes a
 tie leads to take none. `Twin-` the word goes on, `*` no syllable, `~` a space within one syllable,
 `"-"` the letters themselves. `_` holds the syllable before: a line runs from it up to the verse's
-next syllable, through any `*`. Where no syllable follows, write `*` in place of the `_`.
+next syllable, through any `*` (above, `com-` has two notes). Where no syllable follows, write
+`*` in place of the `_`.
 
 **Not in the form**: glissando, trill line, cue notes, two-note tremolo, special noteheads, nested
 tuplets. `show` names what a file has of them (`% P1 also has: ...`); it stays while its notes do.
 
 ## 3. Change a score
 
-`otofu edit` changes a `.otofu` file. Make one of another file first:
-`otofu save song.musicxml -o song.otofu`.
+`otofu edit` changes a `.otofu` file; `otofu save song.musicxml -o song.otofu` makes one.
 
 1. `otofu show piece.otofu --bars 5-8` prints the bars as they are (`--part P1` for one part;
-   without `--bars`, the first 32). Run it again if the person may have saved since you looked.
+   without `--bars`, the first 32). Run it again if they may have saved since.
 2. Send only the lines that change, each under its `bar` line: `otofu edit piece.otofu -` reads them
    from standard input, a script file may stand for `-`, or give `-e 'bar 3' -e 'P1.2: C3/2.'`
    (single quotes keep the shell off `!` and `"`).
-3. It prints `piece.otofu: bar 3 changed`, then what was lost and what `lint` finds in the changed
-   bars. An `error` among these is in the file now: put it right with another edit. Look at which
-   bars are named: a `bar` line left out puts its lines in the bar above.
+3. It prints `piece.otofu: bar 3 changed`, names a bar you sent that is `as it was`, then says what
+   was lost and what `lint` finds. An `error` there is in the file: put it right with another edit.
+   Look at the bars named: a `bar` line left out puts its lines in the bar above.
 
 A refused script changes nothing. `--dry-run` writes nothing and prints the changed bars as they
 would read; `-o other.otofu` writes there and leaves the file. There is no undo.
@@ -176,10 +177,10 @@ P1.2: C3/4 [E3 G3 C4] [E3 G3 C4]
 - **A line says everything about its voice in that bar.** Start from the line `show` printed: a
   mark, tie, `(` or `)` that you leave out is taken off. A `clef=` at the start of the line stays;
   to undo it, write the old clef.
-- What you do not send stays, as do bar items, chord names and the lyrics of notes that stay.
+- What you do not send stays, as do bar items, chord names and lyrics of kept notes.
 - A slur or hairpin over two bars needs the lines of both.
 - `P1.2v2: -` takes a voice out, `P1 lyrics: -` its lyrics, `P1.1 chords: -` the chord names.
-- The number after the last bar adds a bar, and the final barline moves to it.
+- The number after the last bar adds a bar; the final barline moves to it.
 
 ### Bars, keys, titles and parts
 
@@ -201,7 +202,7 @@ Verbs, titles, `part` and `group` lines take no `bar` line.
 | `part Vc "Cello" clefs=bass short="Vc."` | a new id adds a part at the end; `before=Va` puts it above Va |
 | `part P1 "Vocals" short="Vo."` | renames; `short=` is the name beside later systems |
 | `part Va clefs=alto` | the clef the part starts in; notes keep their pitch |
-| `part Cl sounds=-M2` | writes notes and keys anew so that they sound the same; `sounds=+P1` is concert pitch |
+| `part Cl sounds=-M2` | writes notes, chord names and keys anew to sound the same; `sounds=+P1` is concert pitch |
 | `part P1 none` | takes the part out |
 | `group bracket Vn-Vc "Strings"` | adds a group, or names the one there |
 
@@ -227,8 +228,8 @@ transpose all -M2 with-key
 bar 1 tempo="Andante" rehearsal="A"
 ```
 
-Two bars of introduction for the song. In the script they are bars 0 and 1; afterwards `show` counts
-them 1 and 2, and the old pickup, filled with rests before its notes, is bar 3.
+Two bars of introduction for the song, sent as bars 0 and 1. `show` then counts them 1 and 2, and
+the old pickup, filled with rests before its notes, is bar 3.
 
 ```edit-song
 insert 2 before 0
@@ -240,7 +241,7 @@ P.1: [G3 Bb3 C4]/1
 P.2: C3/1
 ```
 
-The minuet for clarinet and cello instead:
+The minuet for clarinet and cello:
 
 ```edit
 part Cl "Clarinet in Bb" short="Cl." sounds=-M2
@@ -259,8 +260,8 @@ Vc: G3/2 A3/4
 - After a pickup, copy from bar 0. Chords are copied as they are: write anew the bars where one note
   must do, as bar 1 here.
 
-**If the person has the file open** in the desktop app, ask them to save before you edit and to open
-it again afterwards without saving over yours, or write with `-o`. The web editor: open it again.
+**If the person has the file open** in the desktop app, have them save before you edit and reopen it
+afterwards without saving over yours, or write with `-o`. In the web editor, reopen it.
 
 ## 4. When it is refused
 
@@ -271,14 +272,14 @@ error bar-short: bar 5 P1.1 (line 14): 2 1/2 beats written, 3 needed; 1/2 beat i
 
 Here `B4` and `A4` took `/8` from `D5/8`. Meant as a quarter, the last is written `A4/4`.
 
-Put the first error right before the others, which may follow from it, and send the whole script
-again. `lint` ends with 1 on an error. `lint` and `edit` take `--json`.
+Put the first error right first, as others may follow from it, and send the whole script again.
+`lint` ends with 1 on an error. `lint` and `edit` take `--json`.
 
 | Code | Do this |
 | --- | --- |
 | `bar-short` `bar-long` `voice-short` | add or take out length, or look for a value carried further than meant; a second voice is filled with `s` |
 | `no-value` | give the first note of the line a value |
-| `unknown-token` `bad-mark` `bad-item` `unwritable` | write what the message shows; keep an `x/` from `show` where it is |
+| `unknown-token` `bad-mark` `bad-item` `unwritable` `sign-missing` | write what the message shows; keep an `x/` from `show` where it is |
 | `tie-pitch` `tie-open` | after `~` comes the same pitch, with its sharp or flat; for a phrase use `( )` |
 | `slur-open` `line-open` `tuplet-count` | give every `(` its `)` and every `!cresc` its `!cresc-end`; `3{}` holds three equal parts |
 | `lyrics-count` `lyrics-held` | count the struck notes; use `_` and `*` |
@@ -293,13 +294,13 @@ again. `lint` ends with 1 on an error. `lint` and `edit` take `--json`.
 | `filled` | hint: rests were put into a pickup or a short last bar that is one no more |
 | `lost` | hint: this went with the edit; tell the person. `--dry-run` shows it first |
 | `respelled` | hint: the part was written anew for its `sounds=` |
-| `structure` `sign-missing` `tuplet-open` | a fault of a file: `otofu fix FILE --in-place` puts `structure` right; write the bar again for the others |
+| `structure` `tuplet-open` | a fault of a file: `otofu fix FILE --in-place`. A tuplet it leaves: send its line as `show` prints it, or written right |
 | `tie-gap` `word-open` `range` | hint: a tie to a note that is not next, a word not finished, a note the instrument lacks |
 | `empty-part` `overlap` | hint: a part with no notes; marks on top of each other (`lint --overlaps`) |
 
 ## 5. Several instruments and drums
 
-With a transposing part, a bracket, a second voice and a change of metre and key:
+A transposing part, a bracket, a second voice, and new metre and key:
 
 ```otofu
 part Cl "Clarinet in Bb" clefs=treble short="Cl." sounds=-M2
@@ -321,8 +322,8 @@ Va: F4/2.
 Vc: C3/4!8vb D3 E3!8vb-end
 ```
 
-On a staff with `clefs=percussion` a drum's name stands where a pitch would. Values, chords, ties,
-grace notes and marks are those of notes; there is no `?` or `=`.
+On a `clefs=percussion` staff a drum's name stands for a pitch. All else is as for notes; there is
+no `?` or `=`.
 
 `bd` bass drum, `sn` snare, `stick` side stick, `clap`, `hh` closed hi-hat, `hh-open`, `hh-pedal`
 (foot), `tom-high` `tom-mid` `tom-low` `tom-floor`, `crash`, `ride`, `bell` (of the ride), `splash`,

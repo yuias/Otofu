@@ -685,19 +685,33 @@ fn alter(
         let held = work.score().parts[at].transpose;
         let new = build::transpose_of(interval);
         if held.and_then(Interval::of) != new.and_then(Interval::of) {
-            let sung = work.score().parts[at]
-                .staves
-                .iter()
-                .flat_map(|staff| &staff.measures)
-                .flat_map(|measure| &measure.voices)
-                .flat_map(|voice| &voice.events)
-                .any(|event| matches!(event, Event::Chord(_)));
+            let events = || {
+                work.score().parts[at]
+                    .staves
+                    .iter()
+                    .flat_map(|staff| &staff.measures)
+                    .flat_map(|measure| &measure.voices)
+                    .flat_map(|voice| &voice.events)
+            };
+            let sung = events().any(|event| matches!(event, Event::Chord(_)));
+            let named = events()
+                .flat_map(Event::directions)
+                .any(|direction| matches!(direction.kind, DirectionKind::Harmony(_)));
             work.change(|score| retranspose(score, at, new));
-            if sung {
-                let what = format!(
-                    "its notes and key signatures are written anew for sounds={interval}, so \
-                     that it sounds as before"
-                );
+            if sung || named {
+                // Chord names are put over a part to be read with another as
+                // often as with its own notes, so where they went is said.
+                let what = match named {
+                    true => format!(
+                        "its notes, key signatures and chord names are written anew for \
+                         sounds={interval}, so that it sounds as before: the chord names are now \
+                         in its written pitch"
+                    ),
+                    false => format!(
+                        "its notes and key signatures are written anew for sounds={interval}, so \
+                         that it sounds as before"
+                    ),
+                };
                 lost.push(told("respelled", Some(&id), what));
             }
         }

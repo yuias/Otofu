@@ -532,3 +532,23 @@ fn what_a_part_line_cannot_do_is_refused() {
     let findings = refused(&before, "bar 1\npart G\nG: C4/1\n");
     assert_eq!(findings[0].code, "bar-order", "{}", said(&findings));
 }
+
+#[test]
+fn a_new_transposition_says_that_chord_names_follow() {
+    font_or_skip!();
+    let piece = |chords: &str| {
+        built(&format!(
+            "part Cl \"Clarinet\"\nbar 1 key=C\nCl: C4/1\n{chords}"
+        ))
+    };
+    let said =
+        |document: &Document| notes(&edited(document, "part Cl sounds=-M2\n"))[0].to_string();
+    assert!(said(&piece("Cl chords: C@1\n")).ends_with(
+        "Cl: its notes, key signatures and chord names are written anew for sounds=-M2, so that \
+         it sounds as before: the chord names are now in its written pitch"
+    ));
+    assert!(said(&piece("")).ends_with(
+        "Cl: its notes and key signatures are written anew for sounds=-M2, so that it sounds as \
+         before"
+    ));
+}

@@ -329,3 +329,40 @@ fn lint_names_a_tie_between_two_pitches() {
     );
     let _ = std::fs::remove_file(input);
 }
+
+#[test]
+fn fix_with_nothing_to_do_says_what_it_leaves() {
+    let path = saved("nothing");
+    let other = scratch("nothing-fixed.otofu");
+    let name = path.display();
+    let errors = "; the errors `otofu lint` finds are not for `fix` to put right";
+
+    let out = otofu(&["fix", "--in-place"], &[&path]);
+    assert_eq!(
+        text(&out.stdout),
+        format!("{name}: nothing to put right{errors}\n")
+    );
+    let out = otofu(&["fix"], &[&path, Path::new("-o"), &other]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        format!("{name}: nothing to put right{errors}; no file written\n")
+    );
+    assert!(!other.exists());
+
+    let input = musicxml("nothing-sound.musicxml", &[&[FAULTY[0]]]);
+    let sound = scratch("nothing-sound.otofu");
+    let out = otofu(&["save"], &[&input, Path::new("-o"), &sound]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let out = otofu(&["fix"], &[&sound, Path::new("-o"), &other]);
+    assert_eq!(
+        text(&out.stdout),
+        format!(
+            "{}: nothing to put right; no file written\n",
+            sound.display()
+        )
+    );
+    for path in [path, input, sound] {
+        let _ = std::fs::remove_file(path);
+    }
+}

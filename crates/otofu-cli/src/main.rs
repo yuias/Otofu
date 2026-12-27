@@ -702,7 +702,22 @@ fn fix(args: FixArgs) -> Result<()> {
     let done = otofu_document::repair(&mut document.score);
     let closed = otofu_text::check::close_tuplets(&mut document.score);
     if done.is_empty() && closed.is_empty() {
-        println!("{}: nothing to put right", args.input.display());
+        let errors = otofu_text::check(&document.score)
+            .iter()
+            .any(|finding| finding.severity == Severity::Error);
+        let left = match errors {
+            true => "; the errors `otofu lint` finds are not for `fix` to put right",
+            false => "",
+        };
+        // With `--in-place` the file asked for is there all the same.
+        let unwritten = match args.output {
+            Some(_) => "; no file written",
+            None => "",
+        };
+        println!(
+            "{}: nothing to put right{left}{unwritten}",
+            args.input.display()
+        );
         return Ok(());
     }
     for repair in &done {
