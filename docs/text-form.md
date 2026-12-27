@@ -161,7 +161,7 @@ tuplets. `show` names what a file has of them (`% P1 also has: ...`); it stays w
    (single quotes keep the shell off `!` and `"`).
 3. It prints `piece.otofu: bar 3 changed`, then what was lost and what `lint` finds in the changed
    bars. An `error` among these is in the file now: put it right with another edit. Look at which
-   bars it names: a `bar` line left out puts its lines in the bar above.
+   bars are named: a `bar` line left out puts its lines in the bar above.
 
 A refused script changes nothing. `--dry-run` writes nothing and prints the changed bars as they
 would read; `-o other.otofu` writes there and leaves the file. There is no undo.
@@ -209,9 +209,9 @@ Verbs, titles, `part` and `group` lines take no `bar` line.
   left them, and music needs a `bar` line again.
 - `copy` leaves the barlines, repeat signs, tempo and rehearsal marks of the bars it writes over.
 - `rebar` must leave whole bars: where it is refused, take in more bars, as far as the last.
-- A pickup and a short last bar are right only where they stand. When bars are put before the pickup
-  or after that last bar, it has to be full: `show` it, as numbers may have changed, and where it is
-  short send its lines with rests added, in the same script if `edit` refuses.
+- When bars are put before a pickup or after a short last bar, `edit` fills that bar with rests and
+  says so (`filled`); with no pickup left, bars are counted from 1. Any other edit that would leave
+  a bar short is refused, with what to write.
 - Intervals are `+` up or `-` down, `P` (unison, 4th, 5th, octave), `M` or `m` (the others), `A` or
   `d`, and a number: `+P8` an octave up, `+m3` a minor third up. For another key take the interval
   between the two: from G into F is `-M2 with-key`, which takes no staff name.
@@ -227,16 +227,17 @@ transpose all -M2 with-key
 bar 1 tempo="Andante" rehearsal="A"
 ```
 
-Two bars of introduction for the song: the pickup, now bar 2, is filled with rests before its notes.
+Two bars of introduction for the song. In the script they are bars 0 and 1; afterwards `show` counts
+them 1 and 2, and the old pickup, filled with rests before its notes, is bar 3.
 
 ```edit-song
 insert 2 before 0
-bar 2
-V: r/2 r/4 C4/8 E4
-V lyrics: The morn-
-V lyrics2: And when
-P.1: r/bar
-P.2: r/bar
+bar 0
+P.1: [A3 C4 F4]/1
+P.2: F2/1
+bar 1
+P.1: [G3 Bb3 C4]/1
+P.2: C3/1
 ```
 
 The minuet for clarinet and cello instead:
@@ -289,6 +290,7 @@ again. `lint` ends with 1 on an error. `lint` and `edit` take `--json`.
 | `bar-unknown` `bar-repeated` `bar-range` | name bars `show` has: `5`, `5-8`, `5-`, `#15` (by position), `all` |
 | `drum-staff` | drum names go on a staff with `clefs=percussion`, and pitches do not |
 | `refused` | the score cannot take the change, as the message says; send fewer bars to find which |
+| `filled` | hint: rests were put into a pickup or a short last bar that is one no more |
 | `lost` | hint: this went with the edit; tell the person. `--dry-run` shows it first |
 | `respelled` | hint: the part was written anew for its `sounds=` |
 | `structure` `sign-missing` `tuplet-open` | a fault of a file: `otofu fix FILE --in-place` puts `structure` right; write the bar again for the others |
