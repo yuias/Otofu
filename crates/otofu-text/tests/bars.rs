@@ -1,0 +1,659 @@
+//! Bar items, and bars put in, taken out, copied and divided again.
+
+use otofu_document::Document;
+use otofu_font::SmuflFont;
+use otofu_model::{
+    Accidental, Barline, Beats, Duration, EndingStop, Event, Key, Measure, TimeSignature,
+};
+use otofu_text::{Finding, Outcome, edit_text, from_text, show};
+
+macro_rules! font_or_skip {
+    () => {
+        if otofu_font::assets_dir().is_none() {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        }
+    };
+}
+
+fn built(text: &str) -> Document {
+    let score = from_text(text).unwrap_or_else(|findings| panic!("{}\n{text}", said(&findings)));
+    Document::new(score, Default::default())
+}
+
+fn said(findings: &[Finding]) -> String {
+    findings
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn tried(document: &Document, script: &str) -> Result<Outcome, Vec<Finding>> {
+    let assets = otofu_font::assets_dir().expect("assets");
+    let font = SmuflFont::load_bravura(&assets).expect("assets are there but unreadable");
+    edit_text(document.clone(), script, font)
+}
+
+/// The outcome of a script that is sound, on a document that still opens and
+/// has as many bars on every staff.
+fn edited(document: &Document, script: &str) -> Outcome {
+    let outcome =
+        tried(document, script).unwrap_or_else(|findings| panic!("{}\n{script}", said(&findings)));
+    let score = &outcome.document.score;
+    let problems = otofu_document::lint(score);
+    assert!(problems.is_empty(), "{problems:?}\n{script}");
+    for staff in score.parts.iter().flat_map(|part| &part.staves) {
+        assert_eq!(staff.measures.len(), score.measure_count(), "{script}");
+    }
+    outcome
+}
+
+fn refused(document: &Document, script: &str) -> Vec<Finding> {
+    match tried(document, script) {
+        Ok(_) => panic!("not refused:\n{script}"),
+        Err(findings) => findings,
+    }
+}
+
+/// The bar line `show` writes for the bar at `index`, and the lines under it.
+fn bar(document: &Document, index: usize) -> (String, Vec<String>) {
+    let text = show(&document.score, index..index + 1, &[]);
+    let mut lines = text.lines().skip_while(|line| !line.starts_with("bar "));
+    let head = lines.next().unwrap_or_default().to_string();
+    (head, lines.map(str::to_string).collect())
+}
+
+fn head(document: &Document, index: usize) -> String {
+    bar(document, index).0
+}
+
+fn lines(document: &Document, index: usize) -> Vec<String> {
+    bar(document, index).1
+}
+
+fn count(document: &Document) -> usize {
+    document.score.measure_count()
+}
+
+/// The measures of one bar, a staff at a time.
+fn measures(document: &Document, index: usize) -> impl Iterator<Item = &Measure> {
+    document
+        .score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .map(move |staff| &staff.measures[index])
+}
+
+const MINUET: &str = r#"title "Minuet in G"
+part P1 "Piano" clefs=treble,bass
+bar 1 key=G time=3/4
+P1.1: D5/4!mf G4/8( A4 B4 C5)
+P1.2: [G3 B3 D4]/2 A3/4
+bar 2
+P1.1: D5/4 G4!staccato G4!staccato
+P1.2: B3/2.
+bar 3
+P1.1: E5/4 C5/8( D5 E5 F#5)
+P1.2: C4/2.
+bar 4
+P1.1: G5/4 G4!staccato G4!staccato
+P1.2: B3/2.
+bar 5
+P1.1: C5/4 D5/8( C5 B4 A4)
+P1.2: A3/2.
+"#;
+
+#[test]
+fn later_lines_see_new_numbers() {
+    font_or_skip!();
+    let before = built(MINUET);
+    let outcome = edited(&before, "insert 2 after 4\nbar 5\nP1.1: C5/2.\n");
+    let after = &outcome.document;
+    assert_eq!(count(after), 7);
+    assert_eq!(lines(after, 4), ["P1.1: C5/2.", "P1.2: r/bar"]);
+    assert_eq!(lines(after, 5), ["P1.1: r/bar", "P1.2: r/bar"]);
+    assert_eq!(lines(after, 6), lines(&before, 4));
+    assert_eq!(head(after, 6), "bar 7 line=final");
+    // Bars that are only numbered anew have not changed.
+    let runs: Vec<_> = outcome
+        .changed
+        .iter()
+        .map(|run| (run.start, run.end))
+        .collect();
+    assert_eq!(runs, [(4, 6)]);
+
+    let script = "delete 2\nbar 2\nP1.1: E5/2.\ninsert 1 before 1\nbar 1\nP1.2: G3/2.\n";
+    let after = edited(&before, script).document;
+    assert_eq!(count(&after), 5);
+    assert_eq!(lines(&after, 0), ["P1.1: r/bar", "P1.2: G3/2."]);
+    assert_eq!(head(&after, 0), "bar 1 key=1# time=3/4");
+    assert_eq!(lines(&after, 1), lines(&before, 0));
+    // What was bar 3, and then bar 2, took the line.
+    assert_eq!(lines(&after, 2), ["P1.1: E5/2.", "P1.2: C4/2."]);
+
+    // Many at once, and a number that is no longer there.
+    let after = edited(&before, "insert 40 after 2\n").document;
+    assert_eq!(count(&after), 45);
+    assert_eq!(lines(&after, 42), lines(&before, 2));
+    let findings = refused(&before, "delete 5\nbar 9\nP1.1: E5/2.\n");
+    assert_eq!(findings[0].code, "bar-unknown", "{}", said(&findings));
+
+    // A line after a verb needs its bar said again.
+    let findings = refused(&before, "bar 2\ndelete 1\nP1.1: E5/2.\n");
+    assert_eq!(findings[0].code, "bar-order", "{}", said(&findings));
+}
+
+#[test]
+fn key_reaches_transposing_parts() {
+    font_or_skip!();
+    let before = built(
+        "part Cl \"Clarinet\" sounds=-M2\npart P \"Piano\" clefs=treble,bass\n\
+         bar 1 key=C\nbar 2\nCl: F4/1\nP.1: F4/1\nbar 3\n",
+    );
+    let after = edited(&before, "bar 2 key=G\n").document;
+    assert_eq!(head(&after, 1), "bar 2 key=1#");
+    // The clarinet writes a tone higher.
+    let keys: Vec<_> = measures(&after, 1)
+        .map(|measure| measure.attributes.key.clone())
+        .collect();
+    assert_eq!(keys, [3, 1, 1].map(|fifths| Some(Key::Fifths(fifths))));
+    // Every note stays and says its sign anew.
+    assert_eq!(lines(&after, 1), lines(&before, 1));
+    let signs: Vec<_> = measures(&after, 1)
+        .take(2)
+        .map(|measure| match &measure.voices[0].events[0] {
+            Event::Chord(chord) => chord.notes[0].accidental,
+            Event::Rest(_) => None,
+        })
+        .collect();
+    assert_eq!(signs, [Some(Accidental::Natural); 2]);
+
+    // The next change ends it, and what is so already changes nothing.
+    let after = edited(&before, "bar 3 key=Eb\nbar 1 key=D\n").document;
+    assert_eq!(head(&after, 0), "bar 1 key=2# time=4/4");
+    assert_eq!(head(&after, 2), "bar 3 key=3b line=final");
+    assert!(edited(&before, "bar 2 key=C\n").changed.is_empty());
+}
+
+#[test]
+fn time_that_later_bars_do_not_fit_names_rebar() {
+    font_or_skip!();
+    let before = built(MINUET);
+    let findings = refused(&before, "bar 2 time=2/4\n");
+    let first = &findings[0];
+    assert_eq!(
+        (first.code, first.bar, first.line),
+        ("bar-long", Some(2), Some(1)),
+        "{}",
+        said(&findings)
+    );
+    assert!(
+        first.message.contains("3 beats written, 2 needed"),
+        "{first}"
+    );
+    assert!(first.message.contains("`rebar 2-5 2/4`"), "{first}");
+
+    let findings = refused(&before, "bar 2 time=4/4\n");
+    assert_eq!(findings[0].code, "bar-short", "{}", said(&findings));
+
+    // Bars written anew to the new metre fit it, up to the old one.
+    let script = "bar 2 time=2/4\nP1.1: D5/2\nP1.2: B3/2\nbar 3 time=3/4\n";
+    let after = edited(&before, script).document;
+    assert_eq!(head(&after, 1), "bar 2 time=2/4");
+    assert_eq!(head(&after, 2), "bar 3 time=3/4");
+    assert_eq!(lines(&after, 1), ["P1.1: D5/2", "P1.2: B3/2"]);
+    assert_eq!(lines(&after, 3), lines(&before, 3));
+
+    // A bar of rests is as long as its metre.
+    let empty = built("part P\nbar 1\nbar 2\n");
+    let after = edited(&empty, "bar 1 time=5/8\n").document;
+    assert_eq!(head(&after, 0), "bar 1 key=C time=5/8");
+}
+
+#[test]
+fn time_changed_and_changed_back_in_one_script() {
+    font_or_skip!();
+    let before = built(MINUET);
+    for script in [
+        "bar 2 time=2/4\nbar 2 time=3/4\n",
+        "bar 1 time=4/4\nbar 1 time=3/4\n",
+        "bar 3 time=6/8\ninsert 1 after 5\nbar 3 time=3/4\ndelete 6\n",
+    ] {
+        let outcome = edited(&before, script);
+        assert!(outcome.changed.is_empty(), "{script}{:?}", outcome.changed);
+        assert_eq!(outcome.document.to_file(), before.to_file(), "{script}");
+    }
+}
+
+#[test]
+fn rebar_divides_the_music() {
+    font_or_skip!();
+    let before = built(
+        "part P\nbar 1 time=2/4\nP: C4/4 D4\nbar 2\nP: E4/4 F4\nbar 3\nP: G4/2\nbar 4\nP: A4/2\n",
+    );
+    let after = edited(&before, "rebar 1-4 4/4\n").document;
+    assert_eq!(count(&after), 2);
+    assert_eq!(lines(&after, 0), ["P: C4/4 D4 E4 F4"]);
+    assert_eq!(lines(&after, 1), ["P: G4/2 A4"]);
+
+    // Later lines count the bars there are now.
+    let after = edited(&before, "rebar 1-4 4/4\nbar 2\nP: B4/1\n").document;
+    assert_eq!(lines(&after, 1), ["P: B4/1"]);
+
+    // And back.
+    let there = edited(&before, "rebar 1-4 4/4\n").document;
+    let back = edited(&there, "rebar 1-2 2/4\n").document;
+    for index in 0..4 {
+        assert_eq!(lines(&back, index), lines(&before, index));
+    }
+
+    // Three quarters are not a whole number of half bars, unless the score ends
+    // there, where the last is filled out.
+    let waltz = built(MINUET);
+    let findings = refused(&waltz, "bar 1\nrebar 1-3 2/2\n");
+    assert_eq!(
+        (findings[0].code, findings[0].bar, findings[0].line),
+        ("refused", Some(1), Some(2)),
+        "{}",
+        said(&findings)
+    );
+    assert!(
+        findings[0].message.contains("whole number of 2/2"),
+        "{}",
+        said(&findings)
+    );
+    assert_eq!(count(&edited(&waltz, "rebar 1-5 2/4\n").document), 8);
+
+    // A bar that stops short of its metre is not copied into the middle.
+    let pickup = built("part P\nbar 0 short\nP: C4/4\nbar 1\nP: C4/1\nbar 2\nbar 3\n");
+    let findings = refused(&pickup, "copy 0 to 2\n");
+    assert!(
+        findings[0].message.contains("wrong length"),
+        "{}",
+        said(&findings)
+    );
+    assert_eq!((findings[0].bar, findings[0].line), (Some(2), Some(1)));
+    edited(&pickup, "copy 1 to 2\n");
+
+    // Nor a full one onto a single staff of a bar that is short.
+    let pickup = built("part A\npart B\nbar 0 short\nA: C4/4\nB: E4/4\nbar 1\nA: C4/1\nbar 2\n");
+    let findings = refused(&pickup, "copy 1 A to 0 A\n");
+    assert!(
+        findings[0].message.contains("(B: 1 beat written"),
+        "{}",
+        said(&findings)
+    );
+
+    // Nor onto a staff the source hid, or into a gathered rest, where `lint`
+    // does not look.
+    let mut unseen = built("part A\npart B\nbar 0 short\nA: C4/4\nbar 1\nbar 2\nbar 3\n");
+    for measure in &mut unseen.score.parts[1].staves[0].measures {
+        measure.hidden_in_source = true;
+    }
+    let findings = refused(&unseen, "copy 0 A to 2 B\n");
+    assert!(
+        findings[0].message.contains("wrong length"),
+        "{}",
+        said(&findings)
+    );
+    for staff in unseen
+        .score
+        .parts
+        .iter_mut()
+        .flat_map(|part| &mut part.staves)
+    {
+        staff.measures[2].multiple_rest = Some(2);
+    }
+    let findings = refused(&unseen, "copy 0 A to 2 B\n");
+    assert!(
+        findings[0].message.contains("wrong length"),
+        "{}",
+        said(&findings)
+    );
+
+    let free = built("part P\nbar 1 time=free\nP: C4/4\n");
+    let findings = refused(&free, "rebar 1 3/4\n");
+    assert_eq!((findings[0].code, findings[0].bar), ("refused", Some(1)));
+    assert!(
+        findings[0].message.contains("free time"),
+        "{}",
+        said(&findings)
+    );
+}
+
+#[test]
+fn endings_and_repeat_from_items() {
+    font_or_skip!();
+    let before = built(MINUET);
+    let script = "bar 1 repeat=start\nbar 3 ending=1\nbar 4 ending=1 repeat=end times=3\n\
+                  bar 5 ending=2\n";
+    let after = edited(&before, script).document;
+    assert_eq!(head(&after, 0), "bar 1 key=1# time=3/4 repeat=start");
+    assert_eq!(head(&after, 2), "bar 3 ending=1");
+    assert_eq!(head(&after, 3), "bar 4 repeat=end times=3 ending=1");
+    assert_eq!(head(&after, 4), "bar 5 ending=2 line=final");
+    // Every staff has the signs, and the brackets one start and one stop.
+    for measure in measures(&after, 2) {
+        assert_eq!(measure.ending_start, Some(vec![1]));
+        assert_eq!(measure.ending_stop, None);
+    }
+    for measure in measures(&after, 3) {
+        assert_eq!(measure.ending_start, None);
+        assert_eq!(measure.ending_stop, Some(EndingStop::Hooked));
+        assert_eq!(measure.right_barline, Barline::RepeatEnd);
+    }
+    for measure in measures(&after, 4) {
+        assert_eq!(measure.ending_start, Some(vec![2]));
+        assert_eq!(measure.ending_stop, Some(EndingStop::Open));
+    }
+    // What the edit wrote is taken back unchanged.
+    let text = show(&after.score, 0..count(&after), &[]);
+    assert!(edited(&after, &text).changed.is_empty());
+
+    let off = "bar 1 repeat=none\nbar 3 ending=none\nbar 4 ending=none repeat=none\n\
+               bar 5 ending=none\n";
+    let plain = edited(&after, off).document;
+    assert!(plain.score == before.score);
+
+    let findings = refused(&before, "bar 2 times=3\n");
+    assert!(
+        findings[0].message.contains("repeat=end"),
+        "{}",
+        said(&findings)
+    );
+    let findings = refused(&before, "bar 2 repeat=end line=double\n");
+    assert!(
+        findings[0].message.contains("repeat"),
+        "{}",
+        said(&findings)
+    );
+}
+
+#[test]
+fn a_tempo_is_replaced_and_taken_off() {
+    font_or_skip!();
+    let before = built(
+        "part P\nbar 1 tempo=\"Allegro\" metronome=4:96 rehearsal=\"A\"\nP: C4/2 D4\nbar 2\n\
+         P: E4/2 F4\n",
+    );
+    let after = edited(&before, "bar 1 tempo=\"Largo\"\n").document;
+    assert_eq!(
+        head(&after, 0),
+        "bar 1 key=C time=4/4 tempo=\"Largo\" metronome=4:96 rehearsal=\"A\""
+    );
+    let after = edited(&after, "bar 1 metronome=2:48 tempo=none rehearsal=none\n").document;
+    assert_eq!(head(&after, 0), "bar 1 key=C time=4/4 metronome=2:48");
+    let after = edited(&after, "bar 1 tempo=\"Lento\"\n").document;
+    assert_eq!(
+        head(&after, 0),
+        "bar 1 key=C time=4/4 tempo=\"Lento\" metronome=2:48"
+    );
+
+    // One on a later beat, beside the lines of the same bar.
+    let script = "bar 2 tempo-change@3=\"rit.\" sign=fine\nP: E4/4 E4 F4/2\n";
+    let after = edited(&before, script).document;
+    assert_eq!(
+        head(&after, 1),
+        "bar 2 tempo-change@3=\"rit.\" line=final sign@5=fine"
+    );
+    assert_eq!(lines(&after, 1), ["P: E4/4 E4 F4/2"]);
+    let off = edited(&after, "bar 2 tempo-change=none sign=none\n").document;
+    assert_eq!(head(&off, 1), "bar 2 line=final");
+    // A beat that has none keeps the one elsewhere.
+    assert!(
+        edited(&after, "bar 2 tempo-change@2=none\n")
+            .changed
+            .is_empty()
+    );
+
+    let findings = refused(&before, "bar 2 tempo@9=\"x\"\n");
+    assert_eq!(findings[0].code, "beat-range", "{}", said(&findings));
+}
+
+#[test]
+fn copy_over_the_end_adds_bars() {
+    font_or_skip!();
+    let before = built(MINUET);
+    let outcome = edited(&before, "copy 1-2 to 5\n");
+    let after = &outcome.document;
+    assert_eq!(count(after), 6);
+    assert_eq!(lines(after, 4), lines(&before, 0));
+    assert_eq!(lines(after, 5), lines(&before, 1));
+    assert_eq!(head(after, 5), "bar 6 line=final");
+
+    // From the number after the last, as a bar line adds one.
+    let after = edited(&before, "copy 1-3 to 6\n").document;
+    assert_eq!(count(&after), 8);
+    assert_eq!(lines(&after, 7), lines(&before, 2));
+    let findings = refused(&before, "copy 1 to 8\n");
+    assert_eq!(findings[0].code, "bar-unknown", "{}", said(&findings));
+
+    // One staff, on another one.
+    let after = edited(&before, "copy 2 P1.1 to 4 P1.2\n").document;
+    assert_eq!(lines(&after, 3)[0], lines(&before, 3)[0]);
+    assert_eq!(lines(&after, 3)[1], "P1.2: D5/4 G4!staccato G4!staccato");
+
+    // A part that transposes otherwise keeps the sound.
+    let parts = built("part Cl sounds=-M2\npart Fl\nbar 1\nCl: D4/1\nbar 2\n");
+    let after = edited(&parts, "copy 1 Cl to 2 Fl\n").document;
+    assert_eq!(lines(&after, 1), ["Cl: r/bar", "Fl: C4/1"]);
+}
+
+#[test]
+fn delete_every_bar_is_refused() {
+    font_or_skip!();
+    let before = built(MINUET);
+    for script in ["delete 1-5\n", "delete 1-2\ndelete 1-3\n"] {
+        let findings = refused(&before, script);
+        let line = script.lines().count();
+        assert_eq!(
+            (findings[0].code, findings[0].line),
+            ("refused", Some(line)),
+            "{}",
+            said(&findings)
+        );
+        assert!(
+            findings[0].message.contains("every bar"),
+            "{}",
+            said(&findings)
+        );
+    }
+}
+
+#[test]
+fn a_refusal_names_the_bar() {
+    font_or_skip!();
+    let before = built("part P\nbar 1 time=2/4\nbar 2\nbar 3 time=3/4\nbar 4\n");
+    // All or nothing: the lines before the refused one go too.
+    let findings = refused(&before, "insert 1 after 4\nbar 1\nP: C4/2\ncopy 2 to 3\n");
+    assert_eq!(
+        findings[0].to_string(),
+        "error refused: bar 3 (line 4): bar 2 is in 2/4 and bar 3 in 3/4: a copy goes into bars \
+         as long; rebar one of them first"
+    );
+    let findings = refused(&before, "bar 2 times=3\n");
+    assert_eq!(
+        (findings[0].bar, findings[0].line),
+        (Some(2), Some(1)),
+        "{}",
+        said(&findings)
+    );
+    // A verb that cannot be read, and what is after it left alone.
+    let findings = refused(&before, "bar 1\nP: C4/2\ninsert after 2\nbar 9\nP: C4/2\n");
+    assert_eq!(findings.len(), 1, "{}", said(&findings));
+    assert_eq!((findings[0].code, findings[0].line), ("bad-verb", Some(3)));
+}
+
+#[test]
+fn what_a_verb_cuts_is_named() {
+    font_or_skip!();
+    let before = built("part P\nbar 1\nP: C4/2 D4(!cresc\nbar 2\nP: E4/2) F4!cresc-end\nbar 3\n");
+    let notes = said(&edited(&before, "delete 2\n").notes);
+    assert!(notes.contains("the slur from bar 1"), "{notes}");
+    assert!(notes.contains("a hairpin"), "{notes}");
+    let tied = built("part P\nbar 1\nP: C#4/1~\nbar 2\nP: C#4/1\n");
+    let notes = said(&edited(&tied, "insert 1 after 1\n").notes);
+    assert!(notes.contains("the tie from bar 1"), "{notes}");
+}
+
+#[test]
+fn verbs_pass_over_a_part_without_staves() {
+    font_or_skip!();
+    let mut before = built("part A\npart B\nbar 1\nB: C4/1\nbar 2\nbar 3\n");
+    before.score.parts[0].staves.clear();
+    let assets = otofu_font::assets_dir().expect("assets");
+    for script in [
+        "delete 2\n",
+        "insert 1 before 1\n",
+        "copy 1 to 3\n",
+        "rebar 1-3 3/4\n",
+    ] {
+        let font = SmuflFont::load_bravura(&assets).expect("assets are there but unreadable");
+        let outcome = edit_text(before.clone(), script, font);
+        assert!(outcome.is_ok(), "{script}{:?}", outcome.err());
+    }
+}
+
+/// Verbs in a fixed random order on several staves, with a gathered rest and a
+/// part the source hid. No bar is ever too long or too short, and the document
+/// still opens.
+#[test]
+fn random_verbs_keep_every_bar_whole() {
+    font_or_skip!();
+    let mut script = String::from(
+        "part Cl \"Clarinet\" sounds=-M2\npart P \"Piano\" clefs=treble,bass\nbar 1 key=G\n",
+    );
+    script.push_str("Cl: A4/4( B4 C#5 D5~\nP.1: D5/2 E5/4. F#5/8\nP.2: G2/1~\n");
+    script.push_str("bar 2\nCl: D5/2) r\nP.1: 3{G5/4 F#5 E5} D5/2\nP.2: G2/2 D3\n");
+    script.push_str("bar 3 repeat=start\nCl: E5/8 F#5 G5 A5 B5/2\nP.1: C5/1~\nP.2: C3/2. C3/4\n");
+    script.push_str("bar 4 repeat=end\nP.1: C5/4 r r/2\nP.1v2: E4/1\nP.2: r/1\n");
+    // Rests in every part, which are gathered.
+    script.push_str("bar 5\nbar 6\nbar 7\nbar 8\nCl: G4/1\nP.1: B4/1\nP.2: G3/1\n");
+    let mut document = built(&script);
+    for staff in document
+        .score
+        .parts
+        .iter_mut()
+        .flat_map(|part| &mut part.staves)
+    {
+        staff.measures[4].multiple_rest = Some(3);
+    }
+    for measure in &mut document.score.parts[0].staves[0].measures {
+        measure.hidden_in_source = true;
+    }
+
+    // Every voice measured, since `lint` passes over hidden and gathered bars.
+    let wrong = |document: &Document| -> Vec<(usize, Beats, Beats)> {
+        let mut wrong = Vec::new();
+        for staff in document.score.parts.iter().flat_map(|part| &part.staves) {
+            let mut time = TimeSignature::new(4, 4);
+            for (index, measure) in staff.measures.iter().enumerate() {
+                if let Some(stated) = &measure.attributes.time {
+                    time = stated.clone();
+                }
+                for voice in &measure.voices {
+                    let whole = voice
+                        .events
+                        .iter()
+                        .all(|event| event.duration() == Duration::Measure);
+                    let length = voice.length(&time);
+                    if !whole && length != time.measure_length() {
+                        wrong.push((index, length, time.measure_length()));
+                    }
+                }
+            }
+        }
+        wrong
+    };
+    assert!(wrong(&document).is_empty());
+    let mut seed = 5_u64;
+    let mut next = move |bound: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as usize % bound.max(1)
+    };
+    // What `lint` calls a bar of the wrong length, which allows the short bar
+    // before a repeat sign that a part of the score may be divided into.
+    let faults = |document: &Document| -> Vec<String> {
+        let mut seen = document.score.clone();
+        for staff in seen.parts.iter_mut().flat_map(|part| &mut part.staves) {
+            for measure in &mut staff.measures {
+                measure.hidden_in_source = false;
+                measure.multiple_rest = None;
+            }
+        }
+        otofu_text::check::check(&seen)
+            .iter()
+            .filter(|finding| matches!(finding.code, "bar-long" | "bar-short"))
+            .map(ToString::to_string)
+            .collect()
+    };
+    // Inserted and deleted, divided again, copied.
+    let mut done = [0; 3];
+    for round in 0..60 {
+        let count = count(&document);
+        let first = next(count);
+        let last = (first + next(4)).min(count - 1);
+        let span = match first == last {
+            true => format!("#{}", first + 1),
+            false => format!("#{}-#{}", first + 1, last + 1),
+        };
+        let kind = round % 3;
+        let script = match kind {
+            0 => {
+                let added = 1 + next(3);
+                let gone = match added {
+                    1 => format!("#{}", first + 2),
+                    _ => format!("#{}-#{}", first + 2, first + 1 + added),
+                };
+                format!("insert {added} after #{}\ndelete {gone}\n", first + 1)
+            }
+            1 => {
+                let metre = ["2/4", "3/4", "3/8"][next(3)];
+                // Some runs of bars, and often the whole score or its end.
+                match next(3) {
+                    0 => format!("rebar {span} {metre}\n"),
+                    1 => format!("rebar #{}-#{count} {metre}\n", first + 1),
+                    _ => format!("rebar #1-#{count} {metre}\n"),
+                }
+            }
+            _ => {
+                let to = next(count + 1) + 1;
+                match next(2) {
+                    0 => format!("copy {span} to #{to}\n"),
+                    _ => format!("copy {span} P.1 to #{to} Cl\n"),
+                }
+            }
+        };
+        let Ok(outcome) = tried(&document, &script) else {
+            continue;
+        };
+        done[kind] += 1;
+        let mut after = edited(&document, &script).document;
+        assert!(outcome.document.score == after.score, "{script}");
+        assert!(faults(&after).is_empty(), "{script}{:?}", faults(&after));
+        if kind == 1 {
+            let back = format!("rebar #1-#{} 4/4\n", after.score.measure_count());
+            if tried(&after, &back).is_ok() {
+                after = edited(&after, &back).document;
+                assert!(
+                    faults(&after).is_empty(),
+                    "{script}{back}{:?}",
+                    faults(&after)
+                );
+            }
+        }
+        if kind == 0 {
+            assert!(wrong(&after).is_empty(), "{script}{:?}", wrong(&after));
+        }
+        // A score that has grown long is started over.
+        if after.score.measure_count() <= 40 {
+            document = after;
+        }
+    }
+    assert!(
+        done[0] > 15 && done[1] > 8 && done[2] > 8,
+        "{done:?} of 20 each"
+    );
+}

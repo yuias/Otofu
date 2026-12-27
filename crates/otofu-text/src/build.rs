@@ -880,6 +880,14 @@ fn draft<'a>(
                     line: number,
                 });
             }
+            Statement::Verb(verb) => findings.push(script_error(
+                "unknown-line",
+                number,
+                format!(
+                    "{} changes a score that exists, which new does not do; write the bars themselves",
+                    verb.word()
+                ),
+            )),
             Statement::Comment(_) => {}
         }
     }
@@ -1301,44 +1309,8 @@ impl Assembly<'_> {
                     true => length,
                     false => (item.beat - 1) / i64::from(time.beat_type().max(1)),
                 };
-                let (rank, mark) = match &item.value {
-                    ItemValue::Tempo(Some(text)) => (0, direction(words(text, false, true))),
-                    ItemValue::Metronome(Some(mark)) => (
-                        1,
-                        direction(DirectionKind::Metronome {
-                            beat: mark.beat,
-                            dots: mark.dots,
-                            per_minute: mark.per_minute.clone(),
-                            parentheses: false,
-                        }),
-                    ),
-                    ItemValue::TempoChange(Some(text)) => (
-                        2,
-                        Direction {
-                            placement: Some(Placement::Above),
-                            ..direction(words(text, true, false))
-                        },
-                    ),
-                    ItemValue::Rehearsal(Some(text)) => (
-                        3,
-                        direction(DirectionKind::Rehearsal {
-                            text: text.clone(),
-                            enclosure: Enclosure::Rectangle,
-                        }),
-                    ),
-                    ItemValue::Sign(Some(sign)) => (
-                        4,
-                        match sign.words() {
-                            None if *sign == form::Sign::Segno => direction(DirectionKind::Segno),
-                            None => direction(DirectionKind::Coda),
-                            // Words that end the bar stand against its barline.
-                            Some(said) => Direction {
-                                align: (moment == length).then_some(DirectionAlign::Right),
-                                ..direction(words(said, false, true))
-                            },
-                        },
-                    ),
-                    _ => continue,
+                let Some((rank, mark)) = score_mark(&item.value, moment == length) else {
+                    continue;
                 };
                 let in_words =
                     matches!(&item.value, ItemValue::Sign(Some(sign)) if sign.words().is_some());
@@ -2122,6 +2094,50 @@ fn print_signs(notes: &mut [Note], around: &Around) {
             .and_then(|pitch| otofu_model::Accidental::from_alter(pitch.alter_quarters / 2));
         note.accidental_parentheses = sign == SignMark::Bracketed;
     }
+}
+
+/// The direction a bar item puts over the top staff, and its place among those
+/// at one moment. `at_end` is whether it stands at the end of its bar.
+pub(crate) fn score_mark(value: &ItemValue, at_end: bool) -> Option<(u8, Direction)> {
+    Some(match value {
+        ItemValue::Tempo(Some(text)) => (0, direction(words(text, false, true))),
+        ItemValue::Metronome(Some(mark)) => (
+            1,
+            direction(DirectionKind::Metronome {
+                beat: mark.beat,
+                dots: mark.dots,
+                per_minute: mark.per_minute.clone(),
+                parentheses: false,
+            }),
+        ),
+        ItemValue::TempoChange(Some(text)) => (
+            2,
+            Direction {
+                placement: Some(Placement::Above),
+                ..direction(words(text, true, false))
+            },
+        ),
+        ItemValue::Rehearsal(Some(text)) => (
+            3,
+            direction(DirectionKind::Rehearsal {
+                text: text.clone(),
+                enclosure: Enclosure::Rectangle,
+            }),
+        ),
+        ItemValue::Sign(Some(sign)) => (
+            4,
+            match sign.words() {
+                None if *sign == form::Sign::Segno => direction(DirectionKind::Segno),
+                None => direction(DirectionKind::Coda),
+                // Words that end the bar stand against its barline.
+                Some(said) => Direction {
+                    align: at_end.then_some(DirectionAlign::Right),
+                    ..direction(words(said, false, true))
+                },
+            },
+        ),
+        _ => return None,
+    })
 }
 
 /// What a bar line says of the ends of its bar.

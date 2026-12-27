@@ -175,6 +175,51 @@ within one syllable, `"-"` the letters themselves.
 **Not in the form**: drum notes, glissando, trill line, cue notes, two-note tremolo, special
 noteheads, nested tuplets. `show` names them in a comment.
 
+## Bar items and whole bars with `edit`
+
+In an `edit` script a bar line changes what it names. An item not written stays.
+
+| Write | Does |
+| --- | --- |
+| `bar 5 key=F` | the concert key from bar 5 to the next change; every note keeps its pitch |
+| `bar 5 time=2/4` | the metre from bar 5 to the next change; the music stays in its bars. Where a bar no longer fits, the edit is refused: send the lines of those bars, or use `rebar` in place of `time=` |
+| `bar 5 repeat=start` | the repeat signs of this bar: `start`, `end`, `both`, `none` |
+| `bar 8 ending=1` | this bar is under that bracket; bars side by side with the same numbers share one |
+| `bar 4 line=double` | the barline at its end |
+| `bar 4 tempo="Largo"` | replaces the tempo on beat 1, or adds it; `metronome`, `tempo-change` and `rehearsal` alike |
+| `bar 4 tempo=none` | takes every tempo of the bar off; `tempo@3=none` the one on beat 3 |
+| `bar 9 sign=fine` | adds the sign; `sign=none` takes every sign of the bar off |
+
+A verb is a line of its own, with no `bar` line above it:
+
+| Verb | Does |
+| --- | --- |
+| `insert 2 after 4`, `insert 1 before 1` | empty bars on every staff |
+| `delete 9`, `delete 9-10` | takes bars out |
+| `copy 1-4 to 9` | writes bars 1 to 4 over bars 9 to 12 on every staff, adding bars at the end |
+| `copy 1-4 P1.1 to 9`, `copy 1-8 P1.1 to 1 P2` | one staff, over itself or another; a part that transposes otherwise keeps the sound |
+| `rebar 5-8 3/4` | changes the metre and divides the music again. `rebar 5 3/4`, one bar, goes on to the next change of metre |
+
+The script runs from the top. After a verb the lines count the bars as it left them, and need their
+`bar` line again:
+
+    insert 2 after 4
+    bar 5
+    P1.1: C5/4 D5 E5
+
+- Barlines, repeat signs, rehearsal marks and tempo belong to the bar: `copy` leaves those of the
+  bars it writes over.
+- A cut can part a tie, a slur or a hairpin; `edit` names it (`lost`).
+- `rebar` and `copy` are refused where they would leave a bar too short or too long. Where the bars
+  of `rebar` do not hold a whole number of new ones, take more in, as far as the last bar, which is
+  filled out with rests. `copy` takes full bars; a short one goes only where the whole bar is short. A
+  bar that stops short at a repeat sign, an ending or a double bar is allowed, as `lint` has it.
+- `transpose` cannot be done yet.
+
+| Code | Do this |
+| --- | --- |
+| `bad-verb` | write the verb as in the table; nothing after that line is looked at |
+
 ## Errors
 
 ```text
@@ -242,9 +287,9 @@ Here `B4` and `A4` took `/8` from `D5/8`. Meant as a quarter, the last is writte
   `!cresc-end` in the other.
 - `P1.2v2: -` takes a voice out, `P1 lyrics: -` its lyrics, `P1.1 chords: -` the chord names.
 - The number after the last bar adds a bar, and the final barline moves to it.
-- `edit` cannot yet change bar items, titles, parts or groups, nor insert, delete or transpose
-  bars. A header or bar line that repeats what is there is accepted. For such a change to a piece
-  of your own, change the script and run `new` again.
+- `edit` cannot yet change titles, parts or groups, nor transpose. A header line that repeats what
+  is there is accepted. For such a change to a piece of your own, change the script and run `new`
+  again.
 
 `--dry-run` writes nothing, and also prints the changed bars as they would read. `-o other.otofu`
 writes the result there and leaves the file. On any error nothing is written; put the lines named

@@ -1,62 +1,168 @@
 use crate::finding::Finding;
 use otofu_document::Document;
 use otofu_font::{NominalText, SmuflFont};
-use otofu_model::{Event, Id, Measure, Score, Voice};
-use otofu_session::{BarAt, BarRange, HideEmptyStaves, Rewritten, Session};
-use std::collections::{BTreeSet, HashSet};
+use otofu_model::{Command, Event, Id, Measure, Score, Voice};
+use otofu_session::{BarAt, BarRange, BarRefusal, HideEmptyStaves, Rewritten, Session};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
-pub(super) fn open(document: &Document, score: Score, font: SmuflFont) -> Session {
-    let mut document = document.clone();
-    document.score = score;
-    // Every bar has to be drawn to be found.
-    document.options.rests.consolidate = false;
-    document.options.system.hide_empty = HideEmptyStaves::Never;
-    Session::open(document, font, Box::new(NominalText))
+/// The score as the script has it so far, and the session that changes it,
+/// opened when the first change needs it since that engraves.
+pub(super) struct Work<'a> {
+    document: &'a Document,
+    /// What there is until the session is open.
+    score: Score,
+    font: Option<SmuflFont>,
+    session: Option<Session>,
+    /// Whether anything has been applied.
+    pub(super) touched: bool,
+}
+
+impl<'a> Work<'a> {
+    pub(super) fn new(document: &'a Document, font: SmuflFont) -> Self {
+        let mut score = document.score.clone();
+        score.assign_ids();
+        Self {
+            document,
+            score,
+            font: Some(font),
+            session: None,
+            touched: false,
+        }
+    }
+
+    pub(super) fn score(&self) -> &Score {
+        self.session.as_ref().map_or(&self.score, Session::score)
+    }
+
+    pub(super) fn session(&mut self) -> &mut Session {
+        let Self {
+            document,
+            score,
+            font,
+            session,
+            ..
+        } = self;
+        session.get_or_insert_with(|| {
+            let mut document = document.clone();
+            document.score = std::mem::take(score);
+            // A bar is named by the page, so every bar of every staff has to be
+            // on it, each by itself.
+            document.options.rests.consolidate = false;
+            document.options.system.hide_empty = HideEmptyStaves::Never;
+            document.options.parts = Default::default();
+            let font = font.take().expect("the session is opened once");
+            Session::open(document, font, Box::new(NominalText))
+        })
+    }
+
+    pub(super) fn apply(&mut self, commands: Vec<Command>) -> Result<(), Vec<Finding>> {
+        if commands.is_empty() {
+            return Ok(());
+        }
+        self.session().apply(commands).map_err(refused)?;
+        self.touched = true;
+        Ok(())
+    }
+
+    /// The first staff, by which a bar is chosen for what reaches every staff.
+    pub(super) fn first_staff(&self) -> Result<(usize, usize), String> {
+        let parts = &self.score().parts;
+        parts
+            .iter()
+            .position(|part| !part.staves.is_empty())
+            .map(|part| (part, 0))
+            .ok_or_else(|| "the score has no staff".to_string())
+    }
+
+    /// The range of the session that takes the bars of `bars` on the staves
+    /// from `from` to `to`, or on every staff where `stack` says so.
+    pub(super) fn range(
+        &mut self,
+        from: (usize, usize),
+        to: (usize, usize),
+        bars: Range<usize>,
+        stack: bool,
+    ) -> Result<BarRange, String> {
+        let at = |(part, staff), measure| BarAt {
+            part,
+            staff,
+            measure,
+        };
+        let range = BarRange {
+            from: at(from, bars.start),
+            to: at(to, bars.end.saturating_sub(1)),
+            stack,
+        };
+        // The session finds a range on the page. A bar it would take with a
+        // neighbour, or does not draw, must not pass for the one named.
+        let drawn = self.session().bars_spanned(&range);
+        match drawn {
+            Some(drawn) if drawn == range => Ok(range),
+            _ => Err("these bars cannot be reached one by one".to_string()),
+        }
+    }
+
+    /// Puts `count` empty bars on every staff before or after the bar at `at`.
+    pub(super) fn insert(&mut self, at: usize, after: bool, count: usize) -> Result<(), String> {
+        let staff = self.first_staff()?;
+        let start = at + usize::from(after);
+        let mut range = self.range(staff, staff, at..at + 1, false)?;
+        let mut after = after;
+        let mut held = 0;
+        while held < count {
+            let added = self
+                .session()
+                .insert_bars(&range, after)
+                .map_err(refusal_words)?;
+            self.apply(added.commands)
+                .map_err(|findings| findings[0].message.clone())?;
+            held += range.to.measure - range.from.measure + 1;
+            if held < count {
+                // A range adds as many bars as it holds, and what is in now is
+                // empty alike.
+                let take = (count - held).min(held);
+                range = self.range(staff, staff, start..start + take, false)?;
+                after = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds `count` empty bars after the last.
+    pub(super) fn add_bars(&mut self, count: usize) -> Result<(), String> {
+        let last = self
+            .score()
+            .measure_count()
+            .checked_sub(1)
+            .ok_or_else(|| "the score has no bar".to_string())?;
+        self.insert(last, true, count)
+            .map_err(|why| format!("no bar can be added: {why}"))
+    }
+}
+
+/// Why the session did nothing to bars, in the words of the text.
+pub(super) fn refusal_words(refusal: BarRefusal) -> String {
+    match refusal {
+        BarRefusal::EveryBar => "every bar would go, and a score keeps one at least",
+        BarRefusal::Uneven => "not every staff has as many bars",
+        BarRefusal::Metre => "a bar copied is not as long as the bar it would go in",
+        BarRefusal::Gone => "these bars cannot be reached",
+        BarRefusal::FreeTime => "the bars are in free time, which has no barlines to move",
+        BarRefusal::Crosses { number } => {
+            return format!(
+                "bar {number} holds something that cannot be cut at a new barline, such as a \
+                 tuplet or a length no note value writes"
+            );
+        }
+        BarRefusal::NotBars => "the copy of the bars could not be read",
+        BarRefusal::NoFirstEnding => "a second ending needs a first one before it",
+    }
+    .to_string()
 }
 
 pub(super) fn refused(what: impl std::fmt::Display) -> Vec<Finding> {
     vec![Finding::error("refused", what.to_string())]
-}
-
-/// Adds `count` empty bars after the last.
-pub(super) fn add_bars(session: &mut Session, mut count: usize) -> Result<(), Vec<Finding>> {
-    while count > 0 {
-        let score = session.score();
-        let part = score
-            .parts
-            .iter()
-            .position(|part| !part.staves.is_empty())
-            .ok_or_else(|| refused("the score has no staff"))?;
-        let last = score.parts[part].staves[0]
-            .measures
-            .len()
-            .checked_sub(1)
-            .ok_or_else(|| refused("the score has no bar"))?;
-        // A range adds as many bars as it holds.
-        let taken = count.min(last + 1);
-        let at = |measure| BarAt {
-            part,
-            staff: 0,
-            measure,
-        };
-        let range = BarRange {
-            from: at(last + 1 - taken),
-            to: at(last),
-            stack: false,
-        };
-        let added = session.insert_bars(&range, true).map_err(|refusal| {
-            refused(match refusal {
-                otofu_session::BarRefusal::Uneven => {
-                    "no bar can be added: the staves do not all have as many bars".to_string()
-                }
-                refusal => format!("no bar can be added: {refusal:?}"),
-            })
-        })?;
-        session.apply(added.commands).map_err(refused)?;
-        count -= taken;
-    }
-    Ok(())
 }
 
 /// Every voice of `next` that differs from that of `before`.
@@ -98,7 +204,8 @@ pub(super) fn rewritten(before: &Score, next: &Score) -> Vec<Rewritten> {
     voices
 }
 
-/// The runs of bars that differ between two scores.
+/// The runs of bars that differ between two scores, told by their ids, since
+/// bars come and go. A bar that is only numbered anew has not changed.
 pub(super) fn changed_bars(before: &Score, after: &Score) -> Vec<Range<usize>> {
     let mut changed = BTreeSet::new();
     let ids = |measure: &Measure| -> Vec<Id> {
@@ -111,11 +218,17 @@ pub(super) fn changed_bars(before: &Score, after: &Score) -> Vec<Range<usize>> {
     };
     for (was, is) in before.parts.iter().zip(&after.parts) {
         for (was, is) in was.staves.iter().zip(&is.staves) {
+            let held: HashMap<Id, &Measure> = was
+                .measures
+                .iter()
+                .map(|measure| (measure.id, measure))
+                .collect();
             for (at, is) in is.measures.iter().enumerate() {
-                let same = was
-                    .measures
-                    .get(at)
-                    .is_some_and(|was| was == is && ids(was) == ids(is));
+                let same = held.get(&is.id).is_some_and(|&was| {
+                    let mut was_numbered = was.clone();
+                    was_numbered.number = is.number;
+                    was_numbered == *is && ids(was) == ids(is)
+                });
                 if !same {
                     changed.insert(at);
                 }

@@ -880,7 +880,7 @@ impl Session {
 
     /// Splits in two each declared rest that runs over one of the measure
     /// indices `at`, given in ascending order.
-    pub(super) fn split_rests(&self, at: &[usize]) -> Vec<Command> {
+    pub fn split_rests(&self, at: &[usize]) -> Vec<Command> {
         let mut commands = Vec::new();
         for staff in self.score.parts.iter().flat_map(|part| &part.staves) {
             for (start, bar) in staff.measures.iter().enumerate() {

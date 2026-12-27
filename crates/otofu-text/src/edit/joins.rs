@@ -255,7 +255,7 @@ fn pair(score: &Score, staff: StaffAt, noted: &[Noted]) -> Paired {
     }
 }
 
-fn kind_name(kind: SpannerKind) -> &'static str {
+pub(super) fn kind_name(kind: SpannerKind) -> &'static str {
     match kind {
         SpannerKind::Tie => "tie",
         SpannerKind::Slur => "slur",
@@ -267,7 +267,7 @@ fn kind_name(kind: SpannerKind) -> &'static str {
 
 /// The ids of a part's events and grace notes, and of their notes, each with
 /// the event that holds it.
-fn holders(part: &otofu_model::Part) -> HashMap<Id, (Id, usize, usize, u8)> {
+pub(super) fn holders(part: &otofu_model::Part) -> HashMap<Id, (Id, usize, usize, u8)> {
     let mut holders = HashMap::new();
     for (staff, held) in part.staves.iter().enumerate() {
         for (bar, measure) in held.measures.iter().enumerate() {

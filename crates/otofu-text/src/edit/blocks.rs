@@ -3,7 +3,7 @@ use super::shown::Written;
 use crate::build::At;
 use crate::finding::Finding;
 use crate::form::{
-    self, BarRef, ChordName, Field, Item, PartItem, Script, StaffRef, Statement, Syllable, Token,
+    self, BarRef, ChordName, Field, Item, Line, PartItem, StaffRef, Statement, Syllable, Token,
 };
 use crate::place;
 use otofu_model::{Clef, Score};
@@ -12,6 +12,8 @@ use std::collections::HashSet;
 /// What the lines under one bar line of the script say.
 pub(super) struct Block<'a> {
     pub(super) bar: usize,
+    /// Of its first bar line.
+    pub(super) line: usize,
     pub(super) short: bool,
     pub(super) items: Vec<(&'a Item, usize)>,
     pub(super) voices: Vec<(At, &'a [Token], usize)>,
@@ -19,7 +21,7 @@ pub(super) struct Block<'a> {
     pub(super) chords: Vec<(At, &'a [ChordName], usize)>,
 }
 
-pub(super) fn unsupported(line: usize, what: &str) -> Finding {
+fn unsupported(line: usize, what: &str) -> Finding {
     script_error(
         "bad-item",
         line,
@@ -41,7 +43,7 @@ fn same_item(held: &PartItem, said: &PartItem) -> bool {
 pub(super) fn blocks<'a>(
     score: &Score,
     written: &Written,
-    script: &'a Script,
+    lines: &'a [Line],
     broken: &HashSet<usize>,
     findings: &mut Vec<Finding>,
 ) -> (Vec<Block<'a>>, usize) {
@@ -54,7 +56,7 @@ pub(super) fn blocks<'a>(
     let mut early = false;
     // A bar line that could not be placed takes its lines with it.
     let mut lost = false;
-    for line in &script.lines {
+    for line in lines {
         let number = line.number;
         if broken.contains(&number) && !matches!(line.statement, Statement::Bar { .. }) {
             continue;
@@ -164,6 +166,7 @@ pub(super) fn blocks<'a>(
                     .unwrap_or_else(|| {
                         blocks.push(Block {
                             bar: index,
+                            line: number,
                             short: false,
                             items: Vec::new(),
                             voices: Vec::new(),
@@ -249,7 +252,8 @@ pub(super) fn blocks<'a>(
                 }
                 block.chords.push((at, chords, number));
             }
-            Statement::Comment(_) => {}
+            // A verb ends the lines it is given.
+            Statement::Verb(_) | Statement::Comment(_) => {}
         }
     }
     (blocks, added)

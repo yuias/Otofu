@@ -4,7 +4,11 @@
 //! voice of the same bar, and only the difference is carried out. What the two
 //! share stays as the score holds it, so a line sent back changes nothing, and
 //! what the form cannot write lasts as long as the note that has it.
+//!
+//! The script is carried out from the top. A verb changes the bars themselves,
+//! and what stands between two verbs is done together: see `segment`.
 
+mod barlines;
 mod blocks;
 mod chords;
 mod directions;
@@ -14,28 +18,35 @@ mod lengths;
 mod lost;
 mod lyrics;
 mod marks;
+mod metre;
 mod score;
 mod session;
 mod shown;
 mod tokens;
+mod verbs;
 mod voices;
+mod words;
 
-use crate::check::check;
-use crate::finding::Finding;
-use crate::form::{self, Script};
-use crate::place;
-use blocks::blocks;
-use items::items;
-use lost::{OF_EVENTS, add_lost, place_named};
+use std::collections::{BTreeSet, HashSet};
+use std::ops::Range;
+
 use otofu_document::Document;
 use otofu_font::SmuflFont;
 use otofu_model::{Command, Event, Id, Score, Spanner, TimeSignature};
+
+use crate::check::check;
+use crate::finding::Finding;
+use crate::form::{self, Line, Script, Statement};
+use crate::place;
+use blocks::blocks;
+use items::items;
+use lost::{Lost, OF_EVENTS, add_lost, bar_of, measure_at, place_named};
+use metre::Metred;
 use score::metres;
-use session::{add_bars, changed_bars, open, refused, rewritten};
+use session::{Work, changed_bars, rewritten};
 use shown::{Written, read_shown};
-use std::collections::{BTreeSet, HashSet};
-use std::ops::Range;
 use voices::{Change, Orphaned};
+use words::words;
 
 /// What an edit came to.
 #[derive(Debug)]
@@ -50,7 +61,7 @@ pub struct Outcome {
 /// Carries `script` out on `document`. All of it goes in, or nothing does and
 /// every error is given.
 pub fn edit(document: Document, script: &Script, font: SmuflFont) -> Result<Outcome, Vec<Finding>> {
-    carry_out(document, script, &HashSet::new(), font)
+    carry_out(document, script, &HashSet::new(), true, font)
 }
 
 /// As [`edit`], on the text of a script, whose errors of reading are given with
@@ -76,16 +87,18 @@ pub fn edit_text(document: Document, text: &str, font: SmuflFont) -> Result<Outc
         !(staffless && words.contains(&"clefs=") && fault.finding.message.starts_with("clefs="))
     });
     if read.faults.is_empty() {
-        return carry_out(document, &read.script, &HashSet::new(), font);
+        return carry_out(document, &read.script, &HashSet::new(), true, font);
     }
-    // The reader is the one `new` reads with, which has no verbs.
-    for fault in &mut read.faults {
-        let message = &mut fault.finding.message;
-        if message.contains("which new does not do")
-            && let Some((verb, _)) = message.split_once(' ')
-        {
-            *message = format!("{verb} is not supported yet");
-        }
+    // What a verb that cannot be read would have done to the numbers of the
+    // bars is not known, so nothing after it is looked at.
+    let stop = read
+        .faults
+        .iter()
+        .filter(|fault| fault.finding.code == "bad-verb")
+        .filter_map(|fault| fault.finding.line)
+        .min();
+    if let Some(stop) = stop {
+        read.script.lines.retain(|line| line.number < stop);
     }
     let broken: HashSet<usize> = read
         .faults
@@ -122,7 +135,7 @@ pub fn edit_text(document: Document, text: &str, font: SmuflFont) -> Result<Outc
             finding
         })
         .collect();
-    if let Err(more) = carry_out(document, &read.script, &broken, font) {
+    if let Err(more) = carry_out(document, &read.script, &broken, false, font) {
         findings.extend(more);
     }
     findings.sort_by_key(|finding| finding.line);
@@ -184,30 +197,65 @@ impl Editing {
     }
 }
 
-fn carry_out(
-    mut document: Document,
-    script: &Script,
-    broken: &HashSet<usize>,
-    font: SmuflFont,
-) -> Result<Outcome, Vec<Finding>> {
-    let mut score = document.score.clone();
-    score.assign_ids();
-    let mut written = read_shown(&score);
-    let mut findings = Vec::new();
-    let (blocks, added) = blocks(&score, &written, script, broken, &mut findings);
-    let original = score.clone();
-    let mut font = Some(font);
-    let mut session = None;
-    if added > 0 {
-        let font = font.take().expect("the font is taken once");
-        let mut opened = open(&document, score, font);
-        add_bars(&mut opened, added)?;
-        score = opened.score().clone();
-        written = read_shown(&score);
-        session = Some(opened);
-    }
-    items(&score, &written, &blocks, &mut findings);
+/// What carrying a script out has come to so far.
+#[derive(Default)]
+struct Run {
+    findings: Vec<Finding>,
+    lost: Lost,
+    metred: Metred,
+}
 
+/// Carries out the bar lines of `lines` and what stands under them, which no
+/// verb parts. The bar items come first, since the lines are laid out under the
+/// metre and into the bars they leave. The lines go in together, so that a slur
+/// or a tie reaches over a barline whatever stands on it. What is written over
+/// the staff comes last, among the notes that are there then.
+fn segment(
+    work: &mut Work,
+    lines: &[Line],
+    broken: &HashSet<usize>,
+    run: &mut Run,
+) -> Result<(), Vec<Finding>> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let count = work.score().measure_count();
+    let mut written = read_shown(work.score());
+    let (blocks, added) = blocks(work.score(), &written, lines, broken, &mut run.findings);
+
+    // Bars are added as far as an item needs them, so that an item of an
+    // earlier bar is read before the final barline moves.
+    let mut have = count;
+    let append = |work: &mut Work, added: usize, line: usize| {
+        work.add_bars(added)
+            .map_err(|why| vec![script_error("refused", line, why)])
+    };
+    let mut queued = Vec::new();
+    for block in blocks.iter().filter(|block| !block.items.is_empty()) {
+        if block.bar >= have {
+            append(work, block.bar + 1 - have, block.line)?;
+            have = block.bar + 1;
+            written = read_shown(work.score());
+        }
+        items(
+            work,
+            &mut written,
+            block,
+            &mut queued,
+            &mut run.metred,
+            &mut run.findings,
+        );
+    }
+    if have < count + added {
+        let line = blocks
+            .iter()
+            .find(|block| block.bar >= have)
+            .map_or(0, |block| block.line);
+        append(work, count + added - have, line)?;
+        written = read_shown(work.score());
+    }
+
+    let score = work.score().clone();
     let metres = score
         .parts
         .iter()
@@ -245,7 +293,7 @@ fn carry_out(
         ids: Box::new(score.unminted()),
         before: score,
         written,
-        findings,
+        findings: Vec::new(),
         lost: Vec::new(),
         orphaned: Vec::new(),
         metres,
@@ -271,7 +319,6 @@ fn carry_out(
     editing.carry_lyrics(&blocks);
     editing.lyrics(&blocks);
     editing.chords(&blocks);
-    let count = original.measure_count();
     for block in &blocks {
         let here: Vec<&Change> = changes
             .iter()
@@ -288,13 +335,19 @@ fn carry_out(
         before,
         next,
         written,
-        mut findings,
-        mut lost,
+        findings,
+        lost,
         ..
     } = editing;
     if !findings.is_empty() {
-        findings.sort_by_key(|finding| finding.line);
-        return Err(findings);
+        run.findings.extend(findings);
+        return Ok(());
+    }
+    for finding in lost {
+        let at = finding
+            .position
+            .and_then(|position| measure_at(&before, position - 1));
+        run.lost.push((finding, at));
     }
 
     let voices = rewritten(&before, &next);
@@ -320,50 +373,30 @@ fn carry_out(
             attributes: is.attributes.clone(),
         })
         .collect();
-    if added == 0 && voices.is_empty() && !curved && attributes.is_empty() {
-        return Ok(Outcome {
-            document,
-            changed: Vec::new(),
-            notes: lost,
-        });
-    }
+    if !voices.is_empty() || curved || !attributes.is_empty() {
+        // `rewrite` replaces a run of bars in every staff at once.
+        let short = voices
+            .iter()
+            .max_by_key(|voice| voice.measure)
+            .filter(|voice| {
+                let staves = before.parts.iter().flat_map(|part| &part.staves);
+                staves
+                    .into_iter()
+                    .any(|staff| staff.measures.len() <= voice.measure)
+            });
+        if let Some(voice) = short {
+            let message = "this bar cannot be written: not every staff has as many bars";
+            return Err(vec![
+                Finding::error("refused", message).at_bar(&before, voice.measure),
+            ]);
+        }
+        let mut commands = work.session().rewrite(&voices, spanners);
+        commands.extend(attributes);
+        work.apply(commands)?;
 
-    let mut session = match session {
-        Some(session) => session,
-        None => open(
-            &document,
-            before.clone(),
-            font.take().expect("not yet taken"),
-        ),
-    };
-    // `rewrite` replaces a run of bars in every staff at once.
-    let short = voices
-        .iter()
-        .max_by_key(|voice| voice.measure)
-        .filter(|voice| {
-            let staves = before.parts.iter().flat_map(|part| &part.staves);
-            staves
-                .into_iter()
-                .any(|staff| staff.measures.len() <= voice.measure)
-        });
-    if let Some(voice) = short {
-        let message = "this bar cannot be written: not every staff has as many bars";
-        return Err(vec![
-            Finding::error("refused", message).at_bar(&before, voice.measure),
-        ]);
-    }
-    let mut commands = session.rewrite(&voices, spanners);
-    commands.extend(attributes);
-    if !commands.is_empty() {
-        session.apply(commands).map_err(refused)?;
-    }
-    document.score = session.score().clone();
-
-    let changed = changed_bars(&original, &document.score);
-    if !changed.is_empty() {
         // What `show` named in a bar and names no longer went with the edit.
-        let after = read_shown(&document.score);
-        let ids = place::part_ids(&document.score);
+        let after = read_shown(work.score());
+        let ids = place::part_ids(work.score());
         for (bar, (was, is)) in written.bars.iter().zip(&after.bars).enumerate() {
             for held in &was.also {
                 // The others are about where a mark or a curve stands, which
@@ -372,14 +405,94 @@ fn carry_out(
                 if is.also.contains(held) || !OF_EVENTS.contains(&held.1.as_str()) {
                     continue;
                 }
-                let mut finding =
-                    Finding::hint("lost", held.1.clone()).at_bar(&document.score, bar);
-                place_named(&mut finding, &document.score, &ids, &held.0);
-                add_lost(&mut lost, finding);
+                let mut finding = Finding::hint("lost", held.1.clone()).at_bar(work.score(), bar);
+                place_named(&mut finding, work.score(), &ids, &held.0);
+                run.lost.push((finding, measure_at(work.score(), bar)));
             }
         }
     }
+
+    // A bar the script calls short may be so under a new metre too.
+    for block in blocks.iter().filter(|block| block.short) {
+        let staves = work.score().parts.iter().flat_map(|part| &part.staves);
+        run.metred.short.extend(
+            staves
+                .filter_map(|staff| staff.measures.get(block.bar))
+                .map(|measure| measure.id),
+        );
+    }
+    words(work, &queued, &mut run.findings);
+    Ok(())
+}
+
+/// `whole` is whether these are all the lines of the script, so that what it
+/// leaves can be measured.
+fn carry_out(
+    mut document: Document,
+    script: &Script,
+    broken: &HashSet<usize>,
+    whole: bool,
+    font: SmuflFont,
+) -> Result<Outcome, Vec<Finding>> {
+    let mut work = Work::new(&document, font);
+    let original = work.score().clone();
+    let mut run = Run::default();
+    let mut rest = &script.lines[..];
+    loop {
+        let verb = rest
+            .iter()
+            .position(|line| matches!(line.statement, Statement::Verb(_)));
+        let (here, from_verb) = rest.split_at(verb.unwrap_or(rest.len()));
+        if let Err(refused) = segment(&mut work, here, broken, &mut run) {
+            run.findings.extend(refused);
+            break;
+        }
+        let Some((
+            Line {
+                number,
+                statement: Statement::Verb(verb),
+            },
+            after,
+        )) = from_verb.split_first()
+        else {
+            break;
+        };
+        // What follows a verb that did nothing would speak of other bars.
+        if let Err(finding) = verbs::carry(&mut work, verb, *number, &mut run.metred, &mut run.lost)
+        {
+            run.findings.push(finding);
+            break;
+        }
+        rest = after;
+    }
+    if whole && run.findings.is_empty() {
+        run.metred.settle(&mut work, &original, &mut run.findings);
+    }
+    if !run.findings.is_empty() {
+        run.findings.sort_by_key(|finding| finding.line);
+        return Err(run.findings);
+    }
+
+    let touched = work.touched;
+    let score = work.score().clone();
+    let mut lost = Vec::new();
+    for (mut finding, measure) in run.lost {
+        // Bars may have come or gone since it was lost.
+        if let Some(bar) = measure.and_then(|measure| bar_of(&score, measure)) {
+            finding = finding.at_bar(&score, bar);
+        }
+        add_lost(&mut lost, finding);
+    }
     lost.sort_by_key(|finding| finding.position);
+    let changed = changed_bars(&original, &score);
+    if !touched || changed.is_empty() && score == original {
+        return Ok(Outcome {
+            document,
+            changed: Vec::new(),
+            notes: lost,
+        });
+    }
+    document.score = score;
     let mut notes = lost;
     notes.extend(check(&document.score).into_iter().filter(|finding| {
         finding

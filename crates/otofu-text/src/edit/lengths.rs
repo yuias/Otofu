@@ -5,32 +5,34 @@ use crate::build::{self};
 use otofu_model::{Beats, Duration, Event, Rest, Score, TimeSignature};
 use std::collections::BTreeMap;
 
-impl Editing {
-    /// How long the bar at `bar` is: its metre, or less where every voice
-    /// stops short.
-    pub(super) fn length(&self, bar: usize, time: &TimeSignature) -> Beats {
-        let voices = || {
-            self.next
-                .parts
+/// How long the bar at `bar` is: its metre, or less where every voice stops
+/// short.
+pub(super) fn bar_length(score: &Score, bar: usize, time: &TimeSignature) -> Beats {
+    let longest = score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .filter_map(|staff| staff.measures.get(bar))
+        .flat_map(|measure| &measure.voices)
+        .filter(|voice| {
+            !voice
+                .events
                 .iter()
-                .flat_map(|part| &part.staves)
-                .filter_map(|staff| staff.measures.get(bar))
-                .flat_map(|measure| &measure.voices)
-        };
-        let longest = voices()
-            .filter(|voice| {
-                !voice
-                    .events
-                    .iter()
-                    .all(|event| event.duration() == Duration::Measure)
-            })
-            .map(|voice| voice.length(time))
-            .max();
-        match longest {
-            Some(longest) if !time.is_printed() => longest,
-            Some(longest) => longest.min(time.measure_length()),
-            None => time.measure_length(),
-        }
+                .all(|event| event.duration() == Duration::Measure)
+        })
+        .map(|voice| voice.length(time))
+        .max();
+    match longest {
+        Some(longest) if !time.is_printed() => longest,
+        Some(longest) => longest.min(time.measure_length()),
+        None => time.measure_length(),
+    }
+}
+
+impl Editing {
+    /// [`bar_length`] with the lines in.
+    pub(super) fn length(&self, bar: usize, time: &TimeSignature) -> Beats {
+        bar_length(&self.next, bar, time)
     }
 
     /// Refuses a line that changes the rhythm of its voice and does not fill

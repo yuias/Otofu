@@ -63,9 +63,61 @@ pub enum Statement {
         staff: StaffRef,
         chords: Vec<ChordName>,
     },
+    /// A change of the bars themselves, which only `edit` carries out.
+    Verb(Verb),
     /// A line of its own that says nothing to a reader of the script.
     Comment(String),
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verb {
+    /// `count` empty bars on one side of `bar`.
+    Insert {
+        count: u32,
+        after: bool,
+        bar: BarRef,
+    },
+    Delete(Bars),
+    /// The bars written over those that start at `to`: every staff, or the one
+    /// `from` on itself or on `onto`.
+    Copy {
+        bars: Bars,
+        from: Option<StaffRef>,
+        to: BarRef,
+        onto: Option<StaffRef>,
+    },
+    /// The metre from the bars on, their music divided again.
+    Rebar {
+        bars: Bars,
+        beats: u8,
+        unit: u8,
+    },
+    /// What follows the word, which nothing carries out yet.
+    Transpose(String),
+}
+
+impl Verb {
+    pub fn word(&self) -> &'static str {
+        match self {
+            Self::Insert { .. } => "insert",
+            Self::Delete(_) => "delete",
+            Self::Copy { .. } => "copy",
+            Self::Rebar { .. } => "rebar",
+            Self::Transpose(_) => "transpose",
+        }
+    }
+}
+
+/// `5` or `5-8`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bars {
+    pub first: BarRef,
+    pub last: Option<BarRef>,
+}
+
+/// As many bars as one `insert` puts in, so that a slip of the hand does not
+/// run for ever.
+const INSERT_AT_MOST: u32 = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
@@ -623,7 +675,49 @@ impl fmt::Display for Statement {
                 write!(out, "{staff} chords")?;
                 listed(out, chords)
             }
+            Self::Verb(verb) => verb.fmt(out),
             Self::Comment(text) => write!(out, "% {text}"),
+        }
+    }
+}
+
+impl fmt::Display for Verb {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(self.word())?;
+        match self {
+            Self::Insert { count, after, bar } => {
+                let side = if *after { "after" } else { "before" };
+                write!(out, " {count} {side} {bar}")
+            }
+            Self::Delete(bars) => write!(out, " {bars}"),
+            Self::Copy {
+                bars,
+                from,
+                to,
+                onto,
+            } => {
+                write!(out, " {bars}")?;
+                if let Some(from) = from {
+                    write!(out, " {from}")?;
+                }
+                write!(out, " to {to}")?;
+                match onto {
+                    Some(onto) => write!(out, " {onto}"),
+                    None => Ok(()),
+                }
+            }
+            Self::Rebar { bars, beats, unit } => write!(out, " {bars} {beats}/{unit}"),
+            Self::Transpose(said) => write!(out, " {said}"),
+        }
+    }
+}
+
+impl fmt::Display for Bars {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.first.fmt(out)?;
+        match self.last {
+            Some(last) => write!(out, "-{last}"),
+            None => Ok(()),
         }
     }
 }
@@ -1171,6 +1265,65 @@ fn value_of(text: &str) -> Option<(NoteValue, u8)> {
     (dots <= 4).then_some((value, dots as u8))
 }
 
+/// `5` or `#15`.
+fn bar_of(text: &str) -> Option<BarRef> {
+    match text.strip_prefix('#') {
+        Some(position) => position
+            .parse()
+            .ok()
+            .filter(|&position| position > 0)
+            .map(BarRef::Position),
+        None => text.parse().ok().map(BarRef::Number),
+    }
+}
+
+fn bars_of(text: &str) -> Option<Bars> {
+    Some(match text.split_once('-') {
+        Some((first, last)) => Bars {
+            first: bar_of(first)?,
+            last: Some(bar_of(last)?),
+        },
+        None => Bars {
+            first: bar_of(text)?,
+            last: None,
+        },
+    })
+}
+
+/// `P1` or `P1.2`.
+fn staff_of(text: &str) -> Option<StaffRef> {
+    let (part, staff) = match text.split_once('.') {
+        Some((part, staff)) => (part, Some(staff.parse().ok().filter(|&staff| staff > 0)?)),
+        None => (text, None),
+    };
+    is_id(part).then(|| StaffRef {
+        part: part.to_string(),
+        staff,
+    })
+}
+
+/// What follows `copy`: the bars, a staff, `to`, a bar and a staff.
+fn copy_of(words: &[&str]) -> Option<Verb> {
+    let at = words.iter().position(|&word| word == "to")?;
+    let (bars, from) = match words[..at] {
+        [bars] => (bars, None),
+        [bars, from] => (bars, Some(staff_of(from)?)),
+        _ => return None,
+    };
+    let (to, onto) = match words[at + 1..] {
+        [to] => (to, None),
+        // A staff to put them on needs the staff they come from.
+        [to, onto] if from.is_some() => (to, Some(staff_of(onto)?)),
+        _ => return None,
+    };
+    Some(Verb::Copy {
+        bars: bars_of(bars)?,
+        from,
+        to: bar_of(to)?,
+        onto,
+    })
+}
+
 /// `3`, `3.5` or `2+1/3`.
 fn beat_of(text: &str) -> Option<Beats> {
     let digits = |text: &str| {
@@ -1369,12 +1522,7 @@ impl Reader {
         if let Some(field) = header {
             self.header(field, rest);
         } else if VERBS.contains(&word) {
-            self.fault(
-                "unknown-line",
-                format!(
-                    "{word} changes a score that exists, which new does not do; write the bars themselves"
-                ),
-            );
+            self.verb(first, rest);
         } else {
             match word {
                 "part" => self.part(cursor),
@@ -1386,6 +1534,63 @@ impl Reader {
                      (P1: C4/4 D4), and a bar with `bar 1`",
                 ),
             }
+        }
+    }
+
+    fn verb(&mut self, word: &str, rest: &str) {
+        // The lines that follow are not those of the bar before.
+        self.bar = None;
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        let (verb, usage) = match word {
+            "insert" => (
+                match words[..] {
+                    [count, side @ ("before" | "after"), bar] => count
+                        .parse()
+                        .ok()
+                        .filter(|count| (1..=INSERT_AT_MOST).contains(count))
+                        .zip(bar_of(bar))
+                        .map(|(count, bar)| Verb::Insert {
+                            count,
+                            after: side == "after",
+                            bar,
+                        }),
+                    _ => None,
+                },
+                "insert 4 after 8, or insert 2 before 1; 1000 bars at most",
+            ),
+            "delete" => (
+                match words[..] {
+                    [bars] => bars_of(bars).map(Verb::Delete),
+                    _ => None,
+                },
+                "delete 9, or delete 9-10",
+            ),
+            "copy" => (
+                copy_of(&words),
+                "copy 1-4 to 9, copy 1-4 P1.1 to 9, or copy 1-8 P1.1 to 1 P2",
+            ),
+            "rebar" => (
+                match words[..] {
+                    [bars, metre] => bars_of(bars).zip(metre.split_once('/')).and_then(
+                        |(bars, (beats, unit))| {
+                            let beats = beats.parse().ok().filter(|beats| (1..=64).contains(beats));
+                            let unit = unit.parse().ok().filter(|unit: &u8| unit.is_power_of_two());
+                            beats
+                                .zip(unit)
+                                .map(|(beats, unit)| Verb::Rebar { bars, beats, unit })
+                        },
+                    ),
+                    _ => None,
+                },
+                "rebar 5-8 3/4",
+            ),
+            "transpose" => (Some(Verb::Transpose(words.join(" "))), ""),
+            // A verb with something stuck to it, such as `delete:`.
+            _ => (None, "a verb and what it takes, with spaces: delete 9-10"),
+        };
+        match verb {
+            Some(verb) => self.push(Statement::Verb(verb)),
+            None => self.fault("bad-verb", format!("write {usage}")),
         }
     }
 
@@ -1504,16 +1709,7 @@ impl Reader {
     }
 
     fn bar_line(&mut self, mut cursor: Cursor) {
-        let number = cursor.word();
-        let bar = match number.strip_prefix('#') {
-            Some(position) => position
-                .parse()
-                .ok()
-                .filter(|&position| position > 0)
-                .map(BarRef::Position),
-            None => number.parse().ok().map(BarRef::Number),
-        };
-        let Some(bar) = bar else {
+        let Some(bar) = bar_of(cursor.word()) else {
             self.bar = None;
             self.fault("bar-order", "a bar line starts with its number: bar 1");
             return;

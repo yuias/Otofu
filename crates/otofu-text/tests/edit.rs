@@ -455,11 +455,7 @@ fn what_is_not_supported_is_refused() {
         "title \"Another\"\n",
         "part P2 \"Cello\" clefs=bass\n",
         "part P1 clefs=bass,bass\n",
-        "bar 1 key=D\n",
-        "bar 2 time=4/4\n",
-        "bar 2 tempo=\"Fast\"\n",
-        "bar 2 repeat=start\n",
-        "delete 2\n",
+        "transpose all +M2\n",
     ] {
         let findings = refused(&before, script);
         assert!(

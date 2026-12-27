@@ -162,7 +162,7 @@ fn nudge() -> Beats {
 
 /// `moment` as a beat can say it: the start of a note a hair away, else the
 /// nearest ninety-sixth, which has the halves and the triplets.
-fn tidy(moment: Beats, mut onsets: impl Iterator<Item = Beats>) -> Beats {
+pub(crate) fn tidy(moment: Beats, mut onsets: impl Iterator<Item = Beats>) -> Beats {
     let hair = Beats::new(1, 64);
     onsets
         .find(|&onset| distance(onset, moment) <= hair)
@@ -716,7 +716,7 @@ fn sign_of(kind: &DirectionKind) -> Option<form::Sign> {
 }
 
 /// The bar item a direction is, and its offset from its event.
-fn score_item(directions: &[Direction], index: usize) -> Option<(ItemValue, Beats)> {
+pub(crate) fn score_item(directions: &[Direction], index: usize) -> Option<(ItemValue, Beats)> {
     let direction = &directions[index];
     if let Some(sign) = sign_of(&direction.kind) {
         return Some((ItemValue::Sign(Some(sign)), direction.offset));
@@ -1744,12 +1744,31 @@ fn fingering(marks: &mut Vec<Mark>, chord: &Chord, unsaid: &mut Vec<&'static str
     }
 }
 
+/// The staff the concert key is read from: a pitched one that sounds as
+/// written where there is one.
+pub(crate) fn key_reference(score: &Score) -> Option<(usize, usize)> {
+    let staves = || {
+        score.parts.iter().enumerate().flat_map(|(part, held)| {
+            held.staves
+                .iter()
+                .enumerate()
+                .filter(|(_, staff)| first_clef(staff).shape != ClefShape::Percussion)
+                .map(move |(staff, _)| (part, staff))
+        })
+    };
+    let plain = |&(part, _): &(usize, usize)| {
+        score.parts[part]
+            .transpose
+            .is_none_or(|by| by.chromatic % 12 == 0)
+    };
+    staves().find(plain).or_else(|| staves().next())
+}
+
 /// The keys of every staff, as the bars are gone through.
 struct Keys {
     /// The written key in force, by part and staff.
     written: Vec<Vec<Key>>,
-    /// The staff the concert key is read from: a pitched one that sounds as
-    /// written where there is one.
+    /// As [`key_reference`] has it.
     reference: Option<(usize, usize)>,
     pitched: Vec<Vec<bool>>,
 }
@@ -1766,21 +1785,7 @@ impl Keys {
                     .collect()
             })
             .collect();
-        let staves = || {
-            pitched.iter().enumerate().flat_map(|(part, staves)| {
-                staves
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, pitched)| **pitched)
-                    .map(move |(staff, _)| (part, staff))
-            })
-        };
-        let plain = |&(part, _): &(usize, usize)| {
-            score.parts[part]
-                .transpose
-                .is_none_or(|by| by.chromatic % 12 == 0)
-        };
-        let reference = staves().find(plain).or_else(|| staves().next());
+        let reference = key_reference(score);
         Self {
             written: score
                 .parts
