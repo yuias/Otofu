@@ -43,6 +43,20 @@ pub struct Finding {
     /// by its position.
     #[serde(skip)]
     pub by_position: bool,
+    /// What a `range` finding says of its note, for folding them.
+    #[serde(skip)]
+    pub(crate) outside: Option<Outside>,
+}
+
+/// A note its part's instrument lacks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Outside {
+    /// The MIDI number it sounds, and how it is spelled.
+    pub midi: i32,
+    pub pitch: String,
+    pub below: bool,
+    /// The instrument and its range, as `Flute (B3 to D7)`.
+    pub of: String,
 }
 
 /// The codes whose message says which beat is meant, so that the place need
@@ -63,6 +77,7 @@ impl Finding {
             line: None,
             message: message.into(),
             by_position: false,
+            outside: None,
         }
     }
 

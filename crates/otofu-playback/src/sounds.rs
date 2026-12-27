@@ -395,7 +395,7 @@ pub fn part_sound(score: &Score, part: usize) -> PartSound {
     let Some(found) = score.parts.get(part) else {
         return PartSound { program: 0 };
     };
-    let words = words(&name_of(score, part));
+    let words = name_words(&part_name(score, part));
     let program = longest(&words, PROGRAMS).unwrap_or_else(|| {
         if has_lyrics(found) && VOICES.iter().any(|term| has(&words, term)) {
             52
@@ -449,7 +449,7 @@ pub fn drum_key(
         (B, 5) => Some(57),
         _ => None,
     });
-    at.or_else(|| longest(&words(&name_of(score, part)), DRUMS))
+    at.or_else(|| longest(&name_words(&part_name(score, part)), DRUMS))
         .unwrap_or(38)
 }
 
@@ -484,7 +484,9 @@ fn stated_sound(
         })
 }
 
-fn name_of(score: &Score, part: usize) -> String {
+/// What the part at `part` is called, or its group where the name is only its
+/// players' numbers. Empty where it has no name.
+pub fn part_name(score: &Score, part: usize) -> String {
     let Some(found) = score.parts.get(part) else {
         return String::new();
     };
@@ -515,7 +517,7 @@ fn has_lyrics(part: &Part) -> bool {
 /// The lower-case words of a text. Full-width Latin letters and spaces, as a
 /// Japanese keyboard types them, are folded to plain ones; digits, accidentals
 /// and punctuation separate words.
-fn words(text: &str) -> Vec<String> {
+pub fn name_words(text: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
     for c in text.chars() {
@@ -544,7 +546,7 @@ fn has(words: &[String], term: &str) -> bool {
         // Joined, so that "テナー・サックス" and "テナー サックス" read as one word.
         return words.concat().contains(term);
     }
-    let term: Vec<String> = self::words(term);
+    let term = name_words(term);
     let Some((last, head)) = term.split_last() else {
         return false;
     };

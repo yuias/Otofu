@@ -9,6 +9,7 @@ rust-version.workspace = true
 otofu-document.workspace = true
 otofu-font.workspace = true
 otofu-model.workspace = true
+otofu-playback.workspace = true
 otofu-session.workspace = true
 serde.workspace = true
 

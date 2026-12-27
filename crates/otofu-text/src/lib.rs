@@ -12,6 +12,7 @@ pub mod edit;
 pub mod finding;
 pub mod form;
 pub mod place;
+mod range;
 pub mod show;
 
 pub use build::{build, from_text};

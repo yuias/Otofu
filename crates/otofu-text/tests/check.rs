@@ -3,8 +3,8 @@
 
 use otofu_model::{
     Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Duration, Event, Hairpin,
-    Lyric, LyricAlign, Measure, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff,
-    Step, Syllabic, TimeSignature, TupletRatio, Voice,
+    Lyric, LyricAlign, Measure, NoteValue, NoteheadShape, Part, Pitch, Rest, Score, Spanner,
+    SpannerKind, Staff, Step, Syllabic, TimeSignature, Transpose, TupletRatio, Voice,
 };
 use otofu_text::{Finding, Severity, check, place};
 
@@ -867,4 +867,301 @@ fn says_once_that_a_file_gives_no_signs() {
     let mut third = one_staff(vec![bar(), bar(), bar()]);
     chord_at(&mut third, 0, 0).notes[0].accidental = Some(Accidental::Sharp);
     assert_eq!(check::report(&third, &check(&third)).len(), 2);
+}
+
+/// A score of one part of that name, holding one bar with these notes.
+fn named(name: &str, pitches: &[Pitch]) -> Score {
+    let mut events: Vec<Event> = pitches
+        .iter()
+        .map(|&pitch| Event::Chord(Chord::single(pitch, Duration::new(NoteValue::Quarter))))
+        .collect();
+    while events.len() < 4 {
+        events.push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    }
+    let mut score = one_staff(vec![measure(events)]);
+    score.parts[0].name = Some(name.to_string());
+    score
+}
+
+fn natural(step: Step, octave: i8) -> Pitch {
+    Pitch::new(step, 0, octave)
+}
+
+fn ranges(score: &Score) -> Vec<Finding> {
+    let mut found = check(score);
+    found.retain(|finding| finding.code == "range");
+    found
+}
+
+/// Whether a part of that name is said to lack the note.
+fn lacks(name: &str, pitch: Pitch) -> bool {
+    !ranges(&named(name, &[pitch])).is_empty()
+}
+
+fn words(score: &mut Score, text: &str) {
+    let kind = DirectionKind::Words {
+        text: text.to_string(),
+        italic: false,
+        bold: false,
+        size: None,
+    };
+    mark(score, 0, 0, kind);
+}
+
+#[test]
+fn finds_range() {
+    let score = named("Flute", &[natural(Step::G, 3)]);
+    let found = only(&score, "range");
+    assert_eq!(found.severity, Severity::Hint);
+    assert_eq!(
+        found.to_string(),
+        "hint range: bar 1 P1.1, beat 1: G3 is below the range of Flute (B3 to D7)"
+    );
+    assert!(!lacks("Flute", natural(Step::B, 3)));
+    assert!(!lacks("Flute", natural(Step::D, 7)));
+    assert!(lacks("Flute", natural(Step::E, 7)));
+}
+
+#[test]
+fn range_counts_the_sounding_pitch() {
+    // A written E3 sounds D3, the lowest a clarinet in B flat has.
+    let mut score = named("Clarinet in B\u{266d}", &[natural(Step::C, 3)]);
+    score.parts[0].transpose = Some(Transpose {
+        chromatic: -2,
+        diatonic: -1,
+        octave_change: 0,
+    });
+    assert_eq!(
+        only(&score, "range").message,
+        "the written C3 sounds Bb2, below the range of Clarinet in B\u{266d} (C#3 to Eb7)"
+    );
+    *chord_at(&mut score, 0, 0) =
+        Chord::single(natural(Step::E, 3), Duration::new(NoteValue::Quarter));
+    score.assign_ids();
+    assert!(ranges(&score).is_empty());
+}
+
+#[test]
+fn range_says_nothing_for_an_unknown_name() {
+    let low = natural(Step::C, 1);
+    for name in [
+        "Melody",
+        "",
+        "Woodwind",
+        "Strings",
+        "Percussion",
+        "Mallets",
+        "Part 1\nC / B\u{266d}",
+        // Instruments without a range that read much like one with.
+        "Bass Flute",
+        "Contrabass Clarinet",
+        "Alto Clarinet",
+        "Basset Horn",
+        "Corno di bassetto",
+        "Baritone Horn",
+        "Wagner Tuba",
+        "Viola da gamba",
+        "Violoncello piccolo",
+        "Piccolo Trumpet",
+        "Oboe d'amore",
+        "Electric Guitar",
+        "Recorder",
+        "Tenor Recorder",
+        "A. Flute",
+        "B. Cl.",
+        // Keys the sources' ranges are not of.
+        "Flute in G",
+        "Trumpet in D",
+        "E\u{266d} Cornet",
+        "Horn in A",
+        "Horn in E\u{266d}",
+        "Clarinet (in D)",
+        "Flute / Mallets",
+        "バスフルート",
+        "エレキギター",
+    ] {
+        assert!(!lacks(name, low), "{name:?}");
+    }
+}
+
+#[test]
+fn range_reads_the_name() {
+    let c1 = natural(Step::C, 1);
+    for name in [
+        "Flutes",
+        "Flute 1",
+        "2nd B\u{266d} Trumpet",
+        "Horn in F",
+        "Eb Alto Saxophone",
+        "F Horn",
+        "Trumpets in C",
+        "clarinet in A",
+        "B\u{266d} Bass Clarinet",
+        "Clarinet (in A)",
+        "Alto Flute in G",
+        "Violino II",
+        "Solo Cello (optional)",
+        "Kleine Flöte",
+        "ヴァイオリン",
+        "第1ヴィオラ",
+    ] {
+        assert!(lacks(name, c1), "{name:?}");
+    }
+    // Where a name lists several instruments, or does not tell which of them
+    // it means, the part may play what any of them has.
+    assert!(!lacks("Flute/Piccolo", natural(Step::C, 4)));
+    assert!(!lacks("Flute/Piccolo", natural(Step::C, 8)));
+    assert!(lacks("Flute/Piccolo", natural(Step::A, 3)));
+    assert!(!lacks("Clarinet (Bass Clarinet)", natural(Step::B, 1)));
+    assert!(lacks("Clarinet", natural(Step::B, 1)));
+    assert!(!lacks("Clarinet\nin B", natural(Step::A, 6)));
+    assert!(!lacks("B Clarinet", natural(Step::B, 1)));
+    assert!(!lacks("Trombone", natural(Step::F, 1)));
+    assert!(lacks("Tenor Trombone", natural(Step::F, 1)));
+    assert!(!lacks("Saxophone", natural(Step::D, 2)));
+    assert!(lacks("Alto Sax", natural(Step::D, 2)));
+    assert!(lacks("Contrabass", natural(Step::A, 0)));
+    assert!(!lacks("C. Bassoon", natural(Step::B, 0)));
+    // The source leaves the top of a guitar to the player.
+    assert!(!lacks("Guitar", natural(Step::C, 7)));
+    assert!(lacks("Guitar", natural(Step::D, 2)));
+}
+
+#[test]
+fn range_of_a_voice_needs_lyrics() {
+    let low = natural(Step::C, 1);
+    for name in ["Soprano", "Alto", "Tenor", "Bass", "Soprano\nAlto"] {
+        let mut score = named(name, &[low]);
+        assert!(ranges(&score).is_empty(), "{name:?} may be no voice");
+        sing(&mut score, 0, 0, "la", Syllabic::Single);
+        assert_eq!(ranges(&score).len(), 1, "{name:?}");
+    }
+    let mut score = named("Tenor\nBass", &[natural(Step::C, 2)]);
+    sing(&mut score, 0, 0, "la", Syllabic::Single);
+    assert!(ranges(&score).is_empty(), "a bass has it");
+    let mut score = named("Choir", &[low]);
+    sing(&mut score, 0, 0, "la", Syllabic::Single);
+    assert!(ranges(&score).is_empty());
+}
+
+#[test]
+fn range_is_dropped_where_the_part_changes() {
+    let low = natural(Step::G, 3);
+    let hinted = |name: &str, text: &str| {
+        let mut score = named(name, &[low]);
+        words(&mut score, text);
+        !ranges(&score).is_empty()
+    };
+    for text in [
+        "take piccolo",
+        "to Alto Flute",
+        "Picc.",
+        "muta in Sol",
+        "Flauto contralto",
+        "ピッコロに持ち替え",
+        "Natural Harmonic",
+    ] {
+        assert!(!hinted("Flute", text), "{text:?}");
+    }
+    for text in [
+        "dolce",
+        "a tempo",
+        "To Coda",
+        "Flute 1",
+        "cresc. poco a poco",
+    ] {
+        assert!(hinted("Flute", text), "{text:?}");
+    }
+    let mut drop = named("Guitar", &[natural(Step::D, 2)]);
+    words(&mut drop, "Tuning D-A-D-G-B-D");
+    assert!(ranges(&drop).is_empty());
+}
+
+#[test]
+fn range_of_a_part_written_at_the_octave() {
+    // Without a word of the octave, a double bass note may be meant to sound
+    // where it is written or an octave under it.
+    let written = natural(Step::E, 4);
+    assert!(!lacks("Double Bass", written));
+    assert!(lacks("Double Bass", natural(Step::E, 5)));
+    let mut stated = named("Double Bass", &[written]);
+    stated.parts[0].staves[0].measures[0].attributes.clef = Some(Clef {
+        octave_change: -1,
+        ..Clef::BASS
+    });
+    assert_eq!(ranges(&stated).len(), 1);
+    let mut stated = named("Double Bass", &[natural(Step::E, 5)]);
+    stated.parts[0].transpose = Some(Transpose {
+        chromatic: 0,
+        diatonic: 0,
+        octave_change: -1,
+    });
+    assert_eq!(
+        only(&stated, "range").message,
+        "the written E5 sounds E4, above the range of Double Bass (B0 to C4)"
+    );
+    // The same for a piccolo, which sounds above what is written.
+    assert!(!lacks("Piccolo", natural(Step::D, 4)));
+    assert!(lacks("Piccolo", natural(Step::C, 4)));
+}
+
+#[test]
+fn range_passes_over_notes_that_are_not_played_as_written() {
+    let low = natural(Step::C, 1);
+    let flute = || named("Flute", &[low]);
+    assert_eq!(ranges(&flute()).len(), 1);
+
+    let mut score = flute();
+    chord_at(&mut score, 0, 0).notes[0].visible = false;
+    assert!(ranges(&score).is_empty(), "hidden");
+
+    let mut score = flute();
+    chord_at(&mut score, 0, 0).cue = true;
+    assert!(ranges(&score).is_empty(), "cue");
+
+    let mut score = flute();
+    chord_at(&mut score, 0, 0).notes[0].head = NoteheadShape::Diamond;
+    assert!(ranges(&score).is_empty(), "harmonic");
+
+    let mut score = flute();
+    score.parts[0].staves[0].measures[0].attributes.clef = Some(Clef::PERCUSSION);
+    assert!(ranges(&score).is_empty(), "percussion");
+
+    // A note under an octave line is held as it sounds.
+    let mut score = named("Flute", &[natural(Step::C, 7), natural(Step::D, 7)]);
+    let from = chord_at(&mut score, 0, 0).id;
+    let to = chord_at(&mut score, 0, 1).id;
+    let kind = SpannerKind::OctaveLine { octaves: 1 };
+    score.parts[0].spanners.push(Spanner::new(kind, from, to));
+    assert!(ranges(&score).is_empty());
+}
+
+#[test]
+fn range_is_one_line_a_part() {
+    let notes = [
+        natural(Step::G, 3),
+        natural(Step::C, 5),
+        natural(Step::F, 3),
+    ];
+    let mut score = named("Flute", &notes);
+    let found = ranges(&score);
+    assert_eq!(found.len(), 2, "each note is a finding of its own");
+    assert_eq!(
+        check::report(&score, &found),
+        [
+            "hint range: P1: 2 notes are below the range of Flute (B3 to D7), the lowest F3; the \
+          first: bar 1 P1.1, beat 1"
+        ]
+    );
+
+    *chord_at(&mut score, 0, 1) =
+        Chord::single(natural(Step::G, 7), Duration::new(NoteValue::Quarter));
+    score.assign_ids();
+    assert_eq!(
+        check::report(&score, &ranges(&score)),
+        [
+            "hint range: P1: 3 notes are outside the range of Flute (B3 to D7), the lowest F3, \
+          the highest G7; the first: bar 1 P1.1, beat 1"
+        ]
+    );
 }

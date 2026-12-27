@@ -4,14 +4,15 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use otofu_model::{
-    Accidental, Barline, Beats, DirectionKind, Duration, Event, Hairpin, Id, Lyric, Measure,
-    NotePlacement, Pitch, Placement, Score, Spanner, SpannerKind, Staff, Syllabic, TimeSignature,
-    Voice,
+    Accidental, Barline, Beats, Clef, ClefShape, DirectionKind, Duration, Event, Hairpin, Id, Key,
+    Lyric, Measure, NotePlacement, NoteheadShape, Pitch, Placement, Score, Spanner, SpannerKind,
+    Staff, Syllabic, TimeSignature, Voice,
 };
 
-use crate::finding::Finding;
+use crate::finding::{Finding, Outside};
 use crate::form::pitch_name;
 use crate::place;
+use crate::range::Range;
 
 /// Checks the music of `score`. A finding about one bar says which; the order
 /// is that of the bars, with what concerns a whole part last.
@@ -32,6 +33,7 @@ pub fn check(score: &Score) -> Vec<Finding> {
     lines(&score, &bars, &mut findings);
     words(&score, &bars, &mut findings);
     signs(&mut score, &notes, &mut findings);
+    ranges(&score, &notes, &mut findings);
     empty_parts(&score, &mut findings);
     findings.sort_by_key(|finding| finding.position.unwrap_or(usize::MAX));
     findings
@@ -51,12 +53,26 @@ pub fn report(score: &Score, findings: &[Finding]) -> Vec<String> {
     };
     let voices = of("voice-short");
     let signs = of("sign-missing");
+    let outside = of("range");
     let no_signs = signs.len() > 1 && !has_a_sign(score);
 
     let mut lines = Vec::new();
     let (mut voices_said, mut signs_said) = (false, false);
+    let mut ranges_said = HashSet::new();
     for finding in findings {
         match finding.code {
+            "range" => {
+                let of_part: Vec<&Finding> = outside
+                    .iter()
+                    .copied()
+                    .filter(|other| other.part == finding.part)
+                    .collect();
+                if of_part.len() == 1 {
+                    lines.push(finding.to_string());
+                } else if ranges_said.insert(&finding.part) {
+                    lines.push(outside_line(&of_part));
+                }
+            }
             "voice-short" if voices.len() > 1 => {
                 if !std::mem::replace(&mut voices_said, true) {
                     let places: Vec<String> = voices
@@ -91,6 +107,44 @@ pub fn report(score: &Score, findings: &[Finding]) -> Vec<String> {
         }
     }
     lines
+}
+
+/// One line for the notes of a part outside its range: how many, how far they
+/// go, and where the first is.
+fn outside_line(findings: &[&Finding]) -> String {
+    let notes: Vec<&Outside> = findings
+        .iter()
+        .filter_map(|finding| finding.outside.as_ref())
+        .collect();
+    let lowest = notes
+        .iter()
+        .filter(|note| note.below)
+        .min_by_key(|n| n.midi);
+    let highest = notes
+        .iter()
+        .filter(|note| !note.below)
+        .max_by_key(|n| n.midi);
+    let (side, far) = match (lowest, highest) {
+        (Some(low), Some(high)) => (
+            "outside",
+            format!("the lowest {}, the highest {}", low.pitch, high.pitch),
+        ),
+        (Some(low), None) => ("below", format!("the lowest {}", low.pitch)),
+        (None, Some(high)) => ("above", format!("the highest {}", high.pitch)),
+        (None, None) => ("outside", String::new()),
+    };
+    let first = findings[0];
+    let beat = first
+        .beat
+        .as_ref()
+        .map_or(String::new(), |beat| format!(", beat {beat}"));
+    format!(
+        "hint range: {}: {} notes are {side} the range of {}, {far}; the first: {}{beat}",
+        first.part.as_deref().unwrap_or_default(),
+        findings.len(),
+        notes.first().map_or("", |note| note.of.as_str()),
+        first.place()
+    )
 }
 
 /// Whether any note of the score has a sign printed.
@@ -884,6 +938,77 @@ fn signs(score: &mut Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Find
         }
         finding
     }));
+}
+
+/// `range`. Heads other than the usual one stand for something else than the
+/// pitch they are on, as the diamond of a harmonic does, and a cue note is
+/// another instrument's.
+fn ranges(score: &Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Finding>) {
+    for (part, held) in score.parts.iter().enumerate() {
+        let Some(range) = Range::of(score, part) else {
+            continue;
+        };
+        let transposed = held.transpose.is_some_and(|by| {
+            (i32::from(by.chromatic) + 12 * i32::from(by.octave_change)).abs() >= 12
+        });
+        for staff in &held.staves {
+            let mut clef = Clef::TREBLE;
+            for measure in &staff.measures {
+                clef = measure.attributes.clef.unwrap_or(clef);
+                for voice in &measure.voices {
+                    for event in &voice.events {
+                        clef = event.clef_change().unwrap_or(clef);
+                        let Event::Chord(chord) = event else {
+                            continue;
+                        };
+                        if chord.cue
+                            || measure.hidden_in_source
+                            || clef.shape == ClefShape::Percussion
+                        {
+                            continue;
+                        }
+                        let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+                        for note in graces.chain(&chord.notes) {
+                            let Some(written) = note.pitch() else {
+                                continue;
+                            };
+                            if !note.visible || note.head != NoteheadShape::Normal {
+                                continue;
+                            }
+                            let midi = held.sounding(written);
+                            let stated = transposed || clef.octave_change != 0;
+                            let (Some(below), Some(at)) =
+                                (range.misses(midi, stated), notes.get(&note.id))
+                            else {
+                                continue;
+                            };
+                            let sounding = held
+                                .transpose
+                                .map_or(written, |by| written.transposed(by, &Key::default()));
+                            let pitch = pitch_name(sounding);
+                            let side = if below { "below" } else { "above" };
+                            let of = range.said();
+                            let message = match midi == written.midi_number() {
+                                true => format!("{pitch} is {side} the range of {of}"),
+                                false => format!(
+                                    "the written {} sounds {pitch}, {side} the range of {of}",
+                                    pitch_name(written)
+                                ),
+                            };
+                            let mut finding = at.finding(Finding::hint("range", message), score);
+                            finding.outside = Some(Outside {
+                                midi,
+                                pitch,
+                                below,
+                                of,
+                            });
+                            findings.push(finding);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A line that the marks of one staff open and close.

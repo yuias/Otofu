@@ -3292,6 +3292,7 @@ dependencies = [
  "otofu-font",
  "otofu-model",
  "otofu-musicxml",
+ "otofu-playback",
  "otofu-session",
  "serde",
 ]
