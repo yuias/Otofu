@@ -3101,6 +3101,7 @@ dependencies = [
  "otofu-render-pdf",
  "otofu-render-svg",
  "otofu-text",
+ "resvg",
  "serde_json",
 ]
 

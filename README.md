@@ -10,7 +10,7 @@ and desktop) built on it.
 ## Features
 
 - Engrave MusicXML (partwise and timewise, `.musicxml` and `.mxl`) and MIDI to
-  PDF or SVG
+  PDF, SVG or PNG
 - Read Finale `.musx` files (optional `musx` feature, read only)
 - Export a score as MusicXML
 - Save a score and its layout settings as a `.otofu` document
@@ -49,6 +49,7 @@ under the SIL Open Font License, and its licence text is downloaded with it.
 cargo run -p otofu-cli -- render score.musicxml -o score.pdf
 cargo run -p otofu-cli -- render performance.mid -o performance.pdf
 cargo run -p otofu-cli -- render score.musicxml --part P2 -o violin.pdf
+cargo run -p otofu-cli -- render score.musicxml --bars 5-8 -o bars.png
 cargo run -p otofu-cli -- save score.musicxml -o score.otofu
 cargo run -p otofu-cli -- export score.otofu -o score.musicxml
 cargo run -p otofu-cli -- export score.otofu --part P2 -o violin.musicxml
@@ -68,6 +69,11 @@ object a finding, and `--overlaps` adds marks that stand on one another.
 as `P1.1: D5/4 G4/8 A4 B4 C5`, and names in a comment what that text cannot say.
 `--bars 5-8` and `--part P1` choose what is printed; without `--bars` it prints
 32 bars at most.
+
+PNG output is one image a page, 1568 pixels wide unless `--width` says
+otherwise. `--page` writes one page alone, and `--bars` only the systems that
+hold those bars. Where there is more than one image, each file name ends in its
+page number. The command prints each path with the bars that image holds.
 
 To include the `.musx` reader, build with `--features musx`.
 

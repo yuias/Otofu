@@ -1,5 +1,6 @@
 //! Command line front end for the Otofu engraver.
 
+mod png;
 mod text;
 
 use std::borrow::Cow;
@@ -31,7 +32,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Engrave a saved document or a MusicXML or MIDI file to PDF or SVG.
+    /// Engrave a saved document or a MusicXML or MIDI file to PDF, SVG or PNG.
     Render(RenderArgs),
     /// Report what Otofu reads from a saved document or a MusicXML or MIDI
     /// file, without engraving it.
@@ -85,6 +86,8 @@ struct RenderArgs {
     output: PathBuf,
     #[arg(short, long, value_enum)]
     format: Option<Format>,
+    #[command(flatten)]
+    png: png::PngArgs,
     /// Engrave one part on its own: the source id `otofu inspect` lists, such
     /// as P2.
     #[arg(long, value_name = "ID")]
@@ -437,6 +440,7 @@ struct PrintArgs {
 enum Format {
     Pdf,
     Svg,
+    Png,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -682,11 +686,17 @@ fn render(args: RenderArgs) -> Result<()> {
         Some(format) => format,
         None => format_from_extension(&args.output)?,
     };
+    if format != Format::Png
+        && let Some(flag) = args.png.given()
+    {
+        bail!("{flag} is for PNG output only");
+    }
 
     let (document, _) = read_input(&args.input, &args.layout)?;
     let part = resolve_part(&document.score, args.part.as_deref(), &args.input)?;
     let options = engraved_options(&document, part, &args.layout);
     let score = &engraved_score(&document.score, part);
+    let bars = args.png.bars(score);
     let assets = assets_dir(args.assets.as_deref())?;
     let font = load_font(&assets)?;
 
@@ -697,7 +707,15 @@ fn render(args: RenderArgs) -> Result<()> {
     for text in text_fonts(&assets, &args.text_font, options.lyrics.family.as_deref()) {
         fonts.insert_text(text);
     }
-    let layout = engrave(score, &font, &fonts, &options);
+    let mut layout = engrave(score, &font, &fonts, &options);
+    let count = score.measure_count();
+    let cuts = match bars {
+        Some(bars) => {
+            let metrics = Metrics::with_lines(&font, &fonts, &options.lines);
+            png::cut(&mut layout, bars, count, &metrics)
+        }
+        None => png::pages(&layout, count),
+    };
     let drawing = to_drawlist(&layout, &font);
     fonts.insert(font);
 
@@ -730,6 +748,7 @@ fn render(args: RenderArgs) -> Result<()> {
                 println!("{}", path.display());
             }
         }
+        Format::Png => png::write(&args.png, score, &drawing, &fonts, cuts, &args.output)?,
     }
     Ok(())
 }
@@ -1205,6 +1224,7 @@ fn format_from_extension(path: &Path) -> Result<Format> {
     match path.extension().and_then(|extension| extension.to_str()) {
         Some(extension) if extension.eq_ignore_ascii_case("pdf") => Ok(Format::Pdf),
         Some(extension) if extension.eq_ignore_ascii_case("svg") => Ok(Format::Svg),
+        Some(extension) if extension.eq_ignore_ascii_case("png") => Ok(Format::Png),
         _ => bail!(
             "cannot tell the output format from {}; pass --format",
             path.display()
