@@ -114,6 +114,10 @@
   },
   "select": { "bindings": [{ "code": "Escape" }] },
   "enter": { "bindings": [{ "code": "KeyE" }] },
+  "lengths": {
+    "why": "MuseScore's key for giving lengths to notes whose pitches are in.",
+    "bindings": [{ "code": "KeyM" }]
+  },
   "entryMode": {
     "why": "Dorico's key for its insert toggle, which is the behaviour the mode follows; only meaningful while entering.",
     "bindings": [{ "code": "KeyI" }]

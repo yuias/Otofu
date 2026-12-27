@@ -50,6 +50,7 @@ export type Action =
   | 'chordNames'
   | 'select'
   | 'enter'
+  | 'lengths'
   | 'entryMode'
   | `value:${Enterable}`;
 

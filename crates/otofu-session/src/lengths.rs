@@ -2638,6 +2638,48 @@ impl Lengths {
         &self.place.current
     }
 
+    /// How long the current unit is written, the pieces it was cut into taken
+    /// together, or the current grace note. `None` where it is gone.
+    pub fn duration(&self, session: &Session) -> Option<Duration> {
+        let ids = &self.place.current;
+        let grace = ids.iter().find_map(|&id| {
+            let (at, grace) = match session.score.locate(id)? {
+                Located::Grace { event, grace } | Located::GraceNote { event, grace, .. } => {
+                    (event, grace)
+                }
+                _ => return None,
+            };
+            match session.score.event(at)? {
+                Event::Chord(chord) => Some(Duration::new(chord.graces.get(grace)?.value)),
+                Event::Rest(_) => None,
+            }
+        });
+        if grace.is_some() {
+            return grace;
+        }
+        let unit = session.events_named(ids);
+        if let Some((value, dots)) = session.unit_value(&unit) {
+            return Some(Duration::dotted(value, dots));
+        }
+        // Silences that no one value writes, or a bar's rest.
+        let events = unit
+            .iter()
+            .map(|&at| Some((at, session.score.event(at)?)))
+            .collect::<Option<Vec<_>>>()?;
+        match events.as_slice() {
+            [] => None,
+            [(_, only)] => Some(only.duration()),
+            several => {
+                let mut length = Beats::default();
+                for &(at, event) in several {
+                    let time = session.in_force(at.part, at.staff, at.measure)?.time;
+                    length += event.whole_notes(&time);
+                }
+                Some(Duration::Exact(length))
+            }
+        }
+    }
+
     /// Acts on one key. `ids`: what is selected. Not the current unit: what a
     /// click chose becomes current first.
     pub fn act(
@@ -2909,8 +2951,10 @@ impl Lengths {
     }
 
     /// Takes over what changed since the last step: an edit made otherwise and
-    /// what was selected. `false` where no note or rest is selected.
-    fn follow(&mut self, session: &Session, ids: &[Id]) -> bool {
+    /// what was selected, which every key does first. An editor calls it too
+    /// when the selection changes, to show the unit before a key comes. `false`
+    /// where no note or rest is selected.
+    pub fn follow(&mut self, session: &Session, ids: &[Id]) -> bool {
         if session.revision() != self.seen {
             // A new edit, so what was to be redone is gone.
             if session.redo.is_empty() {

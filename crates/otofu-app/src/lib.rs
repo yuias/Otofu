@@ -259,20 +259,22 @@ impl App {
         self.playback = Some(Playback::new(output));
     }
 
-    /// Takes notes from `input`, whose keyboards are open only while entering.
+    /// Takes notes from `input`, whose keyboards are open only while entering
+    /// and in the lengths mode.
     pub fn attach_midi_input(&mut self, input: Input) {
         self.keyboards = Some(input);
     }
 
-    /// Opens or closes the keyboards with the entry mode, and gives the editor
-    /// what was played since the last frame. A press counts only where
+    /// Opens or closes the keyboards with the entry and lengths modes, and
+    /// gives the editor what was played since the last frame. A press counts only where
     /// `accept`.
     fn hear_keyboards(&mut self, ctx: &egui::Context, accept: bool) {
         let Some(keyboards) = &mut self.keyboards else {
             return;
         };
         let now = ctx.input(|input| input.time);
-        if let Some(seconds) = keyboards.listen(self.editor.entering(), now) {
+        let wanted = self.editor.entering() || self.editor.setting_lengths();
+        if let Some(seconds) = keyboards.listen(wanted, now) {
             ctx.request_repaint_after(Duration::from_secs_f64(seconds));
         }
         // Everything is taken in every frame, so that no press waits to be

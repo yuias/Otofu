@@ -29,6 +29,7 @@ pub enum Icon {
     Down,
     Select,
     Enter,
+    Lengths,
     Fold,
     Unfold,
     Grip,
@@ -66,7 +67,7 @@ enum Part {
 use Part::{Disc, Head, Stroke as Line};
 
 impl Icon {
-    pub const ALL: [Icon; 30] = [
+    pub const ALL: [Icon; 31] = [
         Icon::Undo,
         Icon::Redo,
         Icon::Left,
@@ -76,6 +77,7 @@ impl Icon {
         Icon::Down,
         Icon::Select,
         Icon::Enter,
+        Icon::Lengths,
         Icon::Fold,
         Icon::Unfold,
         Icon::Grip,
@@ -111,6 +113,7 @@ impl Icon {
             Icon::Down => "down",
             Icon::Select => "select",
             Icon::Enter => "enter",
+            Icon::Lengths => "lengths",
             Icon::Fold => "fold",
             Icon::Unfold => "unfold",
             Icon::Grip => "grip",
@@ -154,6 +157,11 @@ impl Icon {
             Icon::Enter => &[
                 Line("M4 16l.9-3.6 8.3-8.3 2.7 2.7-8.3 8.3z", STROKE),
                 Line("M11.6 5.7l2.7 2.7", STROKE),
+            ],
+            // A quarter note with an arrow to its right.
+            Icon::Lengths => &[
+                Head(5.0, 14.2, 3.4, 2.4, 0.0, true),
+                Line("M8.1 13.3V2.8M11 9.5h6.5M14.8 6.8l2.7 2.7-2.7 2.7", STROKE),
             ],
             Icon::Fold => &[Line("M11 5 6 10l5 5M15 5l-5 5 5 5", STROKE)],
             Icon::Unfold => &[Line("M5 5l5 5-5 5M9 5l5 5-5 5", STROKE)],

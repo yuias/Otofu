@@ -748,6 +748,33 @@ fn window_enters_and_sounds_a_key_from_another_thread() {
 }
 
 #[test]
+fn window_opens_the_keyboard_in_the_lengths_mode() {
+    let Some(mut window) = window() else { return };
+    window.enter();
+    window.strike(60);
+    window.strike(62);
+    // The entry is left for selecting, which closes the keyboard.
+    window.perform(Action::Select);
+    assert!(!window.keyboard.open());
+
+    window.harness.key_press(egui::Key::M);
+    window.harness.run();
+    assert!(window.harness.state().editor.setting_lengths());
+    assert!(window.keyboard.open());
+
+    // The current note is the second, the last entered, or the first played.
+    window.strike(64);
+    assert_eq!(window.entered(), [[(Step::E, 4)], [(Step::D, 4)]]);
+    // Entry from the mode and back keeps it open.
+    window.enter();
+    window.perform(Action::Lengths);
+    assert!(window.keyboard.open());
+
+    window.perform(Action::Select);
+    assert!(!window.keyboard.open());
+}
+
+#[test]
 fn window_ignores_keys_behind_a_dialog_a_notice_and_a_text_field() {
     let Some(mut window) = window() else { return };
     window.enter();

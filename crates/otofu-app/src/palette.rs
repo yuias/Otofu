@@ -213,29 +213,55 @@ impl ToolPalette {
             placement.collapsed = !placement.collapsed;
         }
 
-        for (mode, icon, msg, action) in [
-            (false, Icon::Select, Msg::ToolSelect, Action::Select),
-            (true, Icon::Enter, Msg::ToolEnter, Action::Enter),
+        let lengths = editor.setting_lengths();
+        // Selecting alone, then entering and the lengths mode, which share a
+        // row as the rest and grace buttons do. Folded, only the one that is on
+        // shows, across the whole row.
+        let selecting = (!entering && !lengths, Icon::Select, Msg::ToolSelect);
+        let others = [
+            (entering, Icon::Enter, Msg::ToolEnter, Action::Enter),
+            (lengths, Icon::Lengths, Msg::ToolLengths, Action::Lengths),
+        ];
+        for row in [
+            &[(selecting.0, selecting.1, selecting.2, Action::Select)][..],
+            &others[..],
         ] {
-            if placement.collapsed && mode != entering {
+            let shown: Vec<_> = row
+                .iter()
+                .filter(|&&(on, ..)| !placement.collapsed || on)
+                .collect();
+            if shown.is_empty() {
                 continue;
             }
-            let on = mode == entering;
-            let (rect, response) = control(ui, vec2(INNER, TOOL_SIZE), tr(msg), on);
-            let (fill, ink) = match (on, response.hovered()) {
-                (true, _) => (p.accent, p.on_accent),
-                (false, true) => (p.item_hover, p.text),
-                (false, false) => (Color32::TRANSPARENT, p.text),
-            };
-            opaque(ui).rect_filled(rect, RADIUS_LG, fill);
-            icons::paint(ui, icon, rect.center(), 18.0, ink);
-            let keys = keys(action);
-            let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-            on_hover_tip(response.clone(), tr(msg), &keys);
-            // A mode cannot be nothing, so pressing the one that is on does
-            // nothing.
-            if response.clicked() && !on {
-                asked = Some(action);
+            let (width, area) = shared_row(ui, shown.len(), TOOL_SIZE);
+            for (at, &&(on, icon, msg, action)) in shown.iter().enumerate() {
+                let rect = cell_of(area, at, width);
+                let id = ui.make_persistent_id(msg.key());
+                let response = ui.interact(rect, id, Sense::CLICK);
+                let name = tr(msg);
+                response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
+                let (fill, ink) = match (on, response.hovered()) {
+                    (true, _) => (p.accent, p.on_accent),
+                    (false, true) => (p.item_hover, p.text),
+                    (false, false) => (Color32::TRANSPARENT, p.text),
+                };
+                // Half a row as tall as this would make a pill of a larger
+                // radius.
+                let radius = if shown.len() > 1 {
+                    RADIUS_SM
+                } else {
+                    RADIUS_LG
+                };
+                opaque(ui).rect_filled(rect, radius, fill);
+                icons::paint(ui, icon, rect.center(), 18.0, ink);
+                let keys = keys(action);
+                let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+                on_hover_tip(response.clone(), name, &keys);
+                // A mode cannot be nothing, so pressing the one that is on does
+                // nothing.
+                if response.clicked() && !on {
+                    asked = Some(action);
+                }
             }
         }
 
@@ -279,11 +305,17 @@ impl ToolPalette {
             separator(ui);
         }
 
+        // In the lengths mode these mark the current note's value, and folded
+        // the one that goes in next stands for a note no one value writes.
+        let marked = editor.shown_value();
+        let folded = marked
+            .filter(|value| VALUES.contains(value))
+            .unwrap_or_else(|| editor.value());
         for value in VALUES {
-            if placement.collapsed && value != editor.value() {
+            if placement.collapsed && value != folded {
                 continue;
             }
-            let on = value == editor.value();
+            let on = marked == Some(value);
             let name = value_name(value);
             let (rect, response) = control(ui, vec2(INNER, VALUE_HEIGHT), &name, on);
             let painter = opaque(ui);
@@ -307,7 +339,11 @@ impl ToolPalette {
             let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
             on_hover_tip(response.clone(), &name, &keys);
             if response.clicked() {
-                editor.choose_value(value);
+                if editor.values_are_keys() {
+                    asked = Some(Action::Value(value));
+                } else {
+                    editor.choose_value(value);
+                }
             }
         }
 
@@ -323,14 +359,9 @@ impl ToolPalette {
         .filter(|&(on, ..)| !placement.collapsed || on)
         .collect();
         if !switches.is_empty() {
-            let count = switches.len() as f32;
-            let width = (INNER - (count - 1.0) * GAP) / count;
-            let (area, _) = ui.allocate_exact_size(vec2(INNER, VALUE_HEIGHT), Sense::hover());
+            let (width, area) = shared_row(ui, switches.len(), VALUE_HEIGHT);
             for (at, (on, icon, msg, action)) in switches.into_iter().enumerate() {
-                let rect = Rect::from_min_size(
-                    area.min + vec2(at as f32 * (width + GAP), 0.0),
-                    vec2(width, VALUE_HEIGHT),
-                );
+                let rect = cell_of(area, at, width);
                 let id = ui.make_persistent_id(msg.key());
                 let response = ui.interact(rect, id, Sense::CLICK);
                 let name = tr(msg);
@@ -541,6 +572,22 @@ fn control(ui: &mut Ui, size: Vec2, name: &str, on: bool) -> (Rect, Response) {
     let (rect, response) = ui.allocate_exact_size(size, Sense::CLICK);
     response.widget_info(|| WidgetInfo::selected(Role::Button, response.enabled(), on, name));
     (rect, response)
+}
+
+/// A row of `height` shared equally by `count` controls, and the width of
+/// each.
+fn shared_row(ui: &mut Ui, count: usize, height: f32) -> (f32, Rect) {
+    let count = count as f32;
+    let (area, _) = ui.allocate_exact_size(vec2(INNER, height), Sense::hover());
+    ((INNER - (count - 1.0) * GAP) / count, area)
+}
+
+/// The control at `at` of a row [`shared_row`] made.
+fn cell_of(row: Rect, at: usize, width: f32) -> Rect {
+    Rect::from_min_size(
+        row.min + vec2(at as f32 * (width + GAP), 0.0),
+        vec2(width, row.height()),
+    )
 }
 
 /// A rule between groups: 1 px `--border`, 4 above and below, inset 3.

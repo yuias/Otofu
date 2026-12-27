@@ -1094,6 +1094,22 @@ fn the_palette_expanded_and_folded() {
         harness.run();
         harness.snapshot_or_create(format!("palette_expanded_{light}"));
         results.extend(harness.take_snapshot_results());
+        let height = harness.state().palette.size().y;
+
+        // The lengths mode, which starts on the note selected.
+        key(&mut harness, Key::M);
+        assert!(harness.state().editor.setting_lengths());
+        assert_eq!(harness.state().palette.size().y, height, "no taller");
+        harness.snapshot_or_create(format!("palette_lengths_{light}"));
+        results.extend(harness.take_snapshot_results());
+        control(&harness, tr(Msg::PaletteCollapse)).click();
+        harness.event(Event::PointerMoved(Pos2::new(900.0, 700.0)));
+        harness.run();
+        harness.snapshot_or_create(format!("palette_lengths_folded_{light}"));
+        results.extend(harness.take_snapshot_results());
+        control(&harness, tr(Msg::PaletteExpand)).click();
+        harness.run();
+        key(&mut harness, Key::Escape);
 
         control(&harness, tr(Msg::PaletteCollapse)).click();
         harness.event(Event::PointerMoved(Pos2::new(900.0, 700.0)));

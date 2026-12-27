@@ -76,7 +76,7 @@ pub(crate) fn duration_name(duration: Duration) -> String {
 }
 
 /// A placement as a reader would say it: C♯5, or where a drum sits.
-fn spelled(placement: NotePlacement) -> String {
+pub(crate) fn spelled(placement: NotePlacement) -> String {
     match placement {
         NotePlacement::Pitched(pitch) => {
             let alteration = match pitch.alter_quarters {
@@ -162,17 +162,7 @@ pub fn hints(held: &Held, entering: Option<bool>, mode: Option<EntryMode>, mac: 
         keys: keys(actions),
         label: tr(label),
     };
-    let values: Vec<Action> = [
-        NoteValue::Whole,
-        NoteValue::Half,
-        NoteValue::Quarter,
-        NoteValue::Eighth,
-        NoteValue::Sixteenth,
-        NoteValue::ThirtySecond,
-    ]
-    .map(Action::Value)
-    .into();
-    let values = hint(&values, Msg::HintValue);
+    let values = hint(&values(), Msg::HintValue);
     let delete = hint(&[Action::Delete], Msg::HintDelete);
     let rest = hint(&[Action::Rest], Msg::HintRest);
     let stem = hint(&[Action::Stem], Msg::HintStem);
@@ -241,6 +231,39 @@ pub fn hints(held: &Held, entering: Option<bool>, mode: Option<EntryMode>, mac: 
     } else {
         Vec::new()
     }
+}
+
+/// What the keys offer in the lengths mode; only the way out where no note or
+/// rest is `selected`.
+pub fn length_hints(selected: bool, mac: bool) -> Vec<Hint> {
+    let hint = |actions: &[Action], label: Msg| Hint {
+        keys: actions.iter().flat_map(|action| action.keys(mac)).collect(),
+        label: tr(label),
+    };
+    let leave = hint(&[Action::Select], Msg::HintLeave);
+    if !selected {
+        return vec![leave];
+    }
+    vec![
+        hint(&values(), Msg::HintValue),
+        hint(&[Action::Dot], Msg::HintDot),
+        hint(&[Action::EnterRest], Msg::HintRestBefore),
+        hint(&[Action::Next, Action::Previous], Msg::HintNavigate),
+        leave,
+    ]
+}
+
+/// The value keys, longest first.
+fn values() -> [Action; 6] {
+    [
+        NoteValue::Whole,
+        NoteValue::Half,
+        NoteValue::Quarter,
+        NoteValue::Eighth,
+        NoteValue::Sixteenth,
+        NoteValue::ThirtySecond,
+    ]
+    .map(Action::Value)
 }
 
 /// Draws the bar along the bottom of the window.

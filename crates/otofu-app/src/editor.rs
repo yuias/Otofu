@@ -10,15 +10,16 @@ use otofu_engrave::{
 };
 use otofu_font::TextMetrics;
 use otofu_model::{
-    Accidental, Clef, Command, EditError, Event, Hairpin, Id, Located, NoteValue, NoteheadShape,
-    ScoreInfo, TupletRatio,
+    Accidental, Clef, Command, Duration, EditError, Event, EventAt, Hairpin, Id, Located,
+    NoteValue, NoteheadShape, Score, ScoreInfo, TupletRatio,
 };
 use otofu_playback::Moment;
 use otofu_session::{
     Bar, BarAt, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, EntryMode,
-    GraceRefusal, Graced, HeldBars, KeyEntry, KeyEvent, Leave as TypeLeave, LineGrip, LineKind,
-    LineStop, MarkChange, Marked, PlaceMarks, Pressed, Reading, RhythmRefusal, StaffText,
-    TempoText, TextKind, Toward, TypeLine, TypePlace, TypeSpot, With,
+    GraceRefusal, Graced, HeldBars, KeyEntry, KeyEvent, Leave as TypeLeave, LengthKey,
+    LengthRefusal, LengthStep, Lengths, LineGrip, LineKind, LineStop, MarkChange, Marked,
+    PlaceMarks, Pressed, Reading, RhythmRefusal, StaffText, TempoText, TextKind, Toward, TypeLine,
+    TypePlace, TypeSpot, With,
 };
 
 use crate::{
@@ -138,6 +139,39 @@ enum Status {
     BarsRefused(BarRefusal),
     /// Why a value or a dot was not put on.
     RhythmRefused(RhythmRefusal),
+    /// The lengths mode found no note to start on.
+    LengthsNone,
+    /// Why a key of the lengths mode did nothing.
+    LengthsRefused(LengthRefusal),
+}
+
+/// Where the chord or rest an id names, or a note or grace of which it names,
+/// stands.
+fn event_of(score: &Score, id: Id) -> Option<EventAt> {
+    match score.locate(id)? {
+        Located::Chord(at)
+        | Located::Rest(at)
+        | Located::Note { event: at, .. }
+        | Located::Grace { event: at, .. }
+        | Located::GraceNote { event: at, .. } => Some(at),
+        _ => None,
+    }
+}
+
+/// Whether the pick is of a note or rest itself, not of a mark written on it.
+fn is_note_ink(pick: &Pick) -> bool {
+    pick.source.attachment().is_none()
+        && matches!(
+            pick.role,
+            MarkRole::Notehead
+                | MarkRole::Rest
+                | MarkRole::Accidental
+                | MarkRole::AugmentationDot
+                | MarkRole::Stem
+                | MarkRole::Flag
+                | MarkRole::Beam
+                | MarkRole::LedgerLine
+        )
 }
 
 fn entry_mode_name(mode: EntryMode) -> &'static str {
@@ -374,6 +408,9 @@ pub struct Editor {
     grace_value: NoteValue,
     /// Where a keyboard's next note goes, and which of its keys are held.
     keys: KeyEntry,
+    /// The mode that gives notes their lengths one after another, where it is
+    /// on, never together with `entering`. The selection is its current note.
+    lengths: Option<Lengths>,
     /// Set when a click edited the page shown, for the window to draw it again.
     redraw: bool,
     /// The action opening the dialog that a double-click on a mark asked for,
@@ -436,6 +473,7 @@ impl Editor {
             gracing: false,
             grace_value: NoteValue::Eighth,
             keys: KeyEntry::default(),
+            lengths: None,
             redraw: false,
             double_clicked: None,
             heard: Vec::new(),
@@ -583,7 +621,9 @@ impl Editor {
             Status::GraceNoNote => tr(Msg::StatusGraceNoNote).to_owned(),
             Status::Saved => trf(Msg::StatusSaved, &[("name", self.doc.name())]),
             Status::Exported(name) => trf(Msg::StatusExported, &[("name", name)]),
-            Status::Selection => status::describe(&self.picks),
+            Status::Selection => self
+                .length_status()
+                .unwrap_or_else(|| status::describe(&self.picks)),
             Status::Entering => {
                 let voice = self.voice.map_or_else(
                     || tr(Msg::VoiceAuto).to_owned(),
@@ -658,11 +698,85 @@ impl Editor {
                 RhythmRefusal::NotATuplet => Msg::StatusNotATuplet,
             })
             .to_owned(),
+            Status::LengthsNone => tr(Msg::StatusLengthsNone).to_owned(),
+            Status::LengthsRefused(refusal) => {
+                let message = match *refusal {
+                    LengthRefusal::NoRoom => Msg::StatusLengthsNoRoom,
+                    LengthRefusal::NoRoomInTuplet => Msg::StatusNoRoomInTuplet,
+                    LengthRefusal::NotATuplet => Msg::StatusNotATuplet,
+                    LengthRefusal::Crosses { number } => {
+                        return trf(Msg::StatusBarsCrossing, &[("number", &number.to_string())]);
+                    }
+                    LengthRefusal::NoTie => Msg::StatusLengthsNoTie,
+                    LengthRefusal::LastNote => {
+                        let key = Action::Enter.keys(crate::MAC).join("+");
+                        return trf(Msg::StatusLengthsLast, &[("key", &key)]);
+                    }
+                    LengthRefusal::NoPlace => Msg::StatusRefused,
+                };
+                tr(message).to_owned()
+            }
         }
+    }
+
+    /// The status line of the lengths mode: the note it is at, or that none is
+    /// selected. `None` outside the mode, and where something else is selected,
+    /// which is described as while selecting.
+    fn length_status(&self) -> Option<String> {
+        let lengths = self.lengths.as_ref()?;
+        if self.picks.is_empty() {
+            return Some(tr(Msg::StatusLengthsNone).to_owned());
+        }
+        let session = self.doc.session();
+        let score = session.score();
+        let current = lengths.current();
+        let events: Vec<EventAt> = current
+            .iter()
+            .filter_map(|&id| event_of(score, id))
+            .collect();
+        let within = self.picks.iter().all(|pick| {
+            is_note_ink(pick)
+                && event_of(score, pick.source.id).is_some_and(|at| events.contains(&at))
+        });
+        if !within {
+            return None;
+        }
+        let mut pitches: Vec<String> = Vec::new();
+        for &id in current {
+            if let Some(Reading::Note { placement, .. }) = session.read(id) {
+                let pitch = status::spelled(placement);
+                // Once for all the pieces of a tied note.
+                if !pitches.contains(&pitch) {
+                    pitches.push(pitch);
+                }
+            }
+        }
+        let what = if !pitches.is_empty() {
+            pitches.join(" ")
+        } else if events
+            .iter()
+            .all(|&at| matches!(score.event(at), Some(Event::Rest(_))))
+        {
+            tr(Msg::RoleRest).to_owned()
+        } else {
+            return None;
+        };
+        let value = status::duration_name(lengths.duration(session)?);
+        Some(trf(
+            Msg::StatusLengths,
+            &[("what", &what), ("value", &value)],
+        ))
     }
 
     /// What the keys offer for the selection, or for entering notes.
     pub fn hints(&self, mac: bool) -> Vec<Hint> {
+        // A field being typed in has the keys.
+        if self.lengths.is_some() && self.bars().is_none() && self.typing.is_none() {
+            let noted = self.holds_event();
+            if noted || self.picks.is_empty() {
+                return status::length_hints(noted, mac);
+            }
+        }
         status::hints(
             &self.doc.session().held(&self.ids()),
             self.entering.then_some(!self.picks.is_empty()),
@@ -704,6 +818,182 @@ impl Editor {
 
     pub fn gracing(&self) -> bool {
         self.gracing
+    }
+
+    /// Whether the lengths mode is on.
+    pub fn setting_lengths(&self) -> bool {
+        self.lengths.is_some()
+    }
+
+    /// Whether the palette's value buttons are the digits of the lengths mode,
+    /// rather than the choice of what goes in next.
+    pub fn values_are_keys(&self) -> bool {
+        self.lengths.is_some() && self.bars().is_none()
+    }
+
+    /// The value the palette marks: in the lengths mode the current note's,
+    /// which is none where no one value writes it, else the one that goes in
+    /// next.
+    pub fn shown_value(&self) -> Option<NoteValue> {
+        if !self.values_are_keys() {
+            return Some(self.value());
+        }
+        if !self.holds_event() {
+            return None;
+        }
+        match self.lengths.as_ref()?.duration(self.doc.session())? {
+            Duration::Written { value, .. } => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Whether a note or rest is among what is selected.
+    fn holds_event(&self) -> bool {
+        let score = self.doc.session().score();
+        self.ids()
+            .into_iter()
+            .any(|id| event_of(score, id).is_some())
+    }
+
+    /// In the lengths mode, makes what has just been selected the current note,
+    /// so that the caret, the status and the palette show it before a key comes.
+    fn follow_selection(&mut self) {
+        if self.bars().is_some() {
+            return;
+        }
+        let ids = self.ids();
+        let Some(lengths) = &mut self.lengths else {
+            return;
+        };
+        if !lengths.follow(self.doc.session(), &ids) {
+            return;
+        }
+        // A click on one piece of a note cut at a barline is a click on the
+        // note.
+        if !matches!(self.picks.as_slice(), [only] if is_note_ink(only)) {
+            return;
+        }
+        let current = lengths.current().to_vec();
+        let score = self.doc.session().score();
+        let mut events = current.iter().filter_map(|&id| event_of(score, id));
+        let first = events.next();
+        if events.any(|at| Some(at) != first) {
+            self.select(&current);
+        }
+    }
+
+    /// Selects the notes or rests the lengths mode names.
+    fn select(&mut self, ids: &[Id]) {
+        // Left as they are where they are these already: a grace chosen by its
+        // stem is picked no other way.
+        let held = self.ids();
+        let same = held.len() == ids.len() && ids.iter().all(|id| held.contains(id));
+        if same && self.bars().is_none() {
+            return;
+        }
+        let session = self.doc.session();
+        self.picks = ids
+            .iter()
+            .filter_map(|&id| match session.read(id) {
+                Some(Reading::Grace { .. }) => Some(self.pick(Source::new(id), MarkRole::Stem)),
+                _ => self.owner_pick(id),
+            })
+            .collect();
+    }
+
+    /// Starts the lengths mode, or starts it anew where it is on with no note or
+    /// rest selected.
+    fn start_lengths(&mut self) {
+        self.commit_text();
+        if self.lengths.is_some() && self.bars().is_none() && self.holds_event() {
+            return;
+        }
+        let ids = self.ids();
+        let bars = self.bars().map(|bars| bars.range);
+        // Before entry is left, which is what says where playing began.
+        let started = Lengths::start(
+            self.doc.session(),
+            &self.keys,
+            &ids,
+            bars.as_ref(),
+            self.voice,
+            self.index,
+        );
+        let Some(lengths) = started else {
+            self.status = Status::LengthsNone;
+            return;
+        };
+        if self.entering {
+            self.set_mode(false);
+        }
+        let current = lengths.current().to_vec();
+        self.lengths = Some(lengths);
+        self.select(&current);
+        self.describe();
+        if let Some(&first) = current.first() {
+            self.follow_caret(first);
+        }
+    }
+
+    /// The key of the lengths mode `action` is, where it goes to the mode: it is
+    /// on, no bars are selected, and what is selected is notes and rests, or
+    /// nothing. A mark is acted on as while selecting.
+    fn length_key(&self, action: Action) -> Option<LengthKey> {
+        let on = self.lengths.is_some() && self.bars().is_none();
+        if !on || !(self.picks.is_empty() || self.holds_event()) {
+            return None;
+        }
+        Some(match action {
+            Action::Value(value) => LengthKey::Value(value),
+            Action::Dot => LengthKey::Dot,
+            Action::Tie => LengthKey::Tie,
+            Action::Tuplet => LengthKey::Tuplet,
+            Action::EnterRest => LengthKey::Rest,
+            Action::Next => LengthKey::Next,
+            Action::Previous => LengthKey::Previous,
+            // A selected mark comes off by itself, as while selecting.
+            Action::Delete => {
+                let picks: Vec<_> = self.picks.iter().map(|p| (p.source, p.role)).collect();
+                if self.doc.session().erasure(&picks).is_some() {
+                    return None;
+                }
+                LengthKey::Delete
+            }
+            _ => return None,
+        })
+    }
+
+    /// Selects and shows what a key of the lengths mode did, or says why it did
+    /// nothing. Returns whether the page shown has to be drawn again.
+    fn length_step(&mut self, step: Result<LengthStep, EditError>) -> bool {
+        match step {
+            // The status stays: it may still say why the key before was refused.
+            Ok(LengthStep::Ignored) => false,
+            Ok(LengthStep::Refused(refusal)) => {
+                self.status = Status::LengthsRefused(refusal);
+                false
+            }
+            Ok(LengthStep::Done {
+                changed,
+                select,
+                heard,
+            }) => {
+                // Before `settle`, which follows the selection.
+                self.select(&select);
+                let redraw = changed.is_some_and(|changed| self.settle(&changed));
+                self.describe();
+                // Added rather than replaced, as for the keys of entry.
+                self.heard.extend(heard);
+                if let Some(&first) = select.first() {
+                    self.follow_caret(first);
+                }
+                redraw
+            }
+            Err(error) => {
+                self.status = Status::Failed(error.to_string());
+                false
+            }
+        }
     }
 
     /// Switches between entering and selecting. Entering starts with nothing
@@ -924,9 +1214,17 @@ impl Editor {
     }
 
     /// Acts on a key of a MIDI keyboard going down or up. A press enters a
-    /// note only while entering and where `accept`; a release always counts.
-    /// Returns whether the page shown has to be drawn again.
+    /// note while entering, or gives the current note its pitch in the lengths
+    /// mode, where `accept`; a release always counts. Returns whether the page
+    /// shown has to be drawn again.
     pub fn key(&mut self, event: KeyEvent, accept: bool) -> bool {
+        let (ids, bars) = (self.ids(), self.holds_bars());
+        if let Some(lengths) = &mut self.lengths {
+            let step = self
+                .doc
+                .length_played(lengths, &ids, event, accept && !bars);
+            return self.length_step(step);
+        }
         let accept = accept && self.entering;
         let with = self.with();
         let pressed = self.doc.key(&mut self.keys, event, accept, with);
@@ -946,6 +1244,7 @@ impl Editor {
                     .iter()
                     .filter_map(|&id| self.owner_pick(id))
                     .collect();
+                self.follow_selection();
                 if let Some(&first) = entry.entered.first() {
                     self.follow_caret(first);
                 }
@@ -1027,19 +1326,30 @@ impl Editor {
         }
     }
 
-    /// Where a keyboard's next note goes, as drawn: none outside entry mode,
-    /// or where the staff it is on is not drawn.
+    /// Where a keyboard's next note goes, or where the current note of the
+    /// lengths mode starts, as drawn: none while selecting, or where the staff
+    /// it is on is not drawn.
     pub fn caret_line(&self) -> Option<CaretLine> {
-        if !self.entering {
-            return None;
-        }
         let session = self.doc.session();
-        session.caret_line(&self.keys.caret(session, self.voice)?)
+        let caret = if self.entering {
+            self.keys.caret(session, self.voice)?
+        } else {
+            // Asked every frame, so selecting stops here.
+            let lengths = self.lengths.as_ref()?;
+            if self.holds_bars() || !self.holds_event() {
+                return None;
+            }
+            lengths.caret(session)?
+        };
+        session.caret_line(&caret)
     }
 
     /// Forgets which keys are held, when the release of one may never come.
     pub fn release_keys(&mut self) {
         self.keys.release_all();
+        if let Some(lengths) = &mut self.lengths {
+            lengths.release_all();
+        }
     }
 
     /// The ids of what is picked, each once: a note's notehead and its
@@ -1181,6 +1491,7 @@ impl Editor {
     }
 
     fn describe(&mut self) {
+        self.follow_selection();
         self.status = Status::Selection;
     }
 
@@ -1223,6 +1534,14 @@ impl Editor {
         self.pick_bars(target, BarRange::one(bar.into()))
     }
 
+    /// Tells the lengths mode of a click or another choice of a note, after
+    /// which a dot means the note chosen, not the one the last key left.
+    fn touched(&mut self) {
+        if let Some(lengths) = &mut self.lengths {
+            lengths.touched();
+        }
+    }
+
     /// A click at `point` on the page shown, in staff spaces. Shift adds to
     /// the selection what is hit, or takes it away where it is held already;
     /// on a staff line it extends the selected bars to the bar clicked.
@@ -1230,6 +1549,7 @@ impl Editor {
     /// (Option or Alt) makes this one click use the other entry mode; selecting
     /// ignores it.
     pub fn click(&mut self, point: Point, additive: bool, alternate: bool) {
+        self.touched();
         // Before the click enters anything, since an overwrite can take away
         // the note being typed on.
         if self.entering && self.along().is_some() {
@@ -1312,6 +1632,7 @@ impl Editor {
         if self.entering {
             return;
         }
+        self.touched();
         let mut gathered = if additive && self.bars().is_none() {
             std::mem::take(&mut self.picks)
         } else {
@@ -1542,6 +1863,7 @@ impl Editor {
     /// acts on. What is held stays held, so that a menu over several notes
     /// acts on all of them, and a miss leaves the selection alone.
     pub fn context(&mut self, point: Point) {
+        self.touched();
         let target = self
             .doc
             .session()
@@ -2036,6 +2358,7 @@ impl Editor {
     /// entering, the caret moves too, and with nothing picked the move starts
     /// from it.
     fn navigate(&mut self, toward: Toward) {
+        self.touched();
         // From selected bars, the side the move leaves them by.
         let anchor = match (self.bars(), toward) {
             (Some(bars), Toward::Next | Toward::NextMeasure) => bars.held.ids.last().copied(),
@@ -2192,11 +2515,26 @@ impl Editor {
     /// Acts on one action. The ones whose feature has not been built yet do
     /// nothing.
     pub fn perform(&mut self, action: Action) -> Effect {
+        if let Some(key) = self.length_key(action) {
+            let ids = self.ids();
+            let lengths = self.lengths.as_mut().expect("the mode takes the key");
+            let step = self.doc.length(lengths, &ids, key);
+            return if self.length_step(step) {
+                Effect::Redraw
+            } else {
+                Effect::None
+            };
+        }
         let changed = match action {
             Action::Undo => return self.history(false),
             Action::Redo => return self.history(true),
             Action::Enter => {
+                self.lengths = None;
                 self.set_mode(true);
+                None
+            }
+            Action::Lengths if !self.dragging() => {
+                self.start_lengths();
                 None
             }
             Action::EntryMode if self.entering => {
@@ -2216,7 +2554,14 @@ impl Editor {
                 self.set_mode(false);
                 None
             }
+            // What is selected stays, which is the current note.
+            Action::Select if self.lengths.is_some() => {
+                self.lengths = None;
+                self.describe();
+                None
+            }
             Action::Deselect => {
+                self.touched();
                 self.picks.clear();
                 self.describe();
                 None
@@ -2635,12 +2980,18 @@ impl Editor {
         } else {
             self.ids()
         };
-        let Some(history) = self.doc.history(&mut self.keys, redo, &ids, self.entering) else {
+        let history = match &mut self.lengths {
+            Some(lengths) => self.doc.length_history(lengths, redo, &ids),
+            None => self.doc.history(&mut self.keys, redo, &ids, self.entering),
+        };
+        let Some(history) = history else {
             return Effect::None;
         };
         if history.select.is_empty() {
             self.picks
                 .retain(|pick| !history.gone.contains(&pick.source.id));
+        } else if self.lengths.is_some() {
+            self.select(&history.select);
         } else {
             self.picks = history
                 .select

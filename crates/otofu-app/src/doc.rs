@@ -14,8 +14,8 @@ use otofu_engrave::EngraveOptions;
 use otofu_font::FontLibrary;
 use otofu_model::{Command, EditError, Id};
 use otofu_session::{
-    Changed, Entry, EntryMode, Graced, History, KeyEntry, KeyEvent, NewDocument, Pressed, Session,
-    View, With,
+    Changed, Entry, EntryMode, Graced, History, KeyEntry, KeyEvent, LengthKey, LengthStep, Lengths,
+    NewDocument, Pressed, Session, View, With,
 };
 
 use crate::{
@@ -265,6 +265,54 @@ impl Doc {
         let history = keys.history(&mut self.session, redo, ids, entering);
         self.unsaved |= history.is_some();
         history
+    }
+
+    /// Gives the lengths mode one of its keys; like [`Doc::key`], unsaved only
+    /// if it edited.
+    pub fn length(
+        &mut self,
+        lengths: &mut Lengths,
+        ids: &[Id],
+        key: LengthKey,
+    ) -> Result<LengthStep, EditError> {
+        let step = lengths.act(&mut self.session, ids, key)?;
+        self.note(&step);
+        Ok(step)
+    }
+
+    /// Gives the lengths mode a key of a keyboard; like [`Doc::length`].
+    pub fn length_played(
+        &mut self,
+        lengths: &mut Lengths,
+        ids: &[Id],
+        event: KeyEvent,
+        accept: bool,
+    ) -> Result<LengthStep, EditError> {
+        let step = lengths.key(&mut self.session, ids, event, accept)?;
+        self.note(&step);
+        Ok(step)
+    }
+
+    /// [`Doc::history`] in the lengths mode, which brings its own place back.
+    pub fn length_history(
+        &mut self,
+        lengths: &mut Lengths,
+        redo: bool,
+        ids: &[Id],
+    ) -> Option<History> {
+        let history = lengths.history(&mut self.session, redo, ids);
+        self.unsaved |= history.is_some();
+        history
+    }
+
+    fn note(&mut self, step: &LengthStep) {
+        self.unsaved |= matches!(
+            step,
+            LengthStep::Done {
+                changed: Some(_),
+                ..
+            }
+        );
     }
 
     /// Alt+G on `ids`; like [`Doc::key`], unsaved only if something was

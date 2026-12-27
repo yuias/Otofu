@@ -70,6 +70,8 @@ pub enum Action {
     TupletOther,
     Select,
     Enter,
+    /// The mode that gives notes their lengths one after another.
+    Lengths,
     /// Switches between inserting and overwriting while entering.
     EntryMode,
     Value(NoteValue),
@@ -202,6 +204,7 @@ impl Action {
             "tupletOther" => Action::TupletOther,
             "select" => Action::Select,
             "enter" => Action::Enter,
+            "lengths" => Action::Lengths,
             "entryMode" => Action::EntryMode,
             "play" => Action::Play,
             "playFromStart" => Action::PlayFromStart,
@@ -339,12 +342,13 @@ pub fn table() -> impl Iterator<Item = (Action, &'static [Binding])> {
 /// from egui's own events for them.
 ///
 /// Holding Space sends repeats, which would toggle playback every few
-/// milliseconds, so a repeated key gives neither play action. Nor does it give
-/// a rest, which a key held a moment too long would enter several of, or a
-/// tuplet or a grace note, which it would make and take off in turn, or the
-/// Tuplet, Text or Tempo Mark dialog, which would open again once dismissed, or
-/// the field for lyrics or chord names, which would start over before it has
-/// the focus.
+/// milliseconds, so a repeated key gives neither play action. Nor does it give:
+/// a value, which would run down the melody in the lengths mode; a rest, which a
+/// key held a moment too long would enter several of; a dot, a tie, a tuplet or
+/// a grace note, which it would make and take off in turn; the lengths mode; the
+/// Tuplet, Text or Tempo Mark dialog, which would open again once dismissed; or
+/// the field for lyrics or chord names, which would start over before it has the
+/// focus.
 ///
 /// egui-winit turns primary+X, C and V into `Event::Cut`, `Event::Copy` and
 /// `Event::Paste` and sends no key, so the events are what arrives. A key for
@@ -405,6 +409,10 @@ pub fn pressed(events: &[egui::Event], mac: bool, native_menu: bool) -> Vec<Acti
                     action,
                     Action::Play
                         | Action::PlayFromStart
+                        | Action::Value(_)
+                        | Action::Dot
+                        | Action::Tie
+                        | Action::Lengths
                         | Action::EnterRest
                         | Action::Tuplet
                         | Action::Grace

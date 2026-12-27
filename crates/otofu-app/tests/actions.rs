@@ -528,6 +528,36 @@ fn a_held_nine_makes_one_tuplet() {
 }
 
 #[test]
+fn held_digits_dots_and_ties_act_once() {
+    let key = |key, repeat| Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat,
+        modifiers: Modifiers::NONE,
+    };
+    for (held, action) in [
+        (Key::Num4, Action::Value(NoteValue::Quarter)),
+        (Key::Period, Action::Dot),
+        (Key::T, Action::Tie),
+        (Key::M, Action::Lengths),
+    ] {
+        for native_menu in [false, true] {
+            let events = [key(held, false), key(held, true), key(held, true)];
+            assert_eq!(pressed(&events, true, native_menu), [action]);
+            assert!(pressed(&[key(held, true)], true, native_menu).is_empty());
+        }
+    }
+    // An arrow goes on from note to note.
+    assert_eq!(
+        pressed(&[key(Key::ArrowRight, true)], true, false),
+        [Action::Next]
+    );
+    assert_eq!(Action::from_name("lengths"), Some(Action::Lengths));
+    assert_eq!(Action::Lengths.keys(false), ["M"]);
+}
+
+#[test]
 fn clipboard_events_and_play_arrive_together() {
     let space = press(Key::Space, Some(Key::Space), Modifiers::NONE);
     assert_eq!(
