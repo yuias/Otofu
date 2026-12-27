@@ -467,6 +467,14 @@ bars, on every staff but for the clef:
   only empty bars are divided, they keep their number. It is refused, with a
   message and no change, for music in free time and where a tuplet or a length
   cannot be cut at a new barline.
+- Pickup shows with the first bar of the score selected, and makes that bar, on
+  every staff, as short as an eighth, quarter, dotted quarter, half or dotted
+  half, whichever of them are shorter than the bar. The bar is then numbered 0
+  and the bars after it from 1; None makes it a full bar numbered 1 again, with
+  rests before any notes in it. A bar with notes is not made shorter, and the
+  status line says to insert a bar before it for the pickup, so choose the
+  pickup before entering its notes. It is not offered in free time or while the
+  first bar is drawn in a gathered rest.
 - Barline puts a single, double or final barline at the right of the last bar.
   In place of a repeat sign it ends that repeat, and takes the endings of that
   repeat off with it.

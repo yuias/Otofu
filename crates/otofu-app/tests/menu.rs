@@ -6,7 +6,7 @@ use otofu_app::{
     assets::Fonts,
     doc::Doc,
     editor::{Editor, Effect},
-    i18n::Msg,
+    i18n::{Msg, tr},
     menu::{Entry, Kind, Menu, MenuModel, Standard, context},
     prefs::Paper,
 };
@@ -14,7 +14,7 @@ use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_formats::{Format, FormatError, Imported};
 use otofu_model::{Articulation, Command, DirectionKind, NoteValue};
-use otofu_session::{EntryMode, NewDocument, Reading};
+use otofu_session::{BarChange, EntryMode, NewDocument, Reading};
 
 fn editor() -> Option<Editor> {
     let Ok(fonts) = Fonts::load() else {
@@ -570,4 +570,71 @@ fn the_page_menu_offers_marks_for_what_is_held() {
     assert_eq!(fermata(&editor), Some(true));
     editor.perform(Action::Cue);
     assert_eq!(toggles(&editor), [(Action::Cue, Some(true))]);
+}
+
+#[test]
+fn pickup_is_ticked_and_refused_with_notes() {
+    let Ok(fonts) = Fonts::load() else {
+        eprintln!("skipping: no Bravura found; run scripts/fetch-assets.sh");
+        return;
+    };
+    let settings = NewDocument {
+        time: (3, 4),
+        ..NewDocument::default()
+    };
+    let mut editor = Editor::new(Doc::new_blank(&settings, &fonts));
+    // A click on a staff line selects that bar.
+    let select = |editor: &mut Editor, measure: usize| {
+        let staff = &editor.doc().session().layout().pages[0].systems[0].staves[0];
+        let at = Point::new(staff.measures[measure].right - 2.5, staff.top + 3.0);
+        editor.click(at, false, false);
+        assert!(editor.holds_bars());
+    };
+    let pickups = |editor: &Editor| {
+        let menu = context(editor).into_iter().find_map(|entry| match entry {
+            Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxPickup)) => Some(menu),
+            _ => None,
+        })?;
+        Some(
+            menu.entries
+                .iter()
+                .map(|entry| match entry {
+                    Entry::Item(item) => (item.text, item.checked == Some(true)),
+                    _ => panic!("the pickup submenu holds items only"),
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    // A half and no dotted half: that is as long as the bar.
+    let ticking = |ticked: Msg| {
+        [
+            Msg::PickupNone,
+            Msg::PickupEighth,
+            Msg::PickupQuarter,
+            Msg::PickupDottedQuarter,
+            Msg::PickupHalf,
+        ]
+        .map(|text| (text, text == ticked))
+        .to_vec()
+    };
+    let number =
+        |editor: &Editor| editor.doc().session().score().parts[0].staves[0].measures[0].number;
+    let choose = |value| Action::Bars(BarChange::Pickup(value));
+
+    select(&mut editor, 1);
+    assert_eq!(pickups(&editor), None, "only the first bar takes a pickup");
+
+    select(&mut editor, 0);
+    assert_eq!(pickups(&editor), Some(ticking(Msg::PickupNone)));
+    editor.perform(choose(Some((NoteValue::Quarter, 0))));
+    assert_eq!(pickups(&editor), Some(ticking(Msg::PickupQuarter)));
+    assert_eq!(number(&editor), 0);
+
+    // With bars selected, Rest turns their rests into notes.
+    editor.perform(Action::Rest);
+    let revision = editor.doc().session().revision();
+    editor.perform(choose(Some((NoteValue::Eighth, 0))));
+    assert_eq!(editor.status(), tr(Msg::StatusHasNotes));
+    assert_eq!(editor.doc().session().revision(), revision);
+    assert_eq!(pickups(&editor), Some(ticking(Msg::PickupQuarter)));
 }

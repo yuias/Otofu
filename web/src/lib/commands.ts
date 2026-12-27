@@ -341,7 +341,10 @@ export type BarChange =
   /// writes it.
   | { Key: number }
   /// The music is divided into bars of this metre; `unit` is a power of two.
-  | { Time: { beats: number; unit: number } };
+  | { Time: { beats: number; unit: number } }
+  /// Makes the first bar as short as this value with its dots, or with null a
+  /// full bar again.
+  | { Pickup: [NoteValue, number] | null };
 
 /// A metre as the engine holds it: `groups` has one entry for each addend of
 /// an additive one.
@@ -362,6 +365,11 @@ export type BarMarks = {
   key: { Fifths: number } | { Custom: unknown } | null;
   /// At the first bar.
   time: TimeSignature;
+  /// Whether one bar is selected and it is the first of the score.
+  takes_pickup: boolean;
+  /// What the first bar is as long as where it is shorter than its metre; null
+  /// also where one value with its dots cannot write that.
+  pickup: [NoteValue, number] | null;
 };
 
 /// What a command on bars sends, and the range to select once it is applied:
@@ -379,7 +387,8 @@ export type BarRefusal =
   | 'Gone'
   | 'NoFirstEnding'
   | { Crosses: { number: number } }
-  | 'FreeTime';
+  | 'FreeTime'
+  | 'HasNotes';
 
 /// What `Otofu.insert_bars`, `Otofu.remove_bars`, `Otofu.paste_bars` and
 /// `Otofu.change_bars` answer.

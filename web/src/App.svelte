@@ -99,6 +99,7 @@
     type NewDocument,
     type Origin,
     type NoteheadShape,
+    type NoteValue,
     type PartView,
     type QuantiseSettings,
     type Reading,
@@ -679,6 +680,27 @@
     [3, m.times_3()],
     [4, m.times_4()],
   ]);
+  /// The pickups shorter than the held bar, each as the JSON of what the
+  /// engine takes.
+  const pickupChoices: [string, string][] = $derived.by(() => {
+    const time = barMarks?.time;
+    if (!time || time === 'Free') return [];
+    const { groups, beat_type } = time.Measured;
+    const beats = groups.reduce((sum, group) => sum + group, 0);
+    const lengths: [NoteValue, number, number, string][] = [
+      ['Eighth', 0, 1, m.pickup_eighth()],
+      ['Quarter', 0, 2, m.pickup_quarter()],
+      ['Quarter', 1, 3, m.pickup_dotted_quarter()],
+      ['Half', 0, 4, m.pickup_half()],
+      ['Half', 1, 6, m.pickup_dotted_half()],
+    ];
+    return [
+      ['null', m.pickup_none()],
+      ...lengths
+        .filter(([, , eighths]) => eighths * beat_type < 8 * beats)
+        .map(([value, dots, , name]): [string, string] => [JSON.stringify([value, dots]), name]),
+    ];
+  });
   const articulationChoices = $derived([
     ['Staccato', m.articulation_staccato()],
     ['Staccatissimo', m.articulation_staccatissimo()],
@@ -2212,6 +2234,9 @@
       case 'FreeTime':
         status = m.status_free_time();
         break;
+      case 'HasNotes':
+        status = m.status_has_notes();
+        break;
       case 'Gone':
         break;
     }
@@ -3304,6 +3329,11 @@
                         )}
                       {/if}
                       {@render menuItem(m.ctx_time(), openTime)}
+                      {#if barMarks.takes_pickup}
+                        {@render menuChoices(m.ctx_pickup(), pickupChoices, JSON.stringify(barMarks.pickup), (pickup) =>
+                          changeBars({ Pickup: JSON.parse(pickup) }),
+                        )}
+                      {/if}
                       {@render menuChoices(m.ctx_barline(), barlineChoices, barMarks.barline, (style) =>
                         changeBars({ Barline: style }),
                       )}

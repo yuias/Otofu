@@ -8,7 +8,8 @@
 
 use otofu_formats::Format;
 use otofu_model::{
-    Arpeggio, Articulation, Barline, Clef, Key, NoteheadShape, OrnamentKind, RollDirection,
+    Arpeggio, Articulation, Barline, Clef, Duration, Key, NoteValue, NoteheadShape, OrnamentKind,
+    RollDirection,
 };
 use otofu_session::{BarChange, ChordMark, LineKind, RehearsalStyle, RepeatSign, TypeLine};
 
@@ -371,6 +372,30 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
             }));
         }
         signs.push(plain(Action::TimeSignature, Msg::CtxTime));
+        if marks.takes_pickup {
+            let lengths = [
+                (NoteValue::Eighth, 0, Msg::PickupEighth),
+                (NoteValue::Quarter, 0, Msg::PickupQuarter),
+                (NoteValue::Quarter, 1, Msg::PickupDottedQuarter),
+                (NoteValue::Half, 0, Msg::PickupHalf),
+                (NoteValue::Half, 1, Msg::PickupDottedHalf),
+            ];
+            let bar = marks.time.measure_length();
+            let pickup =
+                |value, text| choice(BarChange::Pickup(value), text, marks.pickup == value);
+            let shorter = lengths
+                .into_iter()
+                .filter(|&(value, dots, _)| {
+                    Duration::dotted(value, dots).whole_notes(&marks.time) < bar
+                })
+                .map(|(value, dots, text)| pickup(Some((value, dots)), text));
+            signs.push(Entry::Submenu(Menu {
+                kind: Kind::Plain(Msg::CtxPickup),
+                entries: std::iter::once(pickup(None, Msg::PickupNone))
+                    .chain(shorter)
+                    .collect(),
+            }));
+        }
         let barlines = [
             (Barline::Regular, Msg::BarlineSingle),
             (Barline::Double, Msg::BarlineDouble),
