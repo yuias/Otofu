@@ -7603,6 +7603,39 @@ fn a_curve_taken_off_and_put_back_is_not_counted_as_added() {
     assert!(changed.added.is_empty(), "{:?}", changed.added);
 }
 
+#[test]
+fn tied_notes_move_to_one_pitch_across_a_change_of_key() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            quarter_at(Step::C),
+            quarter_at(Step::C),
+            quarter_at(Step::E),
+        ],
+        vec![quarter_at(Step::E)],
+        vec![quarter_at(Step::E)],
+    ]);
+    score.parts[0].staves[0].measures[1].attributes.key = Some(Key::Fifths(1));
+    let notes = [(0, 3), (1, 0), (2, 0)].map(|(bar, at)| chord_ids(&score, bar, at).1[0]);
+    // The later tie first: a part lists its curves in no order.
+    for (from, to) in [(notes[1], notes[2]), (notes[0], notes[1])] {
+        score.parts[0]
+            .spanners
+            .push(Spanner::new(SpannerKind::Tie, from, to));
+    }
+    score.assign_ids();
+    let mut session = opened(score, font);
+
+    let commands = session.moving(&notes, 1).expect("moves");
+    session.apply(commands).expect("the edit applies");
+    // The F the first is struck as, not the F sharp of the key after it.
+    for note in notes {
+        assert_eq!(spelling(&session, note), (0, None), "{note:?}");
+    }
+    assert_eq!(curve_ends(&session, SpannerKind::Tie).len(), 2);
+}
+
 fn chord_at(session: &Session, index: usize) -> &Chord {
     match &voice_events(session, 0, 0)[index] {
         Event::Chord(chord) => chord,

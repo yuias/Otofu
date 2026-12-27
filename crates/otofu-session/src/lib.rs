@@ -2905,11 +2905,11 @@ impl Session {
     /// A tie holds one note into a next of the same pitch, so moving either
     /// end to a different pitch makes it claim something no longer true and
     /// it is removed. The one pairing spared is both ends among `notes`: they
-    /// move by the same `steps` in this same call, so they still agree with
-    /// each other's pitch even though it changed, and the tie stays true. A
-    /// slur's ends are chords rather than notes, so a note id can never match
-    /// one and the kind is still checked, to say so rather than to rely on
-    /// it.
+    /// move by the same `steps` in this same call, and the later one takes the
+    /// pitch of the one struck, since the key of its own bar may spell the
+    /// place it moves to otherwise. A slur's ends are chords rather than
+    /// notes, so a note id can never match one and the kind is still checked,
+    /// to say so rather than to rely on it.
     ///
     /// The batch ends with the sign of each note such a tie led to, where its
     /// pitch needs one now that it is struck again.
@@ -2931,15 +2931,34 @@ impl Session {
         }
 
         let mut spanner_removals = Vec::new();
+        let mut tied_from = HashMap::new();
         for part in &self.score.parts {
             for spanner in &part.spanners {
                 if spanner.kind != SpannerKind::Tie {
                     continue;
                 }
-                if placements.contains_key(&spanner.from) != placements.contains_key(&spanner.to) {
+                let (from, to) = (spanner.from, spanner.to);
+                if placements.contains_key(&from) != placements.contains_key(&to) {
                     spanner_removals.push(Command::RemoveSpanner { id: spanner.id });
+                } else if placements.contains_key(&from)
+                    // Ends written apart, as an enharmonic tie is, stay apart.
+                    && self.score.note(from).map(|note| note.placement)
+                        == self.score.note(to).map(|note| note.placement)
+                {
+                    tied_from.insert(to, from);
                 }
             }
+        }
+        for &to in tied_from.keys() {
+            let mut struck = to;
+            // Guards against a file whose ties run in a circle.
+            let mut seen = HashSet::from([struck]);
+            while let Some(&from) = tied_from.get(&struck)
+                && seen.insert(from)
+            {
+                struck = from;
+            }
+            placements.insert(to, placements[&struck]);
         }
 
         let mut commands = spanner_removals;
