@@ -770,7 +770,14 @@ impl Editor {
 
     /// What the status line says while entering.
     fn announce(&mut self) {
-        self.status = Status::Entering;
+        // A waiting grace note is what the next note entered leads to, unless
+        // the click is set to enter something else.
+        let waits =
+            !self.rests && !self.gracing && self.keys.grace_waits(self.doc.session(), self.voice);
+        self.status = match waits {
+            true => Status::GraceWaiting,
+            false => Status::Entering,
+        };
     }
 
     /// Whether the page shown was edited by a click since this was last asked.

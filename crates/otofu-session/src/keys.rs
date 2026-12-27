@@ -745,6 +745,12 @@ impl KeyEntry {
         })
     }
 
+    /// Whether a note entered in `voice` takes a waiting note as its grace.
+    pub fn grace_waits(&self, session: &Session, voice: Option<u8>) -> bool {
+        self.waiting(session)
+            .is_some_and(|waiting| session.in_voice(waiting[0].0, voice))
+    }
+
     /// The chords that wait to be graces of the next note.
     fn waiting(&self, session: &Session) -> Option<Vec<(EventAt, Chord)>> {
         let last = &self.trail[self.standing(session)?];

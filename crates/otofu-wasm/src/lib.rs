@@ -1399,6 +1399,12 @@ impl Otofu {
         written(graced)
     }
 
+    /// Whether a note entered in `voice` takes a waiting note as its grace.
+    #[wasm_bindgen(js_name = graceWaits)]
+    pub fn grace_waits(&self, voice: Option<u8>) -> bool {
+        self.keys.grace_waits(&self.session, voice)
+    }
+
     /// What putting a stroke through the held grace notes, or taking it off
     /// where all have one, takes, as one batch for `apply`. Answers nothing
     /// where no grace note is held.

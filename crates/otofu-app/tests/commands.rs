@@ -2723,6 +2723,35 @@ fn a_click_on_the_slur_of_a_grace_note_is_a_click_on_the_grace_note() {
 }
 
 #[test]
+fn choosing_what_to_enter_keeps_saying_that_a_grace_note_waits() {
+    let Some((mut editor, at)) = entering_at_c() else {
+        return;
+    };
+    editor.click(at, false, false);
+    alt_g(&mut editor);
+    let waiting = tr(Msg::StatusGraceWaiting);
+
+    editor.perform(Action::Value(NoteValue::Half));
+    assert_eq!(editor.status(), waiting);
+    editor.perform(Action::EntryMode);
+    assert_eq!(editor.status(), waiting);
+
+    // A click would now enter something else, which the line says instead.
+    for voice in [Some(2), None] {
+        editor.choose_voice(voice);
+        assert_eq!(editor.status() == waiting, voice.is_none(), "{voice:?}");
+    }
+    for rests in [true, false] {
+        editor.choose_rests(rests);
+        assert_eq!(editor.status() == waiting, !rests);
+    }
+    for gracing in [true, false] {
+        editor.choose_gracing(gracing);
+        assert_eq!(editor.status() == waiting, !gracing);
+    }
+}
+
+#[test]
 fn grace_without_a_note_says_why() {
     let Some(mut editor) = struck(&[60]) else {
         return;

@@ -1137,6 +1137,12 @@
 
   /// What the status line says while entering.
   function announce() {
+    // A waiting grace note is what the next note entered leads to, unless the
+    // click is set to enter something else.
+    if (!rests && !gracing && engine?.graceWaits(voice ?? undefined)) {
+      status = m.status_grace_waiting();
+      return;
+    }
     const named = (rests ? restName : valueName)(shownValue);
     status = m.status_entering({
       value: gracing ? m.value_as_grace({ value: named }) : named,
