@@ -670,6 +670,68 @@ fn lengths_acts_on_bars_as_while_selecting() {
     assert!(editor.setting_lengths());
 }
 
+#[test]
+fn lengths_leaves_several_notes_to_the_selection() {
+    // The same keys on the same two notes, in the mode and while selecting.
+    let (Some(mut editor), Some(mut plain)) = (blank((4, 4), 4), blank((4, 4), 4)) else {
+        return;
+    };
+    play(&mut editor, "C4 D4 E4 F4");
+    editor.perform(Action::Lengths);
+    play(&mut plain, "C4 D4 E4 F4");
+    plain.perform(Action::Select);
+    for editor in [&mut editor, &mut plain] {
+        let (second, third) = (at(editor, 0, 1), at(editor, 0, 2));
+        click(editor, second);
+        let point = middle(editor, third);
+        editor.click(point, true, false);
+    }
+    let in_mode = |editor: &Editor| {
+        let hints = editor.hints(false);
+        hints
+            .iter()
+            .any(|hint| hint.label == tr(Msg::HintRestBefore))
+    };
+
+    assert_eq!(editor.status(), "2 selected");
+    assert!(editor.caret_line().is_none());
+    assert!(!in_mode(&editor) && !editor.values_are_keys());
+    // A played key has no one note to change.
+    let before = read(&editor);
+    strike(&mut editor, "A4");
+    assert_eq!(read(&editor), before);
+    for action in [Action::Value(NoteValue::Sixteenth), Action::Delete] {
+        editor.perform(action);
+        plain.perform(action);
+        assert_eq!(read(&editor), read(&plain), "{action:?}");
+        assert!(editor.setting_lengths());
+    }
+    assert!(!read(&editor).contains("D4") && !read(&editor).contains("E4"));
+
+    // Swept notes are no different, and the arrows stay with the mode.
+    let (first, last) = (at(&editor, 0, 0), at(&editor, 0, 3));
+    let (left, right) = (middle(&editor, first), middle(&editor, last));
+    editor.perform(Action::Deselect);
+    let around = Rect::new(left.x - 2.0, left.y - 6.0, right.x + 2.0, left.y + 6.0);
+    editor.sweep(around, false);
+    assert!(picked(&editor).contains(&first) && picked(&editor).contains(&last));
+    assert!(editor.caret_line().is_none());
+    editor.perform(Action::Next);
+    assert_eq!(picked(&editor), [at(&editor, 0, 1)]);
+    assert!(
+        editor.status().starts_with("Lengths"),
+        "{}",
+        editor.status()
+    );
+    assert!(editor.caret_line().is_some() && in_mode(&editor));
+
+    // One note again takes the keys as before.
+    click(&mut editor, first);
+    editor.perform(digit("4"));
+    assert!(read(&editor).starts_with("C4:4 "), "{}", read(&editor));
+    assert!(editor.status().starts_with("Lengths"));
+}
+
 /// A window on a blank score with three notes played and the mode on.
 fn window() -> Option<Harness<'static, App>> {
     let (Some(fonts), Some(ui_fonts)) = (fonts(), ui_font::ui_font()) else {

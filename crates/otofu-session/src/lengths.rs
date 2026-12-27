@@ -3009,6 +3009,25 @@ impl Lengths {
         true
     }
 
+    /// Whether everything in `ids` belongs to the current unit, to be asked
+    /// after [`Lengths::follow`]. Where more is selected, a key of the mode
+    /// would act on a part of it only, so editors give it to the selection.
+    pub fn holds(&self, session: &Session, ids: &[Id]) -> bool {
+        let current = &self.place.current;
+        let graced = current.iter().any(|&id| session.is_grace(id));
+        let unit = session.events_named(current);
+        ids.iter().all(|&id| {
+            if graced {
+                current.contains(&id)
+            } else {
+                !session.is_grace(id)
+                    && session
+                        .event_holding(id)
+                        .is_some_and(|at| unit.contains(&at))
+            }
+        })
+    }
+
     /// Applies the commands of a step, if it has any, and keeps the states on
     /// both sides of it for Undo and Redo, `to` being where it leads.
     fn finish(

@@ -720,8 +720,8 @@ impl Editor {
     }
 
     /// The status line of the lengths mode: the note it is at, or that none is
-    /// selected. `None` outside the mode, and where something else is selected,
-    /// which is described as while selecting.
+    /// selected. `None` outside the mode, and where something else or more is
+    /// selected, which is described as while selecting.
     fn length_status(&self) -> Option<String> {
         let lengths = self.lengths.as_ref()?;
         if self.picks.is_empty() {
@@ -734,11 +734,7 @@ impl Editor {
             .iter()
             .filter_map(|&id| event_of(score, id))
             .collect();
-        let within = self.picks.iter().all(|pick| {
-            is_note_ink(pick)
-                && event_of(score, pick.source.id).is_some_and(|at| events.contains(&at))
-        });
-        if !within {
+        if !(self.picks.iter().all(is_note_ink) && self.unit_alone()) {
             return None;
         }
         let mut pitches: Vec<String> = Vec::new();
@@ -771,11 +767,9 @@ impl Editor {
     /// What the keys offer for the selection, or for entering notes.
     pub fn hints(&self, mac: bool) -> Vec<Hint> {
         // A field being typed in has the keys.
-        if self.lengths.is_some() && self.bars().is_none() && self.typing.is_none() {
-            let noted = self.holds_event();
-            if noted || self.picks.is_empty() {
-                return status::length_hints(noted, mac);
-            }
+        let on = self.lengths.is_some() && self.bars().is_none() && self.typing.is_none();
+        if on && self.unit_alone() {
+            return status::length_hints(!self.picks.is_empty(), mac);
         }
         status::hints(
             &self.doc.session().held(&self.ids()),
@@ -828,7 +822,7 @@ impl Editor {
     /// Whether the palette's value buttons are the digits of the lengths mode,
     /// rather than the choice of what goes in next.
     pub fn values_are_keys(&self) -> bool {
-        self.lengths.is_some() && self.bars().is_none()
+        self.bars().is_none() && self.unit_alone()
     }
 
     /// The value the palette marks: in the lengths mode the current note's,
@@ -845,6 +839,14 @@ impl Editor {
             Duration::Written { value, .. } => Some(value),
             _ => None,
         }
+    }
+
+    /// Whether the lengths mode is on and nothing but its current unit, or
+    /// nothing at all, is selected, bars aside.
+    fn unit_alone(&self) -> bool {
+        self.lengths
+            .as_ref()
+            .is_some_and(|lengths| lengths.holds(self.doc.session(), &self.ids()))
     }
 
     /// Whether a note or rest is among what is selected.
@@ -936,11 +938,18 @@ impl Editor {
     }
 
     /// The key of the lengths mode `action` is, where it goes to the mode: it is
-    /// on, no bars are selected, and what is selected is notes and rests, or
-    /// nothing. A mark is acted on as while selecting.
+    /// on, no bars are selected, and nothing but the current unit, or nothing
+    /// at all, is selected. The arrows go to it from several notes too, to one
+    /// of which they lead. A mark is acted on as while selecting.
     fn length_key(&self, action: Action) -> Option<LengthKey> {
         let on = self.lengths.is_some() && self.bars().is_none();
-        if !on || !(self.picks.is_empty() || self.holds_event()) {
+        let arrow = matches!(action, Action::Next | Action::Previous);
+        let taken = if arrow {
+            self.picks.is_empty() || self.holds_event()
+        } else {
+            self.unit_alone()
+        };
+        if !on || !taken {
             return None;
         }
         Some(match action {
@@ -1215,14 +1224,16 @@ impl Editor {
 
     /// Acts on a key of a MIDI keyboard going down or up. A press enters a
     /// note while entering, or gives the current note its pitch in the lengths
-    /// mode, where `accept`; a release always counts. Returns whether the page
-    /// shown has to be drawn again.
+    /// mode, where `accept` and nothing more than that note is selected; a
+    /// release always counts. Returns whether the page shown has to be drawn
+    /// again.
     pub fn key(&mut self, event: KeyEvent, accept: bool) -> bool {
-        let (ids, bars) = (self.ids(), self.holds_bars());
+        let ids = self.ids();
+        let alone = !self.holds_bars() && self.unit_alone();
         if let Some(lengths) = &mut self.lengths {
             let step = self
                 .doc
-                .length_played(lengths, &ids, event, accept && !bars);
+                .length_played(lengths, &ids, event, accept && alone);
             return self.length_step(step);
         }
         let accept = accept && self.entering;
@@ -1336,7 +1347,7 @@ impl Editor {
         } else {
             // Asked every frame, so selecting stops here.
             let lengths = self.lengths.as_ref()?;
-            if self.holds_bars() || !self.holds_event() {
+            if self.holds_bars() || self.picks.is_empty() || !self.unit_alone() {
                 return None;
             }
             lengths.caret(session)?
