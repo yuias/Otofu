@@ -10,22 +10,26 @@
 //! A unit is what was written as one thing: a note with the tied pieces a
 //! barline cut it into, a run of rests that say nothing, a tuplet or a
 //! two-note tremolo.
+//!
+//! [`Lengths`] is the mode in which keys give one unit after another its
+//! length. Its current unit is what is selected.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use otofu_model::{
-    Beats, ClefShape, Command, Direction, Duration, Event, EventAt, Id, Located, Spanner,
-    SpannerKind, TimeSignature, Voice,
+    Beats, ClefShape, Command, Direction, Duration, EditError, Event, EventAt, Id, Located,
+    NoteValue, Spanner, SpannerKind, TimeSignature, Voice,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::change::needed;
 use crate::insert::{chord_spelling, is_absorbable, parted, parts_blocks, pieces, written_rests};
-use crate::keys::sign_context;
+use crate::keys::{Caret, History, KeyEntry, sign_context};
 use crate::rebar::{Ends, Item, Source, continues, named};
 use crate::{
-    Mint, Rewritten, RhythmRefusal, Session, filled_value, is_tuplet_member, rehomed, silence_rest,
+    BarRange, Changed, Mint, Rewritten, RhythmRefusal, Session, filled_value, is_spacer,
+    is_tuplet_member, rehomed, silence_rest,
 };
 
 /// Why a key of the lengths mode did nothing.
@@ -65,6 +69,9 @@ struct Bar {
     start: Beats,
     length: Beats,
     time: TimeSignature,
+    /// Another voice or staff stops short of the metre, so that a whole-bar
+    /// rest here would leave the bar as short as that.
+    short: bool,
 }
 
 impl Bar {
@@ -163,6 +170,27 @@ impl Session {
         duration: Duration,
         last: Option<Id>,
     ) -> Result<Moved, LengthRefusal> {
+        self.changing(ids, None, duration, last)
+    }
+
+    /// [`Session::relength`] of just the events `unit` names. Reading forward
+    /// could take in a tied note that was given its length by itself.
+    fn relength_unit(
+        &mut self,
+        unit: &[Id],
+        duration: Duration,
+        last: Option<Id>,
+    ) -> Result<Moved, LengthRefusal> {
+        self.changing(unit, Some(unit), duration, last)
+    }
+
+    fn changing(
+        &mut self,
+        ids: &[Id],
+        extent: Option<&[Id]>,
+        duration: Duration,
+        last: Option<Id>,
+    ) -> Result<Moved, LengthRefusal> {
         let (at, number) = self.unit_start(ids).ok_or(LengthRefusal::NoPlace)?;
         let staff = &self.score.parts[at.part].staves[at.staff];
         let voice = &staff.measures[at.measure].voices[at.voice];
@@ -175,11 +203,11 @@ impl Session {
             || is_tuplet_member(&voice.events[at.event])
             || voice.tremolo_pair_of(at.event).is_some()
         {
-            return self.relength_within(voice, at.event, free, duration, last);
+            return self.relength_within(voice, at.event, free, extent, duration, last);
         }
 
         let mut mint = Mint(self.score.unminted());
-        let plan = self.movement(at, number, duration, last, &mut mint)?;
+        let plan = self.movement(at, number, extent, duration, last, &mut mint)?;
         if plan.voices.is_empty() {
             return Ok(Moved {
                 commands: Vec::new(),
@@ -237,6 +265,7 @@ impl Session {
         voice: &Voice,
         index: usize,
         free: bool,
+        extent: Option<&[Id]>,
         duration: Duration,
         last: Option<Id>,
     ) -> Result<Moved, LengthRefusal> {
@@ -250,7 +279,12 @@ impl Session {
         // In free time a run of rests is one silence, as anywhere.
         let none = HashSet::new();
         let silent = self.silence(&none);
-        let run = if free && silent(event) && !is_tuplet_member(event) {
+        let run = if let Some(extent) = extent {
+            voice.events[index..]
+                .iter()
+                .rposition(|held| held.ids().iter().any(|id| extent.contains(id)))
+                .map_or(1, |found| found + 1)
+        } else if free && silent(event) && !is_tuplet_member(event) {
             voice.events[index..]
                 .iter()
                 .take_while(|held| silent(held) && !is_tuplet_member(held))
@@ -362,6 +396,7 @@ impl Session {
                 start,
                 length,
                 time: time.clone(),
+                short: self.short_beside(at.part, at.staff, measure, number),
             });
             let whole = matches!(
                 events,
@@ -399,6 +434,53 @@ impl Session {
                 })
         });
         Some((run, until))
+    }
+
+    fn curve_ends(&self, part: usize) -> Ends {
+        let mut ends = Ends::new();
+        for curve in &self.score.parts[part].spanners {
+            let (kind, from, to) = (curve.kind, curve.from, curve.to);
+            ends.entry(from).or_default().push((kind, true, to));
+            ends.entry(to).or_default().push((kind, false, from));
+        }
+        ends
+    }
+
+    /// The bars of the run as `rebar` reads them.
+    fn run_source(&self, run: &Run) -> Option<Source<'_>> {
+        let measures = &self.score.parts[run.part].staves[run.staff].measures;
+        Some(Source {
+            part: run.part,
+            old: &measures[run.first..run.first + run.bars.len()],
+            times: run.bars.iter().map(|bar| bar.time.clone()).collect(),
+            entering: self.in_force(run.part, run.staff, run.first)?,
+        })
+    }
+
+    /// Whether the voices of a bar other than the named one say it is shorter
+    /// than its metre.
+    fn short_beside(&self, part: usize, staff: usize, measure: usize, number: u8) -> bool {
+        let mut longest = Beats::default();
+        let mut metre = Beats::default();
+        for (at_part, held) in self.score.parts.iter().enumerate() {
+            for (at_staff, held) in held.staves.iter().enumerate() {
+                let (Some(written), Some(force)) = (
+                    held.measures.get(measure),
+                    self.in_force(at_part, at_staff, measure),
+                ) else {
+                    continue;
+                };
+                metre = metre.max(force.time.measure_length());
+                let own = (at_part, at_staff) == (part, staff);
+                for voice in written.voices.iter().filter(|voice| {
+                    !(own && voice.number == number)
+                        && !matches!(voice.events.as_slice(), [Event::Rest(rest)] if rest.duration == Duration::Measure)
+                }) {
+                    longest = longest.max(voice.length(&force.time));
+                }
+            }
+        }
+        longest > Beats::default() && longest < metre
     }
 
     /// How many items from `from` on make one unit. Silence does not run on to
@@ -482,6 +564,7 @@ impl Session {
         &self,
         at: EventAt,
         number: u8,
+        extent: Option<&[Id]>,
         duration: Duration,
         last: Option<Id>,
         mint: &mut Mint<impl Iterator<Item = Id>>,
@@ -491,22 +574,19 @@ impl Session {
         let measures = &self.score.parts[run.part].staves[run.staff].measures;
         let zero = Beats::default();
 
-        let mut ends = Ends::new();
-        for curve in &self.score.parts[run.part].spanners {
-            let (kind, from, to) = (curve.kind, curve.from, curve.to);
-            ends.entry(from).or_default().push((kind, true, to));
-            ends.entry(to).or_default().push((kind, false, from));
-        }
-        let source = Source {
-            part: run.part,
-            old: &measures[run.first..run.first + run.bars.len()],
-            times: run.bars.iter().map(|bar| bar.time.clone()).collect(),
-            entering: self
-                .in_force(run.part, run.staff, run.first)
-                .ok_or(NOWHERE)?,
-        };
+        let ends = self.curve_ends(run.part);
+        let source = self.run_source(&run).ok_or(NOWHERE)?;
 
-        let changed = self.unit_length(&run, &source, &ends, 0, run.items.len());
+        let changed = match extent {
+            Some(extent) => {
+                1 + run
+                    .items
+                    .iter()
+                    .rposition(|item| item.event.ids().iter().any(|id| extent.contains(id)))
+                    .ok_or(NOWHERE)?
+            }
+            None => self.unit_length(&run, &source, &ends, 0, run.items.len()),
+        };
         // The last item of the run: the one named, or the last that is not
         // silence.
         let end = until
@@ -560,6 +640,8 @@ impl Session {
                     let measure = run.first + run.bars.len();
                     let previous = run.bars.last().ok_or(NOWHERE)?;
                     let (start, mut time) = (previous.end(), previous.time.clone());
+                    let short =
+                        measure < len && self.short_beside(run.part, run.staff, measure, number);
                     let length = if measure < len {
                         let bar = &measures[measure];
                         if let Some(stated) = &bar.attributes.time {
@@ -584,6 +666,7 @@ impl Session {
                         start,
                         length,
                         time,
+                        short,
                     });
                 }
             }
@@ -1082,6 +1165,352 @@ impl Session {
     }
 }
 
+/// How the mode finds its way through a voice. An [`EventAt`] here stands for
+/// its voice by number, which may sit at another index in the next bar.
+impl Session {
+    /// The event an id names, or names a note or a grace of.
+    fn event_holding(&self, id: Id) -> Option<EventAt> {
+        match self.score.locate(id)? {
+            Located::Grace { event, .. } | Located::GraceNote { event, .. } => Some(event),
+            _ => self.event_place(id),
+        }
+    }
+
+    fn is_grace(&self, id: Id) -> bool {
+        matches!(
+            self.score.locate(id),
+            Some(Located::Grace { .. } | Located::GraceNote { .. })
+        )
+    }
+
+    /// The events `ids` name in the voice of the earliest, in score order.
+    fn events_named(&self, ids: &[Id]) -> Vec<EventAt> {
+        let mut found: Vec<EventAt> = ids
+            .iter()
+            .filter_map(|&id| self.event_holding(id))
+            .collect();
+        found.sort_unstable_by_key(|at| (at.part, at.staff, at.measure, at.event));
+        found.dedup();
+        if let Some(&first) = found.first() {
+            found.retain(|&at| self.same_voice(at, first));
+        }
+        found
+    }
+
+    fn names(&self, unit: &[EventAt]) -> Vec<Id> {
+        unit.iter()
+            .filter_map(|&at| self.score.event(at))
+            .flat_map(named_by)
+            .collect()
+    }
+
+    fn voice_at(&self, at: EventAt) -> &Voice {
+        &self.score.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice]
+    }
+
+    fn same_voice(&self, a: EventAt, b: EventAt) -> bool {
+        (a.part, a.staff) == (b.part, b.staff) && self.voice_at(a).number == self.voice_at(b).number
+    }
+
+    fn free_at(&self, part: usize, staff: usize, measure: usize) -> bool {
+        self.in_force(part, staff, measure)
+            .is_some_and(|force| matches!(force.time, TimeSignature::Free))
+    }
+
+    /// Whether an event is silence alone.
+    fn quiet_at(&self, at: EventAt) -> bool {
+        self.score.event(at).is_some_and(|event| {
+            is_absorbable(event)
+                && !self.score.parts[at.part]
+                    .spanners
+                    .iter()
+                    .any(|spanner| spanner.from == event.id() || spanner.to == event.id())
+        })
+    }
+
+    /// Whether a bar ends a run in the voice of `at`: it is in free time, or
+    /// has nothing but silence there.
+    fn bare(&self, at: EventAt, measure: usize) -> bool {
+        let number = self.voice_at(at).number;
+        let voices = &self.score.parts[at.part].staves[at.staff].measures[measure].voices;
+        self.free_at(at.part, at.staff, measure)
+            || voices
+                .iter()
+                .position(|voice| voice.number == number)
+                .is_none_or(|voice| {
+                    (0..voices[voice].events.len()).all(|event| {
+                        self.quiet_at(EventAt {
+                            measure,
+                            voice,
+                            event,
+                            ..at
+                        })
+                    })
+                })
+    }
+
+    /// The event before or after `at` in its voice, over bars that lack it.
+    fn beside(&self, at: EventAt, forward: bool) -> Option<EventAt> {
+        let event = if forward {
+            Some(at.event + 1).filter(|&event| event < self.voice_at(at).events.len())
+        } else {
+            at.event.checked_sub(1)
+        };
+        if let Some(event) = event {
+            return Some(EventAt { event, ..at });
+        }
+        let measures = &self.score.parts[at.part].staves[at.staff].measures;
+        let number = self.voice_at(at).number;
+        let held = |measure: usize| {
+            let voices = &measures[measure].voices;
+            let voice = voices
+                .iter()
+                .position(|voice| voice.number == number && !voice.events.is_empty())?;
+            let event = if forward {
+                0
+            } else {
+                voices[voice].events.len() - 1
+            };
+            Some(EventAt {
+                measure,
+                voice,
+                event,
+                ..at
+            })
+        };
+        if forward {
+            (at.measure + 1..measures.len()).find_map(held)
+        } else {
+            (0..at.measure).rev().find_map(held)
+        }
+    }
+
+    /// [`Session::beside`], passing spacers and what the view does not draw.
+    fn shown_beside(&self, at: EventAt, forward: bool) -> Option<EventAt> {
+        let mut at = self.beside(at, forward)?;
+        while self.score.event(at).is_some_and(is_spacer) || self.not_drawn(at) {
+            at = self.beside(at, forward)?;
+        }
+        Some(at)
+    }
+
+    /// The unit that starts at `at`, as going right reads it.
+    fn unit_from(&self, at: EventAt) -> Vec<EventAt> {
+        let voice = self.voice_at(at);
+        if let Some((first, second)) = voice.tremolo_pair_of(at.event) {
+            return [first, second]
+                .map(|event| EventAt { event, ..at })
+                .to_vec();
+        }
+        if is_tuplet_member(&voice.events[at.event]) {
+            return vec![at];
+        }
+        if self.free_at(at.part, at.staff, at.measure) {
+            let silent = (at.event..voice.events.len())
+                .take_while(|&event| self.quiet_at(EventAt { event, ..at }))
+                .count();
+            return (at.event..at.event + silent.max(1))
+                .map(|event| EventAt { event, ..at })
+                .collect();
+        }
+        let number = voice.number;
+        let Some((run, _)) = self.run(at, number, None) else {
+            return vec![at];
+        };
+        let Some(source) = self.run_source(&run) else {
+            return vec![at];
+        };
+        let ends = self.curve_ends(at.part);
+        let length = self.unit_length(&run, &source, &ends, 0, run.items.len());
+        let measures = &self.score.parts[at.part].staves[at.staff].measures;
+        run.items[..length]
+            .iter()
+            .zip(&run.places)
+            .filter_map(|(item, &event)| {
+                let measure = run.first + item.bar;
+                let voice = measures[measure]
+                    .voices
+                    .iter()
+                    .position(|voice| voice.number == number)?;
+                Some(EventAt {
+                    measure,
+                    voice,
+                    event,
+                    ..at
+                })
+            })
+            .collect()
+    }
+
+    /// The unit `at` is in, as a click or a move to the left reads it: a tied
+    /// pair one value could write is one, as on the page it cannot be told from
+    /// a note a barline cut.
+    fn unit_over(&self, at: EventAt) -> Vec<EventAt> {
+        let voice = self.voice_at(at);
+        if let Some((event, _)) = voice.tremolo_pair_of(at.event) {
+            return self.unit_from(EventAt { event, ..at });
+        }
+        if is_tuplet_member(&voice.events[at.event]) {
+            return vec![at];
+        }
+        let free = |measure| self.free_at(at.part, at.staff, measure);
+        let quiet = self.quiet_at(at);
+        let joined = |from: EventAt, to: EventAt| {
+            if quiet {
+                // Silence runs on through bars that have music, not into those
+                // between one run and the next.
+                self.quiet_at(from)
+                    && (from.measure == to.measure
+                        || from.measure + 1 == to.measure
+                            && !free(from.measure)
+                            && !free(to.measure)
+                            && !self.bare(from, from.measure)
+                            && !self.bare(to, to.measure))
+            } else {
+                let (Some(Event::Chord(first)), Some(Event::Chord(later))) =
+                    (self.score.event(from), self.score.event(to))
+                else {
+                    return false;
+                };
+                from.measure + 1 >= to.measure
+                    && !free(from.measure)
+                    && self.score.parts[at.part].spanners.iter().any(|tie| {
+                        tie.kind == SpannerKind::Tie
+                            && first.notes.iter().any(|note| note.id == tie.from)
+                            && later.notes.iter().any(|note| note.id == tie.to)
+                    })
+            }
+        };
+        let mut head = at;
+        while let Some(before) = self.beside(head, false)
+            && joined(before, head)
+        {
+            head = before;
+        }
+        // Read forward from the earliest it might start at, until it is reached.
+        loop {
+            let unit = self.unit_from(head);
+            let reached = unit
+                .last()
+                .is_none_or(|end| (end.measure, end.event) >= (at.measure, at.event));
+            match unit.last().and_then(|&end| self.beside(end, true)) {
+                Some(next) if !reached => head = next,
+                _ => return unit,
+            }
+        }
+    }
+
+    /// Whether events that were a unit still are: an edit made otherwise may
+    /// have parted them, and a change would then join two notes into one.
+    fn one_unit(&self, unit: &[EventAt]) -> bool {
+        let Some(&first) = unit.first() else {
+            return false;
+        };
+        if unit.len() == 1 {
+            return true;
+        }
+        if !unit
+            .windows(2)
+            .all(|pair| self.beside(pair[0], true) == Some(pair[1]))
+        {
+            return false;
+        }
+        if unit.iter().all(|&at| self.quiet_at(at))
+            || self.voice_at(first).tremolo_pair_of(first.event).is_some()
+        {
+            return true;
+        }
+        let Some((run, _)) = self.run(first, self.voice_at(first).number, None) else {
+            return false;
+        };
+        let Some(source) = self.run_source(&run) else {
+            return false;
+        };
+        let ends = self.curve_ends(first.part);
+        run.items.get(..unit.len()).is_some_and(|items| {
+            items
+                .windows(2)
+                .all(|pair| continues(&pair[0], &pair[1], &source, &ends))
+        })
+    }
+
+    /// The value a unit shows as a whole, with its dots.
+    fn unit_value(&self, unit: &[EventAt]) -> Option<(NoteValue, u8)> {
+        let first = *unit.first()?;
+        let time = self.in_force(first.part, first.staff, first.measure)?.time;
+        let written = match (unit.len(), self.score.event(first)?.duration()) {
+            (1, written @ Duration::Written { .. }) => written,
+            _ => {
+                let mut length = Beats::default();
+                for &at in unit {
+                    let event = self.score.event(at)?;
+                    length += if event.duration() == Duration::Measure {
+                        self.bar_end(at.measure)
+                    } else {
+                        event.whole_notes(&self.in_force(at.part, at.staff, at.measure)?.time)
+                    };
+                }
+                filled_value(length, &time)?
+            }
+        };
+        match written {
+            Duration::Written { value, dots, .. } => Some((value, dots)),
+            _ => None,
+        }
+    }
+
+    /// The event that ends the run of a unit: `kept` where that is at or after
+    /// it, else found anew from it. Never before the unit's own end.
+    fn end_of_run(&self, unit: &[EventAt], kept: Option<Id>) -> Option<Id> {
+        let (&first, &last) = (unit.first()?, unit.last()?);
+        let own = self.score.event(last)?.id();
+        let after_own = |at: EventAt| (at.measure, at.event) >= (last.measure, last.event);
+        let kept = kept.and_then(|id| Some((id, self.event_place(id)?)));
+        match kept {
+            Some((id, there))
+                if self.same_voice(there, first)
+                    && (there.measure, there.event) >= (first.measure, first.event) =>
+            {
+                Some(if after_own(there) { id } else { own })
+            }
+            _ => {
+                let (run, _) = self.run(first, self.voice_at(first).number, None)?;
+                let found = run
+                    .items
+                    .iter()
+                    .rfind(|item| !run.quiet(&item.event))
+                    .map(|item| item.event.id());
+                found
+                    .filter(|&id| self.event_place(id).is_some_and(after_own))
+                    .or(Some(own))
+            }
+        }
+    }
+
+    /// Whether `unit` reaches the end of its run.
+    fn ends_run(&self, unit: &[EventAt], last: Option<Id>) -> bool {
+        match (unit.last(), last.and_then(|id| self.event_place(id))) {
+            (Some(end), Some(last)) => (last.measure, last.event) <= (end.measure, end.event),
+            _ => true,
+        }
+    }
+
+    /// `kept`, unless a bar that ends a run stands between the two moments.
+    fn kept_over(&self, kept: Option<Id>, a: EventAt, b: EventAt) -> Option<Id> {
+        let (from, to) = (a.measure.min(b.measure), a.measure.max(b.measure));
+        kept.filter(|_| self.same_voice(a, b) && !(from..=to).any(|measure| self.bare(b, measure)))
+    }
+
+    /// The notes to sound on coming to a unit: those of its first piece.
+    fn sounded(&self, unit: &[Id]) -> Vec<Id> {
+        let first = unit.first().and_then(|&id| self.event_holding(id));
+        match first.and_then(|at| self.score.event(at)) {
+            Some(Event::Chord(chord)) => chord.notes.iter().map(|note| note.id).collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// Where the events of a segment went.
 #[derive(Default)]
 struct Written {
@@ -1095,7 +1524,10 @@ struct Written {
 /// all of a bar as long as its metre.
 fn silent(bar: &Bar, from: Beats, length: Beats) -> Option<Vec<Duration>> {
     // In a longer bar the metre's length from the start is not the whole bar.
-    if from == Beats::default() && length == bar.time.measure_length() && length != bar.length {
+    if from == Beats::default()
+        && length == bar.time.measure_length()
+        && (length != bar.length || bar.short)
+    {
         return filled_value(length, &bar.time).map(|value| vec![value]);
     }
     written_rests(&bar.time, from, length)
@@ -1128,5 +1560,560 @@ fn unsign(event: &mut Event, needed: &HashMap<Id, bool>) {
             note.accidental = None;
             note.accidental_parentheses = false;
         }
+    }
+}
+
+/// A key of the lengths mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LengthKey {
+    Value(NoteValue),
+    Dot,
+    Tie,
+    Tuplet,
+    Rest,
+    Delete,
+    Next,
+    Previous,
+}
+
+/// What a key of the lengths mode did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum LengthStep {
+    Ignored,
+    Refused(LengthRefusal),
+    /// Already applied where `changed` is there.
+    Done {
+        changed: Option<Changed>,
+        /// The current unit, to select.
+        select: Vec<Id>,
+        heard: Vec<Id>,
+    },
+}
+
+/// Where the mode stands.
+#[derive(Debug, Clone, Default)]
+struct Place {
+    /// Every note of every piece of the unit, or its rests; grace notes where
+    /// one was chosen.
+    current: Vec<Id>,
+    /// What `.` and `t` act on: the unit the last key left. Gone after any
+    /// other key, click or edit.
+    given: Option<Given>,
+    /// The event that ends the run.
+    last: Option<Id>,
+}
+
+#[derive(Debug, Clone)]
+struct Given {
+    unit: Vec<Id>,
+    /// Of its own run, which is another than the current one's once Right has
+    /// gone over empty bars.
+    last: Option<Id>,
+}
+
+/// The mode that gives notes their lengths one after another, moving the later
+/// music along. Held beside [`KeyEntry`], so that both editors keep one rule.
+#[derive(Debug)]
+pub struct Lengths {
+    place: Place,
+    /// A digit was just refused: a dot would fall on the note it did not set.
+    refused: bool,
+    /// The revision after the last step; another one means that something else
+    /// edited.
+    seen: u64,
+    /// The depth of the undo stack then.
+    depth: usize,
+    /// By depth of the undo stack: the state before and after each step.
+    steps: BTreeMap<usize, (Place, Place)>,
+}
+
+impl Lengths {
+    /// Starts on the first note played since entry was switched on, else on the
+    /// selection, else at the caret or the page's first note. `None` where there
+    /// is no note there.
+    pub fn start(
+        session: &Session,
+        keys: &KeyEntry,
+        ids: &[Id],
+        bars: Option<&BarRange>,
+        voice: Option<u8>,
+        page: usize,
+    ) -> Option<Self> {
+        let score = &session.score;
+        // The first chord of the voice in a bar, from a moment in it on.
+        let note_in = |part: usize, staff: usize, measure: usize, onset: Beats| {
+            let bar = score.parts[part].staves[staff].measures.get(measure)?;
+            let index = bar
+                .voices
+                .iter()
+                .position(|held| voice.is_none_or(|voice| held.number == voice))?;
+            let time = session.in_force(part, staff, measure)?.time;
+            let mut moment = Beats::default();
+            for (event, held) in bar.voices[index].events.iter().enumerate() {
+                if moment >= onset && matches!(held, Event::Chord(_)) {
+                    return Some(EventAt {
+                        part,
+                        staff,
+                        measure,
+                        voice: index,
+                        event,
+                    });
+                }
+                moment += held.whole_notes(&time);
+            }
+            None
+        };
+        let taken = bars.and_then(|range| session.bars_taken(range));
+        let chosen: Vec<Id> = ids
+            .iter()
+            .copied()
+            .filter(|&id| session.event_holding(id).is_some())
+            .collect();
+        let mut graces = Vec::new();
+        let played = keys.first_played(session, ids).filter(|_| taken.is_none());
+        let at = if let Some(taken) = taken {
+            let &(part, staff) = taken.staves.first()?;
+            let mut measures = taken.measures;
+            measures.find_map(|measure| note_in(part, staff, measure, Beats::default()))?
+        } else if let Some(first) = played {
+            first
+        } else if !chosen.is_empty() {
+            let (_, id) = chosen
+                .iter()
+                .filter_map(|&id| {
+                    let at = session.event_holding(id)?;
+                    Some(((at.measure, session.onset_of(at)?, at.part, at.staff), id))
+                })
+                .min()?;
+            if session.is_grace(id) {
+                graces = chosen;
+                graces.retain(|&id| session.is_grace(id));
+            }
+            session.event_holding(id)?
+        } else {
+            let pages = &session.layout.pages;
+            let shown = pages.get(page.min(pages.len().checked_sub(1)?))?;
+            let drawn = |part: usize, staff: usize, measure: usize| {
+                shown
+                    .systems
+                    .iter()
+                    .flat_map(|system| &system.staves)
+                    .filter(|held| (held.part, held.staff) == (part, staff))
+                    .any(|held| held.measures.iter().any(|bar| bar.index == measure))
+            };
+            // A caret left on another page is no longer where the user is.
+            keys.caret(session, voice)
+                .filter(|caret| drawn(caret.part, caret.staff, caret.measure))
+                .and_then(|caret| {
+                    let bars = &score.parts[caret.part].staves[caret.staff].measures;
+                    (caret.measure..bars.len()).find_map(|measure| {
+                        let from = if measure == caret.measure {
+                            caret.onset
+                        } else {
+                            Beats::default()
+                        };
+                        note_in(caret.part, caret.staff, measure, from)
+                    })
+                })
+                .or_else(|| {
+                    shown
+                        .systems
+                        .iter()
+                        .flat_map(|system| &system.staves)
+                        .find_map(|staff| {
+                            staff.measures.iter().find_map(|bar| {
+                                note_in(staff.part, staff.staff, bar.index, Beats::default())
+                            })
+                        })
+                })?
+        };
+        let unit = if played.is_some() {
+            session.unit_from(at)
+        } else {
+            session.unit_over(at)
+        };
+        Some(Self {
+            place: Place {
+                last: session.end_of_run(&unit, None),
+                current: if graces.is_empty() {
+                    session.names(&unit)
+                } else {
+                    graces
+                },
+                given: None,
+            },
+            refused: false,
+            seen: session.revision(),
+            depth: session.undo.len(),
+            steps: BTreeMap::new(),
+        })
+    }
+
+    /// The current unit: what to select once the mode has started.
+    pub fn current(&self) -> &[Id] {
+        &self.place.current
+    }
+
+    /// Acts on one key. `ids`: what is selected. Not the current unit: what a
+    /// click chose becomes current first.
+    pub fn act(
+        &mut self,
+        session: &mut Session,
+        ids: &[Id],
+        key: LengthKey,
+    ) -> Result<LengthStep, EditError> {
+        if !self.follow(session, ids) {
+            return Ok(LengthStep::Ignored);
+        }
+        let refused = std::mem::take(&mut self.refused);
+        match key {
+            LengthKey::Value(value) => self.value(session, value),
+            LengthKey::Dot if refused => {
+                self.refused = true;
+                Ok(LengthStep::Ignored)
+            }
+            LengthKey::Dot => self.dot(session),
+            LengthKey::Tie => self.tie(session),
+            LengthKey::Next => Ok(self.go(session, true)),
+            LengthKey::Previous => Ok(self.go(session, false)),
+            LengthKey::Tuplet | LengthKey::Rest | LengthKey::Delete => Ok(LengthStep::Ignored),
+        }
+    }
+
+    /// Takes over what changed since the last step: an edit made otherwise and
+    /// what was selected. `false` where no note or rest is selected.
+    fn follow(&mut self, session: &Session, ids: &[Id]) -> bool {
+        if session.revision() != self.seen {
+            // A new edit, so what was to be redone is gone.
+            if session.redo.is_empty() {
+                let kept = self.depth.min(session.undo.len().saturating_sub(1));
+                self.steps.retain(|&depth, _| depth <= kept);
+            }
+            self.place.given = None;
+            self.refused = false;
+            self.seen = session.revision();
+            self.depth = session.undo.len();
+        }
+        let chosen: Vec<Id> = ids
+            .iter()
+            .copied()
+            .filter(|&id| session.event_holding(id).is_some())
+            .collect();
+        let events = session.events_named(&chosen);
+        let Some(&first) = events.first() else {
+            return false;
+        };
+        let graced = chosen.iter().all(|&id| session.is_grace(id));
+        let held = session.events_named(&self.place.current);
+        let was_graced = self.place.current.iter().any(|&id| session.is_grace(id));
+        if graced {
+            if chosen.iter().all(|id| self.place.current.contains(id)) {
+                return true;
+            }
+        } else if !was_graced
+            && events.iter().all(|at| held.contains(at))
+            && session.one_unit(&held)
+        {
+            // With any note added to a chord since.
+            self.place.current = session.names(&held);
+            return true;
+        }
+        let unit = session.unit_over(first);
+        let kept = held
+            .first()
+            .and_then(|&old| session.kept_over(self.place.last, old, first));
+        self.place = Place {
+            last: session.end_of_run(&unit, kept),
+            current: if graced { chosen } else { session.names(&unit) },
+            given: None,
+        };
+        self.refused = false;
+        true
+    }
+
+    /// Applies the commands of a step, if it has any, and keeps the states on
+    /// both sides of it for Undo and Redo, `to` being where it leads.
+    fn finish(
+        &mut self,
+        session: &mut Session,
+        commands: Vec<Command>,
+        to: impl FnOnce(&Session, &mut Place),
+        sounds: bool,
+    ) -> Result<LengthStep, EditError> {
+        let before = self.place.clone();
+        let changed = if commands.is_empty() {
+            None
+        } else {
+            Some(session.apply(commands)?)
+        };
+        to(session, &mut self.place);
+        self.seen = session.revision();
+        self.depth = session.undo.len();
+        let arrived = sounds && self.place.current.first() != before.current.first();
+        if changed.is_some() {
+            self.steps.retain(|&depth, _| depth < self.depth);
+            self.steps.insert(self.depth, (before, self.place.clone()));
+        }
+        Ok(LengthStep::Done {
+            changed,
+            select: self.place.current.clone(),
+            heard: if arrived {
+                session.sounded(&self.place.current)
+            } else {
+                Vec::new()
+            },
+        })
+    }
+
+    /// A digit: the length, then on to the next unit of the run.
+    fn value(&mut self, session: &mut Session, value: NoteValue) -> Result<LengthStep, EditError> {
+        let ids = self.place.current.clone();
+        let current = session.events_named(&ids);
+        let Some(&first) = current.first() else {
+            return Ok(LengthStep::Ignored);
+        };
+        // A grace has its own value, which moves nothing.
+        if ids.iter().any(|&id| session.is_grace(id)) {
+            let Ok(commands) = session.revaluing(&ids, value) else {
+                return Ok(LengthStep::Refused(LengthRefusal::NoPlace));
+            };
+            return self.finish(
+                session,
+                commands,
+                |session, place| {
+                    let unit = session.unit_over(first);
+                    place.last = session.end_of_run(&unit, place.last);
+                    place.current = session.names(&unit);
+                    place.given = None;
+                },
+                true,
+            );
+        }
+        let last = session.end_of_run(&current, self.place.last);
+        let moved = match session.relength_unit(&ids, Duration::new(value), last) {
+            Ok(moved) => moved,
+            Err(refusal) => {
+                self.place.given = None;
+                self.refused = true;
+                return Ok(LengthStep::Refused(refusal));
+            }
+        };
+        self.finish(
+            session,
+            moved.commands,
+            |session, place| {
+                let unit = session.events_named(&moved.unit);
+                let next = unit
+                    .last()
+                    .filter(|_| !session.ends_run(&unit, moved.last))
+                    .and_then(|&end| session.shown_beside(end, true));
+                place.current = next.map_or_else(
+                    || moved.unit.clone(),
+                    |next| session.names(&session.unit_from(next)),
+                );
+                place.given = Some(Given {
+                    unit: moved.unit,
+                    last: moved.last,
+                });
+                place.last = moved.last;
+            },
+            true,
+        )
+    }
+
+    /// A dot, or its taking off, on the unit just left or else the current one.
+    fn dot(&mut self, session: &mut Session) -> Result<LengthStep, EditError> {
+        let (ids, kept, left) = match &self.place.given {
+            Some(given) => (given.unit.clone(), given.last, true),
+            None => (self.place.current.clone(), self.place.last, false),
+        };
+        let target = session.events_named(&ids);
+        let Some(&end) = target.last() else {
+            return Ok(LengthStep::Ignored);
+        };
+        if ids.iter().any(|&id| session.is_grace(id)) {
+            return Ok(LengthStep::Ignored);
+        }
+        let Some((value, dots)) = session.unit_value(&target) else {
+            return Ok(LengthStep::Refused(LengthRefusal::NoPlace));
+        };
+        let last = session.end_of_run(&target, kept);
+        let duration = Duration::dotted(value, u8::from(dots == 0));
+        let moved = match session.relength_unit(&ids, duration, last) {
+            Ok(moved) => moved,
+            Err(refusal) => return Ok(LengthStep::Refused(refusal)),
+        };
+        // Where the current unit is: the one changed, the one right after it,
+        // which the change may cut anew, or one the change does not reach.
+        let current = session.events_named(&self.place.current);
+        let same = current == target;
+        let follows = !same && current.first() == session.shown_beside(end, true).as_ref();
+        self.finish(
+            session,
+            moved.commands,
+            |session, place| {
+                if same {
+                    place.current.clone_from(&moved.unit);
+                } else if follows {
+                    let unit = session.events_named(&moved.unit);
+                    let next = unit.last().and_then(|&end| session.shown_beside(end, true));
+                    // A tuplet's rest may be used up, with nothing after it.
+                    place.current = next.map_or_else(
+                        || moved.unit.clone(),
+                        |next| session.names(&session.unit_from(next)),
+                    );
+                }
+                if same || follows {
+                    place.last = moved.last;
+                }
+                if left {
+                    place.given = Some(Given {
+                        unit: moved.unit,
+                        last: moved.last,
+                    });
+                }
+            },
+            false,
+        )
+    }
+
+    /// A tie from the last piece of the unit just left, or else of the current
+    /// one, to the next chord; or that tie taken off.
+    fn tie(&mut self, session: &mut Session) -> Result<LengthStep, EditError> {
+        let ids = match &self.place.given {
+            Some(given) => &given.unit,
+            None => &self.place.current,
+        };
+        if ids.iter().any(|&id| session.is_grace(id)) {
+            return Ok(LengthStep::Ignored);
+        }
+        let Some(&end) = session.events_named(ids).last() else {
+            return Ok(LengthStep::Ignored);
+        };
+        // Both chords held, so that the toggle never ties back.
+        let commands = session.beside(end, true).and_then(|next| {
+            let (Event::Chord(from), Event::Chord(to)) =
+                (session.score.event(end)?, session.score.event(next)?)
+            else {
+                return None;
+            };
+            let notes: Vec<Id> = from
+                .notes
+                .iter()
+                .chain(&to.notes)
+                .map(|note| note.id)
+                .collect();
+            session.tie_toggle(&notes)
+        });
+        match commands {
+            Some(commands) => self.finish(session, commands, |_, _| {}, false),
+            None => Ok(LengthStep::Refused(LengthRefusal::NoTie)),
+        }
+    }
+
+    /// Right or Left: from unit to unit, and past the end of a run on to the
+    /// next music.
+    fn go(&mut self, session: &mut Session, forward: bool) -> LengthStep {
+        let current = session.events_named(&self.place.current);
+        let (Some(&first), Some(&end)) = (current.first(), current.last()) else {
+            return LengthStep::Ignored;
+        };
+        let graced = self.place.current.iter().any(|&id| session.is_grace(id));
+        let last = session.end_of_run(&current, self.place.last);
+        let (found, over) = if !forward {
+            (session.shown_beside(first, false), true)
+        } else if graced {
+            (Some(first), false)
+        } else if !session.ends_run(&current, last) {
+            (session.shown_beside(end, true), false)
+        } else {
+            let mut next = session.shown_beside(end, true);
+            while let Some(at) = next
+                && !matches!(session.score.event(at), Some(Event::Chord(_)))
+            {
+                next = session.shown_beside(at, true);
+            }
+            (next, true)
+        };
+        let Some(found) = found else {
+            return LengthStep::Ignored;
+        };
+        let unit = if forward {
+            session.unit_from(found)
+        } else {
+            session.unit_over(found)
+        };
+        let Some(&start) = unit.first() else {
+            return LengthStep::Ignored;
+        };
+        let current = session.names(&unit);
+        self.place = Place {
+            given: (forward && !graced).then(|| Given {
+                unit: std::mem::take(&mut self.place.current),
+                last,
+            }),
+            last: if over {
+                session.end_of_run(&unit, session.kept_over(last, first, start))
+            } else {
+                last
+            },
+            current,
+        };
+        LengthStep::Done {
+            changed: None,
+            select: self.place.current.clone(),
+            heard: session.sounded(&self.place.current),
+        }
+    }
+
+    /// Undoes the last step, or redoes with `redo`, with `ids` selected. A step
+    /// of this mode brings its place back with it. `None` where there is nothing
+    /// to do.
+    pub fn history(&mut self, session: &mut Session, redo: bool, ids: &[Id]) -> Option<History> {
+        // Notes an edit made otherwise, so that a stale step is not restored.
+        self.follow(session, &[]);
+        let had: Vec<Id> = ids
+            .iter()
+            .copied()
+            .filter(|&id| session.score.locate(id).is_some())
+            .collect();
+        let depth = session.undo.len();
+        let changed = if redo { session.redo() } else { session.undo() }?;
+        let step = self.steps.get(&if redo { depth + 1 } else { depth });
+        let place = step.map(|(before, after)| if redo { after } else { before });
+        let select = match place {
+            Some(place) => {
+                self.place = place.clone();
+                self.place.current.clone()
+            }
+            None => {
+                self.place.given = None;
+                Vec::new()
+            }
+        };
+        self.refused = false;
+        self.seen = session.revision();
+        self.depth = session.undo.len();
+        Some(History {
+            changed,
+            gone: had
+                .into_iter()
+                .filter(|&id| session.score.locate(id).is_none())
+                .collect(),
+            select,
+            waiting: false,
+        })
+    }
+
+    /// A click or a right-click: `.` then means the current note, or the one
+    /// under the pointer.
+    pub fn touched(&mut self) {
+        self.place.given = None;
+        self.refused = false;
+    }
+
+    /// The start of the current unit, to draw the caret at.
+    pub fn caret(&self, session: &Session) -> Option<Caret> {
+        session.caret_at(*session.events_named(&self.place.current).first()?)
     }
 }

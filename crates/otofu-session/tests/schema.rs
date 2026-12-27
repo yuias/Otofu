@@ -17,10 +17,10 @@ use otofu_model::{
 };
 use otofu_session::{
     BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, ChordMark,
-    Entry, GraceRefusal, Graced, GripEnd, Held, KeyedEntry, Leave, LineGrip, LineKind, LineMove,
-    LineStop, MarkChange, Marked, NewDocument, PartView, PlaceMarks, Pressed, Reading,
-    RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText, TempoText, TextKind, TypeLine,
-    TypePlace, TypeRefusal, Typed, View,
+    Entry, GraceRefusal, Graced, GripEnd, Held, KeyedEntry, Leave, LengthKey, LengthRefusal,
+    LengthStep, LineGrip, LineKind, LineMove, LineStop, MarkChange, Marked, NewDocument, PartView,
+    PlaceMarks, Pressed, Reading, RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText,
+    TempoText, TextKind, TypeLine, TypePlace, TypeRefusal, Typed, View,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -756,6 +756,43 @@ fn what_a_key_did_crosses_as_serde_writes_it() {
             r#"{"Entered":{"changed":{"pages":2,"redraw":[1],"added":[0]},"#,
             r#""entered":[0],"onset":[3,8],"heard":[0]}}"#
         )
+    );
+}
+
+#[test]
+fn a_length_key_and_what_it_did_cross_as_serde_writes_them() {
+    for (key, json) in [
+        (
+            LengthKey::Value(NoteValue::Quarter),
+            r#"{"Value":"Quarter"}"#,
+        ),
+        (LengthKey::Dot, r#""Dot""#),
+        (LengthKey::Previous, r#""Previous""#),
+    ] {
+        assert_eq!(serde_json::to_string(&key).expect("writable"), json);
+        assert_eq!(
+            serde_json::from_str::<LengthKey>(json).expect("readable"),
+            key
+        );
+    }
+    let json = |step: &LengthStep| serde_json::to_string(step).expect("writable");
+    assert_eq!(json(&LengthStep::Ignored), r#""Ignored""#);
+    assert_eq!(
+        json(&LengthStep::Refused(LengthRefusal::NoTie)),
+        r#"{"Refused":"NoTie"}"#
+    );
+    assert_eq!(
+        json(&LengthStep::Refused(LengthRefusal::Crosses { number: 3 })),
+        r#"{"Refused":{"Crosses":{"number":3}}}"#
+    );
+    let done = LengthStep::Done {
+        changed: None,
+        select: vec![Id::UNASSIGNED],
+        heard: Vec::new(),
+    };
+    assert_eq!(
+        json(&done),
+        r#"{"Done":{"changed":null,"select":[0],"heard":[]}}"#
     );
 }
 

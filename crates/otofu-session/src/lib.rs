@@ -67,7 +67,7 @@ use curves::places;
 pub use grace::GraceRefusal;
 pub use keys::{Caret, CaretLine, Graced, History, KeyEntry, KeyEvent, KeyedEntry, Pressed, With};
 use keys::{lacking_signs, notes_of, sign_context, voice_of};
-pub use lengths::{LengthRefusal, Moved};
+pub use lengths::{LengthKey, LengthRefusal, LengthStep, Lengths, Moved};
 use lines::Displacement;
 pub use lines::{GripEnd, LineGrip, LineKind, LineMove, LineStop};
 pub use marks::{

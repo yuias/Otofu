@@ -13,7 +13,10 @@ use otofu_model::{
     NoteValue, Pitch, Rest, Score, Spanner, SpannerKind, Step, Syllabic, TimeSignature,
     TupletRatio, Voice,
 };
-use otofu_session::{LengthRefusal, Moved, Session};
+use otofu_session::{
+    BarAt, BarRange, EntryMode, KeyEntry, KeyEvent, LengthKey, LengthRefusal, LengthStep, Lengths,
+    Moved, Pressed, Session, With,
+};
 use std::collections::BTreeSet;
 
 fn font() -> Option<SmuflFont> {
@@ -955,6 +958,19 @@ fn move_of_a_digit_with_the_value_it_has_changes_nothing() {
     }
 }
 
+/// A whole-bar rest says nothing of a bar's length, which a short voice on
+/// another staff would then settle.
+#[test]
+fn move_keeps_a_bar_long_beside_a_short_voice() {
+    let score = scored((4, 4), &["C4:1 | D4:4 r:4 r:2", "C3:1 | C3:4"]);
+    let mut session = open(score, font_or_skip!());
+    let first = at(&session, 0, 0);
+
+    relength(&mut session, first, "4", None);
+
+    assert_eq!(read(&session), "C4:4 D4:4 r:2 | r:1");
+}
+
 /// Every id the unit names is there once the batch is in.
 #[test]
 fn move_names_the_unit_as_it_will_stand() {
@@ -1029,4 +1045,718 @@ fn move_joins_three_pieces_and_keeps_what_ends_the_note() {
     relength(&mut session, second, "4", moved.last);
 
     same(&session, &score);
+}
+
+// The mode that gives notes their lengths one after another.
+
+const ODE: &str = "E4:4 E4:4 F4:4 G4:4 | G4:4 F4:4 E4:4 D4:4 | C4:4 C4:4 D4:4 E4:4 \
+     | E4:4. D4:8 D4:2 | E4:4 E4:4 F4:4 G4:4 | G4:4 F4:4 E4:4 D4:4 | C4:4 C4:4 D4:4 E4:4 \
+     | D4:4. C4:8 C4:2";
+
+const ROW: &str = "C4:4. C4:4. | C4:4 D4:8 E4:4. | E4:4 D4:8 E4:4 F4:8 | G4:2. \
+     | C5:8 C5:8 C5:8 G4:8 G4:8 G4:8 | E4:8 E4:8 E4:8 C4:8 C4:8 C4:8 \
+     | G4:4 F4:8 E4:4 D4:8 | C4:2.";
+
+/// A note as it sounds, tied pieces as one.
+type Sounding = (Pitch, Beats);
+
+/// A note of a melody as written: two tied notes are two.
+struct Played {
+    pitch: Pitch,
+    written: &'static str,
+    tied: bool,
+}
+
+/// The notes of a melody, each with whether a rest comes before it.
+fn melody(written: &'static str) -> Vec<(Played, Option<&'static str>)> {
+    let mut rest = None;
+    let mut notes = Vec::new();
+    for token in written.split_whitespace().filter(|&token| token != "|") {
+        let (head, tied) = (token.trim_end_matches('~'), token.ends_with('~'));
+        let (_, written) = head.split_once(':').expect("a value");
+        match event(token).0 {
+            Event::Chord(chord) => notes.push((
+                Played {
+                    pitch: chord.notes[0].pitch().expect("pitched"),
+                    written,
+                    tied,
+                },
+                rest.take(),
+            )),
+            Event::Rest(_) => rest = Some(written),
+        }
+    }
+    notes
+}
+
+fn midi(pitch: Pitch) -> u8 {
+    const SEMITONES: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
+    let step = SEMITONES[pitch.step.diatonic_index() as usize];
+    let key = (i32::from(pitch.octave) + 1) * 12 + step + i32::from(pitch.alter_quarters / 2);
+    key as u8
+}
+
+/// Plays each note as an eighth, as entry does, and answers the keyboard with
+/// what entry leaves selected.
+fn play(session: &mut Session, pitches: &[Pitch]) -> (KeyEntry, Vec<Id>) {
+    let mut keys = KeyEntry::default();
+    keys.start(session, &[], None, 0);
+    let selected = play_on(session, &mut keys, pitches);
+    (keys, selected)
+}
+
+fn play_on(session: &mut Session, keys: &mut KeyEntry, pitches: &[Pitch]) -> Vec<Id> {
+    let with = With {
+        value: NoteValue::Eighth,
+        voice: None,
+        mode: EntryMode::Overwrite,
+    };
+    let mut selected = Vec::new();
+    for &pitch in pitches {
+        let pressed = keys.key(session, KeyEvent::Down(midi(pitch)), true, with);
+        let Ok(Pressed::Entered(entry)) = pressed else {
+            panic!("the note is entered: {pressed:?}");
+        };
+        keys.key(session, KeyEvent::Up(midi(pitch)), true, with)
+            .expect("a release edits nothing");
+        selected = entry.entered;
+    }
+    selected
+}
+
+/// The notes of the first voice, those tied together as one.
+fn sounding(session: &Session) -> Vec<Sounding> {
+    let score = session.score();
+    let mut time = TimeSignature::new(4, 4);
+    let mut notes: Vec<Sounding> = Vec::new();
+    let mut tied = None;
+    for measure in &score.parts[0].staves[0].measures {
+        if let Some(stated) = &measure.attributes.time {
+            time = stated.clone();
+        }
+        let voice = measure.voices.iter().find(|voice| voice.number == 1);
+        for event in voice.map_or(&[][..], |voice| &voice.events) {
+            let Event::Chord(chord) = event else {
+                continue;
+            };
+            let length = event.whole_notes(&time);
+            match notes.last_mut() {
+                Some(last) if tied == Some(chord.notes[0].id) => last.1 += length,
+                _ => notes.push((chord.notes[0].pitch().expect("pitched"), length)),
+            }
+            tied = score.parts[0]
+                .spanners
+                .iter()
+                .find(|tie| tie.kind == SpannerKind::Tie && tie.from == chord.notes[0].id)
+                .map(|tie| tie.to);
+        }
+    }
+    notes
+}
+
+/// Presses a key of the mode with the selection it left.
+struct Mode {
+    session: Session,
+    lengths: Lengths,
+    selected: Vec<Id>,
+    presses: usize,
+}
+
+impl Mode {
+    fn new(session: Session, keys: &KeyEntry, selected: &[Id]) -> Self {
+        let lengths = Lengths::start(&session, keys, selected, None, None, 0).expect("a note");
+        Mode {
+            selected: lengths.current().to_vec(),
+            session,
+            lengths,
+            presses: 0,
+        }
+    }
+
+    /// Starts on `id` with nothing played.
+    fn on(session: Session, id: Id) -> Self {
+        Self::new(session, &KeyEntry::default(), &[id])
+    }
+
+    fn step(&mut self, key: LengthKey) -> LengthStep {
+        self.presses += 1;
+        let step = self
+            .lengths
+            .act(&mut self.session, &self.selected, key)
+            .expect("a good batch");
+        if let LengthStep::Done { select, .. } = &step {
+            self.selected.clone_from(select);
+            assert!(
+                select
+                    .iter()
+                    .all(|&id| self.session.score().locate(id).is_some()),
+                "what is selected is there"
+            );
+        }
+        assert_eq!(lint(self.session.score()), Vec::new());
+        step
+    }
+
+    /// A key that does something: whether it edited.
+    fn press(&mut self, key: &str) -> bool {
+        let key = match key {
+            "." => LengthKey::Dot,
+            "t" => LengthKey::Tie,
+            ">" => LengthKey::Next,
+            "<" => LengthKey::Previous,
+            "0" => LengthKey::Rest,
+            written => LengthKey::Value(match value(written) {
+                Duration::Written { value, .. } => value,
+                _ => unreachable!("a digit"),
+            }),
+        };
+        match self.step(key) {
+            LengthStep::Done { changed, .. } => changed.is_some(),
+            step => panic!("{key:?} did nothing: {step:?}"),
+        }
+    }
+
+    fn presses(&mut self, keys: &str) {
+        for key in keys.split_whitespace() {
+            self.press(key);
+        }
+    }
+
+    fn history(&mut self, redo: bool) {
+        let history = self
+            .lengths
+            .history(&mut self.session, redo, &self.selected)
+            .expect("something to do");
+        if !history.select.is_empty() {
+            self.selected = history.select;
+        }
+        assert_eq!(lint(self.session.score()), Vec::new());
+    }
+
+    fn read(&self) -> String {
+        read(&self.session)
+    }
+
+    /// Which note of the first voice is current, tied pieces counted as written.
+    fn current(&self) -> usize {
+        let score = self.session.score();
+        score.parts[0].staves[0]
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.voices)
+            .filter(|voice| voice.number == 1)
+            .flat_map(|voice| &voice.events)
+            .position(|event| match event {
+                Event::Chord(chord) => self.selected.contains(&chord.notes[0].id),
+                Event::Rest(rest) => self.selected.contains(&rest.id),
+            })
+            .expect("the current unit is in the voice")
+    }
+}
+
+/// A blank score with the melody played on it in eighths, and the mode started.
+fn played(time: (u8, u8), melody: &[(Played, Option<&str>)], bars: usize, font: SmuflFont) -> Mode {
+    let empty = vec![""; bars].join("|");
+    let mut session = open(scored(time, &[&empty]), font);
+    let pitches: Vec<Pitch> = melody.iter().map(|(note, _)| note.pitch).collect();
+    let (keys, selected) = play(&mut session, &pitches);
+    Mode::new(session, &keys, &selected)
+}
+
+/// Gives the played melody its lengths, a rest where one comes before a note,
+/// and checks every other note after every key.
+fn give_lengths(mode: &mut Mode, melody: &[(Played, Option<&str>)]) {
+    let eighth = Beats::new(1, 8);
+    let mut lengths = vec![eighth; melody.len()];
+    let mut tied = vec![false; melody.len()];
+    let wanted = |lengths: &[Beats], tied: &[bool]| {
+        let mut notes: Vec<Sounding> = Vec::new();
+        for (at, (note, _)) in melody.iter().enumerate() {
+            match notes.last_mut() {
+                Some(last) if at > 0 && tied[at - 1] => last.1 += lengths[at],
+                _ => notes.push((note.pitch, lengths[at])),
+            }
+        }
+        notes
+    };
+    let bars = bar_lengths(mode.session.score());
+    for (at, (note, rest)) in melody.iter().enumerate() {
+        if let Some(rest) = rest {
+            mode.press("0");
+            mode.press(rest);
+        }
+        let digit = note.written.trim_end_matches('.');
+        mode.press(digit);
+        lengths[at] = value(digit).whole_notes(&TimeSignature::new(4, 4));
+        assert_eq!(
+            sounding(&mode.session),
+            wanted(&lengths, &tied),
+            "note {at}"
+        );
+        if note.written.ends_with('.') {
+            mode.press(".");
+            lengths[at] *= Beats::new(3, 2);
+            assert_eq!(
+                sounding(&mode.session),
+                wanted(&lengths, &tied),
+                "note {at}"
+            );
+        }
+        if note.tied {
+            mode.press("t");
+            tied[at] = true;
+            assert_eq!(
+                sounding(&mode.session),
+                wanted(&lengths, &tied),
+                "note {at}"
+            );
+        }
+        assert_eq!(bar_lengths(mode.session.score())[..bars.len()], bars);
+    }
+}
+
+#[test]
+fn mode_ode_takes_32_steps() {
+    let melody = melody(ODE);
+    let mut mode = played((4, 4), &melody, 8, font_or_skip!());
+    assert_eq!(melody.len(), 30);
+
+    give_lengths(&mut mode, &melody);
+
+    assert_eq!(mode.presses, 32);
+    assert_eq!(mode.read(), ODE);
+}
+
+#[test]
+fn mode_row_takes_32_steps() {
+    let melody = melody(ROW);
+    let mut mode = played((6, 8), &melody, 8, font_or_skip!());
+    assert_eq!(melody.len(), 27);
+
+    give_lengths(&mut mode, &melody);
+
+    assert_eq!(mode.presses, 32);
+    assert_eq!(mode.read(), ROW);
+}
+
+fn pitches(written: &str) -> Vec<Pitch> {
+    written
+        .split_whitespace()
+        .map(|token| match event(&format!("{token}:8")).0 {
+            Event::Chord(chord) => chord.notes[0].pitch().expect("pitched"),
+            Event::Rest(_) => panic!("a pitch"),
+        })
+        .collect()
+}
+
+#[test]
+fn mode_starts_on_the_first_note_played() {
+    let font = font_or_skip!();
+    let mut session = open(common("| |"), font);
+    let (keys, selected) = play(&mut session, &pitches("C4 D4 E4"));
+    let first = at(&session, 0, 0);
+    let second = at(&session, 0, 1);
+    let started = |session: &Session, keys: &KeyEntry, ids: &[Id]| {
+        let lengths = Lengths::start(session, keys, ids, None, None, 0).expect("a note");
+        lengths.current().to_vec()
+    };
+
+    // With the last note selected, as entry leaves it, or with nothing.
+    assert_eq!(started(&session, &keys, &selected), [first]);
+    assert_eq!(started(&session, &keys, &[]), [first]);
+    // Another selection is where the user wants to be.
+    assert_eq!(started(&session, &keys, &[second]), [second]);
+}
+
+#[test]
+fn mode_starts_anew_after_entry_was_switched_on_again() {
+    let font = font_or_skip!();
+    let mut session = open(common("| |"), font);
+    let (mut keys, selected) = play(&mut session, &pitches("C4 D4"));
+    keys.start(&session, &selected, None, 0);
+    // Nothing is played yet, so the selection says where.
+    let lengths = Lengths::start(&session, &keys, &selected, None, None, 0).expect("a note");
+    assert_eq!(lengths.current(), selected);
+
+    let selected = play_on(&mut session, &mut keys, &pitches("E4 F4"));
+
+    let lengths = Lengths::start(&session, &keys, &selected, None, None, 0).expect("a note");
+    assert_eq!(lengths.current(), [at(&session, 0, 2)]);
+}
+
+#[test]
+fn mode_starts_on_the_selection() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 D4:4 E4:4 F4:4~ | F4:4 G4:4 r:2 |"), font);
+    let keys = KeyEntry::default();
+    let start =
+        |ids: &[Id], bars: Option<&BarRange>| Lengths::start(&session, &keys, ids, bars, None, 0);
+    let current = |lengths: Option<Lengths>| lengths.expect("a note").current().to_vec();
+
+    let chosen = [at(&session, 1, 1), at(&session, 0, 2)];
+    assert_eq!(current(start(&chosen, None)), [at(&session, 0, 2)]);
+    // The second piece of a cut note is the whole note.
+    assert_eq!(
+        current(start(&[at(&session, 1, 0)], None)),
+        [at(&session, 0, 3), at(&session, 1, 0)]
+    );
+    // Nothing selected and nothing played: the page's first note.
+    assert_eq!(current(start(&[], None)), [at(&session, 0, 0)]);
+    let bar = |measure| {
+        BarRange::one(BarAt {
+            part: 0,
+            staff: 0,
+            measure,
+        })
+    };
+    assert_eq!(
+        current(start(&[], Some(&bar(1)))),
+        [at(&session, 0, 3), at(&session, 1, 0)]
+    );
+    // A bar with no note.
+    assert!(start(&[], Some(&bar(2))).is_none());
+}
+
+#[test]
+fn mode_dot_acts_on_the_note_left() {
+    let font = font_or_skip!();
+    let session = open(common("C4:8 D4:8 E4:8 F4:8 r:2 |"), font);
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+
+    mode.presses("4 .");
+
+    assert_eq!(mode.read(), "C4:4. D4:8 E4:8 F4:8 r:4 | r:w");
+    assert_eq!(mode.current(), 1);
+    // Again: off.
+    mode.press(".");
+    assert_eq!(mode.read(), "C4:4 D4:8 E4:8 F4:8 r:8 r:4 | r:w");
+    assert_eq!(mode.current(), 1);
+    // Straight after Right, the note that was left.
+    mode.presses("> .");
+    assert_eq!(mode.read(), "C4:4 D4:8. E4:8 F4:8 r:16 r:4 | r:w");
+    assert_eq!(mode.current(), 2);
+}
+
+#[test]
+fn mode_dot_after_left_acts_on_the_current() {
+    let font = font_or_skip!();
+    let session = open(common("C4:8 D4:8 E4:8 F4:8 r:2 |"), font);
+    let second = at(&session, 0, 1);
+    let mut mode = Mode::on(session, second);
+
+    mode.presses("< .");
+
+    assert_eq!(mode.read(), "C4:8. D4:8 E4:8 F4:8 r:16 r:8 r:4 | r:w");
+    assert_eq!(mode.current(), 0);
+    mode.press(".");
+    assert_eq!(mode.read(), "C4:8 D4:8 E4:8 F4:8 r:2 | r:w");
+}
+
+#[test]
+fn mode_dot_after_a_refused_digit_is_ignored() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 D4:4 E4:4 F4:4 | | G4:1"), font);
+    let second = at(&session, 0, 1);
+    let mut mode = Mode::on(session, second);
+    mode.press("1");
+    let before = json(&mode.session);
+
+    assert_eq!(
+        mode.step(LengthKey::Value(NoteValue::Whole)),
+        LengthStep::Refused(LengthRefusal::NoRoom)
+    );
+
+    assert_eq!(mode.step(LengthKey::Dot), LengthStep::Ignored);
+    assert_eq!(json(&mode.session), before);
+    // Past the three pieces of the whole note.
+    assert_eq!(mode.current(), 4);
+    // Any other key ends that.
+    mode.press(">");
+    assert!(mode.press("."));
+}
+
+#[test]
+fn mode_dot_after_another_edit_acts_on_the_current() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 D4:4 r:2 |"), font);
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+    mode.press("4");
+    let flat = mode
+        .session
+        .accidental_toggle(&[first], Accidental::Flat)
+        .expect("a flat goes on");
+    mode.session.apply(flat).expect("a good batch");
+
+    mode.press(".");
+
+    assert_eq!(mode.read(), "Cb4!:4 D4:4. r:8 r:4 | r:w");
+    assert_eq!(mode.current(), 1);
+}
+
+#[test]
+fn mode_tie_then_a_digit_sets_the_second_note_alone() {
+    let written = "D5:8 D5:8 B4:8 r:8 r:4 | |";
+    for (digit, expected) in [
+        ("4", "D5:2.~ | D5:4 B4:8 r:8 r:4 | r:w"),
+        ("2", "D5:2.~ | D5:2 B4:8 r:8 | r:w"),
+    ] {
+        let font = font_or_skip!();
+        let session = open(scored((3, 4), &[written]), font);
+        let first = at(&session, 0, 0);
+        let mut mode = Mode::on(session, first);
+
+        mode.presses("2 . t");
+
+        assert_eq!(mode.read(), "D5:2.~ | D5:8 B4:8 r:4 r:4 | r:w");
+        assert_eq!(mode.current(), 1);
+        assert_eq!(mode.selected.len(), 1);
+        mode.press(digit);
+        assert_eq!(mode.read(), expected);
+        assert_eq!(mode.current(), 2);
+    }
+}
+
+#[test]
+fn mode_tie_to_another_pitch_is_refused() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 D4:4 r:2 |"), font);
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+    let before = json(&mode.session);
+
+    assert_eq!(
+        mode.step(LengthKey::Tie),
+        LengthStep::Refused(LengthRefusal::NoTie)
+    );
+    // Before a rest too, and it never ties back.
+    mode.press(">");
+    mode.lengths.touched();
+    assert_eq!(
+        mode.step(LengthKey::Tie),
+        LengthStep::Refused(LengthRefusal::NoTie)
+    );
+    assert_eq!(json(&mode.session), before);
+}
+
+#[test]
+fn mode_left_onto_a_cut_note_takes_all_of_it() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 D4:4 E4:4 F4:4~ | F4:4 G4:4 r:2 |"), font);
+    let last = at(&session, 1, 1);
+    let (head, tail) = (at(&session, 0, 3), at(&session, 1, 0));
+    let mut mode = Mode::on(session, last);
+
+    mode.press("<");
+
+    assert_eq!(mode.selected, [head, tail]);
+    mode.press("4");
+    assert_eq!(mode.read(), "C4:4 D4:4 E4:4 F4:4 | G4:4 r:4 r:2 | r:w");
+}
+
+#[test]
+fn mode_same_value_makes_no_step() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 D4:4 E4:4 F4:4 |"), font);
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+
+    assert!(!mode.press("4"));
+    assert_eq!(mode.current(), 1);
+    assert!(!mode.session.can_undo());
+    // The dot still falls on the note left.
+    mode.press(".");
+    assert_eq!(mode.read(), "C4:4. D4:4 E4:4 F4:8~ | F4:8 r:8 r:4 r:2");
+}
+
+#[test]
+fn mode_last_note_stays_current() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 D4:4 r:2 |"), font);
+    let second = at(&session, 0, 1);
+    let mut mode = Mode::on(session, second);
+
+    mode.press("8");
+    assert_eq!(mode.current(), 1);
+    mode.press("2");
+    assert_eq!(mode.read(), "C4:4 D4:2 r:4 | r:w");
+    assert_eq!(mode.current(), 1);
+    // The dot is for it too, and Right has nowhere to go.
+    mode.press(".");
+    assert_eq!(mode.read(), "C4:4 D4:2. | r:w");
+    assert_eq!(mode.step(LengthKey::Next), LengthStep::Ignored);
+}
+
+#[test]
+fn mode_right_goes_over_empty_bars_and_leaves_what_follows_the_gap() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 D4:4 r:2 | | E4:4 F4:4 r:2"), font);
+    let second = at(&session, 0, 1);
+    let mut mode = Mode::on(session, second);
+
+    mode.press(">");
+    assert_eq!(mode.current(), 4, "past the rests");
+    // The dot is for the note left, which moves only its own run.
+    mode.press(".");
+    assert_eq!(mode.read(), "C4:4 D4:4. r:8 r:4 | r:w | E4:4 F4:4 r:2");
+    mode.press("2");
+    assert_eq!(mode.read(), "C4:4 D4:4. r:8 r:4 | r:w | E4:2 F4:4 r:4");
+}
+
+#[test]
+fn mode_undo_brings_back_the_state_before() {
+    let font = font_or_skip!();
+    let session = open(common("C4:8 D4:8 E4:8 F4:8 r:2 |"), font);
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+    let start = json(&mode.session);
+    mode.press("4");
+    let set = json(&mode.session);
+    mode.press(".");
+
+    // After a dot, the note after it is current again.
+    mode.history(false);
+    assert_eq!(json(&mode.session), set);
+    assert_eq!(mode.current(), 1);
+    // And the dot acts on the note left, as it did.
+    mode.press(".");
+    assert_eq!(mode.read(), "C4:4. D4:8 E4:8 F4:8 r:4 | r:w");
+    mode.history(false);
+    mode.history(false);
+    assert_eq!(json(&mode.session), start);
+    assert_eq!(mode.current(), 0);
+
+    // A step undone and another edit made: the step is not come back to.
+    mode.press("4");
+    mode.history(false);
+    let flat = mode
+        .session
+        .accidental_toggle(&mode.selected, Accidental::Flat)
+        .expect("a flat goes on");
+    mode.session.apply(flat).expect("a good batch");
+    mode.press(">");
+    mode.press(">");
+    mode.history(false);
+    assert_eq!(json(&mode.session), start);
+    assert_eq!(mode.current(), 2, "where it was");
+}
+
+#[test]
+fn mode_redo_goes_on() {
+    let font = font_or_skip!();
+    let session = open(common("C4:8 D4:8 E4:8 F4:8 r:2 |"), font);
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+    mode.presses("4 4");
+    let after = json(&mode.session);
+    mode.history(false);
+    mode.history(false);
+
+    mode.history(true);
+    assert_eq!(mode.current(), 1);
+    mode.history(true);
+    assert_eq!(json(&mode.session), after);
+    assert_eq!(mode.current(), 2);
+    mode.press("4");
+    assert_eq!(mode.read(), "C4:4 D4:4 E4:4 F4:8 r:8 | r:w");
+}
+
+#[test]
+fn mode_follows_another_selection() {
+    let font = font_or_skip!();
+    let session = open(common("C4:8 D4:8 E4:8 F4:8 r:2 |"), font);
+    let first = at(&session, 0, 0);
+    let third = at(&session, 0, 2);
+    let mut mode = Mode::on(session, first);
+    mode.press("4");
+
+    mode.selected = vec![third];
+    mode.press(".");
+
+    assert_eq!(mode.read(), "C4:4 D4:8 E4:8. F4:8 r:16 r:4 | r:w");
+    assert_eq!(mode.current(), 2);
+    mode.selected.clear();
+    assert_eq!(mode.step(LengthKey::Next), LengthStep::Ignored);
+}
+
+#[test]
+fn mode_does_not_join_pieces_an_edit_has_parted() {
+    let font = font_or_skip!();
+    let session = open(common("C4:4 D4:4 E4:4 F4:4~ | F4:4 G4:4 r:2 |"), font);
+    let head = at(&session, 0, 3);
+    let mut mode = Mode::on(session, head);
+    let tie = mode.session.score().parts[0].spanners[0].id;
+    mode.session
+        .apply(vec![Command::RemoveSpanner { id: tie }])
+        .expect("the tie comes off");
+
+    mode.press("8");
+
+    assert_eq!(
+        mode.read(),
+        "C4:4 D4:4 E4:4 F4:8 F4:8~ | F4:8 G4:4 r:8 r:2 | r:w"
+    );
+}
+
+#[test]
+fn mode_dot_that_uses_up_the_current_rest_keeps_a_current_unit() {
+    let font = font_or_skip!();
+    // A triplet of a dotted eighth, an eighth and a sixteenth rest, at the end.
+    let mut score = scored((2, 4), &["E4:4"]);
+    let ratio = TupletRatio {
+        actual: 3,
+        normal: 2,
+    };
+    let mut members: Vec<Event> = ["C5:8.", "D5:8", "r:16"]
+        .into_iter()
+        .map(|token| event(token).0)
+        .collect();
+    for member in &mut members {
+        match member {
+            Event::Chord(chord) => chord.duration = chord.duration.with_tuplet(ratio),
+            Event::Rest(rest) => rest.duration = rest.duration.with_tuplet(ratio),
+        }
+    }
+    if let Event::Chord(first) = &mut members[0] {
+        first.tuplet_start = true;
+    }
+    if let Event::Rest(last) = &mut members[2] {
+        last.tuplet_stop = true;
+    }
+    score.parts[0].staves[0].measures[0].voices[0]
+        .events
+        .extend(members);
+    score.assign_ids();
+    let session = open(score, font);
+    let member = at(&session, 0, 2);
+    let mut mode = Mode::on(session, member);
+    assert!(!mode.press("8"));
+
+    mode.press(".");
+
+    assert_eq!(mode.selected, [member]);
+    assert_eq!(mode.current(), 2);
+}
+
+#[test]
+fn mode_digit_on_a_grace_goes_to_its_note() {
+    let font = font_or_skip!();
+    let mut session = open(common("C4:4 D4:4 E4:4 F4:4 |"), font);
+    let entry = session
+        .grace_toggle(&[at(&session, 0, 0)])
+        .expect("a grace of the next note");
+    session.apply(entry.commands).expect("a good batch");
+    let grace = entry.entered[0];
+    let note = at(&session, 0, 0);
+    let mut mode = Mode::on(session, grace);
+    assert_eq!(mode.selected, [grace]);
+
+    assert!(mode.press("16"));
+
+    assert_eq!(mode.selected, [note]);
+    assert_eq!(
+        mode.lengths.caret(&mode.session).map(|caret| caret.onset),
+        Some(Beats::default())
+    );
 }

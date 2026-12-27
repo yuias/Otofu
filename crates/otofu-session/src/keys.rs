@@ -160,6 +160,8 @@ pub struct KeyEntry {
     /// Each entry, latest last. Those whose events no longer exist stay, since
     /// a redo brings them back.
     trail: Vec<Trailed>,
+    /// How long the trail was when entry was last switched on.
+    mark: usize,
     /// The keys of the last entered chord that are still down.
     held: BTreeSet<u8>,
     /// The revision the latest entry left the document at, and how many undo
@@ -189,6 +191,7 @@ impl KeyEntry {
         for entry in &mut self.trail {
             entry.waits = false;
         }
+        self.mark = self.trail.len();
         let taken = bars.and_then(|range| session.bars_taken(range));
         // Selected bars are a place of their own, even where they hold just
         // what was entered last.
@@ -230,7 +233,7 @@ impl KeyEntry {
         self.origin = top_bar
             .or_else(earliest)
             .or_else(|| session.first_bar(page));
-        self.trail.clear();
+        self.forget();
     }
 
     /// Something else entered these notes or rests: a click, a rest toggle.
@@ -452,7 +455,7 @@ impl KeyEntry {
             None => end,
         };
         self.origin = session.place(onto.part, onto.staff, onto.measure, onset);
-        self.trail.clear();
+        self.forget();
         found
     }
 
@@ -466,8 +469,44 @@ impl KeyEntry {
         });
         if !shown {
             self.origin = session.first_bar(page);
-            self.trail.clear();
+            self.forget();
         }
+    }
+
+    fn forget(&mut self) {
+        self.trail.clear();
+        self.mark = 0;
+    }
+
+    /// The first event entered since entry was switched on, in the voice of the
+    /// latest one, where nothing or just the latest entry is selected.
+    pub(crate) fn first_played(&self, session: &Session, ids: &[Id]) -> Option<EventAt> {
+        let standing = self.standing(session).filter(|&last| last >= self.mark)?;
+        let latest = &self.trail[standing];
+        if !ids.is_empty() {
+            let held = session.held(ids);
+            let selected: BTreeSet<Id> = held.chords.iter().chain(&held.rests).copied().collect();
+            if !held.graces.is_empty() || selected != latest.events.iter().copied().collect() {
+                return None;
+            }
+        }
+        let voice = |at: EventAt| {
+            let measure = &session.score.parts[at.part].staves[at.staff].measures[at.measure];
+            (at.part, at.staff, measure.voices[at.voice].number)
+        };
+        let places = |entry: &Trailed| {
+            entry
+                .events
+                .iter()
+                .filter_map(|&id| session.entry_position(id))
+                .map(|(at, _)| at)
+                .collect::<Vec<_>>()
+        };
+        let wanted = voice(*places(latest).first()?);
+        self.trail[self.mark..=standing]
+            .iter()
+            .flat_map(places)
+            .find(|&at| voice(at) == wanted)
     }
 
     /// Where the next key goes in `voice`, or `None` before [`KeyEntry::start`].
@@ -1162,7 +1201,7 @@ impl Session {
         Some(commands)
     }
 
-    fn caret_at(&self, at: EventAt) -> Option<Caret> {
+    pub(crate) fn caret_at(&self, at: EventAt) -> Option<Caret> {
         Some(Caret {
             part: at.part,
             staff: at.staff,
