@@ -463,7 +463,7 @@ fn beats(length: Beats, time: &TimeSignature) -> String {
 }
 
 /// The transposition of a part that sounds `interval` from what is written.
-fn transpose_of(interval: Interval) -> Option<Transpose> {
+pub(crate) fn transpose_of(interval: Interval) -> Option<Transpose> {
     let steps = interval.number.saturating_sub(1);
     let (simple, octaves) = ((steps % 7) as i8, (steps / 7) as i8);
     let perfect = matches!(simple, 0 | 3 | 4);

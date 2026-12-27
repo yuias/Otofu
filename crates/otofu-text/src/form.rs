@@ -92,8 +92,18 @@ pub enum Verb {
         beats: u8,
         unit: u8,
     },
-    /// What follows the word, which nothing carries out yet.
-    Transpose(String),
+    Transpose(Transposition),
+}
+
+/// What follows `transpose`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transposition {
+    /// `None` for `all`.
+    pub bars: Option<Bars>,
+    /// None named for every staff. A part named without a staff is all of its.
+    pub staves: Vec<StaffRef>,
+    pub interval: Interval,
+    pub with_key: bool,
 }
 
 impl Verb {
@@ -707,7 +717,20 @@ impl fmt::Display for Verb {
                 }
             }
             Self::Rebar { bars, beats, unit } => write!(out, " {bars} {beats}/{unit}"),
-            Self::Transpose(said) => write!(out, " {said}"),
+            Self::Transpose(said) => {
+                match said.bars {
+                    Some(bars) => write!(out, " {bars}")?,
+                    None => out.write_str(" all")?,
+                }
+                for staff in &said.staves {
+                    write!(out, " {staff}")?;
+                }
+                write!(out, " {}", said.interval)?;
+                match said.with_key {
+                    true => out.write_str(" with-key"),
+                    false => Ok(()),
+                }
+            }
         }
     }
 }
@@ -1414,6 +1437,30 @@ fn interval_of(text: &str) -> Option<Interval> {
     })
 }
 
+/// What follows `transpose`: the bars or `all`, staves, an interval and
+/// `with-key`.
+fn transposition_of(words: &[&str]) -> Option<Verb> {
+    let (words, with_key) = match words {
+        [rest @ .., "with-key"] => (rest, true),
+        _ => (words, false),
+    };
+    let [bars, staves @ .., interval] = words else {
+        return None;
+    };
+    Some(Verb::Transpose(Transposition {
+        bars: match *bars {
+            "all" => None,
+            bars => Some(bars_of(bars)?),
+        },
+        staves: staves
+            .iter()
+            .map(|staff| staff_of(staff))
+            .collect::<Option<_>>()?,
+        interval: interval_of(interval)?,
+        with_key,
+    }))
+}
+
 fn is_id(text: &str) -> bool {
     !text.is_empty()
         && text
@@ -1584,7 +1631,11 @@ impl Reader {
                 },
                 "rebar 5-8 3/4",
             ),
-            "transpose" => (Some(Verb::Transpose(words.join(" "))), ""),
+            "transpose" => (
+                transposition_of(&words),
+                "transpose all -M2 with-key, or transpose 5-8 P1 +M3; an interval is + or -, then \
+                 P, M, m, A or d, and a number: +P8 is an octave up",
+            ),
             // A verb with something stuck to it, such as `delete:`.
             _ => (None, "a verb and what it takes, with spaces: delete 9-10"),
         };

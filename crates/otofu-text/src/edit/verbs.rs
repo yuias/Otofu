@@ -14,13 +14,14 @@ use super::metre::Metred;
 use super::score::metres;
 use super::script_error;
 use super::session::{Work, refusal_words};
+use super::transpose;
 use crate::check::check;
 use crate::finding::Finding;
 use crate::form::{BarRef, Bars, StaffRef, Verb};
 use crate::place;
 
 /// A refusal of the verb on `line`, at the bar at `bar`.
-fn refusal(score: &Score, line: usize, bar: usize, why: impl Into<String>) -> Finding {
+pub(super) fn refusal(score: &Score, line: usize, bar: usize, why: impl Into<String>) -> Finding {
     let mut finding = script_error("refused", line, why);
     if bar < score.measure_count() {
         finding = finding.at_bar(score, bar);
@@ -29,14 +30,14 @@ fn refusal(score: &Score, line: usize, bar: usize, why: impl Into<String>) -> Fi
 }
 
 /// What `place` makes of a name in the script, on the line that has it.
-fn named<T>(found: Result<T, Finding>, line: usize) -> Result<T, Finding> {
+pub(super) fn named<T>(found: Result<T, Finding>, line: usize) -> Result<T, Finding> {
     found.map_err(|mut finding| {
         finding.line = (line > 0).then_some(line);
         finding
     })
 }
 
-fn bars(score: &Score, bars: &Bars, line: usize) -> Result<Range<usize>, Finding> {
+pub(super) fn bars(score: &Score, bars: &Bars, line: usize) -> Result<Range<usize>, Finding> {
     named(place::bars(score, &bars.to_string()), line)
 }
 
@@ -199,13 +200,7 @@ pub(super) fn carry(
             }
             metred.remade(&before, work.score());
         }
-        Verb::Transpose(_) => {
-            return Err(script_error(
-                "bad-verb",
-                line,
-                "transpose is not supported yet",
-            ));
-        }
+        Verb::Transpose(said) => transpose::carry(work, said, line, lost)?,
     }
     Ok(())
 }

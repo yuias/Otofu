@@ -199,6 +199,8 @@ A verb is a line of its own, with no `bar` line above it:
 | `copy 1-4 to 9` | writes bars 1 to 4 over bars 9 to 12 on every staff, adding bars at the end |
 | `copy 1-4 P1.1 to 9`, `copy 1-8 P1.1 to 1 P2` | one staff, over itself or another; a part that transposes otherwise keeps the sound |
 | `rebar 5-8 3/4` | changes the metre and divides the music again. `rebar 5 3/4`, one bar, goes on to the next change of metre |
+| `transpose all -M2 with-key` | the whole piece a tone lower, key signatures too |
+| `transpose 5-8 P1 +M3` | notes and chord names of those bars and staves; the key stays, and signs are printed. No staff named: all |
 
 The script runs from the top. After a verb the lines count the bars as it left them, and need their
 `bar` line again:
@@ -214,7 +216,14 @@ The script runs from the top. After a verb the lines count the bars as it left t
   of `rebar` do not hold a whole number of new ones, take more in, as far as the last bar, which is
   filled out with rests. `copy` takes full bars; a short one goes only where the whole bar is short. A
   bar that stops short at a repeat sign, an ending or a double bar is allowed, as `lint` has it.
-- `transpose` cannot be done yet.
+- The interval of `transpose` is `+` up or `-` down, `P` `M` `m` `A` `d`, and a number: `+P8` an
+  octave up, `-M2` a tone down, `+m3` a minor third up. It decides the spelling: `+A1` makes C into
+  C#, `+m2` into Db. For another key, take the interval between the two: from G into F is
+  `-M2 with-key`. A key that would have more than seven sharps or flats is written as its twin.
+- `with-key` moves the keys of every staff, so it names no staff; with bars, the old key is back
+  after them. `P1` alone is every staff of the part. Drum notes stay. A tie from a moved note to
+  one that stays goes (`lost`). For an instrument that transposes, do not `transpose`: its part says
+  so with `sounds=`, and `copy` into it keeps the sound.
 
 | Code | Do this |
 | --- | --- |
@@ -287,7 +296,7 @@ Here `B4` and `A4` took `/8` from `D5/8`. Meant as a quarter, the last is writte
   `!cresc-end` in the other.
 - `P1.2v2: -` takes a voice out, `P1 lyrics: -` its lyrics, `P1.1 chords: -` the chord names.
 - The number after the last bar adds a bar, and the final barline moves to it.
-- `edit` cannot yet change titles, parts or groups, nor transpose. A header line that repeats what
+- `edit` cannot yet change titles, parts or groups. A header line that repeats what
   is there is accepted. For such a change to a piece of your own, change the script and run `new`
   again.
 

@@ -23,6 +23,7 @@ mod score;
 mod session;
 mod shown;
 mod tokens;
+mod transpose;
 mod verbs;
 mod voices;
 mod words;
