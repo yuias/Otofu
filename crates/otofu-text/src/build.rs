@@ -1958,13 +1958,18 @@ pub(crate) fn lines(
     let name = |line: LineKind| line.name().unwrap_or("8va");
 
     let mut open: Vec<Open> = Vec::new();
+    // The numbers of the hairpins paired so far, and where each stops: one
+    // that takes in its last note runs on past the mark that ends it.
+    let mut running: Vec<(u8, (usize, Beats))> = Vec::new();
     for &(voice, element) in &marked {
         for mark in element.lines {
             match *mark {
                 Mark::Start(line) => {
                     let number = (1..=u8::MAX)
                         .find(|&number| {
-                            !open.iter().any(|held| {
+                            !running.iter().any(|&(held, ends)| {
+                                held == number && (element.bar, element.onset) < ends
+                            }) && !open.iter().any(|held| {
                                 held.number == number
                                     && matches!(held.line, LineKind::Cresc | LineKind::Dim)
                             })
@@ -2060,6 +2065,9 @@ pub(crate) fn lines(
                             element,
                         ));
                         continue;
+                    }
+                    if matches!(line, LineKind::Cresc | LineKind::Dim) {
+                        running.push((joined.number, joined.ends));
                     }
                     paired.joined.push(joined);
                 }

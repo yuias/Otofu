@@ -1,5 +1,5 @@
-use super::directions::{find_direction, take_direction};
-use super::score::{from_lowest, lowest_voice, pitches};
+use super::directions::{Held, distance, find_direction, take_direction};
+use super::score::{from_lowest, lowest_voice, onsets, pitches};
 use super::shown::Shown;
 use super::tokens::flatten;
 use super::voices::Change;
@@ -10,7 +10,8 @@ use crate::finding::Finding;
 use crate::form::{Head, LineKind, Mark};
 use crate::place;
 use otofu_model::{
-    Beats, Direction, DirectionKind, Event, Id, Score, Spanner, SpannerKind, TimeSignature,
+    Beats, Direction, DirectionKind, Event, Hairpin, Id, Measure, Score, Spanner, SpannerKind,
+    TimeSignature,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -137,6 +138,95 @@ fn noted(
         }
     }
     noted
+}
+
+/// Where a note or rest of a staff is: the bar, and the moment in it.
+type Moment = (usize, Beats);
+
+/// A hairpin of a staff as its directions have it, whether or not the text can
+/// write it. One that lacks an end has `None` there.
+struct Hairline {
+    number: u8,
+    shape: Option<Hairpin>,
+    /// The moment, and the voice it is held by.
+    from: Option<(Moment, usize)>,
+    to: Option<Moment>,
+}
+
+impl Hairline {
+    /// Whether the two run at the same time, one that only meets the other
+    /// counting where `meeting` says so.
+    fn runs_beside(&self, from: Moment, to: Moment, meeting: bool) -> bool {
+        let start = self.from.map(|held| held.0).or(self.to);
+        let Some(start) = start else {
+            return false;
+        };
+        // A start with nothing to end it may be closed by any stop after it.
+        let end = self.to.unwrap_or((usize::MAX, Beats::default()));
+        match meeting {
+            true => start <= to && end >= from,
+            false => start < to && end > from,
+        }
+    }
+}
+
+/// The hairpins of a staff, each start paired with the stop of its number that
+/// follows it.
+fn hairpins(measures: &[Measure], times: &[TimeSignature]) -> Vec<Hairline> {
+    let mut ends = Vec::new();
+    for (bar, (measure, time)) in measures.iter().zip(times).enumerate() {
+        for (voice, held) in measure.voices.iter().enumerate() {
+            for (event, onset) in held.events.iter().zip(onsets(&held.events, time)) {
+                for direction in event.directions() {
+                    let (number, shape) = match direction.kind {
+                        DirectionKind::HairpinStart { number, shape } => (number, Some(shape)),
+                        DirectionKind::HairpinStop { number } => (number, None),
+                        _ => continue,
+                    };
+                    ends.push(((bar, onset + direction.offset), number, shape, voice));
+                }
+            }
+        }
+    }
+    // At one moment, what ends a line goes before what starts one.
+    ends.sort_by_key(|&(at, _, shape, _)| (at, shape.is_some()));
+    let mut lines: Vec<Hairline> = Vec::new();
+    for (at, number, shape, voice) in ends {
+        match shape {
+            Some(_) => lines.push(Hairline {
+                number,
+                shape,
+                from: Some((at, voice)),
+                to: None,
+            }),
+            None => match lines
+                .iter_mut()
+                .rfind(|line| line.number == number && line.to.is_none())
+            {
+                Some(line) => line.to = Some(at),
+                None => lines.push(Hairline {
+                    number,
+                    shape,
+                    from: None,
+                    to: Some(at),
+                }),
+            },
+        }
+    }
+    lines
+}
+
+/// A hairpin to be hung, wholly or at one end.
+struct Numbered {
+    /// The number it has, where it was there before.
+    old: Option<u8>,
+    from: Moment,
+    to: Moment,
+    /// The places in the list of what is hung.
+    hung: Vec<usize>,
+    /// The ends that stay where they are.
+    stays: Vec<Moment>,
+    shape: Hairpin,
 }
 
 /// What the marks of a staff join.
@@ -471,15 +561,14 @@ impl Editing {
                 .iter()
                 .any(|change| change.staff == staff && change.bar == bar)
         };
+        let shape_of = |line: LineKind| match line {
+            LineKind::Cresc => Some(Hairpin::Crescendo),
+            LineKind::Dim => Some(Hairpin::Diminuendo),
+            _ => None,
+        };
         let start_of = |line: LineKind| {
             move |kind: &DirectionKind| match kind {
-                DirectionKind::HairpinStart { shape, .. } => {
-                    line == match shape {
-                        otofu_model::Hairpin::Crescendo => LineKind::Cresc,
-                        otofu_model::Hairpin::Diminuendo => LineKind::Dim,
-                    }
-                }
-                DirectionKind::PedalDown { .. } => line == LineKind::Pedal,
+                DirectionKind::HairpinStart { shape, .. } => Some(*shape) == shape_of(line),
                 _ => false,
             }
         };
@@ -487,6 +576,13 @@ impl Editing {
         // Those to hang, with where. Each end is seen to on its own, so that
         // the one that stays is not touched.
         let mut hung: Vec<(Spot, Beats, Direction)> = Vec::new();
+        // The hairpins the staff holds, and those of them that are not to stay
+        // as they are.
+        let times = self.metres[part][held].clone();
+        let lines = hairpins(&self.next.parts[part].staves[held].measures, &times);
+        let mut taken = vec![false; lines.len()];
+        let mut moved = vec![false; lines.len()];
+        let mut numbered: Vec<Numbered> = Vec::new();
         let mut partners = vec![false; new.joined.len()];
         for joined in &old.joined {
             let kept = new.joined.iter().find(|held| same(held, joined));
@@ -511,30 +607,58 @@ impl Editing {
             // An end that stays is hung again where its note is new.
             let start_moves = !start_stays || now.is_some_and(|now| reset(&self.next, now.from));
             let stop_moves = !stop_stays || now.is_some_and(|now| reset(&self.next, now.to));
+            // Of the hairpins of the staff, the one `show` wrote as this line:
+            // two may start together, and it rounds their ends to notes.
+            let shape = shape_of(joined.line);
+            let found = shape.and_then(|shape| {
+                (0..lines.len())
+                    .filter(|&at| !taken[at] && lines[at].shape == Some(shape))
+                    .filter_map(|at| Some((at, lines[at].from?)))
+                    .filter(|(_, (start, _))| start.0 == from.0)
+                    .min_by_key(|&(at, (start, voice))| {
+                        let stop = lines[at]
+                            .to
+                            .map(|stop| (stop.0.abs_diff(to.0), distance(stop.1, to.1)));
+                        (distance(start.1, from.1), stop, voice != joined.from.voice)
+                    })
+                    .map(|(at, _)| at)
+            });
+            if let Some(at) = found {
+                taken[at] = true;
+            }
             if !start_moves && !stop_moves {
                 continue;
             }
 
+            let line = found.map(|at| &lines[at]);
+            if let Some(at) = found {
+                moved[at] = true;
+            }
+            let started = line.and_then(|line| Some(line.from?.0));
+            let stopped = line.and_then(|line| line.to);
+            let wanted = |kind: &DirectionKind| match (kind, joined.line) {
+                (DirectionKind::HairpinStart { number, .. }, _) if shape.is_some() => {
+                    line.is_some_and(|line| line.number == *number) && start_of(joined.line)(kind)
+                }
+                (DirectionKind::PedalDown { .. }, LineKind::Pedal) => true,
+                _ => false,
+            };
             let time = self.time(staff, from.0);
+            let at = started.map_or(from.1, |started| started.1);
             let measure = &mut self.next.parts[part].staves[held].measures[from.0];
-            let number = find_direction(measure, &time, from.1, start_of(joined.line)).and_then(
-                |(voice, event, index)| match measure.voices[voice].events[event].directions()
-                    [index]
-                    .kind
-                {
-                    DirectionKind::HairpinStart { number, .. } => Some(number),
-                    _ => None,
-                },
-            );
             let start = start_moves
-                .then(|| take_direction(measure, &time, from.1, start_of(joined.line)))
+                .then(|| take_direction(measure, &time, at, wanted))
                 .flatten();
-            let time = self.time(staff, to.0);
-            let measure = &mut self.next.parts[part].staves[held].measures[to.0];
+            let bar = stopped.map_or(to.0, |stopped| stopped.0);
+            let time = self.time(staff, bar);
+            let at = stopped.map_or(to.1, |stopped| stopped.1);
+            let measure = &mut self.next.parts[part].staves[held].measures[bar];
             let stop = stop_moves
                 .then(|| {
-                    take_direction(measure, &time, to.1, |kind| match kind {
-                        DirectionKind::HairpinStop { number: held } => Some(*held) == number,
+                    take_direction(measure, &time, at, |kind| match kind {
+                        DirectionKind::HairpinStop { number } => {
+                            line.is_some_and(|line| line.number == *number)
+                        }
                         DirectionKind::PedalUp => joined.line == LineKind::Pedal,
                         _ => false,
                     })
@@ -558,50 +682,115 @@ impl Editing {
                 }
                 continue;
             };
-            let (mut new_start, mut new_stop) = build::line_ends(now);
-            if let (
-                Some(number),
-                DirectionKind::HairpinStart { number: first, .. },
-                DirectionKind::HairpinStop { number: last },
-            ) = (number, &mut new_start.kind, &mut new_stop.kind)
-            {
-                (*first, *last) = (number, number);
-            }
+            let (new_start, new_stop) = build::line_ends(now);
+            let mut places = Vec::new();
+            let mut stays = Vec::new();
             if start_moves {
                 let direction = start.filter(|_| start_stays).unwrap_or(new_start);
+                places.push(hung.len());
                 hung.push((now.from, Beats::default(), direction));
+            } else {
+                stays.extend(started);
             }
             if stop_moves {
                 let direction = stop.filter(|_| stop_stays).unwrap_or(new_stop);
+                places.push(hung.len());
                 hung.push((now.to, now.offset, direction));
+            } else {
+                stays.extend(stopped);
+            }
+            if let Some(shape) = shape {
+                numbered.push(Numbered {
+                    old: line.map(|line| line.number),
+                    from: started.filter(|_| !start_moves).unwrap_or(now.starts),
+                    to: stopped.filter(|_| !stop_moves).unwrap_or(now.ends),
+                    hung: places,
+                    stays,
+                    shape,
+                });
             }
         }
         for (at, joined) in new.joined.iter().enumerate() {
             if partners[at] || old.joined.iter().any(|held| same(held, joined)) {
                 continue;
             }
-            let (mut start, mut stop) = build::line_ends(joined);
-            let used: HashSet<u8> = self.next.parts[part].staves[held].measures
-                [joined.starts.0..=joined.ends.0]
-                .iter()
-                .flat_map(|measure| &measure.voices)
-                .flat_map(|voice| &voice.events)
-                .flat_map(Event::directions)
-                .filter_map(|direction| match direction.kind {
-                    DirectionKind::HairpinStart { number, .. } => Some(number),
-                    _ => None,
-                })
-                .collect();
-            let free = (1..=u8::MAX).find(|number| !used.contains(number));
-            for direction in [&mut start, &mut stop] {
-                match &mut direction.kind {
-                    DirectionKind::HairpinStart { number, .. }
-                    | DirectionKind::HairpinStop { number } => *number = free.unwrap_or(1),
-                    _ => {}
-                }
+            let (start, stop) = build::line_ends(joined);
+            if let Some(shape) = shape_of(joined.line) {
+                numbered.push(Numbered {
+                    old: None,
+                    from: joined.starts,
+                    to: joined.ends,
+                    hung: vec![hung.len(), hung.len() + 1],
+                    stays: Vec::new(),
+                    shape,
+                });
             }
             hung.push((joined.from, Beats::default(), start));
             hung.push((joined.to, joined.offset, stop));
+        }
+
+        // The ends that stay are found before any number changes.
+        let stays: Vec<Vec<(usize, Held)>> = numbered
+            .iter()
+            .map(|line| {
+                line.stays
+                    .iter()
+                    .filter_map(|&(bar, moment)| {
+                        let time = self.time(staff, bar);
+                        let measure = &self.next.parts[part].staves[held].measures[bar];
+                        let found = find_direction(measure, &time, moment, |kind| match kind {
+                            DirectionKind::HairpinStart { number, shape } => {
+                                Some(*number) == line.old && *shape == line.shape
+                            }
+                            DirectionKind::HairpinStop { number } => Some(*number) == line.old,
+                            _ => false,
+                        })?;
+                        Some((bar, found))
+                    })
+                    .collect()
+            })
+            .collect();
+        // Two hairpins that run at once need numbers of their own, or each
+        // takes the other's end.
+        let mut others: Vec<Hairline> = lines
+            .into_iter()
+            .zip(moved)
+            .filter_map(|(line, moved)| (!moved).then_some(line))
+            .collect();
+        for (line, stays) in numbered.iter().zip(stays) {
+            let beside = |meeting: bool| -> HashSet<u8> {
+                others
+                    .iter()
+                    .filter(|other| other.runs_beside(line.from, line.to, meeting))
+                    .map(|other| other.number)
+                    .collect()
+            };
+            let used = beside(true);
+            let number = line
+                .old
+                .filter(|old| !beside(false).contains(old))
+                .or_else(|| (1..=u8::MAX).find(|number| !used.contains(number)))
+                .unwrap_or(1);
+            let renumber = |direction: &mut Direction| match &mut direction.kind {
+                DirectionKind::HairpinStart { number: held, .. }
+                | DirectionKind::HairpinStop { number: held } => *held = number,
+                _ => {}
+            };
+            for &at in &line.hung {
+                renumber(&mut hung[at].2);
+            }
+            if line.old != Some(number) {
+                for (bar, (voice, event, index)) in stays {
+                    let measure = &mut self.next.parts[part].staves[held].measures[bar];
+                    renumber(&mut measure.voices[voice].events[event].directions_mut()[index]);
+                }
+            }
+            others.push(Hairline {
+                number,
+                shape: Some(line.shape),
+                from: Some((line.from, 0)),
+                to: Some(line.to),
+            });
         }
         for &(spot, at, _) in &old.changes {
             let kept = new.changes.iter().any(|held| held.1 == at);

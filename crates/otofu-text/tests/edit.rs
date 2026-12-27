@@ -901,3 +901,228 @@ fn a_pedal_is_not_put_down_while_it_is_down() {
         "bar 1\nP1v2: C4/4!ped D4 E4!ped-end F4\n",
     );
 }
+
+/// Two bars of quarters in two voices.
+fn two_voices() -> Document {
+    built(
+        "part P1\nbar 1\nP1: C5/4 D5 E5 F5\nP1v2: C4/4 D4 E4 F4\n\
+         bar 2\nP1: C5/4 D5 E5 F5\nP1v2: C4/2 D4\n",
+    )
+}
+
+/// What `show` writes of both bars, which says where each hairpin ends.
+fn both(document: &Document) -> Vec<String> {
+    [lines(document, 0), lines(document, 1)].concat()
+}
+
+#[test]
+fn hairpins_that_run_at_once_keep_their_own_ends() {
+    let text = "part P1\nbar 1\nP1: A4/2 G4/8!cresc G4/4!cresc-end A4/8\n\
+                P1v2: G4/4 C4!dim F4/2!dim-end=after\n";
+    assert_eq!(
+        lines(&built(text), 0),
+        [
+            "P1: A4/2 G4/8!cresc G4/4!cresc-end A4/8",
+            "P1v2: G4/4 C4!dim F4/2!dim-end=after",
+        ]
+    );
+
+    font_or_skip!();
+    // Two new ones of one script.
+    let after = edited(
+        &two_voices(),
+        "bar 1\nP1: C5/4 D5!cresc E5!cresc-end F5\nP1v2: C4/4!dim D4 E4 F4!dim-end\n",
+    )
+    .document;
+    assert_eq!(
+        lines(&after, 0),
+        [
+            "P1: C5/4 D5!cresc E5!cresc-end F5",
+            "P1v2: C4/4!dim D4 E4 F4!dim-end",
+        ]
+    );
+
+    // One that started before the bar of the new one and still runs.
+    let first = edited(
+        &two_voices(),
+        "bar 1\nP1: C5/4 D5!cresc E5 F5\nbar 2\nP1: C5/4 D5 E5 F5!cresc-end\n",
+    )
+    .document;
+    let second = edited(&first, "bar 2\nP1v2: C4/2!dim D4!dim-end\n").document;
+    assert_eq!(
+        both(&second),
+        [
+            "P1: C5/4 D5!cresc E5 F5",
+            "P1v2: C4/4 D4 E4 F4",
+            "P1: C5/4 D5 E5 F5!cresc-end",
+            "P1v2: C4/2!dim D4!dim-end",
+        ]
+    );
+    // Taking the second out leaves the first, of a voice that is not sent.
+    let back = edited(&second, "bar 2\nP1v2: C4/2 D4\n");
+    assert_eq!(both(&back.document), both(&first));
+    assert!(back.notes.is_empty(), "{:?}", back.notes);
+}
+
+/// Whether two hairpins of one number run at once on a staff of `document`, in
+/// which case a reader of the file pairs their ends as it likes.
+fn crossed(document: &Document) -> bool {
+    let time = otofu_model::TimeSignature::new(4, 4);
+    document
+        .score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .any(|staff| {
+            let mut ends = Vec::new();
+            for (bar, measure) in staff.measures.iter().enumerate() {
+                for voice in &measure.voices {
+                    let mut onset = otofu_model::Beats::default();
+                    for event in &voice.events {
+                        for direction in event.directions() {
+                            let (number, starts) = match direction.kind {
+                                otofu_model::DirectionKind::HairpinStart { number, .. } => {
+                                    (number, true)
+                                }
+                                otofu_model::DirectionKind::HairpinStop { number } => {
+                                    (number, false)
+                                }
+                                _ => continue,
+                            };
+                            ends.push(((bar, onset + direction.offset), starts, number));
+                        }
+                        onset += event.whole_notes(&time);
+                    }
+                }
+            }
+            ends.sort();
+            let mut running = Vec::new();
+            ends.into_iter().any(|(_, starts, number)| {
+                let held = running.contains(&number);
+                match starts {
+                    true => running.push(number),
+                    false => running.retain(|&open| open != number),
+                }
+                starts && held
+            })
+        })
+}
+
+#[test]
+fn a_hairpin_whose_end_moves_takes_another_number_where_it_must() {
+    font_or_skip!();
+    // Two that follow one another, and may share a number.
+    let apart = edited(
+        &two_voices(),
+        "bar 1\nP1: C5/4!cresc D5 E5!cresc-end F5\n\
+         bar 2\nP1v2: C4/2!dim D4!dim-end\n",
+    )
+    .document;
+    // The first now runs into the second: by the line of either of its ends.
+    let longer = edited(
+        &apart,
+        "bar 1\nP1: C5/4!cresc D5 E5 F5\nbar 2\nP1: C5/4 D5 E5 F5!cresc-end\n",
+    )
+    .document;
+    assert!(!crossed(&longer));
+    assert_eq!(
+        both(&longer),
+        [
+            "P1: C5/4!cresc D5 E5 F5",
+            "P1v2: C4/4 D4 E4 F4",
+            "P1: C5/4 D5 E5 F5!cresc-end",
+            "P1v2: C4/2!dim D4!dim-end",
+        ]
+    );
+    // And the second starts where the first still runs.
+    let earlier = edited(
+        &longer,
+        "bar 1\nP1v2: C4/4 D4!dim E4 F4\nbar 2\nP1v2: C4/2 D4!dim-end\n",
+    );
+    assert!(!crossed(&earlier.document));
+    assert_eq!(
+        both(&earlier.document),
+        [
+            "P1: C5/4!cresc D5 E5 F5",
+            "P1v2: C4/4 D4!dim E4 F4",
+            "P1: C5/4 D5 E5 F5!cresc-end",
+            "P1v2: C4/2 D4!dim-end",
+        ]
+    );
+}
+
+#[test]
+fn of_two_hairpins_that_start_together_the_one_sent_moves() {
+    font_or_skip!();
+    let piece = built(
+        "part P1\nbar 1\nP1: C5/4!cresc D5!cresc-end E5 F5\n\
+         P1v2: C4/4!cresc D4 E4 F4!cresc-end\n",
+    );
+    let after = edited(&piece, "bar 1\nP1v2: C4/4!cresc D4 E4!cresc-end F4\n").document;
+    assert_eq!(
+        lines(&after, 0),
+        [
+            "P1: C5/4!cresc D5!cresc-end E5 F5",
+            "P1v2: C4/4!cresc D4 E4!cresc-end F4",
+        ]
+    );
+}
+
+#[test]
+fn a_line_over_a_barline_is_changed_by_the_bar_that_is_sent() {
+    font_or_skip!();
+    let piece = edited(
+        &two_voices(),
+        "bar 1\nP1: C5/4 D5!cresc E5 F5\nP1v2: C4/4!ped D4 E4 F4\n\
+         bar 2\nP1: C5/4 D5!cresc-end E5 F5\nP1v2: C4/2 D4!ped-end\n",
+    )
+    .document;
+    // The second bar alone moves the ends.
+    let after = edited(
+        &piece,
+        "bar 2\nP1: C5/4 D5 E5!cresc-end F5\nP1v2: C4/2!ped-end D4\n",
+    );
+    assert_eq!(
+        both(&after.document),
+        [
+            "P1: C5/4 D5!cresc E5 F5",
+            "P1v2: C4/4!ped D4 E4 F4",
+            "P1: C5/4 D5 E5!cresc-end F5",
+            "P1v2: C4/2!ped-end D4",
+        ]
+    );
+    // The first bar alone moves the starts.
+    let after = edited(
+        &piece,
+        "bar 1\nP1: C5/4!cresc D5 E5 F5\nP1v2: C4/4 D4!ped E4 F4\n",
+    );
+    assert_eq!(
+        both(&after.document),
+        [
+            "P1: C5/4!cresc D5 E5 F5",
+            "P1v2: C4/4 D4!ped E4 F4",
+            "P1: C5/4 D5!cresc-end E5 F5",
+            "P1v2: C4/2 D4!ped-end",
+        ]
+    );
+}
+
+#[test]
+fn octave_lines_of_two_voices_keep_their_ends() {
+    font_or_skip!();
+    let piece =
+        built("part P1\nbar 1\nP1: C6/4!8va D6 E6!8va-end F6\nP1v2: C4/4 D4!8vb E4 F4!8vb-end\n");
+    let after = edited(&piece, "bar 1\nP1v2: C4/4 D4 E4 F4\n").document;
+    assert_eq!(
+        lines(&after, 0),
+        ["P1: C6/4!8va D6 E6!8va-end F6", "P1v2: C4/4 D4 E4 F4"]
+    );
+    let again = edited(&after, "bar 1\nP1v2: C4/4!8va D4 E4!8va-end F4\n").document;
+    assert_eq!(
+        lines(&again, 0),
+        [
+            "P1: C6/4!8va D6 E6!8va-end F6",
+            "P1v2: C4/4!8va D4 E4!8va-end F4",
+        ]
+    );
+}

@@ -10,12 +10,12 @@ fn word_of(directions: &[Direction], index: usize) -> Option<Mark> {
     show::voice_mark(directions, index).and_then(Result::ok)
 }
 
-fn distance(a: Beats, b: Beats) -> Beats {
+pub(super) fn distance(a: Beats, b: Beats) -> Beats {
     if a > b { a - b } else { b - a }
 }
 
 /// Where a direction is: the voice, the event and the place in its list.
-type Held = (usize, usize, usize);
+pub(super) type Held = (usize, usize, usize);
 
 /// Each direction of a bar with the moment it stands at.
 fn directions_of<'a>(
