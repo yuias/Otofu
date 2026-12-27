@@ -117,8 +117,11 @@ pub fn describe(picks: &[Pick]) -> String {
         };
     }
     let role = match only.reading {
-        // A grace note's head is drawn as any other, but is not read as one.
-        Some(Reading::Note { grace: Some(_), .. }) if only.role == MarkRole::Notehead => {
+        // A grace note's head is drawn as any other, but is not read as one;
+        // its slur is part of it, not a slur of the score.
+        Some(Reading::Note { grace: Some(_), .. })
+            if matches!(only.role, MarkRole::Notehead | MarkRole::Slur) =>
+        {
             tr(Msg::RoleGraceNote).to_owned()
         }
         _ => named("role", &only.role),

@@ -10,10 +10,10 @@ use otofu_app::{
     i18n::{Msg, tr},
     menu::{Entry, Kind, context},
 };
-use otofu_drawlist::{Point, Rect};
+use otofu_drawlist::{PathCommand, Point, Rect};
 use otofu_engrave::{
     Target,
-    layout::{Attached, MarkRole, Source},
+    layout::{Attached, Layout, MarkKind, MarkRole, Source},
 };
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Beats, Command, DirectionKind, Duration, Enclosure,
@@ -2661,6 +2661,65 @@ fn an_undo_while_selecting_drops_what_it_removed() {
     editor.perform(Action::Undo);
     assert!(picked_ids(&editor).is_empty());
     assert_eq!(editor.status(), tr(Msg::StatusNothing));
+}
+
+#[test]
+fn a_click_on_the_slur_of_a_grace_note_is_a_click_on_the_grace_note() {
+    let Some(mut editor) = struck(&[60, 62]) else {
+        return;
+    };
+    editor.perform(Action::Select);
+    let c = {
+        let bar = &editor.doc().session().score().parts[0].staves[0].measures[0];
+        match &bar.voices[0].events[0] {
+            Sounding::Chord(chord) => chord.notes[0].id,
+            other => panic!("not a chord: {other:?}"),
+        }
+    };
+    select(&mut editor, c, false);
+    alt_g(&mut editor);
+    editor.perform(Action::Deselect);
+
+    // Halfway along the curve.
+    let middle = Layout::page_marks(&editor.doc().session().layout().pages[0])
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Path(shape) if shape.role == MarkRole::Slur => {
+                match shape.path.commands[..] {
+                    [
+                        PathCommand::MoveTo(from),
+                        PathCommand::CubicTo {
+                            control1: c1,
+                            control2: c2,
+                            to,
+                        },
+                        ..,
+                    ] => {
+                        let at = |from: f32, c1: f32, c2: f32, to: f32| {
+                            (from + 3.0 * (c1 + c2) + to) / 8.0
+                        };
+                        Some(Point::new(
+                            at(from.x, c1.x, c2.x, to.x),
+                            at(from.y, c1.y, c2.y, to.y),
+                        ))
+                    }
+                    _ => panic!("a curve"),
+                }
+            }
+            _ => None,
+        })
+        .expect("the grace note has a slur");
+    // Just below it, clear of the grace note's head.
+    let on_slur = Point::new(middle.x - 0.5, middle.y + 0.5);
+    editor.click(on_slur, false, false);
+    assert_eq!(picked_ids(&editor), [c]);
+    assert!(
+        editor.status().starts_with(tr(Msg::RoleGraceNote)),
+        "{}",
+        editor.status()
+    );
+
+    editor.perform(Action::Delete);
+    assert_eq!(graced_bar(&editor), [(Step::D, vec![])]);
 }
 
 #[test]

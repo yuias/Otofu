@@ -1884,7 +1884,7 @@ impl Session {
             syllables: BTreeSet<usize>,
         }
 
-        if picks.iter().any(|(_, role)| {
+        if picks.iter().any(|(source, role)| {
             matches!(
                 role,
                 MarkRole::Notehead
@@ -1896,6 +1896,13 @@ impl Session {
                     | MarkRole::Beam
                     | MarkRole::LedgerLine
             )
+            // The slur from grace notes is drawn by rule and names the first
+            // of them, so it is that note which is held.
+            || *role == MarkRole::Slur
+                && matches!(
+                    self.score.locate(source.id),
+                    Some(Located::GraceNote { .. })
+                )
         }) {
             return None;
         }

@@ -1901,9 +1901,10 @@
       status = first === last ? m.status_bar({ number: first }) : m.status_bars({ first, last });
       return;
     }
-    // A grace note's head is drawn as any other, but is not read as one.
+    // A grace note's head is drawn as any other, but is not read as one; its
+    // slur is part of it, not a slur of the score.
     const graceHead =
-      only.role === 'Notehead' &&
+      (only.role === 'Notehead' || only.role === 'Slur') &&
       only.reading &&
       isNote(only.reading) &&
       only.reading.Note.grace !== null;
