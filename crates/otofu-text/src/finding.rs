@@ -97,6 +97,33 @@ impl Finding {
     }
 }
 
+impl Finding {
+    /// The part, staff and voice, as `P1.2v2`: the line of the text form that
+    /// holds the music meant.
+    pub(crate) fn voice_line(&self) -> Option<String> {
+        let mut name = self.part.clone()?;
+        if let Some(staff) = self.staff {
+            name.push_str(&format!(".{staff}"));
+        }
+        if let Some(voice) = self.voice.filter(|&voice| voice > 1) {
+            name.push_str(&format!("v{voice}"));
+        }
+        Some(name)
+    }
+
+    /// The bar and the voice, as `bar 3 P1.2`, or as much of it as there is.
+    pub(crate) fn place(&self) -> String {
+        let mut place = Vec::new();
+        match (self.bar, self.position) {
+            (Some(bar), _) if !self.by_position => place.push(format!("bar {bar}")),
+            (_, Some(position)) => place.push(format!("bar #{position}")),
+            _ => {}
+        }
+        place.extend(self.voice_line());
+        place.join(" ")
+    }
+}
+
 impl fmt::Display for Finding {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         let severity = match self.severity {
@@ -105,23 +132,7 @@ impl fmt::Display for Finding {
         };
         write!(out, "{severity} {}: ", self.code)?;
 
-        let mut place = Vec::new();
-        match (self.bar, self.position) {
-            (Some(bar), _) if !self.by_position => place.push(format!("bar {bar}")),
-            (_, Some(position)) => place.push(format!("bar #{position}")),
-            _ => {}
-        }
-        if let Some(part) = &self.part {
-            let mut name = part.clone();
-            if let Some(staff) = self.staff {
-                name.push_str(&format!(".{staff}"));
-            }
-            if let Some(voice) = self.voice.filter(|&voice| voice > 1) {
-                name.push_str(&format!("v{voice}"));
-            }
-            place.push(name);
-        }
-        let mut place = place.join(" ");
+        let mut place = self.place();
         if let Some(line) = self.line {
             place = match place.is_empty() {
                 true => format!("line {line}"),

@@ -2,7 +2,7 @@
 //! the structure of a saved document.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use otofu_document::Document;
 use otofu_model::Event;
@@ -97,7 +97,7 @@ fn lint_reads_musicxml() {
          beat 4.5\n"
     );
     assert!(
-        text(&out.stderr).contains("2 error(s), 0 hint(s)"),
+        text(&out.stderr).ends_with(".musicxml: 2 errors, 0 hints\n"),
         "{}",
         text(&out.stderr)
     );
@@ -210,7 +210,7 @@ fn lint_hints_do_not_fail() {
         stdout.starts_with("hint empty-part: P2: the part has nothing but rests\n"),
         "{stdout}"
     );
-    assert!(stdout.ends_with(": 1 hint(s)\n"), "{stdout}");
+    assert!(stdout.ends_with(": 1 hint\n"), "{stdout}");
 
     let sound = musicxml("hints-sound.musicxml", &[&[FAULTY[0]]]);
     let out = otofu(&["lint"], &[&sound]);
@@ -218,6 +218,36 @@ fn lint_hints_do_not_fail() {
     assert!(text(&out.stdout).ends_with(": nothing wrong\n"));
     let _ = std::fs::remove_file(input);
     let _ = std::fs::remove_file(sound);
+}
+
+/// As under `head`, which closes the pipe before all is written.
+#[test]
+fn lint_and_show_outlive_a_reader_that_stops() {
+    // Enough bars with a finding each to fill the pipe.
+    let bars = vec![FAULTY[2]; 4000];
+    let input = musicxml("pipe.musicxml", &[&bars]);
+    for args in [
+        &["lint"][..],
+        &["lint", "--json"],
+        &["show", "--bars", "all"],
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_otofu"))
+            .args(args)
+            .arg(&input)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the binary must run");
+        drop(child.stdout.take());
+        let out = child.wait_with_output().expect("the binary must end");
+        let stderr = text(&out.stderr);
+        assert!(!stderr.contains("panicked"), "{args:?}: {stderr}");
+        assert!(
+            matches!(out.status.code(), Some(0 | 1)),
+            "{args:?}: {stderr}"
+        );
+    }
+    let _ = std::fs::remove_file(input);
 }
 
 /// Needs the music font assets, since it renders.

@@ -1,11 +1,12 @@
 //! What is wrong with the music of a score that is structurally sound, or
 //! worth a second look.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use otofu_model::{
     Accidental, Barline, Beats, DirectionKind, Duration, Event, Hairpin, Id, Lyric, Measure,
     NotePlacement, Pitch, Placement, Score, Spanner, SpannerKind, Staff, Syllabic, TimeSignature,
+    Voice,
 };
 
 use crate::finding::Finding;
@@ -25,15 +26,156 @@ pub fn check(score: &Score) -> Vec<Finding> {
     let bars = Bars::read(&score);
     let notes = notes(&score, &bars);
     let mut findings = Vec::new();
-    lengths(&score, &bars, &mut findings);
+    let short = lengths(&score, &bars, &mut findings);
     tuplets(&score, &bars, &mut findings);
-    ties(&score, &notes, &mut findings);
+    ties(&score, &notes, &short, &mut findings);
     lines(&score, &bars, &mut findings);
     words(&score, &bars, &mut findings);
     signs(&mut score, &notes, &mut findings);
     empty_parts(&score, &mut findings);
     findings.sort_by_key(|finding| finding.position.unwrap_or(usize::MAX));
     findings
+}
+
+/// How many places of a finding said once for the file are named.
+const PLACES_NAMED: usize = 3;
+
+/// The lines that say `findings` of `score` to a reader: one each, but one for
+/// all that have one cause, so that hundreds of them do not hide the rest.
+pub fn report(score: &Score, findings: &[Finding]) -> Vec<String> {
+    let of = |code: &str| -> Vec<&Finding> {
+        findings
+            .iter()
+            .filter(|finding| finding.code == code)
+            .collect()
+    };
+    let voices = of("voice-short");
+    let signs = of("sign-missing");
+    let no_signs = signs.len() > 1 && !has_a_sign(score);
+
+    let mut lines = Vec::new();
+    let (mut voices_said, mut signs_said) = (false, false);
+    for finding in findings {
+        match finding.code {
+            "voice-short" if voices.len() > 1 => {
+                if !std::mem::replace(&mut voices_said, true) {
+                    let places: Vec<String> = voices
+                        .iter()
+                        .take(PLACES_NAMED)
+                        .map(|voice| voice.place())
+                        .collect();
+                    let more = match voices.len() > PLACES_NAMED {
+                        true => " \u{2026}",
+                        false => "",
+                    };
+                    lines.push(format!(
+                        "hint voice-short: {} further voices stop before their bar ends{}: {}{more}",
+                        voices.len(),
+                        assumed_metre(score),
+                        places.join(", ")
+                    ));
+                }
+            }
+            "sign-missing" if no_signs => {
+                if !std::mem::replace(&mut signs_said, true) {
+                    let first = finding.to_string();
+                    lines.push(format!(
+                        "error sign-missing: the file gives no signs; {} notes need one, the \
+                         first: {}",
+                        signs.len(),
+                        first.trim_start_matches("error sign-missing: ")
+                    ));
+                }
+            }
+            _ => lines.push(finding.to_string()),
+        }
+    }
+    lines
+}
+
+/// Whether any note of the score has a sign printed.
+fn has_a_sign(score: &Score) -> bool {
+    score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .flat_map(|staff| &staff.measures)
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .any(|event| match event {
+            Event::Chord(chord) => {
+                let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+                graces
+                    .chain(&chord.notes)
+                    .any(|note| note.accidental.is_some())
+            }
+            Event::Rest(_) => false,
+        })
+}
+
+/// What is added to a length that is measured by a metre the file never states.
+fn assumed_metre(score: &Score) -> &'static str {
+    let stated = score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .flat_map(|staff| &staff.measures)
+        .any(states_metre);
+    match stated {
+        true => "",
+        false => " (the file states no metre; 4/4 assumed)",
+    }
+}
+
+fn states_metre(measure: &Measure) -> bool {
+    measure.attributes.time.is_some()
+}
+
+/// Whether `length` is longer than `other` by a 256th note or more. Less is
+/// the rounding of a source that counts in ticks no tuplet divides into.
+fn over(length: Beats, other: Beats) -> bool {
+    length - other >= Beats::new(1, 256)
+}
+
+fn same(length: Beats, other: Beats) -> bool {
+    !over(length, other) && !over(other, length)
+}
+
+/// A length or an onset with the rounding of its source taken out, so that it
+/// is not written as `839/840`.
+fn rounded(length: Beats) -> Beats {
+    match *length.denom() > 256 {
+        true => Beats::new((length * 256).round().to_integer(), 256),
+        false => length,
+    }
+}
+
+/// The beat an onset falls on, as a finding gives it.
+fn beat_at(onset: Beats, time: &TimeSignature) -> String {
+    place::beat(rounded(onset).max(Beats::from_integer(0)), time)
+}
+
+/// The events of a voice, each with when it starts and ends in its bar.
+fn timed<'a>(
+    voice: &'a Voice,
+    time: &'a TimeSignature,
+) -> impl Iterator<Item = (Beats, Beats, &'a Event)> {
+    voice
+        .events
+        .iter()
+        .scan(Beats::from_integer(0), move |end, event| {
+            let onset = *end;
+            *end += event.whole_notes(time);
+            Some((onset, *end, event))
+        })
+}
+
+/// Whether anything of an event is on the page.
+fn prints(event: &Event) -> bool {
+    match event {
+        Event::Chord(chord) => chord.notes.iter().any(|note| note.visible),
+        Event::Rest(rest) => rest.visible,
+    }
 }
 
 /// What each bar of the score is measured by.
@@ -207,16 +349,35 @@ fn beats(length: Beats, time: &TimeSignature) -> String {
     format!("{} {unit}", mixed(length, time))
 }
 
-/// `bar-long`, `bar-short` and `voice-short`.
-fn lengths(score: &Score, bars: &Bars, findings: &mut Vec<Finding>) {
+/// A voice by part, staff and bar, counted from 0, and by the number its source
+/// gives it.
+type VoiceAt = (usize, usize, usize, u8);
+
+/// `bar-long`, `bar-short` and `voice-short`. Answers the voices said to stop
+/// short.
+fn lengths(score: &Score, bars: &Bars, findings: &mut Vec<Finding>) -> HashSet<VoiceAt> {
     let gathered: Vec<Vec<Vec<bool>>> = score
         .parts
         .iter()
         .map(|part| part.staves.iter().map(gathered).collect())
         .collect();
+    let first_stated: Vec<Vec<Option<usize>>> = score
+        .parts
+        .iter()
+        .map(|part| {
+            let first = |staff: &Staff| staff.measures.iter().position(states_metre);
+            part.staves.iter().map(first).collect()
+        })
+        .collect();
+    let assumed = assumed_metre(score);
+    let mut stopped = HashSet::new();
     for index in 0..score.measure_count() {
+        if under_a_metre_of_its_own(score, index) {
+            continue;
+        }
         // Staves that are short, to be reported unless the whole bar is.
         let mut short = Vec::new();
+        let mut short_voices = Vec::new();
         let mut alike: Vec<Beats> = Vec::new();
         for (part, held) in score.parts.iter().enumerate() {
             for (staff, held) in held.staves.iter().enumerate() {
@@ -224,22 +385,24 @@ fn lengths(score: &Score, bars: &Bars, findings: &mut Vec<Finding>) {
                     continue;
                 };
                 let time = &bars.metres[part][staff][index];
-                if !time.is_printed() {
+                // Before the first metre a staff states, what comes later does
+                // not say how long the bar is.
+                if !time.is_printed() || first_stated[part][staff].is_some_and(|at| index < at) {
                     continue;
                 }
                 let metre = time.measure_length();
-                let voices: Vec<(u8, Beats)> = measure
+                let voices: Vec<(&Voice, Beats)> = measure
                     .voices
                     .iter()
                     .filter(|voice| !voice.events.is_empty())
-                    .map(|voice| (voice.number, voice.length(time)))
+                    .map(|voice| (voice, rounded(voice.length(time))))
                     .collect();
-                for &(number, length) in &voices {
-                    if length > metre {
+                for &(voice, length) in &voices {
+                    if over(length, metre) && !overflows_small(voice, time) {
                         let mut finding = Finding::error(
                             "bar-long",
                             format!(
-                                "{} written, {} needed; {} too many",
+                                "{} written, {} needed{assumed}; {} too many",
                                 beats(length, time),
                                 mixed(metre, time),
                                 beats(length - metre, time),
@@ -247,52 +410,225 @@ fn lengths(score: &Score, bars: &Bars, findings: &mut Vec<Finding>) {
                         )
                         .at_bar(score, index)
                         .on_staff(score, part, staff);
-                        finding.voice = Some(place::voice_number(held, number));
+                        finding.voice = Some(place::voice_number(held, voice.number));
                         finding.beat = Some(place::beat(metre, time));
                         findings.push(finding);
                     }
                 }
 
-                let Some(longest) = voices.iter().map(|&(_, length)| length).max() else {
+                let Some(&(longest_voice, longest)) =
+                    voices.iter().max_by_key(|&&(_, length)| length)
+                else {
                     continue;
                 };
                 if measure.hidden_in_source || gathered[part][staff][index] && !has_chord(measure) {
                     continue;
                 }
-                alike.extend(written_length(measure, time));
-                if longest < metre {
-                    short.push(
-                        short_finding("bar-short", longest, time)
-                            .at_bar(score, index)
-                            .on_staff(score, part, staff),
-                    );
+                alike.extend(written_length(measure, time).map(rounded));
+                let stop = |voice: &Voice, length, whole_staff| Stop {
+                    part,
+                    staff,
+                    bar: index,
+                    voice: voice.number,
+                    length,
+                    whole_staff,
+                };
+                if over(metre, longest) {
+                    if !goes_on_elsewhere(score, bars, &stop(longest_voice, longest, true)) {
+                        short.push(
+                            short_finding("bar-short", longest, time, assumed)
+                                .at_bar(score, index)
+                                .on_staff(score, part, staff),
+                        );
+                        let numbers = voices.iter().map(|(voice, _)| voice.number);
+                        short_voices.extend(numbers.map(|number| (part, staff, index, number)));
+                    }
                     continue;
                 }
-                for &(number, length) in &voices {
-                    if length < metre {
-                        let mut finding = short_finding("voice-short", length, time)
+                for &(voice, length) in &voices {
+                    if over(metre, length)
+                        && voice.events.iter().any(prints)
+                        && !goes_on_elsewhere(score, bars, &stop(voice, length, false))
+                    {
+                        let mut finding = short_finding("voice-short", length, time, assumed)
                             .at_bar(score, index)
                             .on_staff(score, part, staff);
-                        finding.voice = Some(place::voice_number(held, number));
+                        finding.voice = Some(place::voice_number(held, voice.number));
                         findings.push(finding);
+                        stopped.insert((part, staff, index, voice.number));
                     }
                 }
             }
         }
         let short_alike = alike.windows(2).all(|pair| pair[0] == pair[1]);
-        if !(short_alike && may_be_short(score, index)) {
+        if !(short_alike
+            && (split_without_barline(score, bars, index) || may_be_short(score, index)))
+        {
             findings.append(&mut short);
+            stopped.extend(short_voices);
         }
     }
+    stopped
+}
+
+/// Whether every staff states an unprinted metre at this bar and another at the
+/// next, which gives the bar a length of its own, as in a chart of bells.
+fn under_a_metre_of_its_own(score: &Score, index: usize) -> bool {
+    let mut staves = score.parts.iter().flat_map(|part| &part.staves).peekable();
+    staves.peek().is_some()
+        && staves.all(|staff| {
+            staff
+                .measures
+                .get(index)
+                .is_some_and(|measure| states_metre(measure) && measure.attributes.time_hidden)
+                && staff.measures.get(index + 1).is_some_and(states_metre)
+        })
+}
+
+/// Whether all of a voice that goes past its metre is unprinted or cue-sized,
+/// as a cadenza is written out.
+fn overflows_small(voice: &Voice, time: &TimeSignature) -> bool {
+    let metre = time.measure_length();
+    timed(voice, time).all(|(from, to, event)| {
+        let cue = match event {
+            Event::Chord(chord) => chord.cue,
+            Event::Rest(rest) => rest.cue,
+        };
+        !over(to, metre) || !prints(event) || cue && !over(metre, from)
+    })
+}
+
+/// Whether the bar at `index` and one beside it are one bar of the metre,
+/// parted with no barline drawn.
+fn split_without_barline(score: &Score, bars: &Bars, index: usize) -> bool {
+    let unbarred = |at: usize| {
+        score
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .filter_map(|staff| staff.measures.get(at))
+            .all(|measure| measure.right_barline == Barline::None)
+    };
+    let Some(time) = bars
+        .metres
+        .iter()
+        .flatten()
+        .find_map(|staff| staff.get(index))
+    else {
+        return false;
+    };
+    let one_bar = |first: usize| {
+        let length = |at| bar_length(score, &bars.metres, at);
+        unbarred(first) && same(length(first) + length(first + 1), time.measure_length())
+    };
+    index + 1 < score.measure_count() && one_bar(index) || index > 0 && one_bar(index - 1)
+}
+
+/// A voice, or the longest of a staff, that stops `length` into a bar.
+struct Stop {
+    part: usize,
+    staff: usize,
+    bar: usize,
+    /// As the source numbers it.
+    voice: u8,
+    length: Beats,
+    whole_staff: bool,
+}
+
+/// Whether another staff goes on from where the voice stops to the barline, as
+/// where the music crosses from one hand to the other, so that the page lacks
+/// nothing.
+fn goes_on_elsewhere(score: &Score, bars: &Bars, stop: &Stop) -> bool {
+    crosses_over(score, bars, stop) || taken_over(score, bars, stop)
+}
+
+/// Whether chords of another staff of the part, drawn on this one, go on to the
+/// barline without a gap.
+fn crosses_over(score: &Score, bars: &Bars, stop: &Stop) -> bool {
+    let part = &score.parts[stop.part];
+    let mut spans = Vec::new();
+    for (staff, held) in part.staves.iter().enumerate() {
+        let Some(measure) = held.measures.get(stop.bar) else {
+            continue;
+        };
+        let time = &bars.metres[stop.part][staff][stop.bar];
+        for voice in &measure.voices {
+            for (from, to, event) in timed(voice, time) {
+                if let Event::Chord(chord) = event
+                    && staff != stop.staff
+                    && drawn_on(staff, chord.staff_shift, part.staves.len()) == stop.staff
+                {
+                    spans.push((from, to));
+                }
+            }
+        }
+    }
+    spans.sort();
+    let mut reached = stop.length;
+    for (from, to) in spans {
+        if !over(from, reached) {
+            reached = reached.max(to);
+        }
+    }
+    let metre = bars.metres[stop.part][stop.staff][stop.bar].measure_length();
+    !over(metre, reached)
+}
+
+/// Whether a voice of another staff is printed from where this one stops to the
+/// barline, after something unprinted that ends just there, or anywhere before
+/// for a voice of the same number.
+fn taken_over(score: &Score, bars: &Bars, stop: &Stop) -> bool {
+    let metre = bars.metres[stop.part][stop.staff][stop.bar].measure_length();
+    // Another part only for a whole staff in a score of two, which is how the
+    // two hands of a beginner's piece are written.
+    let two_hands = stop.whole_staff && score.parts.len() == 2;
+    score.parts.iter().enumerate().any(|(part, held)| {
+        (part == stop.part || two_hands)
+            && held.staves.iter().enumerate().any(|(staff, held)| {
+                let Some(measure) = held.measures.get(stop.bar) else {
+                    return false;
+                };
+                let time = &bars.metres[part][staff][stop.bar];
+                (part, staff) != (stop.part, stop.staff)
+                    && measure.voices.iter().any(|voice| {
+                        let same_voice = part == stop.part && voice.number == stop.voice;
+                        let (mut entered, mut printed) = (false, true);
+                        let mut end = Beats::from_integer(0);
+                        for (from, to, event) in timed(voice, time) {
+                            end = to;
+                            if prints(event) {
+                                continue;
+                            }
+                            entered |=
+                                same(to, stop.length) || same_voice && !over(to, stop.length);
+                            printed &= over(stop.length, from);
+                        }
+                        entered && printed && !over(metre, end)
+                    })
+            })
+    })
+}
+
+/// The staff, counted within a part of `staves`, that a chord of the one at
+/// `home` moved by `shift` is drawn on.
+fn drawn_on(home: usize, shift: i8, staves: usize) -> usize {
+    home.checked_add_signed(shift.into())
+        .filter(|&staff| staff < staves)
+        .unwrap_or(home)
 }
 
 /// A voice that stops `length` into its bar: an error where it is the longest
 /// of its staff, and a hint where another voice there fills the bar.
-fn short_finding(code: &'static str, length: Beats, time: &TimeSignature) -> Finding {
+fn short_finding(
+    code: &'static str,
+    length: Beats,
+    time: &TimeSignature,
+    assumed: &str,
+) -> Finding {
     let metre = time.measure_length();
     let beat = place::beat(length, time);
     let written = format!(
-        "{} written, {} needed",
+        "{} written, {} needed{assumed}",
         beats(length, time),
         mixed(metre, time)
     );
@@ -327,20 +663,24 @@ fn tuplets(score: &Score, bars: &Bars, findings: &mut Vec<Finding>) {
                 for voice in &measure.voices {
                     let mut onset = Beats::from_integer(0);
                     let mut open = None;
+                    let mut unstopped = Vec::new();
                     for event in &voice.events {
                         let (start, stop) = match event {
                             Event::Chord(chord) => (chord.tuplet_start, chord.tuplet_stop),
                             Event::Rest(rest) => (rest.tuplet_start, rest.tuplet_stop),
                         };
+                        // One that starts inside another says that the
+                        // other lacks its stop.
                         if start {
-                            open.get_or_insert(onset);
+                            unstopped.extend(open.replace(onset));
                         }
                         if stop {
                             open = None;
                         }
                         onset += event.whole_notes(time);
                     }
-                    if let Some(at) = open {
+                    unstopped.extend(open);
+                    for at in unstopped {
                         let mut finding = Finding::error(
                             "tuplet-open",
                             "a tuplet starts and does not stop in its bar",
@@ -348,7 +688,7 @@ fn tuplets(score: &Score, bars: &Bars, findings: &mut Vec<Finding>) {
                         .at_bar(score, index)
                         .on_staff(score, part, staff);
                         finding.voice = Some(place::voice_number(held, voice.number));
-                        finding.beat = Some(place::beat(at, time));
+                        finding.beat = Some(beat_at(at, time));
                         findings.push(finding);
                     }
                 }
@@ -360,7 +700,10 @@ fn tuplets(score: &Score, bars: &Bars, findings: &mut Vec<Finding>) {
 /// Where a note is and when it sounds.
 struct NoteAt {
     part: usize,
+    /// The staff whose voice holds it.
     staff: usize,
+    /// The staff it is printed on.
+    drawn: usize,
     bar: usize,
     /// As the source numbers it.
     voice: u8,
@@ -388,6 +731,7 @@ fn notes(score: &Score, bars: &Bars) -> HashMap<Id, NoteAt> {
     let mut notes = HashMap::new();
     for (part, held) in score.parts.iter().enumerate() {
         for (staff, held) in held.staves.iter().enumerate() {
+            let staves = score.parts[part].staves.len();
             for (bar, measure) in held.measures.iter().enumerate() {
                 let time = &bars.metres[part][staff][bar];
                 for voice in &measure.voices {
@@ -396,18 +740,23 @@ fn notes(score: &Score, bars: &Bars) -> HashMap<Id, NoteAt> {
                         let length = event.whole_notes(time);
                         if let Event::Chord(chord) = event {
                             let start = bars.starts[bar] + onset;
-                            let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
-                            let graces = graces.map(|note| (note, start));
-                            let chord = chord.notes.iter().map(|note| (note, start + length));
-                            for (note, end) in graces.chain(chord) {
+                            let drawn = drawn_on(staff, chord.staff_shift, staves);
+                            let graces = chord.graces.iter().flat_map(|grace| {
+                                let drawn = drawn_on(drawn, grace.staff_shift, staves);
+                                grace.notes.iter().map(move |note| (note, start, drawn))
+                            });
+                            let chord =
+                                chord.notes.iter().map(|note| (note, start + length, drawn));
+                            for (note, end, drawn) in graces.chain(chord) {
                                 notes.insert(
                                     note.id,
                                     NoteAt {
                                         part,
                                         staff,
+                                        drawn,
                                         bar,
                                         voice: voice.number,
-                                        beat: place::beat(onset, time),
+                                        beat: beat_at(onset, time),
                                         start,
                                         end,
                                         placement: note.placement,
@@ -444,8 +793,14 @@ fn same_sound(one: NotePlacement, other: NotePlacement) -> bool {
     }
 }
 
-/// `tie-pitch` and `tie-gap`.
-fn ties(score: &Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Finding>) {
+/// `tie-pitch` and `tie-gap`. A gap in a voice already said to stop short in
+/// that bar is left to what says so.
+fn ties(
+    score: &Score,
+    notes: &HashMap<Id, NoteAt>,
+    stopped: &HashSet<VoiceAt>,
+    findings: &mut Vec<Finding>,
+) {
     let ties = score
         .parts
         .iter()
@@ -464,7 +819,9 @@ fn ties(score: &Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Finding>)
             );
             findings.push(from.finding(Finding::error("tie-pitch", message), score));
         }
-        if from.end != to.start {
+        if !same(from.end, to.start)
+            && !stopped.contains(&(from.part, from.staff, from.bar, from.voice))
+        {
             let message = format!(
                 "the tie on {} goes to a note that does not follow at once",
                 note_name(from.placement)
@@ -515,12 +872,18 @@ fn signs(score: &mut Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Find
         .into_iter()
         .filter_map(|(id, message)| Some((notes.get(&id)?, message)))
         .collect();
-    found.sort_by_key(|(at, _)| (at.bar, at.part, at.staff, at.start));
-    findings.extend(
-        found
-            .into_iter()
-            .map(|(at, message)| at.finding(Finding::error("sign-missing", message), score)),
-    );
+    found.sort_by_key(|(at, _)| (at.bar, at.part, at.drawn, at.start));
+    findings.extend(found.into_iter().map(|(at, message)| {
+        let mut finding = at.finding(Finding::error("sign-missing", message), score);
+        if at.drawn != at.staff {
+            // It is printed here, and is to be put right where it is written.
+            let home = finding.voice_line().unwrap_or_default();
+            finding.staff = Some(at.drawn + 1);
+            finding.voice = None;
+            finding.message.push_str(&format!(" (a note of {home})"));
+        }
+        finding
+    }));
 }
 
 /// A line that the marks of one staff open and close.
@@ -544,6 +907,7 @@ struct LineMark {
     /// From the start of the score.
     at: Beats,
     bar: usize,
+    beat: String,
     turn: Turn,
 }
 
@@ -586,6 +950,7 @@ fn lines(score: &Score, bars: &Bars, findings: &mut Vec<Finding>) {
                             marks.entry(line).or_default().push(LineMark {
                                 at: bars.starts[bar] + onset + direction.offset,
                                 bar,
+                                beat: beat_at(onset + direction.offset, time),
                                 turn,
                             });
                         }
@@ -594,21 +959,22 @@ fn lines(score: &Score, bars: &Bars, findings: &mut Vec<Finding>) {
                 }
             }
             for (line, marks) in marks {
-                for (bar, message) in unpaired(line, marks) {
-                    findings.push(
-                        Finding::hint("line-open", message)
-                            .at_bar(score, bar)
-                            .on_staff(score, part, staff),
-                    );
+                for (bar, beat, message) in unpaired(line, marks) {
+                    let mut finding = Finding::hint("line-open", message)
+                        .at_bar(score, bar)
+                        .on_staff(score, part, staff);
+                    finding.beat = Some(beat);
+                    findings.push(finding);
                 }
             }
         }
     }
 }
 
-/// The marks of a line left without a partner, each with its bar and what to
-/// say of it. A pedal put down again while down is the same pedal going on.
-fn unpaired(line: Line, mut marks: Vec<LineMark>) -> Vec<(usize, String)> {
+/// The marks of a line left without a partner, each with its bar and beat and
+/// what to say of it. A pedal put down again while down is the same pedal going
+/// on.
+fn unpaired(line: Line, mut marks: Vec<LineMark>) -> Vec<(usize, String, String)> {
     let pedal = matches!(line, Line::Pedal { .. });
     let unopened = match pedal {
         true => "the pedal is released without being put down",
@@ -616,46 +982,58 @@ fn unpaired(line: Line, mut marks: Vec<LineMark>) -> Vec<(usize, String)> {
     };
     marks.sort_by_key(|mark| mark.at);
     let mut found = Vec::new();
-    let mut open: VecDeque<(usize, Option<Hairpin>)> = VecDeque::new();
+    let said = |mark: &LineMark, message: &str| (mark.bar, mark.beat.clone(), message.to_string());
+    let mut open: Vec<(&LineMark, Option<Hairpin>)> = Vec::new();
+    // How often the pedal was put down while down, each of which may be let up
+    // on its own.
+    let mut again = 0;
     for moment in marks.chunk_by(|one, other| one.at == other.at) {
         let mut closes = VecDeque::new();
         for mark in moment {
             match mark.turn {
-                Turn::Close => closes.push_back(mark.bar),
-                Turn::Change if open.is_empty() => found.push((mark.bar, unopened.to_string())),
+                Turn::Close => closes.push_back(mark),
+                Turn::Change if open.is_empty() => found.push(said(mark, unopened)),
                 Turn::Change | Turn::Open(_) => {}
             }
         }
         // What was open closes before anything opens at the same moment, and
-        // what is left over closes what opened there.
+        // what is left over closes what opened there. The latest opened closes
+        // first, so that what stays open is what lacks its end.
         let before = closes.len().min(open.len());
         closes.drain(..before);
-        open.drain(..before);
+        open.truncate(open.len() - before);
+        let released_again = closes.len().min(again);
+        closes.drain(..released_again);
+        again -= released_again;
         for mark in moment {
-            if let Turn::Open(shape) = mark.turn
-                && !(pedal && !open.is_empty())
-            {
-                open.push_back((mark.bar, shape));
+            if let Turn::Open(shape) = mark.turn {
+                if pedal && !open.is_empty() {
+                    again += 1;
+                } else {
+                    again = 0;
+                    open.push((mark, shape));
+                }
             }
         }
-        for bar in closes {
-            if open.pop_front().is_none() {
-                found.push((bar, unopened.to_string()));
+        for mark in closes {
+            if open.pop().is_none() {
+                found.push(said(mark, unopened));
             }
         }
     }
-    found.extend(open.into_iter().map(|(bar, shape)| {
+    found.extend(open.into_iter().map(|(mark, shape)| {
         let message = match shape {
             Some(Hairpin::Crescendo) => "a crescendo never ends",
             Some(Hairpin::Diminuendo) => "a diminuendo never ends",
             None => "the pedal is never released",
         };
-        (bar, message.to_string())
+        said(mark, message)
     }));
     found
 }
 
-/// The last syllable of a verse on a staff.
+/// A syllable of a verse on a staff.
+#[derive(Clone)]
 struct Syllable<'a> {
     /// From the start of the score.
     at: Beats,
@@ -663,52 +1041,80 @@ struct Syllable<'a> {
     voice: u8,
     beat: String,
     lyric: &'a Lyric,
+    /// Whether its voice has gone unprinted since, as where the tune goes over
+    /// to another staff and takes the rest of the word with it.
+    handed_over: bool,
 }
 
-/// `word-open`. Only the last syllable of a verse can lack one after it.
+impl Syllable<'_> {
+    /// Whether it ends in a hyphen.
+    fn goes_on(&self) -> bool {
+        matches!(self.lyric.syllabic, Syllabic::Begin | Syllabic::Middle)
+    }
+}
+
+/// `word-open`: a hyphen after the last syllable of a verse, or before the
+/// start of another word.
 fn words(score: &Score, bars: &Bars, findings: &mut Vec<Finding>) {
     for (part, held) in score.parts.iter().enumerate() {
         for (staff, held) in held.staves.iter().enumerate() {
-            let mut last: BTreeMap<u8, Syllable> = BTreeMap::new();
-            for (bar, measure) in held.measures.iter().enumerate() {
-                let time = &bars.metres[part][staff][bar];
-                for voice in &measure.voices {
-                    let mut onset = Beats::from_integer(0);
-                    for event in &voice.events {
-                        if let Event::Chord(chord) = event {
-                            let at = bars.starts[bar] + onset;
-                            for lyric in &chord.lyrics {
-                                if last.get(&lyric.number).is_none_or(|then| at >= then.at) {
-                                    let syllable = Syllable {
-                                        at,
-                                        bar,
-                                        voice: voice.number,
-                                        beat: place::beat(onset, time),
-                                        lyric,
-                                    };
-                                    last.insert(lyric.number, syllable);
-                                }
-                            }
-                        }
-                        onset += event.whole_notes(time);
-                    }
-                }
-            }
-            for (verse, syllable) in last {
-                if !matches!(syllable.lyric.syllabic, Syllabic::Begin | Syllabic::Middle) {
-                    continue;
-                }
+            let open = |syllable: &Syllable, follows: &str| {
                 let message = format!(
-                    "\"{}\" of verse {verse} ends in a hyphen and no syllable follows",
-                    syllable.lyric.text
+                    "\"{}\" of verse {} ends in a hyphen and {follows}",
+                    syllable.lyric.text, syllable.lyric.number
                 );
                 let mut finding = Finding::hint("word-open", message)
                     .at_bar(score, syllable.bar)
                     .on_staff(score, part, staff);
                 finding.voice = Some(place::voice_number(held, syllable.voice));
-                finding.beat = Some(syllable.beat);
-                findings.push(finding);
+                finding.beat = Some(syllable.beat.clone());
+                finding
+            };
+            // The last of each verse, on the staff and in each of its voices.
+            let mut last: BTreeMap<u8, Syllable> = BTreeMap::new();
+            let mut sung: BTreeMap<(u8, u8), Syllable> = BTreeMap::new();
+            for (bar, measure) in held.measures.iter().enumerate() {
+                let time = &bars.metres[part][staff][bar];
+                for voice in &measure.voices {
+                    for (onset, _, event) in timed(voice, time) {
+                        let Event::Chord(chord) = event else {
+                            if !prints(event) {
+                                let of_voice =
+                                    sung.range_mut((voice.number, 0)..=(voice.number, u8::MAX));
+                                of_voice.for_each(|(_, syllable)| syllable.handed_over = true);
+                            }
+                            continue;
+                        };
+                        let at = bars.starts[bar] + onset;
+                        for lyric in &chord.lyrics {
+                            let syllable = Syllable {
+                                at,
+                                bar,
+                                voice: voice.number,
+                                beat: beat_at(onset, time),
+                                lyric,
+                                handed_over: false,
+                            };
+                            if let Some(before) =
+                                sung.insert((voice.number, lyric.number), syllable.clone())
+                                && before.goes_on()
+                                && matches!(lyric.syllabic, Syllabic::Begin | Syllabic::Single)
+                                && !before.handed_over
+                            {
+                                findings.push(open(&before, "a new word follows"));
+                            }
+                            if last.get(&lyric.number).is_none_or(|then| at >= then.at) {
+                                last.insert(lyric.number, syllable);
+                            }
+                        }
+                    }
+                }
             }
+            findings.extend(
+                last.values()
+                    .filter(|syllable| syllable.goes_on())
+                    .map(|syllable| open(syllable, "no syllable follows")),
+            );
         }
     }
 }

@@ -2,9 +2,9 @@
 //! says nothing about.
 
 use otofu_model::{
-    Barline, Beats, Chord, Clef, Direction, DirectionKind, Duration, Event, Hairpin, Lyric,
-    LyricAlign, Measure, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step,
-    Syllabic, TimeSignature, TupletRatio, Voice,
+    Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Duration, Event, Hairpin,
+    Lyric, LyricAlign, Measure, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff,
+    Step, Syllabic, TimeSignature, TupletRatio, Voice,
 };
 use otofu_text::{Finding, Severity, check, place};
 
@@ -105,7 +105,7 @@ fn finds_bar_long() {
     assert_eq!(found.severity, Severity::Error);
     assert_eq!(
         found.to_string(),
-        "error bar-long: bar 2 P1.1: 5 beats written, 4 needed; 1 beat too many"
+        "error bar-long: bar 2 P1.1: 5 beats written, 4 needed (the file states no metre; 4/4 assumed); 1 beat too many"
     );
 }
 
@@ -117,7 +117,7 @@ fn finds_bar_short() {
     assert_eq!(found.severity, Severity::Error);
     assert_eq!(
         found.to_string(),
-        "error bar-short: bar 2 P1.1: 2 beats written, 4 needed; 2 beats are missing from beat 3"
+        "error bar-short: bar 2 P1.1: 2 beats written, 4 needed (the file states no metre; 4/4 assumed); 2 beats are missing from beat 3"
     );
 }
 
@@ -133,7 +133,7 @@ fn finds_a_short_bar_on_a_single_staff() {
     assert_eq!(found.beat.as_deref(), Some("4.5"));
     assert_eq!(
         found.message,
-        "3 1/2 beats written, 4 needed; 1/2 beat is missing from beat 4.5"
+        "3 1/2 beats written, 4 needed (the file states no metre; 4/4 assumed); 1/2 beat is missing from beat 4.5"
     );
 }
 
@@ -154,7 +154,7 @@ fn finds_voice_short() {
     assert_eq!(found.severity, Severity::Hint);
     assert_eq!(
         found.to_string(),
-        "hint voice-short: bar 2 P1.2v2: 1 beat written, 4 needed; the voice stops at beat 2"
+        "hint voice-short: bar 2 P1.2v2: 1 beat written, 4 needed (the file states no metre; 4/4 assumed); the voice stops at beat 2"
     );
 }
 
@@ -296,9 +296,9 @@ fn finds_line_open() {
     assert_eq!(
         lines(&findings),
         [
-            "hint line-open: bar 2 P1.1: a hairpin ends without a start",
-            "hint line-open: bar 3 P1.1: a crescendo never ends",
-            "hint line-open: bar 3 P1.1: the pedal is never released",
+            "hint line-open: bar 2 P1.1, beat 1: a hairpin ends without a start",
+            "hint line-open: bar 3 P1.1, beat 1: a crescendo never ends",
+            "hint line-open: bar 3 P1.1, beat 2: the pedal is never released",
         ]
     );
 }
@@ -468,4 +468,403 @@ fn bars_by_number_and_by_position() {
     };
     assert_eq!(named(1), "error structure: bar 1: x");
     assert_eq!(named(2), "error structure: bar #3: x");
+}
+
+/// A rest that takes its time and is not printed.
+fn gap(value: NoteValue) -> Event {
+    Event::Rest(Rest::spacer(Duration::new(value)))
+}
+
+fn half() -> Event {
+    chord(Step::C, 0, NoteValue::Half)
+}
+
+/// A half note of one staff drawn `shift` staves below it.
+fn crossed(shift: i8) -> Event {
+    let mut event = half();
+    if let Event::Chord(chord) = &mut event {
+        chord.staff_shift = shift;
+    }
+    event
+}
+
+fn stating(time: TimeSignature, events: Vec<Event>) -> Measure {
+    let mut bar = measure(events);
+    bar.attributes.time = Some(time);
+    bar
+}
+
+/// Three bars of one piano, the second holding these voices.
+fn piano(upper: Measure, lower: Measure) -> Score {
+    score(vec![vec![
+        staff(vec![full(), upper, full()]),
+        staff(vec![full(), lower, full()]),
+    ]])
+}
+
+fn codes(score: &Score) -> Vec<&'static str> {
+    check(score).iter().map(|finding| finding.code).collect()
+}
+
+#[test]
+fn passes_over_a_bar_that_crossed_chords_finish() {
+    let upper = || measure(vec![half()]);
+    let lower = measure(vec![quarter(Step::C), quarter(Step::C), crossed(-1)]);
+    nothing(&piano(upper(), lower));
+
+    // A quarter's gap before the barline is left.
+    let mut last = quarters(2);
+    let mut moved = quarter(Step::C);
+    if let Event::Chord(chord) = &mut moved {
+        chord.staff_shift = -1;
+    }
+    last.extend([moved, quarter(Step::C)]);
+    assert_eq!(codes(&piano(upper(), measure(last))), ["bar-short"]);
+}
+
+#[test]
+fn passes_over_a_voice_that_the_other_hand_takes_over() {
+    let taken = || {
+        let mut bar = measure(vec![gap(NoteValue::Half), half()]);
+        bar.voices[0].number = 5;
+        bar
+    };
+    nothing(&piano(measure(vec![half()]), taken()));
+
+    let mut two = full();
+    two.voices.push(voice(2, vec![half()]));
+    nothing(&piano(two, taken()));
+
+    // An unprinted rest that ends elsewhere says nothing of a voice of another
+    // number.
+    let mut early = measure(vec![
+        gap(NoteValue::Quarter),
+        quarter(Step::C),
+        quarter(Step::C),
+        quarter(Step::C),
+    ]);
+    early.voices[0].number = 5;
+    assert_eq!(codes(&piano(measure(vec![half()]), early)), ["bar-short"]);
+}
+
+#[test]
+fn passes_over_two_hands_written_as_two_parts() {
+    let hand = |events| vec![staff(vec![full(), measure(events), full()])];
+    let upper = || hand(vec![half()]);
+    let lower = || hand(vec![gap(NoteValue::Half), half()]);
+    nothing(&score(vec![upper(), lower()]));
+
+    // Among more parts, that two meet like this says nothing.
+    let third = hand(quarters(4));
+    assert_eq!(codes(&score(vec![upper(), lower(), third])), ["bar-short"]);
+}
+
+#[test]
+fn passes_over_bars_before_the_first_stated_metre() {
+    let two_four = stating(TimeSignature::new(2, 4), quarters(2));
+    nothing(&one_staff(vec![full(), measure(quarters(5)), two_four]));
+}
+
+#[test]
+fn passes_over_a_cadenza_in_cue_notes() {
+    let cued = |from: usize, events: Vec<Event>| {
+        let mut bar = measure(events);
+        for event in &mut bar.voices[0].events[from..] {
+            if let Event::Chord(chord) = event {
+                chord.cue = true;
+            }
+        }
+        one_staff(vec![full(), bar, full()])
+    };
+    nothing(&cued(4, quarters(7)));
+
+    let mut unprinted = quarters(4);
+    unprinted.push(gap(NoteValue::Half));
+    nothing(&one_staff(vec![full(), measure(unprinted), full()]));
+
+    assert_eq!(codes(&cued(5, quarters(6))), ["bar-long"]);
+    // A cue note that starts in the bar and runs past its end.
+    let mut across = quarters(3);
+    across.push(half());
+    assert_eq!(codes(&cued(3, across)), ["bar-long"]);
+}
+
+#[test]
+fn passes_over_a_bar_parted_with_no_barline() {
+    let bars = || {
+        vec![
+            full(),
+            measure(quarters(3)),
+            measure(quarters(1)),
+            full(),
+            full(),
+        ]
+    };
+    let mut parted = bars();
+    parted[1].right_barline = Barline::None;
+    nothing(&one_staff(parted));
+
+    // Only the two halves of one bar.
+    let mut more = bars();
+    more[2] = measure(quarters(2));
+    more[1].right_barline = Barline::None;
+    assert_eq!(codes(&one_staff(more)), ["bar-short", "bar-short"]);
+}
+
+#[test]
+fn passes_over_a_bar_under_an_unprinted_metre_of_its_own() {
+    let mut chart = stating(TimeSignature::new(19, 4), quarters(2));
+    chart.attributes.time_hidden = true;
+    let after = stating(TimeSignature::new(4, 4), quarters(4));
+    nothing(&one_staff(vec![full(), chart.clone(), after]));
+
+    // A hidden metre that holds on measures its bars as any other does.
+    assert!(codes(&one_staff(vec![full(), chart, full(), full()])).contains(&"bar-short"));
+}
+
+fn fis(shift: i8, sign: Option<Accidental>) -> Event {
+    let mut chord = Chord::single(Pitch::new(Step::F, 1, 3), Duration::new(NoteValue::Quarter));
+    chord.notes[0].accidental = sign;
+    chord.staff_shift = shift;
+    Event::Chord(chord)
+}
+
+fn quarter_rest() -> Event {
+    Event::Rest(Rest::new(Duration::new(NoteValue::Quarter)))
+}
+
+#[test]
+fn passes_over_a_crossed_note_read_on_the_staff_it_is_drawn_on() {
+    let upper = measure(vec![
+        quarter_rest(),
+        fis(1, None),
+        quarter_rest(),
+        quarter_rest(),
+    ]);
+    let mut lower = quarters(3);
+    lower.insert(0, fis(0, Some(Accidental::Sharp)));
+    nothing(&piano(upper, measure(lower)));
+}
+
+#[test]
+fn finds_sign_missing_on_the_staff_drawn_on() {
+    let mut upper = measure(vec![
+        fis(1, None),
+        quarter_rest(),
+        quarter_rest(),
+        quarter_rest(),
+    ]);
+    // The same line of the upper staff, with its sign, says nothing here.
+    upper.voices.push(voice(2, {
+        let mut events = vec![fis(0, Some(Accidental::Sharp))];
+        events.extend(quarters(3));
+        events
+    }));
+    let found = only(&piano(upper, full()), "sign-missing");
+    assert_eq!((found.staff, found.voice), (Some(2), None));
+    assert_eq!(
+        found.to_string(),
+        "error sign-missing: bar 2 P1.2, beat 1: F#3 is printed without the sharp it needs (a \
+         note of P1.1)"
+    );
+}
+
+#[test]
+fn finds_tuplet_open_before_a_later_tuplet() {
+    let triplet = |start, stop| {
+        let duration = Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2));
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), duration);
+        (chord.tuplet_start, chord.tuplet_stop) = (start, stop);
+        Event::Chord(chord)
+    };
+    let mut events = quarters(2);
+    events.extend([
+        triplet(true, false),
+        triplet(false, false),
+        triplet(false, false),
+        triplet(true, false),
+        triplet(false, false),
+        triplet(false, true),
+    ]);
+    let found = only(
+        &one_staff(vec![full(), measure(events), full()]),
+        "tuplet-open",
+    );
+    assert_eq!(found.beat.as_deref(), Some("3"));
+}
+
+fn mark(score: &mut Score, bar: usize, event: usize, kind: DirectionKind) {
+    chord_at(score, bar, event).directions.push(Direction {
+        kind,
+        placement: None,
+        source_height: None,
+        offset: Beats::default(),
+        shift: 0,
+        align: None,
+    });
+}
+
+#[test]
+fn finds_line_open_at_the_hairpin_left_open() {
+    let start = |shape| DirectionKind::HairpinStart { number: 1, shape };
+    let mut score = one_staff(vec![full(), full(), full()]);
+    mark(&mut score, 0, 1, start(Hairpin::Crescendo));
+    mark(&mut score, 1, 0, start(Hairpin::Diminuendo));
+    mark(&mut score, 1, 2, DirectionKind::HairpinStop { number: 1 });
+    assert_eq!(
+        only(&score, "line-open").to_string(),
+        "hint line-open: bar 1 P1.1, beat 2: a crescendo never ends"
+    );
+}
+
+#[test]
+fn passes_over_a_pedal_put_down_twice_and_let_up_twice() {
+    let down = DirectionKind::PedalDown { line: false };
+    let mut score = one_staff(vec![full(), full(), full()]);
+    mark(&mut score, 0, 0, down.clone());
+    mark(&mut score, 0, 0, down.clone());
+    mark(&mut score, 1, 0, DirectionKind::PedalUp);
+    mark(&mut score, 1, 0, DirectionKind::PedalUp);
+    nothing(&score);
+
+    // The next time it is put down, what was not let up before is forgotten.
+    let mut score = one_staff(vec![full(), full(), full()]);
+    mark(&mut score, 0, 0, down.clone());
+    mark(&mut score, 0, 1, down.clone());
+    mark(&mut score, 0, 2, DirectionKind::PedalUp);
+    mark(&mut score, 1, 0, down);
+    mark(&mut score, 1, 1, DirectionKind::PedalUp);
+    mark(&mut score, 2, 0, DirectionKind::PedalUp);
+    assert_eq!(only(&score, "line-open").bar, Some(3));
+}
+
+fn sing(score: &mut Score, bar: usize, event: usize, text: &str, syllabic: Syllabic) {
+    chord_at(score, bar, event).lyrics.push(Lyric {
+        number: 1,
+        text: text.into(),
+        syllabic,
+        extend: false,
+        align: LyricAlign::default(),
+    });
+}
+
+#[test]
+fn finds_word_open_in_mid_song() {
+    let mut score = one_staff(vec![full()]);
+    sing(&mut score, 0, 0, "lit", Syllabic::Begin);
+    sing(&mut score, 0, 1, "star", Syllabic::Single);
+    assert_eq!(
+        only(&score, "word-open").to_string(),
+        "hint word-open: bar 1 P1.1, beat 1: \"lit\" of verse 1 ends in a hyphen and a new word \
+         follows"
+    );
+}
+
+#[test]
+fn passes_over_a_word_that_the_other_hand_finishes() {
+    let handed = measure(vec![
+        quarter(Step::C),
+        quarter(Step::C),
+        gap(NoteValue::Half),
+    ]);
+    let other = measure(vec![gap(NoteValue::Half), half()]);
+    let mut score = score(vec![
+        vec![staff(vec![handed, full()])],
+        vec![staff(vec![other, full()])],
+    ]);
+    sing(&mut score, 0, 1, "a", Syllabic::Begin);
+    sing(&mut score, 1, 0, "e", Syllabic::Begin);
+    sing(&mut score, 1, 1, "ven", Syllabic::End);
+    nothing(&score);
+}
+
+#[test]
+fn passes_over_a_tie_from_a_voice_said_to_stop_short() {
+    let mut score = one_staff(vec![full(), measure(quarters(2)), full(), full()]);
+    tie(&mut score, (1, 1), (2, 1));
+    assert_eq!(codes(&score), ["bar-short"]);
+}
+
+#[test]
+fn passes_over_an_unprinted_voice() {
+    let mut bar = full();
+    bar.voices.push(voice(2, vec![gap(NoteValue::Half)]));
+    nothing(&one_staff(vec![full(), bar, full()]));
+}
+
+#[test]
+fn passes_over_the_rounding_of_a_source() {
+    let ticks = |count| {
+        let mut events = quarters(3);
+        events.push(Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 4),
+            Duration::Exact(Beats::new(count, 3360)),
+        )));
+        one_staff(vec![full(), measure(events), full()])
+    };
+    nothing(&ticks(839));
+    nothing(&ticks(841));
+    assert_eq!(codes(&ticks(820)), ["bar-short"]);
+}
+
+#[test]
+fn finds_bar_short_saying_that_no_metre_is_stated() {
+    let found = only(
+        &one_staff(vec![full(), measure(quarters(3)), full()]),
+        "bar-short",
+    );
+    assert_eq!(
+        found.message,
+        "3 beats written, 4 needed (the file states no metre; 4/4 assumed); 1 beat is missing \
+         from beat 4"
+    );
+
+    let mut stated = one_staff(vec![full(), measure(quarters(3)), full()]);
+    stated.parts[0].staves[0].measures[0].attributes.time = Some(TimeSignature::new(4, 4));
+    assert_eq!(
+        only(&stated, "bar-short").message,
+        "3 beats written, 4 needed; 1 beat is missing from beat 4"
+    );
+}
+
+#[test]
+fn says_voice_short_once_for_the_file() {
+    let short = || {
+        let mut bar = full();
+        bar.voices.push(voice(2, quarters(1)));
+        bar
+    };
+    let first = stating(TimeSignature::new(4, 4), quarters(4));
+    let score = one_staff(vec![first, short(), short(), short(), short(), full()]);
+    let found = check(&score);
+    assert_eq!(found.len(), 4);
+    assert_eq!(
+        check::report(&score, &found),
+        [
+            "hint voice-short: 4 further voices stop before their bar ends: bar 2 P1.1v2, bar 3 \
+          P1.1v2, bar 4 P1.1v2 \u{2026}"
+        ]
+    );
+}
+
+#[test]
+fn says_once_that_a_file_gives_no_signs() {
+    let sharp = || chord(Step::F, 1, NoteValue::Quarter);
+    let bar = || measure(vec![sharp(), sharp(), sharp(), sharp()]);
+    let mut score = one_staff(vec![bar(), bar()]);
+    let found = check(&score);
+    assert_eq!(
+        check::report(&score, &found),
+        [
+            "error sign-missing: the file gives no signs; 2 notes need one, the first: bar 1 P1.1, \
+          beat 1: F#4 is printed without the sharp it needs"
+        ]
+    );
+
+    // With one sign printed, each is said for itself.
+    chord_at(&mut score, 0, 0).notes[0].accidental = Some(Accidental::Sharp);
+    assert_eq!(check(&score).len(), 1);
+    let mut third = one_staff(vec![bar(), bar(), bar()]);
+    chord_at(&mut third, 0, 0).notes[0].accidental = Some(Accidental::Sharp);
+    assert_eq!(check::report(&third, &check(&third)).len(), 2);
 }

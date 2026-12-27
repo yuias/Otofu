@@ -524,6 +524,8 @@ fn warn_if_newer(path: &Path, origin: Origin) {
 }
 
 fn lint(args: LintArgs) -> Result<()> {
+    use std::io::Write as _;
+
     // A saved document is read without the checks `open` makes, which are
     // what is to be reported. Another format is read into a sound score.
     let (document, problems) = if is_document(&args.input) {
@@ -555,34 +557,53 @@ fn lint(args: LintArgs) -> Result<()> {
         }
     }
 
-    for finding in &findings {
-        match args.json {
-            true => println!("{}", serde_json::to_string(finding)?),
-            false => println!("{finding}"),
-        }
-    }
+    let lines = match args.json {
+        true => findings
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<Result<Vec<_>, _>>()?,
+        false => otofu_text::check::report(score, &findings),
+    };
+    let mut text: String = lines.into_iter().map(|line| line + "\n").collect();
     let errors = findings
         .iter()
         .filter(|finding| finding.severity == Severity::Error)
         .count();
+    let counted = |count: usize, what: &str| match count {
+        1 => format!("1 {what}"),
+        _ => format!("{count} {what}s"),
+    };
     let hints = findings.len() - errors;
+    if errors == 0 && !args.json {
+        let summary = match hints {
+            0 => "nothing wrong".to_string(),
+            _ => counted(hints, "hint"),
+        };
+        text.push_str(&format!("{}: {summary}\n", args.input.display()));
+    }
+    // A reader that stops early, such as `head`, is no failure.
+    if let Err(error) = std::io::stdout().write_all(text.as_bytes())
+        && error.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        return Err(error.into());
+    }
     if errors == 0 {
-        if !args.json {
-            match hints {
-                0 => println!("{}: nothing wrong", args.input.display()),
-                _ => println!("{}: {hints} hint(s)", args.input.display()),
-            }
-        }
         return Ok(());
     }
     let remedy = match problems.is_empty() {
         true => "",
         false => "; `otofu fix` puts right what it can of the structure",
     };
-    bail!(
-        "{}: {errors} error(s), {hints} hint(s){remedy}",
-        args.input.display()
-    )
+    // Not returned as an error, which would read as if `lint` had failed. Nor
+    // is a closed stderr, as after `2>&1 | head`, a reason to panic.
+    let _ = writeln!(
+        std::io::stderr(),
+        "{}: {}, {}{remedy}",
+        args.input.display(),
+        counted(errors, "error"),
+        counted(hints, "hint"),
+    );
+    std::process::exit(1)
 }
 
 /// A structural problem in the shape of every other finding, placed in its bar
