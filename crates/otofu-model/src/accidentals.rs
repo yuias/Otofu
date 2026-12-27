@@ -6,18 +6,56 @@ use std::collections::{HashMap, HashSet};
 use crate::duration::Beats;
 use crate::pitch::{Accidental, Step};
 use crate::score::{
-    Clef, ClefShape, Event, Id, Key, Measure, Note, Part, Score, SpannerKind, Staff, TimeSignature,
+    Clef, ClefShape, Event, Id, Key, Measure, Note, Part, Score, Spanner, SpannerKind, Staff,
+    TimeSignature,
 };
 
 impl Part {
-    /// The notes a tie leads to.
+    /// [`tied_to`] of the part's own curves and bars.
     pub fn tied_to(&self) -> HashSet<Id> {
-        self.spanners
-            .iter()
-            .filter(|spanner| spanner.kind == SpannerKind::Tie)
-            .map(|spanner| spanner.to)
-            .collect()
+        let measures = self.staves.iter().flat_map(|staff| &staff.measures);
+        tied_to(&self.spanners, measures)
     }
+}
+
+/// The notes of `measures` that a tie of `spanners` leads to on the pitch it
+/// comes from, which the sign before them covers. One a tie reaches under
+/// another name is read as a note of its own.
+pub fn tied_to<'a>(
+    spanners: &[Spanner],
+    measures: impl IntoIterator<Item = &'a Measure>,
+) -> HashSet<Id> {
+    let ties = spanners
+        .iter()
+        .filter(|spanner| spanner.kind == SpannerKind::Tie);
+    let mut tied: HashSet<Id> = ties.clone().map(|spanner| spanner.to).collect();
+    if tied.is_empty() {
+        return tied;
+    }
+    let mut pitches = HashMap::new();
+    let events = measures
+        .into_iter()
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events);
+    for event in events {
+        if let Event::Chord(chord) = event {
+            let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+            pitches.extend(
+                graces
+                    .chain(&chord.notes)
+                    .map(|note| (note.id, note.pitch())),
+            );
+        }
+    }
+    for tie in ties {
+        // An end that names nothing is a fault of structure, left as it is.
+        if let (Some(from), Some(to)) = (pitches.get(&tie.from), pitches.get(&tie.to))
+            && from != to
+        {
+            tied.remove(&tie.to);
+        }
+    }
+    tied
 }
 
 /// One staff's measure of a bar of a part, with what its signs are read by.

@@ -1128,6 +1128,78 @@ fn octave_lines_of_two_voices_keep_their_ends() {
 }
 
 #[test]
+fn a_tie_between_two_pitches_is_written_and_goes_with_its_mark() {
+    font_or_skip!();
+    let mut piece = built("part P1\nbar 1\nP1: F#5/2 G5\nbar 2\nP1: C5/1\n");
+    // As only a file brings it.
+    let measure = &piece.score.parts[0].staves[0].measures[0];
+    let id = |event: usize| match &measure.voices[0].events[event] {
+        Event::Chord(chord) => chord.notes[0].id,
+        Event::Rest(_) => panic!("a note"),
+    };
+    let tie = Spanner::new(SpannerKind::Tie, id(0), id(1));
+    piece.score.parts[0].spanners.push(tie);
+    piece.score.assign_ids();
+    let ties = |outcome: &Outcome| {
+        outcome.document.score.parts[0]
+            .spanners
+            .iter()
+            .filter(|spanner| spanner.kind == SpannerKind::Tie)
+            .count()
+    };
+    assert_eq!(lines(&piece, 0), ["P1: F#5/2~ G5"]);
+
+    // Sent back, or written still beside another change, it stays.
+    let outcome = edited(&piece, &shown(&piece));
+    assert!(outcome.changed.is_empty());
+    assert!(outcome.document == piece);
+    assert_eq!(ties(&edited(&piece, "bar 1\nP1: F#5/2~!f G5\n")), 1);
+
+    for line in ["P1: F#5/2 G5", "P1: F#5/2( G5)"] {
+        let outcome = edited(&piece, &format!("bar 1\n{line}\n"));
+        assert_eq!(ties(&outcome), 0, "{line}");
+        assert_eq!(lines(&outcome.document, 0), [line]);
+        assert!(outcome.notes.is_empty(), "{}", said(&outcome.notes));
+    }
+}
+
+#[test]
+fn a_note_tied_from_another_spelling_keeps_its_sign() {
+    font_or_skip!();
+    let mut piece = built("part P1\nbar 1\nP1: F#4/2 Gb4\nbar 2\nP1: C5/1\n");
+    let measure = &piece.score.parts[0].staves[0].measures[0];
+    let id = |event: usize| match &measure.voices[0].events[event] {
+        Event::Chord(chord) => chord.notes[0].id,
+        Event::Rest(_) => panic!("a note"),
+    };
+    let tie = Spanner::new(SpannerKind::Tie, id(0), id(1));
+    piece.score.parts[0].spanners.push(tie);
+    piece.score.assign_ids();
+    // A reminder in brackets is what a sign written anew would lose.
+    let bracketed = |document: &Document| -> bool {
+        let measure = &document.score.parts[0].staves[0].measures[0];
+        match &measure.voices[0].events[1] {
+            Event::Chord(chord) => chord.notes[0].accidental_parentheses,
+            Event::Rest(_) => panic!("a note"),
+        }
+    };
+    match &mut piece.score.parts[0].staves[0].measures[0].voices[0].events[1] {
+        Event::Chord(chord) => chord.notes[0].accidental_parentheses = true,
+        Event::Rest(_) => panic!("a note"),
+    }
+    let written = [Some(Accidental::Sharp), Some(Accidental::Flat)];
+    assert_eq!(signs(&piece, 0), written);
+
+    // `show` writes the brackets as `?`, which a line has to keep.
+    assert_eq!(lines(&piece, 0)[0], "P1: F#4/2 Gb4?");
+    for script in ["bar 2\nP1: D5/1\n", "bar 1\nP1: F#4/2!f Gb4?\n"] {
+        let after = edited(&piece, script).document;
+        assert_eq!(signs(&after, 0), written, "{script}");
+        assert!(bracketed(&after), "{script}");
+    }
+}
+
+#[test]
 fn a_clef_is_written_on_the_first_voice() {
     let text = "part P1 clefs=bass\nbar 1\nP1: C3/2 D3\nP1v2: A2/4 clef=treble A4 B4 C5\n";
     let findings = from_text(text).expect_err("a clef of the second voice");

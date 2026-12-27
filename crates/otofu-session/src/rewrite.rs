@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use otofu_model::{ClefShape, Command, Event, Id, Measure, Spanner, SpannerKind, Voice};
+use otofu_model::{ClefShape, Command, Event, Id, Measure, Spanner, Voice, tied_to};
 
 use crate::change::needed;
 use crate::keys::{notes_of, sign_context};
@@ -96,11 +96,7 @@ impl Session {
         }
 
         for (part, rows) in bars.iter_mut().enumerate() {
-            let tied: HashSet<Id> = spanners[part]
-                .iter()
-                .filter(|spanner| spanner.kind == SpannerKind::Tie)
-                .map(|spanner| spanner.to)
-                .collect();
+            let tied = tied_to(&spanners[part], rows.iter().flatten());
             let was_tied = self.score.parts[part].tied_to();
             let retied: HashSet<Id> = was_tied.symmetric_difference(&tied).copied().collect();
             let held_bars: Vec<Vec<_>> = (0..rows.len())

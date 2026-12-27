@@ -953,7 +953,7 @@ fn note_name(placement: NotePlacement) -> String {
 
 /// What a note sounds, so that G sharp tied to A flat is one note. A drum is
 /// told by where it stands.
-fn same_sound(one: NotePlacement, other: NotePlacement) -> bool {
+pub(crate) fn same_sound(one: NotePlacement, other: NotePlacement) -> bool {
     let quarters = |pitch: Pitch| {
         let natural = Pitch::altered(pitch.step, 0, pitch.octave);
         2 * natural.midi_number() + i32::from(pitch.alter_quarters)

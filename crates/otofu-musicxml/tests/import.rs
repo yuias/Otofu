@@ -5271,3 +5271,161 @@ fn takes_the_signs_of_an_export_of_its_own_as_they_are() {
     ));
     assert_eq!(signs(&score.parts[0]), [None; 6]);
 }
+
+/// A quarter of voice 1, or of the voice `extra` names, with the `<tied>`
+/// marks given.
+fn tied_quarter(pitch: &str, ties: &[&str], extra: &str) -> String {
+    let mut letters = pitch.chars();
+    let step = letters.next().unwrap();
+    let alter = match letters.next() {
+        Some('#') => "<alter>1</alter>",
+        Some('b') => "<alter>-1</alter>",
+        _ => "",
+    };
+    let ties: String = ties
+        .iter()
+        .map(|kind| format!("<tied type=\"{kind}\"/>"))
+        .collect();
+    let voice = if extra.contains("<voice>") {
+        ""
+    } else {
+        "<voice>1</voice>"
+    };
+    format!(
+        "<note>{extra}<pitch><step>{step}</step>{alter}<octave>4</octave></pitch>\
+         <duration>1</duration>{voice}<type>quarter</type><notations>{ties}</notations></note>"
+    )
+}
+
+/// The pitches each tie of bars in quarters joins, in the order they sound.
+fn tied_pitches(bars: &[String]) -> Vec<String> {
+    let body: String = bars
+        .iter()
+        .enumerate()
+        .map(|(index, notes)| {
+            format!(
+                "<measure number=\"{}\"><attributes><divisions>1</divisions></attributes>\
+                 {notes}</measure>",
+                index + 1
+            )
+        })
+        .collect();
+    let score = parse(&format!(
+        "<score-partwise><part id=\"P1\">{body}</part></score-partwise>"
+    ));
+    let mut names = HashMap::new();
+    let measures = &score.parts[0].staves[0].measures;
+    for event in measures
+        .iter()
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+    {
+        let Event::Chord(chord) = event else { continue };
+        for note in &chord.notes {
+            let pitch = pitched(note);
+            let sign = match pitch.alter_quarters {
+                2 => "#",
+                -2 => "b",
+                _ => "",
+            };
+            names.insert(note.id, format!("{:?}{sign}", pitch.step));
+        }
+    }
+    ties(&score)
+        .iter()
+        .map(|(from, to)| format!("{}-{}", names[from], names[to]))
+        .collect()
+}
+
+#[test]
+fn joins_a_tie_to_another_pitch_on_the_next_note() {
+    let note = |pitch: &str, ties: &[&str]| tied_quarter(pitch, ties, "");
+    let chord = |pitch: &str, ties: &[&str]| tied_quarter(pitch, ties, "<chord/>");
+    let one = |bar: String| tied_pitches(&[bar]);
+
+    assert_eq!(
+        one(note("F#", &["start"]) + &note("G", &["stop"])),
+        ["F#-G"]
+    );
+    // Two spellings of one sound, in chords where no order of pitches tells.
+    assert_eq!(
+        one(note("F#", &["start"])
+            + &chord("A#", &["start"])
+            + &note("Gb", &["stop"])
+            + &chord("Bb", &["stop"])),
+        ["F#-Gb", "A#-Bb"]
+    );
+    // A head that found its own leaves the others one to one.
+    assert_eq!(
+        one(note("C", &["start"])
+            + &chord("E", &["start"])
+            + &note("D", &["stop"])
+            + &chord("E", &["stop"])),
+        ["C-D", "E-E"]
+    );
+    // Over a barline, and along a chain.
+    assert_eq!(
+        tied_pitches(&[note("C", &["start"]), note("D", &["stop"])]),
+        ["C-D"]
+    );
+    assert_eq!(
+        one(note("C", &["start"]) + &note("D", &["stop", "start"]) + &note("D", &["stop"])),
+        ["C-D", "D-D"]
+    );
+}
+
+#[test]
+fn drops_a_stray_tie_that_nothing_follows_at_once() {
+    let note = |pitch: &str, ties: &[&str]| tied_quarter(pitch, ties, "");
+    let none = |bars: &[String]| assert_eq!(tied_pitches(bars), Vec::<String>::new(), "{bars:?}");
+    let rest = "<note><rest/><duration>1</duration><voice>1</voice></note>";
+    none(&[note("C", &["start"]) + rest + &note("D", &["stop"])]);
+    none(&[note("C", &["start"]) + &note("E", &[]) + &note("D", &["stop"])]);
+    // Left to ring, and said as an open start that nothing answers.
+    none(&[note("C", &["let-ring"]) + &note("D", &["stop"])]);
+    none(&[note("C", &["start"]) + &note("D", &[])]);
+    // In another voice.
+    none(&[note("C", &["start"]) + &tied_quarter("D", &["stop"], "<voice>2</voice>")]);
+    // Two stops and one start leave open which is meant.
+    none(&[note("C", &["start"])
+        + &note("D", &["stop"])
+        + &tied_quarter("F", &["stop"], "<chord/>")]);
+    // A grace note sounds between them.
+    none(&[note("C", &["start"])
+        + "<note><grace/><pitch><step>B</step><octave>4</octave></pitch><voice>1</voice>\
+           <type>eighth</type></note>"
+        + &note("D", &["stop"])]);
+    // The bar after a repeat or under another ending need not follow in time.
+    let barline = |location: &str, content: &str| {
+        format!("<barline location=\"{location}\">{content}</barline>")
+    };
+    let first = barline("right", "<ending number=\"1\" type=\"stop\"/>");
+    let second = barline("left", "<ending number=\"2\" type=\"start\"/>");
+    let back = barline("right", "<repeat direction=\"backward\"/>");
+    let again = barline("left", "<repeat direction=\"forward\"/>");
+    for (before, after) in [
+        (first, second),
+        (back, String::new()),
+        (String::new(), again),
+    ] {
+        none(&[
+            note("C", &["start"]) + &before,
+            after + &note("D", &["stop"]),
+        ]);
+    }
+}
+
+#[test]
+fn writes_the_sign_of_a_note_tied_to_under_another_name() {
+    let score = parse(&format!(
+        "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+         <attributes><divisions>1</divisions></attributes>{}{}</measure></part></score-partwise>",
+        tied_quarter("F#", &["start"], ""),
+        tied_quarter("Gb", &["stop"], ""),
+    ));
+    assert_eq!(ties(&score).len(), 1);
+    assert_eq!(
+        signs(&score.parts[0]),
+        [Some(Accidental::Sharp), Some(Accidental::Flat)]
+    );
+}

@@ -11,6 +11,7 @@ use otofu_model::{
     Score, SpannerKind, Staff, Syllabic, TimeSignature, TupletNumber, TupletRatio, Voice,
 };
 
+use crate::check::same_sound;
 use crate::drums;
 use crate::form::{self, BarRef, Body, Field, Head, ItemValue, Length, LineKind, Mark, Statement};
 use crate::place;
@@ -420,7 +421,20 @@ impl Analysis {
                     };
                     let end = &order[&(to.staff, to.voice)][index_of[&to]];
                     let pitch = drums::tone(&line[at].notes[from_note]);
-                    let refusal = if !line[at].written || !end.written {
+                    // One between two sounds is wrong, and written where it
+                    // stands so that the line can leave it out.
+                    let wrong = same_voice
+                        && line[at].written
+                        && end.written
+                        && line.get(at + 1).is_some_and(|next| next.spot == to)
+                        && !same_sound(
+                            line[at].notes[from_note].placement,
+                            end.notes[to_note].placement,
+                        );
+                    let refusal = if wrong {
+                        self.tied.insert(spanner.from);
+                        continue;
+                    } else if !line[at].written || !end.written {
                         Some("a tie on a note without a token")
                     } else if !same_voice {
                         Some("a tie between voices")

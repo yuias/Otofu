@@ -21,7 +21,7 @@ pub mod percussion;
 pub mod pitch;
 pub mod score;
 
-pub use accidentals::{BarStaff, read_bar_signs, read_bar_through, write_bar_accidentals};
+pub use accidentals::{BarStaff, read_bar_signs, read_bar_through, tied_to, write_bar_accidentals};
 pub use duration::{Beats, Duration, NoteValue, NoteheadShape, TupletRatio};
 pub use edit::{Command, EditError, EventAt, Located, VoiceRef};
 pub use pitch::{Accidental, Pitch, Step};

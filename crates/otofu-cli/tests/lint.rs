@@ -309,3 +309,21 @@ fn fix_closes_a_tuplet_that_ends_plainly() {
     let _ = std::fs::remove_file(input);
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn lint_names_a_tie_between_two_pitches() {
+    let note = |step: char, tie: &str| {
+        format!(
+            "<note><pitch><step>{step}</step><octave>5</octave></pitch><duration>4</duration>\
+             <type>half</type><notations><tied type=\"{tie}\"/></notations></note>"
+        )
+    };
+    let bar = note('F', "start") + &note('G', "stop");
+    let input = musicxml("tie.musicxml", &[&[&bar]]);
+    let out = otofu(&["lint"], &[&input]);
+    assert_eq!(
+        text(&out.stdout),
+        "error tie-pitch: bar 1 P1.1, beat 1: a tie joins F5 to G5\n"
+    );
+    let _ = std::fs::remove_file(input);
+}

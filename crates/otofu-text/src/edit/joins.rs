@@ -265,6 +265,33 @@ fn id_at(score: &Score, spot: Spot) -> Id {
     }
 }
 
+/// The ids of the notes of a staff that are written with a `~`.
+fn tied(score: &Score, staff: StaffAt, noted: &[Noted]) -> HashSet<Id> {
+    let (part, held) = staff;
+    noted
+        .iter()
+        .flat_map(|note| {
+            note.around
+                .tied
+                .iter()
+                .enumerate()
+                .filter(|&(at, &tied)| tied && at < note.pitches.len())
+                .map(move |(at, _)| {
+                    let spot = Spot {
+                        part,
+                        staff: held,
+                        bar: note.bar,
+                        voice: note.voice,
+                        event: note.event,
+                        grace: note.grace,
+                        note: Some(at),
+                    };
+                    id_at(score, spot)
+                })
+        })
+        .collect()
+}
+
 fn pair(score: &Score, staff: StaffAt, noted: &[Noted]) -> Paired {
     let (part, held) = staff;
     let mut voices: BTreeMap<u8, Vec<Element>> = BTreeMap::new();
@@ -395,18 +422,22 @@ impl Editing {
         for part in parts {
             let mut old_curves = Vec::new();
             let mut new_curves = Vec::new();
+            // The notes whose `~` the lines leave out.
+            let mut untied = HashSet::new();
             for &staff in staves.iter().filter(|staff| staff.0 == part) {
                 let times = self.metres[part][staff.1].clone();
                 let old = noted(&self.before, &self.written.bars, &times, staff, &[]);
-                let old = pair(&self.before, staff, &old);
                 let new = noted(&self.next, &self.written.bars, &times, staff, changes);
+                let written = tied(&self.before, staff, &old);
+                untied.extend(written.difference(&tied(&self.next, staff, &new)));
+                let old = pair(&self.before, staff, &old);
                 let new = pair(&self.next, staff, &new);
                 self.errors(staff, changes, &old.errors, &new.errors);
                 self.directions(staff, changes, &old, &new);
                 old_curves.extend(old.curves);
                 new_curves.extend(new.curves);
             }
-            self.curves(part, &staves, changes, &old_curves, new_curves);
+            self.curves(part, &staves, changes, &old_curves, new_curves, &untied);
         }
     }
 
@@ -444,6 +475,7 @@ impl Editing {
         changes: &[Change],
         old: &[Curve],
         new: Vec<Curve>,
+        untied: &HashSet<Id>,
     ) {
         let was = holders(&self.before.parts[part]);
         let is = holders(&self.next.parts[part]);
@@ -486,6 +518,11 @@ impl Editing {
                 .iter()
                 .find(|held| same_kind(held.kind, spanner.kind) && key(held) == normal);
             let Some(shown) = shown else {
+                // A tie between two sounds is written and pairs with nothing,
+                // so its `~` alone says whether it stays.
+                if survives && spanner.kind == SpannerKind::Tie && untied.contains(&spanner.from) {
+                    continue;
+                }
                 // The form cannot write it, so it stays with its notes.
                 if survives {
                     kept.push(spanner);

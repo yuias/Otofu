@@ -14,7 +14,8 @@
 //! do not cross-pair. An end whose partner never arrives produces no spanner
 //! at all: a source may write one that closes nothing, and a grace note
 //! folded into the chord it ornaments can take the slur that reached it out
-//! of the score.
+//! of the score. A tie is the exception where the stray end that answers it
+//! stands right after it on another pitch: see `pair_strays`.
 //!
 //! What is paired here: ties (`<tied>`), slurs (`<slur>`), a trill's wavy
 //! line (`<wavy-line>`) and glissandi (`<glissando>`, `<slide>`), each kept
@@ -23,10 +24,12 @@
 //! tie's are, where a slur's are chords. Octave lines (`<octave-shift>`)
 //! arrive already paired.
 
-use std::collections::BTreeMap;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use otofu_model::{Beats, Event, Id, NotePlacement, Part, Placement, Score, Spanner, SpannerKind};
+use otofu_model::{
+    Barline, Beats, Event, Id, NotePlacement, Part, Pitch, Placement, Score, Spanner, SpannerKind,
+    Staff,
+};
 
 /// One end of a curve as the source wrote it.
 #[derive(Debug, Clone)]
@@ -128,7 +131,9 @@ pub(crate) fn gather(score: &mut Score, curves: Vec<Curves>) {
         });
         let places = identify(part);
         let ends = &curves.ends;
-        let mut joined: Vec<(SpannerKind, Place, Place, Option<Placement>)> = pair(ends)
+        let mut paired = pair(ends);
+        paired.extend(pair_strays(part, ends, &paired));
+        let mut joined: Vec<(SpannerKind, Place, Place, Option<Placement>)> = paired
             .into_iter()
             .map(|(from, to, placement)| (ends[from].kind, ends[from].at, ends[to].at, placement))
             .collect();
@@ -199,6 +204,108 @@ fn pair(ends: &[SpannerEnd]) -> Vec<(usize, usize, Option<Placement>)> {
         }
     }
     joined
+}
+
+/// Joins the tie ends that found no note of their own pitch: those a chord
+/// opens to those the very next note or chord of its voice closes. A file
+/// that ties F sharp to G flat means one sound under two names, and one that
+/// ties F sharp to G is wrong; either way the curve it asks for is better shown,
+/// and checked, than gone without a word.
+///
+/// Notes of one sound are joined first, then the rest from the lowest up where
+/// as many are left on either side.
+fn pair_strays(
+    part: &Part,
+    ends: &[SpannerEnd],
+    paired: &[(usize, usize, Option<Placement>)],
+) -> Vec<(usize, usize, Option<Placement>)> {
+    let opened: HashSet<usize> = paired.iter().map(|&(from, ..)| from).collect();
+    let closed: HashSet<usize> = paired.iter().map(|&(_, to, _)| to).collect();
+    // By the chord each stands on. A grace note's end is left alone, and a
+    // drum is not the same one under another name.
+    let mut starts: BTreeMap<Place, Vec<(i32, usize)>> = BTreeMap::new();
+    let mut stops: BTreeMap<Place, Vec<(i32, usize)>> = BTreeMap::new();
+    for (index, end) in ends.iter().enumerate() {
+        let EndKey::Note(NotePlacement::Pitched(pitch)) = end.key else {
+            continue;
+        };
+        if end.at.grace.is_some() {
+            continue;
+        }
+        let natural = Pitch::altered(pitch.step, 0, pitch.octave);
+        let sound = 2 * natural.midi_number() + i32::from(pitch.alter_quarters);
+        let chord = Place {
+            note: None,
+            ..end.at
+        };
+        if end.starts && !opened.contains(&index) {
+            starts.entry(chord).or_default().push((sound, index));
+        }
+        if end.stops && !closed.contains(&index) {
+            stops.entry(chord).or_default().push((sound, index));
+        }
+    }
+
+    let mut joined = Vec::new();
+    let mut join = |from: usize, to: usize| {
+        // The side is taken as `pair` takes it.
+        let closing = ends[to].placement.filter(|_| !ends[to].starts);
+        joined.push((from, to, ends[from].placement.or(closing)));
+    };
+    for (chord, mut from) in starts {
+        let Some(mut to) =
+            following(&part.staves[chord.staff], chord).and_then(|next| stops.remove(&next))
+        else {
+            continue;
+        };
+        from.sort_unstable();
+        to.sort_unstable();
+        from.retain(|&(sound, start)| {
+            let same = to.iter().position(|&(other, _)| other == sound);
+            if let Some(same) = same {
+                join(start, to.remove(same).1);
+            }
+            same.is_none()
+        });
+        if from.len() == to.len() {
+            from.iter()
+                .zip(&to)
+                .for_each(|(&(_, start), &(_, stop))| join(start, stop));
+        }
+    }
+    joined
+}
+
+/// The chord that follows the one at `at` in its voice with nothing between: no
+/// rest, grace note, repeat sign or ending.
+fn following(staff: &Staff, at: Place) -> Option<Place> {
+    let voice = |measure: usize| {
+        let voices = &staff.measures.get(measure)?.voices;
+        voices.iter().find(|voice| voice.number == at.voice)
+    };
+    let (measure, event) = if at.event + 1 < voice(at.measure)?.events.len() {
+        (at.measure, at.event + 1)
+    } else {
+        let here = &staff.measures[at.measure];
+        let next = staff.measures.get(at.measure + 1)?;
+        // Across these, the bar next on the page need not be next in time.
+        if here.ending_stop.is_some()
+            || here.right_barline == Barline::RepeatEnd
+            || next.ending_start.is_some()
+            || next.left_barline == Some(Barline::RepeatStart)
+        {
+            return None;
+        }
+        (at.measure + 1, 0)
+    };
+    match voice(measure)?.events.get(event)? {
+        Event::Chord(chord) if chord.graces.is_empty() => Some(Place {
+            measure,
+            event,
+            ..at
+        }),
+        _ => None,
+    }
 }
 
 /// Which open start on `stack` the closing end `end` pairs with: the most
