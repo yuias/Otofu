@@ -517,6 +517,15 @@ fn levels_hold_through_play_locate_replace_and_stop() {
         all.push(peaks(&manual, 60));
         all
     };
+    // The first DLSMusicDevice a process loads renders a little differently
+    // from every later one (3 % in the loudest block after the replace), so it
+    // is loaded and dropped before the two runs are compared.
+    let config = EngineConfig {
+        sample_rate: 48_000,
+        channels: 2,
+        max_frames: BUFFER,
+    };
+    drop(system().instruments.load(&sounds, &config).unwrap());
     let plain = run(None);
     let quieter = run(Some(lowered(-6.0)));
     // The loudest block of each step: where a note starts over the end of the
