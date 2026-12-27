@@ -4956,7 +4956,7 @@ impl Session {
         let restored: HashSet<Id> = inverses
             .iter()
             .filter_map(|inverse| match inverse {
-                Command::AddSpanner { spanner } => Some(spanner.id),
+                Command::InsertSpanner { spanner, .. } => Some(spanner.id),
                 _ => None,
             })
             .collect();

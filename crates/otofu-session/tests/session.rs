@@ -7588,6 +7588,21 @@ fn erasure_takes_off_ties_and_slurs() {
     assert_restored(session.score(), &before);
 }
 
+#[test]
+fn a_curve_taken_off_and_put_back_is_not_counted_as_added() {
+    let font = font_or_skip!();
+    let (score, _, _) = tied_over_the_barline();
+    let tie = score.parts[0].spanners[0];
+    let mut session = opened(score, font);
+    let changed = session
+        .apply(vec![
+            Command::RemoveSpanner { id: tie.id },
+            Command::AddSpanner { spanner: tie },
+        ])
+        .expect("the edit applies");
+    assert!(changed.added.is_empty(), "{:?}", changed.added);
+}
+
 fn chord_at(session: &Session, index: usize) -> &Chord {
     match &voice_events(session, 0, 0)[index] {
         Event::Chord(chord) => chord,

@@ -376,6 +376,13 @@ pub enum Command {
     AddSpanner {
         spanner: Spanner,
     },
+    /// [`Command::AddSpanner`] at a place in the part's list rather than at
+    /// its end, which is what undoes a removal: where lines overlap, which is
+    /// listed first can decide how the notes are read.
+    InsertSpanner {
+        at: usize,
+        spanner: Spanner,
+    },
     RemoveSpanner {
         id: Id,
     },
@@ -629,7 +636,8 @@ impl Score {
                 measures,
                 spanners,
             } => self.replace_measures(at, removed, measures, spanners),
-            Command::AddSpanner { spanner } => self.add_spanner(spanner),
+            Command::AddSpanner { spanner } => self.add_spanner(spanner, None),
+            Command::InsertSpanner { at, spanner } => self.add_spanner(spanner, Some(at)),
             Command::RemoveSpanner { id } => self.remove_spanner(id),
 
             Command::SetDuration { event, duration } => {
@@ -1409,7 +1417,7 @@ impl Score {
         })
     }
 
-    fn add_spanner(&mut self, spanner: Spanner) -> Result<Command, EditError> {
+    fn add_spanner(&mut self, spanner: Spanner, at: Option<usize>) -> Result<Command, EditError> {
         self.refuse_if_taken([spanner.id])?;
         let wants = |id: Id, found: Located| match (spanner.kind, found) {
             (SpannerKind::Tie | SpannerKind::Glissando { .. }, Located::Note { event, .. })
@@ -1430,19 +1438,20 @@ impl Score {
                 to: spanner.to,
             });
         }
-        self.parts[from].spanners.push(spanner);
+        let at = at.unwrap_or(self.parts[from].spanners.len());
+        if at > self.parts[from].spanners.len() {
+            return Err(EditError::OutOfRange(at));
+        }
+        self.parts[from].spanners.insert(at, spanner);
         self.assign_ids();
-        let id = *self.parts[from]
-            .spanners
-            .last()
-            .map(|added| &added.id)
-            .expect("the spanner just pushed");
+        let id = self.parts[from].spanners[at].id;
         Ok(Command::RemoveSpanner { id })
     }
 
     fn remove_spanner(&mut self, id: Id) -> Result<Command, EditError> {
         match self.found(id)? {
-            Located::Spanner { part, spanner } => Ok(Command::AddSpanner {
+            Located::Spanner { part, spanner } => Ok(Command::InsertSpanner {
+                at: spanner,
                 spanner: self.parts[part].spanners.remove(spanner),
             }),
             found => Err(EditError::WrongKind { id, found }),
@@ -1725,6 +1734,13 @@ mod tests {
             (
                 "AddSpanner",
                 Command::AddSpanner {
+                    spanner: Spanner::new(SpannerKind::Slur, at.chord, at.next),
+                },
+            ),
+            (
+                "InsertSpanner",
+                Command::InsertSpanner {
+                    at: 0,
                     spanner: Spanner::new(SpannerKind::Slur, at.chord, at.next),
                 },
             ),
@@ -2422,6 +2438,57 @@ mod tests {
             edited.apply(inverse).expect("the inverse should apply");
         }
         assert_eq!(edited, before);
+    }
+
+    #[test]
+    fn undoing_removals_leaves_the_curves_listed_as_they_were() {
+        let mut score = score();
+        let at = named(&score);
+        for kind in [SpannerKind::Slur, SpannerKind::TrillLine, SpannerKind::Slur] {
+            score
+                .apply(Command::AddSpanner {
+                    spanner: Spanner::new(kind, at.chord, at.next),
+                })
+                .expect("the curve goes on");
+        }
+        let ids = |score: &Score| -> Vec<Id> {
+            score.parts[0]
+                .spanners
+                .iter()
+                .map(|spanner| spanner.id)
+                .collect()
+        };
+        let before = ids(&score);
+
+        // Two that are not neighbours, the first of the list among them.
+        let inverses = score
+            .apply_all(vec![
+                Command::RemoveSpanner { id: before[0] },
+                Command::RemoveSpanner { id: before[2] },
+            ])
+            .expect("the batch should apply");
+        let redo = score
+            .apply_all(inverses)
+            .expect("the inverses should apply");
+        assert_eq!(ids(&score), before);
+
+        let inverses = score.apply_all(redo).expect("the redo should apply");
+        assert_eq!(ids(&score), [before[1], before[3]]);
+        score.apply_all(inverses).expect("and be undone again");
+        assert_eq!(ids(&score), before);
+    }
+
+    #[test]
+    fn a_curve_cannot_go_past_the_end_of_the_list() {
+        let mut score = score();
+        let at = named(&score);
+        let before = score.clone();
+        let refused = score.apply(Command::InsertSpanner {
+            at: 2,
+            spanner: Spanner::new(SpannerKind::Slur, at.chord, at.next),
+        });
+        assert_eq!(refused, Err(EditError::OutOfRange(2)));
+        assert_eq!(score, before);
     }
 
     #[test]
