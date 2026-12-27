@@ -54,9 +54,10 @@ cargo run -p otofu-cli -- save score.musicxml -o score.otofu
 cargo run -p otofu-cli -- export score.otofu -o score.musicxml
 cargo run -p otofu-cli -- export score.otofu --part P2 -o violin.musicxml
 cargo run -p otofu-cli -- new --from piece.txt -o piece.otofu
+cargo run -p otofu-cli -- edit piece.otofu -e 'bar 5' -e 'P1.2: C3/2.'
 ```
 
-Commands: `render`, `inspect`, `new`, `save`, `export`, `lint`, `fix`, `show`, `guide`. Run
+Commands: `render`, `inspect`, `new`, `save`, `export`, `lint`, `fix`, `show`, `edit`, `guide`. Run
 `cargo run -p otofu-cli -- help <command>` for options. Layout flags are
 described in [docs/page-layout.md](docs/page-layout.md).
 
@@ -74,6 +75,11 @@ as `P1.1: D5/4 G4/8 A4 B4 C5`, and names in a comment what that text cannot say.
 `new --from` builds a score from a script in that text, a file or `-` for
 standard input, and writes nothing where the script has an error. `guide` prints
 how a script is written; it is [docs/text-form.md](docs/text-form.md).
+
+`edit` changes a `.otofu` file by a script in the same text: each line takes the
+place of that voice in that bar, and the rest stays. It names the bars that
+changed, and writes nothing where the script has an error. `--dry-run` prints
+those bars instead of writing them, and `-o` writes to another file.
 
 PNG output is one image a page, 1568 pixels wide unless `--width` says
 otherwise. `--page` writes one page alone, and `--bars` only the systems that

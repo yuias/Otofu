@@ -9,8 +9,8 @@
 4. `otofu render piece.otofu -o piece.png` and look at the picture (`--bars 5-8` for some bars; the
    command prints the files it wrote). Then `-o piece.pdf`.
 
-`otofu show FILE [--bars 5-8] [--part P1]` prints any score as this text. To change a new piece,
-change the script and run `new` again.
+`otofu show FILE [--bars 5-8] [--part P1]` prints any score as this text. To change a score that
+exists, see "Changing a score" at the end.
 
 ## Five rules that matter most
 
@@ -213,3 +213,49 @@ Here `B4` and `A4` took `/8` from `D5/8`. Meant as a quarter, the last is writte
 | `tuplet-open` | write the tuplet again |
 | `tie-gap` `word-open` | hint: tie to the next note; finish the word |
 | `empty-part` `overlap` | hint: a part with no notes; marks on top of each other (`--overlaps`) |
+
+## Changing a score
+
+`otofu edit` changes a `.otofu` file in place. Make one of another file first:
+`otofu save song.musicxml -o song.otofu`.
+
+1. `otofu show piece.otofu --bars 5-8` prints the bars as they are now. Run it again if the person
+   may have saved the file since you looked: `edit` works on the file as it is, not as you saw it.
+2. Send only the lines that change, each under its `bar` line:
+
+       otofu edit piece.otofu - <<'END'
+       bar 5
+       P1.2: C3/4 [E3 G3 C4] [E3 G3 C4]
+       END
+
+   or `-e 'bar 5' -e 'P1.2: C3/2.'` (single quotes keep the shell off `!` and `"`), or a script
+   file in place of `-`.
+3. It prints `piece.otofu: bars 5-6 changed`, then what was lost and what `lint` finds in those
+   bars. It names a neighbour too where a barline, tie or slur there changed with yours.
+   `show --bars 5-6` reads them back.
+
+- **A line says everything about its voice in that bar.** Start from the line `show` printed: a
+  mark, tie, `(` or `)` that you leave out is taken off.
+- Voices, staves and bars you do not send stay. So do chord names, tempo and other bar items, and
+  the lyrics of notes that stay.
+- A slur or hairpin over two bars needs the lines of both: `(` or `!cresc` in one, `)` or
+  `!cresc-end` in the other.
+- `P1.2v2: -` takes a voice out, `P1 lyrics: -` its lyrics, `P1.1 chords: -` the chord names.
+- The number after the last bar adds a bar, and the final barline moves to it.
+- `edit` cannot yet change bar items, titles, parts or groups, nor insert, delete or transpose
+  bars. A header or bar line that repeats what is there is accepted. For such a change to a piece
+  of your own, change the script and run `new` again.
+
+`--dry-run` writes nothing, and also prints the changed bars as they would read. `-o other.otofu`
+writes the result there and leaves the file. On any error nothing is written; put the lines named
+right and send the whole script again. There is no undo.
+
+**Where the person has the file open**: the desktop app goes on showing the old music, and its Save
+asks before replacing yours. Ask them to save their own changes before you edit, and afterwards to
+open the file again without saving over it; or leave their file alone and write another with `-o`.
+In the web editor, they open the file again.
+
+| Code | Do this |
+| --- | --- |
+| `lost` | hint: this went with the edit, such as a glissando on a note you changed; tell the person. Where `show` has an `also has:` comment on a bar, `--dry-run` first names what would go |
+| `refused` | the score cannot take the change; the message says why, at times without naming a bar. Send fewer bars to find which |

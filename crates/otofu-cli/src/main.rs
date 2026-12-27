@@ -75,7 +75,13 @@ enum Command {
     /// Print a score of any readable file as text, a line for each voice of
     /// each bar.
     Show(text::ShowArgs),
-    /// Print how to write a score as text, check it and look at it.
+    /// Change a saved document by a script in the text form.
+    ///
+    /// A line of the script takes the place of that voice in that bar, and
+    /// what it does not mention stays. All of it goes in, or the file is left
+    /// as it was.
+    Edit(text::EditArgs),
+    /// Print how to write a score as text, check it, change it and look at it.
     Guide,
 }
 
@@ -493,6 +499,7 @@ fn main() -> Result<()> {
         Command::Lint(args) => lint(args),
         Command::Fix(args) => fix(args),
         Command::Show(args) => text::show(args),
+        Command::Edit(args) => text::edit(args),
         Command::Guide => text::guide(),
     }
 }
