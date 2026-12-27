@@ -959,6 +959,48 @@ fn follow_an_end_made_a_rest() {
 }
 
 #[test]
+fn a_rest_under_a_line_becomes_a_note_on_the_middle_line() {
+    let mut score = run();
+    score.parts[0].staves[0].measures[0].voices[0].events[1] =
+        Event::Rest(Rest::new(Duration::new(NoteValue::Quarter)));
+    score.assign_ids();
+    let [c, f] = notes_at(&score, [(0, 0), (0, 3)]);
+    let rest = score.parts[0].staves[0].measures[0].voices[0].events[1].id();
+    let mut session = under(score, &[(c, f)], font_or_skip!());
+
+    let added = rest_toggle(&mut session, &[rest]);
+    let note = *added
+        .iter()
+        .find(|&&id| session.score().note(id).is_some())
+        .expect("a note went in");
+    assert!((heads(&session)[&note] - 2.0).abs() < 0.01);
+    // Drawn as a B4, which the 8va makes a B5.
+    assert_eq!(
+        session.score().note(note).and_then(|note| note.pitch()),
+        Some(Pitch::new(Step::B, 0, 5))
+    );
+}
+
+#[test]
+fn a_rest_made_a_note_as_its_line_goes_is_drawn_on_the_middle_line() {
+    let mut score = run();
+    score.parts[0].staves[0].measures[0].voices[0].events[1] =
+        Event::Rest(Rest::new(Duration::new(NoteValue::Quarter)));
+    score.assign_ids();
+    let [c, e] = notes_at(&score, [(0, 0), (0, 2)]);
+    let rest = score.parts[0].staves[0].measures[0].voices[0].events[1].id();
+    let mut session = under(score, &[(c, e)], font_or_skip!());
+
+    // Both notes the line ends on become rests in the same batch.
+    let added = rest_toggle(&mut session, &[c, rest, e]);
+    let note = *added
+        .iter()
+        .find(|&&id| session.score().note(id).is_some())
+        .expect("a note went in");
+    assert!((heads(&session)[&note] - 2.0).abs() < 0.01);
+}
+
+#[test]
 fn follow_to_nothing_left() {
     let score = run();
     let [c, d, e, f] = notes_at(&score, [(0, 0), (0, 1), (0, 2), (0, 3)]);

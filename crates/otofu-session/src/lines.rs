@@ -1065,6 +1065,41 @@ impl Session {
         commands
     }
 
+    /// Moves the chords `commands` puts in at `entered`, each a place in the
+    /// batch and the part, staff and moment it comes to stand at, by the
+    /// octaves the lines there displace it once the batch is in, so that it is
+    /// drawn where it was spelled for. The batch itself can move those lines.
+    pub(super) fn entered_under_lines(
+        &self,
+        commands: &mut [Command],
+        entered: &[(usize, usize, usize, (usize, Beats))],
+    ) {
+        if entered.is_empty() || !self.score.parts.iter().any(has_octave_lines) {
+            return;
+        }
+        let mut after = self.score.clone();
+        // A batch the score refuses is left for `apply` to report.
+        if after.apply_all(commands.to_vec()).is_err() {
+            return;
+        }
+        let mut staves = HashMap::new();
+        for &(index, part, staff, moment) in entered {
+            let by = staves
+                .entry((part, staff))
+                .or_insert_with(|| Displacement::of(&after, part, staff))
+                .at(moment);
+            if let Some(Command::InsertEvent {
+                event: Event::Chord(chord),
+                ..
+            }) = commands.get_mut(index)
+            {
+                for note in &mut chord.notes {
+                    note.placement = octaves_on(note.placement, by);
+                }
+            }
+        }
+    }
+
     /// The octaves the first note `entry` puts in is displaced by once it is
     /// in. `None` where its part has no octave line, or it enters no note.
     pub(super) fn shift_of_entered(&self, spot: Spot, entry: &Entry) -> Option<i8> {

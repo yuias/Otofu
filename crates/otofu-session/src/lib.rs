@@ -2197,6 +2197,8 @@ impl Session {
         // Each rest turned into a chord, with where its insertion sits in
         // `inserts`, for the markers the chord is to carry.
         let mut fresh: Vec<(EventAt, usize)> = Vec::new();
+        // The same with where each stands, for the octave lines over it.
+        let mut entered = Vec::new();
 
         for &at in &targets {
             let Some(event) = self.score.event(at) else {
@@ -2315,6 +2317,7 @@ impl Session {
                         cue_sounds: false,
                     };
                     fresh.push((at, inserts.len()));
+                    entered.push((inserts.len(), at.part, at.staff, (at.measure, onset)));
                     inserts.push(Command::InsertEvent {
                         voice,
                         after: Some(rest.id),
@@ -2380,13 +2383,21 @@ impl Session {
             }));
         }
 
+        let first_insert = spanner_removals.len();
         let mut commands = spanner_removals;
         commands.extend(inserts);
         commands.extend(removes);
         commands.extend(pair_repairs);
         commands.extend(beam_sets);
 
-        (!commands.is_empty()).then(|| self.mended(commands))
+        (!commands.is_empty()).then(|| {
+            let mut commands = self.mended(commands);
+            for (index, ..) in &mut entered {
+                *index += first_insert;
+            }
+            self.entered_under_lines(&mut commands, &entered);
+            commands
+        })
     }
 
     /// What one voice loses to a batch of removals: the rests that refill it,
