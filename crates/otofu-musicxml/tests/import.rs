@@ -10,7 +10,8 @@ use otofu_model::{
     GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LineEnd, LyricAlign, Note, NotePlacement,
     NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement, Rest, RollDirection,
     Score, SourceBreak, Spanner, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
-    TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber, TupletStyle,
+    TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio,
+    TupletStyle,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -2004,13 +2005,221 @@ fn derives_a_value_from_an_unquantised_duration() {
     let events = &score.parts[0].staves[0].measures[0].voices[0].events;
     assert_eq!(events.len(), 2);
 
-    // Just short of a quarter note, so the longest value that still fits is an
-    // eighth. Recovering the quarter the player meant is quantisation's job.
-    assert_eq!(chord(&events[0]).duration, Duration::new(NoteValue::Eighth));
+    // Both ends are moved to the nearest sixteenth, which gives back the
+    // two quarters played and keeps the bar of 2/4 full.
+    for event in events {
+        assert_eq!(chord(event).duration, Duration::new(NoteValue::Quarter));
+    }
+}
+
+/// A one-part score of one bar in `beats`/4 at `divisions` to the quarter,
+/// with no `<type>` unless `content` writes one.
+fn untyped_bar(divisions: u32, beats: u32, content: &str) -> Score {
+    parse(&format!(
+        "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+         <attributes><divisions>{divisions}</divisions>\
+         <time><beats>{beats}</beats><beat-type>4</beat-type></time></attributes>{content}\
+         </measure></part></score-partwise>"
+    ))
+}
+
+fn untyped(step: char, duration: u32) -> String {
+    format!(
+        "<note><pitch><step>{step}</step><octave>4</octave></pitch>\
+         <duration>{duration}</duration></note>"
+    )
+}
+
+fn voice_one(score: &Score) -> &[Event] {
+    &score.parts[0].staves[0].measures[0].voices[0].events
+}
+
+fn durations(score: &Score) -> Vec<Duration> {
+    voice_one(score).iter().map(Event::duration).collect()
+}
+
+#[test]
+fn reads_the_dots_of_a_note_without_a_type_from_its_length() {
+    let notes = untyped('C', 3) + &untyped('D', 1) + &untyped('E', 4);
     assert_eq!(
-        chord(&events[1]).duration,
-        Duration::new(NoteValue::Quarter)
+        durations(&untyped_bar(2, 4, &notes)),
+        [
+            Duration::dotted(NoteValue::Quarter, 1),
+            Duration::new(NoteValue::Eighth),
+            Duration::new(NoteValue::Half),
+        ]
     );
+    // Seven sixteenths are one note with two dots.
+    let notes = untyped('C', 7) + &untyped('D', 9);
+    assert_eq!(
+        durations(&untyped_bar(4, 4, &notes))[0],
+        Duration::dotted(NoteValue::Quarter, 2)
+    );
+}
+
+#[test]
+fn ties_a_length_no_single_value_has() {
+    // Five eighths, as a chord with a slur to them, then three eighths.
+    let notes = "<note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration>\
+        <notations><slur type=\"start\"/></notations></note>\
+        <note><pitch><step>E</step><octave>4</octave></pitch><duration>5</duration>\
+        <notations><slur type=\"stop\"/><fermata/></notations></note>\
+        <note><chord/><pitch><step>G</step><octave>4</octave></pitch><duration>5</duration></note>"
+        .to_owned()
+        + &untyped('D', 2);
+    let score = untyped_bar(2, 4, &notes);
+    let events = voice_one(&score);
+    assert_eq!(
+        durations(&score),
+        [
+            Duration::new(NoteValue::Eighth),
+            Duration::new(NoteValue::Eighth),
+            Duration::new(NoteValue::Quarter),
+            Duration::new(NoteValue::Quarter),
+            Duration::new(NoteValue::Quarter),
+        ]
+    );
+    assert_eq!(chord(&events[3]).notes.len(), 2);
+    assert!(chord(&events[1]).fermata.is_none());
+    assert!(chord(&events[3]).fermata.is_some());
+    let found = curves(&score.parts[0]);
+    let ends: Vec<_> = found
+        .iter()
+        .map(|(kind, _, from, to)| (*kind, from.1, to.1))
+        .collect();
+    // Split at the beats: both heads are tied from piece to piece, and the
+    // slur closes where the note now ends.
+    assert_eq!(
+        ends,
+        [
+            (SpannerKind::Slur, 0, 3),
+            (SpannerKind::Tie, 1, 2),
+            (SpannerKind::Tie, 1, 2),
+            (SpannerKind::Tie, 2, 3),
+            (SpannerKind::Tie, 2, 3),
+        ]
+    );
+}
+
+#[test]
+fn splits_a_rest_no_single_value_has_into_rests() {
+    let notes = "<note><rest/><duration>5</duration></note>".to_owned() + &untyped('C', 3);
+    let score = untyped_bar(2, 4, &notes);
+    assert_eq!(
+        durations(&score)[..2],
+        [
+            Duration::new(NoteValue::Half),
+            Duration::new(NoteValue::Eighth)
+        ]
+    );
+    assert!(score.parts[0].spanners.is_empty());
+}
+
+#[test]
+fn takes_an_untyped_rest_that_fills_the_bar_for_the_bar_rest() {
+    for (beats, ticks) in [(3, 6), (4, 8)] {
+        let notes = format!("<note><rest/><duration>{ticks}</duration></note>");
+        assert_eq!(
+            durations(&untyped_bar(2, beats, &notes)),
+            [Duration::Measure]
+        );
+    }
+}
+
+#[test]
+fn reads_thirds_of_a_beat_without_a_time_modification_as_a_triplet() {
+    let notes = untyped('C', 1) + &untyped('D', 1) + &untyped('E', 1) + &untyped('F', 3);
+    let score = untyped_bar(3, 2, &notes);
+    let triplet = Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio {
+        actual: 3,
+        normal: 2,
+    });
+    assert_eq!(durations(&score)[..3], [triplet; 3]);
+    let marks: Vec<_> = voice_one(&score)
+        .iter()
+        .map(|event| (chord(event).tuplet_start, chord(event).tuplet_stop))
+        .collect();
+    assert_eq!(
+        marks,
+        [(true, false), (false, false), (false, true), (false, false)]
+    );
+}
+
+#[test]
+fn keeps_the_bar_full_where_lengths_were_captured_from_a_performance() {
+    let notes = untyped('B', 1379) + &untyped('C', 8701);
+    let score = untyped_bar(3360, 3, &notes);
+    let total: Beats = voice_one(&score)
+        .iter()
+        .map(|event| event.whole_notes(&waltz()))
+        .sum();
+    assert_eq!(total, Beats::new(3, 4));
+}
+
+#[test]
+fn does_not_start_a_triplet_by_chance_in_a_captured_bar() {
+    // A sixteenth as played, a note that happens to end a twelfth of a whole
+    // note after it, and the rest of 2/4.
+    let notes = untyped('C', 839) + &untyped('D', 1121) + &untyped('E', 4760);
+    let score = untyped_bar(3360, 2, &notes);
+    assert!(
+        durations(&score)
+            .iter()
+            .all(|duration| duration.tuplet().is_none())
+    );
+    let total: Beats = voice_one(&score)
+        .iter()
+        .map(|event| event.whole_notes(&waltz()))
+        .sum();
+    assert_eq!(total, Beats::new(1, 2));
+}
+
+/// Each tie of the first part, by the event and head at either end.
+fn tied_places(score: &Score) -> Vec<[(usize, usize); 2]> {
+    let mut at = HashMap::new();
+    for (event, chord) in voice_one(score).iter().map(chord).enumerate() {
+        for (head, note) in chord.notes.iter().enumerate() {
+            at.insert(note.id, (event, head));
+        }
+    }
+    let mut ties: Vec<_> = score.parts[0]
+        .spanners
+        .iter()
+        .map(|tie| [at[&tie.from], at[&tie.to]])
+        .collect();
+    ties.sort();
+    ties
+}
+
+#[test]
+fn ties_two_heads_of_one_pitch_as_an_export_reads_back() {
+    // Several pieces of a chord that holds its C twice.
+    let second = untyped('C', 13).replace("<note>", "<note><chord/>");
+    let notes = untyped('D', 1) + &untyped('C', 13) + &second + &untyped('D', 2);
+    let score = untyped_bar(4, 4, &notes);
+    let ties = tied_places(&score);
+    assert!(ties.len() >= 4, "{ties:?}");
+    assert!(ties.iter().all(|[from, to]| from.0 + 1 == to.0), "{ties:?}");
+    let exported = otofu_musicxml::write_score(&score, &Default::default());
+    assert_eq!(tied_places(&parse(&exported)), ties);
+}
+
+#[test]
+fn keeps_a_direction_inside_the_bar_when_its_note_moves_earlier() {
+    // The first note is cut from 2677 ticks to the three sixteenths before the
+    // second, which a direction after it points back from to near the barline.
+    let notes = untyped('C', 2677)
+        + "<direction><direction-type><words>x</words></direction-type>\
+           <offset>-2600</offset></direction>"
+        + &untyped('D', 10763);
+    let score = untyped_bar(3360, 4, &notes);
+    let mut onset = Beats::from_integer(0);
+    for event in voice_one(&score) {
+        for direction in event.directions() {
+            assert!(onset + direction.offset >= Beats::from_integer(0));
+        }
+        onset += event.whole_notes(&common());
+    }
 }
 
 #[test]
@@ -4863,4 +5072,54 @@ fn parenthesised_accidentals_are_read() {
     assert_eq!(parentheses(2), vec![false]);
     // `cautionary` alone does not enclose the accidental.
     assert_eq!(parentheses(3), vec![false]);
+}
+
+#[test]
+fn keeps_short_captured_notes_without_overfilling_the_bar() {
+    // Thirty-seconds a little early and late, too close for a grid of
+    // sixteenths, before a note that fills the rest of 1/4.
+    let notes = untyped('C', 431) + &untyped('D', 409) + &untyped('E', 2520);
+    let score = untyped_bar(3360, 1, &notes);
+    let total: Beats = voice_one(&score)
+        .iter()
+        .map(|event| event.whole_notes(&waltz()))
+        .sum();
+    assert_eq!(total, Beats::new(1, 4));
+    assert_eq!(
+        durations(&score)[..2],
+        [Duration::new(NoteValue::ThirtySecond); 2]
+    );
+}
+
+#[test]
+fn keeps_fine_values_of_an_untyped_file_that_was_notated() {
+    // A 64th, five 128ths as one length, then the rest of 1/4.
+    let notes = untyped('C', 2) + &untyped('D', 5) + &untyped('E', 25);
+    let score = untyped_bar(32, 1, &notes);
+    let ends: Vec<Beats> = voice_one(&score)
+        .iter()
+        .scan(Beats::from_integer(0), |at, event| {
+            *at += event.whole_notes(&waltz());
+            Some(*at)
+        })
+        .collect();
+    assert!(ends.contains(&Beats::new(7, 128)), "{ends:?}");
+    assert_eq!(ends.last(), Some(&Beats::new(1, 4)));
+}
+
+#[test]
+fn keeps_the_length_of_an_untyped_rest_in_free_time() {
+    let score = parse(
+        "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+         <attributes><divisions>2</divisions><time><senza-misura/></time></attributes>\
+         <note><rest/><duration>5</duration></note>\
+         </measure></part></score-partwise>",
+    );
+    assert_eq!(
+        durations(&score),
+        [
+            Duration::new(NoteValue::Half),
+            Duration::new(NoteValue::Eighth)
+        ]
+    );
 }

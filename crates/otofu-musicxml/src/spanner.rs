@@ -192,17 +192,24 @@ fn pair(ends: &[SpannerEnd]) -> Vec<(usize, usize, Option<Placement>)> {
 /// one that shares just its voice, on any staff; failing that, the most
 /// recent one regardless, as if the file used one voice throughout.
 fn closing_start(stack: &[usize], ends: &[SpannerEnd], end: &SpannerEnd) -> Option<usize> {
+    // A tie cannot join two heads of the chord it stands on, which a chord
+    // holding one pitch twice would otherwise have it do.
+    let chord = |at: Place| Place { note: None, ..at };
+    let elsewhere =
+        |start: usize| end.kind != SpannerKind::Tie || chord(ends[start].at) != chord(end.at);
     stack
         .iter()
         .rposition(|&start| {
-            ends[start].at.staff == end.at.staff && ends[start].at.voice == end.at.voice
+            elsewhere(start)
+                && ends[start].at.staff == end.at.staff
+                && ends[start].at.voice == end.at.voice
         })
         .or_else(|| {
             stack
                 .iter()
-                .rposition(|&start| ends[start].at.voice == end.at.voice)
+                .rposition(|&start| elsewhere(start) && ends[start].at.voice == end.at.voice)
         })
-        .or_else(|| stack.len().checked_sub(1))
+        .or_else(|| stack.iter().rposition(|&start| elsewhere(start)))
 }
 
 /// The id of whatever sits at each place a curve could end on.

@@ -12,7 +12,7 @@ always present.
 | Crate | Role |
 | --- | --- |
 | `otofu-format` | The `Format` trait, `Imported`, `SourceLayout` and its parts. Knows no format. Depends on `otofu-model` only. |
-| `otofu-musicxml`, `otofu-midi`, `otofu-musx` | One format each. Each depends on `otofu-format` and `otofu-model` (MIDI also on `otofu-quantise`), and never, as a normal dependency, on `otofu-engrave` or `otofu-document`. |
+| `otofu-musicxml`, `otofu-midi`, `otofu-musx` | One format each. Each depends on `otofu-format` and `otofu-model` (MIDI and MusicXML also on `otofu-quantise`), and never, as a normal dependency, on `otofu-engrave` or `otofu-document`. |
 | `otofu-formats` | The registry: the formats whose cargo feature is on. |
 
 After this split, nothing outside a format crate names that crate in a normal
@@ -130,6 +130,20 @@ Deleting the crate means converting these to `.otofu` fixtures, about ten of
 them. The tests that run the binary also need a build that has the MusicXML
 feature on.
 
+## MusicXML import
+
+`<type>` is optional in MusicXML. A note or rest without one takes the value
+and dots that last its `<duration>`, with the `<time-modification>` divided out
+where there is one. A rest that fills the bar is the whole-bar rest.
+
+A length that no single value has is written as several, split where the metre
+asks: tied notes, or rests. A third of a beat with no `<time-modification>` is
+read as a triplet. The lengths of a performance, which are no sum of values,
+are not quantised as a MIDI import is: each end is moved to the nearest
+sixteenth, or down to a sixty-fourth beside a shorter note, so that the bars
+stay full. An unprinted note, or a note inside a tuplet, that no single value
+fits takes the longest value that does.
+
 ## MusicXML export
 
 `otofu export score.otofu -o score.musicxml` writes MusicXML 4.0
@@ -238,8 +252,8 @@ written, but is not promised to read back equal. For each, the form it reads
 back as, where there is one:
 
 - **A chord whose duration is the measure or an exact tick count.** Written as
-  `<duration>` without `<type>`; it reads back as the longest written value
-  that fits.
+  `<duration>` without `<type>`; it reads back as the written values that last
+  it, tied where no single one does.
 - **An exact-length rest** that is visible, is a 256th or longer, is last in its
   voice or carries any mark. It is written as `<forward>`, so it reads back as
   hidden spacing.

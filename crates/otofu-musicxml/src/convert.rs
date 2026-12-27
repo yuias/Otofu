@@ -16,6 +16,7 @@ use otofu_model::{
 };
 
 use crate::error::MusicXmlError;
+use crate::lengths;
 use crate::spanner::{Curves, EndKey, OctaveLine, Place, SpannerEnd};
 use crate::tree::Element;
 
@@ -1877,7 +1878,7 @@ impl<'a> PartReader<'a> {
                     // `<type>` it also carried would only be a value standing
                     // in for that length.
                     duration: if rest.attribute("measure") == Some("yes")
-                        || self.is_whole_bar_rest(&duration, onset, ticks)
+                        || self.is_whole_bar_rest(element, &duration, onset, ticks)
                     {
                         Duration::Measure
                     } else {
@@ -2088,8 +2089,10 @@ impl<'a> PartReader<'a> {
 
     /// The written duration of a note or rest.
     ///
-    /// `<type>` is authoritative when present; otherwise the value is recovered
-    /// from the sounding length, with the dots and any tuplet divided back out.
+    /// `<type>` is authoritative when present; otherwise the value and its dots
+    /// are those that last the `<duration>`, with any tuplet divided back out.
+    /// A length no single value has is left exact, for
+    /// [`crate::lengths::write_out`] to write once the whole score is read.
     fn read_duration(
         &self,
         element: &Element,
@@ -2097,32 +2100,83 @@ impl<'a> PartReader<'a> {
     ) -> Result<Duration, MusicXmlError> {
         let dots = element.children("dot").count().min(usize::from(u8::MAX)) as u8;
         let tuplet = read_tuplet(element);
-        let value = match element.child_text("type").and_then(NoteValue::parse) {
-            Some(value) => value,
-            None => {
-                let sounding = ticks.ok_or_else(|| MusicXmlError::NoteWithoutLength {
-                    part: self.id.to_owned(),
-                })?;
-                // A length that fits no value at all comes from an unquantised
-                // export or a zero duration; the shortest value keeps the note
-                // rather than failing the whole import over one event.
-                NoteValue::closest_at_most(undotted(sounding, dots, tuplet))
-                    .unwrap_or(NoteValue::TwoHundredFiftySixth)
-            }
+        if let Some(value) = element.child_text("type").and_then(NoteValue::parse) {
+            return Ok(Duration::Written {
+                value,
+                dots,
+                tuplet,
+            });
+        }
+        let sounding = ticks.ok_or_else(|| MusicXmlError::NoteWithoutLength {
+            part: self.id.to_owned(),
+        })?;
+        let base = undotted(sounding, 0, tuplet);
+        // Ticks do not divide into every tuplet, so a member's length may be
+        // one tick off its value.
+        let slack = match tuplet {
+            Some(_) => base / Beats::from_integer(64),
+            None => Beats::from_integer(0),
         };
+        let single = NoteValue::ALL.into_iter().find_map(|value| {
+            (0..=2u8)
+                .find(|&dots| {
+                    let length = Duration::dotted(value, dots).whole_notes(&TimeSignature::Free);
+                    length - slack <= base && base <= length + slack
+                })
+                .map(|dots| (value, dots))
+        });
+        if let Some((value, dots)) = single {
+            return Ok(Duration::Written {
+                value,
+                dots,
+                tuplet,
+            });
+        }
+        // An unprinted note is often written for playback alone, in a length
+        // far from any value, and is not worth moving its neighbours for.
+        let printed = element.attribute("print-object") != Some("no");
+        let binary = *sounding.denom() <= 256 && sounding.denom().unsigned_abs().is_power_of_two();
+        // A rest of a few ticks can vanish when written; a note that short
+        // stands for something only from half the shortest value up.
+        let long_enough = if element.child("rest").is_some() {
+            sounding > Beats::from_integer(0)
+        } else {
+            sounding >= lengths::LEAST_WRITTEN_OUT
+        };
+        if tuplet.is_none() && long_enough && (printed || binary) {
+            return Ok(Duration::Exact(sounding));
+        }
+        // Shorter than any value, zero, or an odd tuplet member: the longest
+        // value that fits, or the shortest there is, keeps the note.
         Ok(Duration::Written {
-            value,
+            value: NoteValue::closest_at_most(undotted(sounding, dots, tuplet))
+                .unwrap_or(NoteValue::TwoHundredFiftySixth),
             dots,
             tuplet,
         })
     }
 
-    /// Whether a rest written as a whole note is really the whole-bar rest.
+    /// Whether a rest is the whole-bar rest without saying `measure="yes"`.
     ///
     /// Finale writes a bar's rest in 3/8 or 6/8 as `<type>whole</type>` with
-    /// the bar's own `<duration>` and no `measure="yes"`; read as a written
-    /// whole it would run past the barline.
-    fn is_whole_bar_rest(&self, duration: &Duration, onset: Beats, ticks: Option<Beats>) -> bool {
+    /// the bar's own `<duration>`; read as a written whole it would run past
+    /// the barline. A rest with no `<type>` that fills the bar is one too.
+    fn is_whole_bar_rest(
+        &self,
+        element: &Element,
+        duration: &Duration,
+        onset: Beats,
+        ticks: Option<Beats>,
+    ) -> bool {
+        if onset != Beats::from_integer(0) {
+            return false;
+        }
+        if element.child("type").is_none() {
+            return self
+                .time
+                .as_ref()
+                .is_some_and(|time| time.is_printed() && ticks == Some(time.measure_length()));
+        }
         let Duration::Written {
             value: NoteValue::Whole,
             dots: 0,
@@ -2135,7 +2189,7 @@ impl<'a> PartReader<'a> {
             .time
             .as_ref()
             .map_or(Beats::from_integer(1), TimeSignature::measure_length);
-        onset == Beats::from_integer(0) && ticks == Some(bar) && bar != Beats::from_integer(1)
+        ticks == Some(bar) && bar != Beats::from_integer(1)
     }
 
     /// Reads a `<duration>` child and converts it with the current divisions.
@@ -3048,8 +3102,8 @@ fn duration_in_whole_notes(element: &Element, divisions: Option<Beats>) -> Beats
 }
 
 /// Where an event following `earlier` starts in the model: the sum of their
-/// durations, which is not the source's tick count where a hidden note without
-/// a `<type>` was read as a written value.
+/// durations, which is not the source's tick count where a note was read as a
+/// value of another length.
 fn model_onset(earlier: &[Event], time: &TimeSignature) -> Beats {
     earlier.iter().map(|event| event.whole_notes(time)).sum()
 }

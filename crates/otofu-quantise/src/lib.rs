@@ -20,7 +20,7 @@ mod write;
 pub use metre::MetreMap;
 pub use settings::{GraceNotes, Rhythm, Settings};
 pub use snap::{quantise, quantise_voiced};
-pub use write::write;
+pub use write::{tied_values, write};
 
 use std::fmt;
 

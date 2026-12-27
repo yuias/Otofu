@@ -49,10 +49,11 @@
 //! * A metre given as several `<beats>`/`<beat-type>` pairs — `3/4 + 2/8` —
 //!   states two metres at once and cannot be spelled; the first pair is read
 //!   and the rest ignored. An additive numerator, `3+2/8`, is read in full.
-//! * A file whose durations were captured from a performance, not notated,
-//!   imports with visibly wrong note values: a value recovered from an
-//!   unquantised tick count is only as good as that tick count, and
-//!   quantisation (`otofu-quantise`) is applied to MIDI import only.
+//! * A file whose durations were captured from a performance, not notated, is
+//!   not quantised as a MIDI import is. Where a note has no `<type>`, its ends
+//!   are only moved to the nearest sixteenth, or down to a sixty-fourth beside a
+//!   shorter note, which keeps the bars full but can leave many short rests and
+//!   ties.
 //! * A chord whose heads are split across two staves — a voicing that crosses
 //!   a piano's hands — is read as one chord per staff rather than as a single
 //!   chord with a stem on each staff; the model has no notion of a chord that
@@ -82,6 +83,7 @@
 mod convert;
 mod error;
 mod layout;
+mod lengths;
 mod mxl;
 mod spanner;
 mod tree;
@@ -182,6 +184,8 @@ pub fn parse_score_with_layout(xml: &str) -> Result<Imported, MusicXmlError> {
     // again for the spanners it builds.
     score.assign_ids();
     spanner::gather(&mut score, curves);
+    // Ties and slurs are paired first, so that only their outer ends move.
+    lengths::write_out(&mut score);
     Ok(Imported {
         score,
         layout: source_layout,

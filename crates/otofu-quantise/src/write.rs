@@ -130,6 +130,23 @@ pub(crate) fn write_with_graces<T: Clone>(
     Ok(Quantised { measures, ties })
 }
 
+/// The values, to be tied in this order, that a note sounding from `from` to
+/// `to` of one measure under `time` is written with, split where the metre
+/// asks. `None` where either end is not a multiple of a 256th, or the note has
+/// no length.
+pub fn tied_values(time: &TimeSignature, from: Beats, to: Beats) -> Option<Vec<Duration>> {
+    if !is_dyadic(from) || !is_dyadic(to) || from >= to {
+        return None;
+    }
+    let settings = Settings::default();
+    Some(
+        split_piece(from, to, time, &interior_boundaries(time), &settings)
+            .into_iter()
+            .map(|(start, end)| duration_for(end - start))
+            .collect(),
+    )
+}
+
 /// The shortest value this step ever writes as a plain note or rest
 /// ([`NoteValue::TwoHundredFiftySixth`]), as its own denominator: the bound
 /// [`is_dyadic`] and [`is_triplet_dyadic`] enforce so that nothing finer ever
