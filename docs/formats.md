@@ -287,10 +287,10 @@ back as, where there is one:
 - **Voices out of order, with duplicate numbers, with number 0, or empty, and
   parts whose staves have unequal measure counts.** For unequal counts a staff
   writes no notes in a measure it lacks.
-- **Spanners that no pairing reproduces:** an end that sorts before its start
-  (a tie or glissando from a grace note to its own principal, from voice 2 to
-  voice 1 or from staff 2 to staff 1 in one bar), a tie between different
-  placements, an octave line or glissando with a placement, an octave count of
+- **Spanners that no pairing reproduces:** a tie that ends before it starts,
+  any other curve whose end sorts before its start (a glissando from a grace
+  note to its own principal, from voice 2 to voice 1 or from staff 2 to
+  staff 1 in one bar), a tie between different placements, an octave line or glissando with a placement, an octave count of
   0 or beyond 3 either way, an end of the wrong kind, and an octave stop where
   the start's voice has an earlier chord in the stop's bar.
 - **Text the reader trims or drops:** strings that are empty, have edge

@@ -5123,3 +5123,74 @@ fn keeps_the_length_of_an_untyped_rest_in_free_time() {
         ]
     );
 }
+
+/// The ties of the first part, as the ids of the notes each joins.
+fn ties(score: &Score) -> Vec<(Id, Id)> {
+    let mut ties: Vec<(Id, Id)> = score.parts[0]
+        .spanners
+        .iter()
+        .filter(|spanner| spanner.kind == SpannerKind::Tie)
+        .map(|spanner| (spanner.from, spanner.to))
+        .collect();
+    ties.sort();
+    ties
+}
+
+#[test]
+fn a_tie_from_a_lower_staff_reaches_a_later_note_of_the_upper_one() {
+    let note = |voice: u8, staff: u8, duration: u8, value: &str, tie: &str| {
+        format!(
+            "<note><pitch><step>E</step><octave>4</octave></pitch>\
+             <duration>{duration}</duration><voice>{voice}</voice><type>{value}</type>\
+             <staff>{staff}</staff><notations><tied type=\"{tie}\"/></notations></note>"
+        )
+    };
+    let xml = format!(
+        "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+         <attributes><divisions>4</divisions><staves>2</staves></attributes>{}\
+         <backup><duration>1</duration></backup><forward><duration>1</duration></forward>{}\
+         </measure></part></score-partwise>",
+        note(2, 2, 1, "16th", "start"),
+        note(1, 1, 4, "quarter", "stop"),
+    );
+    let score = parse(&xml);
+    let part = &score.parts[0];
+    let id = |staff: usize| {
+        part.staves[staff].measures[0].voices[0]
+            .events
+            .iter()
+            .find_map(|event| match event {
+                Event::Chord(chord) => Some(chord.notes[0].id),
+                Event::Rest(_) => None,
+            })
+            .expect("a note on the staff")
+    };
+    assert_eq!(ties(&score), [(id(1), id(0))]);
+}
+
+#[test]
+fn a_grace_tied_to_its_own_note_is_not_paired_with_the_next_bar_s() {
+    let bar = |number: u8| {
+        format!(
+            "<measure number=\"{number}\"><attributes><divisions>1</divisions></attributes>\
+             <note><grace/><pitch><step>F</step><octave>4</octave></pitch><type>eighth</type>\
+             <notations><tied type=\"start\"/></notations></note>\
+             <note><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration>\
+             <type>quarter</type><notations><tied type=\"stop\"/></notations></note></measure>"
+        )
+    };
+    let score = parse(&format!(
+        "<score-partwise><part id=\"P1\">{}{}</part></score-partwise>",
+        bar(1),
+        bar(2),
+    ));
+    let own: Vec<(Id, Id)> = score.parts[0].staves[0]
+        .measures
+        .iter()
+        .map(|measure| {
+            let note = chord(&measure.voices[0].events[0]);
+            (note.graces[0].notes[0].id, note.notes[0].id)
+        })
+        .collect();
+    assert_eq!(ties(&score), own);
+}

@@ -1735,8 +1735,10 @@ impl<'a> PartReader<'a> {
                         grace: None,
                         note: Some(chord.notes.len() - 1),
                     };
+                    let first_end = self.ends.len();
                     self.ends.extend(tie_end(element, note, at));
                     self.ends.extend(read_glissandi(element, at));
+                    stamp(&mut self.ends[first_end..], placed.onset);
                     return Ok(());
                 }
                 // Nothing there to join (a rest) — falls through to the
@@ -1796,8 +1798,10 @@ impl<'a> PartReader<'a> {
                                 grace: None,
                                 note: Some(chord.notes.len() - 1),
                             };
+                            let first_end = self.ends.len();
                             self.ends.extend(tie_end(element, note, at));
                             self.ends.extend(read_glissandi(element, at));
+                            stamp(&mut self.ends[first_end..], placed.onset);
                             return Ok(());
                         }
                         // A rest at that onset does not qualify — try placing
@@ -1968,6 +1972,7 @@ impl<'a> PartReader<'a> {
         shift: i8,
     ) -> Result<(), MusicXmlError> {
         let measure = self.numbers.len();
+        let first_end = self.ends.len();
         let mut directions = self.take_pending(measures, bar, staff, voice, onset);
         let landed = directions.len();
         directions.extend(read_notation_dynamics(element));
@@ -2084,6 +2089,7 @@ impl<'a> PartReader<'a> {
             end.at.event = event;
             self.ends.push(end);
         }
+        stamp(&mut self.ends[first_end..], onset);
         Ok(())
     }
 
@@ -4078,6 +4084,7 @@ fn read_slurs(element: &Element, at: Place) -> Vec<SpannerEnd> {
                     _ => None,
                 },
                 at,
+                onset: Beats::from_integer(0),
             });
         }
     }
@@ -4121,6 +4128,7 @@ fn read_glissandi(element: &Element, at: Place) -> Vec<SpannerEnd> {
                 ),
                 placement: None,
                 at,
+                onset: Beats::from_integer(0),
             });
         }
     }
@@ -4169,11 +4177,19 @@ fn read_wavy_lines(element: &Element, at: Place) -> Vec<SpannerEnd> {
                     ),
                     placement,
                     at,
+                    onset: Beats::from_integer(0),
                 });
             }
         }
     }
     ends
+}
+
+/// Records when the ends just read sound.
+fn stamp(ends: &mut [SpannerEnd], onset: Beats) {
+    for end in ends {
+        end.onset = onset;
+    }
 }
 
 /// The tie end a `<note>` marks, if it marks one.
@@ -4190,6 +4206,7 @@ fn tie_end(element: &Element, note: &Note, at: Place) -> Option<SpannerEnd> {
         key: EndKey::Note(note.placement),
         placement: tie_placement(element),
         at,
+        onset: Beats::from_integer(0),
     })
 }
 

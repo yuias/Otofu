@@ -26,7 +26,7 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
-use otofu_model::{Event, Id, NotePlacement, Part, Placement, Score, Spanner, SpannerKind};
+use otofu_model::{Beats, Event, Id, NotePlacement, Part, Placement, Score, Spanner, SpannerKind};
 
 /// One end of a curve as the source wrote it.
 #[derive(Debug, Clone)]
@@ -42,6 +42,10 @@ pub(crate) struct SpannerEnd {
     /// mark that it did not put on the opening one.
     pub placement: Option<Placement>,
     pub at: Place,
+    /// Where in its bar the source's cursor stood at this end, in whole notes.
+    /// Ties are paired in the order they sound, which `at` alone does not
+    /// give.
+    pub onset: Beats,
 }
 
 /// What tells one open curve from another.
@@ -83,9 +87,10 @@ pub(crate) struct Curves {
 /// Where an end sits inside a part.
 ///
 /// Ordered measure first, then staff, then voice, then position within the
-/// voice — close enough to the order the music is played in for "the next stop
-/// after this start" to mean what a reader would expect. A curve running
-/// backwards within one measure across two staves is not paired.
+/// voice: the order spanners are listed in, and, for all but ties, close enough
+/// to the order the music is played in for "the next stop after this start" to
+/// mean what a reader would expect. Such a curve running backwards within one
+/// measure across two staves is not paired.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Place {
     pub measure: usize,
@@ -111,7 +116,16 @@ pub(crate) struct Place {
 /// connects once that thing has an id.
 pub(crate) fn gather(score: &mut Score, curves: Vec<Curves>) {
     for (part, mut curves) in score.parts.iter_mut().zip(curves) {
-        curves.ends.sort_by_key(|end| end.at);
+        // Ties by time, a grace ahead of the note it leads to: voices and
+        // staves are written one after another, and a tie can run from either
+        // to the other. The other curves keep the order of their places, since
+        // an end left without a partner (a slur on a grace note is not read)
+        // would otherwise take a curve of another voice.
+        curves.ends.sort_by_key(|end| {
+            let time =
+                (end.kind == SpannerKind::Tie).then_some((end.onset, end.at.grace.is_none()));
+            (end.at.measure, time, end.at)
+        });
         let places = identify(part);
         let ends = &curves.ends;
         let mut joined: Vec<(SpannerKind, Place, Place, Option<Placement>)> = pair(ends)
