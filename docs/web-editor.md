@@ -37,11 +37,12 @@ white. It changes the screen only; a PDF is always written on paper white. The
 browser remembers the choice.
 
 The palette sets what a click on the page does (select or enter, insert or
-overwrite, the value, note, rest or grace note, the voice). It can be dragged by
-its dots and folded to show only the current tool and value, and the rest or
-grace button while it is on; the browser remembers both. Its controls do not
-take focus on a pointer press, so letter keys still reach the score; Tab reaches
-them from the keyboard.
+overwrite, the value, note, rest or grace note, the voice) and switches on
+[Setting lengths](#setting-lengths), which shares a row with entering. It can be
+dragged by its dots and folded to show only the current tool and value, and the
+rest or grace button while it is on; the browser remembers both. Its controls do
+not take focus on a pointer press, so letter keys still reach the score; Tab
+reaches them from the keyboard.
 
 The interface language is the one stored under `PARAGLIDE_LOCALE` in local
 storage, else the browser's, else English.
@@ -648,6 +649,112 @@ browser then asks for permission. The choice is remembered: on a later visit
 the keyboard is on at once if the permission still stands. The item is there
 only in a browser with Web MIDI, such as Chrome, Edge or Firefox; Safari has
 none.
+
+## Setting lengths
+
+The palette's **set lengths** tool, or `M`, gives notes their lengths one after
+the other: play a melody at one value, press `M`, then press one digit for each
+note. The later notes move by themselves. The desktop app has the same mode, and
+there the current note also sounds.
+
+It is selecting with a few keys changed. The selected note or rest is the
+**current** one, with a caret at its start; a note that a barline cut into tied
+pieces is current as a whole, every piece selected. Clicks, menus, `=`, `-`,
+`N`, Up and Down, slurs, marks and `R` work as while selecting.
+
+`M` starts on the first note of the selected bars; else on the first note entered
+since note entry was last switched on, where nothing or just the last entry is
+selected; else on the selection; else at the caret, or on the first note of the
+page. Where there is no note to start on, the status line says so and nothing
+changes. Escape leaves the current note selected.
+
+| Key | What it does | Current afterwards |
+| --- | --- | --- |
+| a digit | gives the current note or rest that length, without dots | the next note or rest |
+| Right | leaves it as it is | the next |
+| Left | goes back | the one before |
+| `.` or `t` straight after a digit or Right | dots the note just left, or ties it to the next note; again takes that off | stays |
+| `.`, `t` or `9` at any other time | the same on the current note | stays; after `9`, the note after the triplet |
+| `9` straight after a digit or Right | makes a triplet of the note just left and the next two; again takes it off | the note after the triplet |
+| `0` | puts a rest before the current note, of that note's value | the rest |
+| Delete, Shift+Backspace | takes the current note or rest out, and the later music moves up | the next |
+| a MIDI key | gives the current note that pitch; a rest becomes a note | stays |
+| a MIDI key after that | first goes on to the next note, passing rests | that note |
+| Undo, Redo | one key back or forward | as before, or after, that key |
+| `E`, Escape | goes to note entry, or to selecting | |
+
+- At the last note a digit sets it and it stays current, so another digit sets
+  it again. A digit with the value the note has already changes nothing and goes
+  on. Right goes over empty bars to the music after them; a digit does not.
+- A `.` straight after a refused digit does nothing.
+- `t` ties to the next note only where that is the same note, and never back.
+- `9` takes the note, which has no dot, and the next two, rests among them, in
+  one bar and in no tuplet. All three take the note's value.
+- `0` does nothing on a rest, only goes to a rest that already stands before the
+  note, and is refused inside a tuplet.
+- Delete treats ties, syllables and lines as `R` does. Inside a tuplet it leaves
+  a rest.
+- A digit gives a grace note its value, which moves nothing, and then its main
+  note is current.
+- A digit, `.`, `t` or `M` held down acts once, here and everywhere else.
+
+A wrong note is put right by playing the right one and then giving the length.
+Where the rhythm is written first, press `M` on its first note and play the
+pitches one after the other. Playing again without Undo changes the next note.
+One key replaces a chord by one note, and keys held together make a chord; a tied
+note changes with all it is tied to. What a key is written as is described in
+[midi-input.md](midi-input.md#what-a-key-is-written-as). After the last note a
+further key is refused; press `E` to enter more.
+
+### What moves
+
+- The voice of the current note moves, from that note to the next bar that is
+  empty in it: one that lacks the voice or holds only rests with nothing on them.
+  That end is remembered while the mode is on, so a melody played into a gap does
+  not take the music after the gap with it.
+- Rests between notes move along, and rests in a row count as one rest.
+- Music is cut at the barlines there are. Each bar keeps its time signature, a
+  note that comes to cross a barline is written as tied notes, and it is one note
+  again when it no longer does. Rests fill the bar after the last note. A bar
+  left empty gets a whole-bar rest, and loses a second voice.
+- The room is what the rests and empty bars before the next music hold. When it
+  is used up the key is refused: insert measures first. At the end of the score
+  bars are added to every staff, and they stay if the music gets shorter again.
+- Inside a tuplet the tuplet keeps its length and nothing outside it moves; a
+  value that does not fit is refused. A bar in free time grows or shrinks.
+- A key is refused where a tuplet, a two-note tremolo or a rest with a fermata or
+  a clef change would come to stand across a barline, and where bars would have
+  to be added to staves that have different numbers of bars.
+- Starting again in a gap whose last bar already has notes counts the music
+  after the gap as part of what moves. Insert an empty bar first.
+
+| What | Where it goes |
+| --- | --- |
+| Lyrics, slurs, articulations, fingerings, grace notes, hairpins, dynamics, words | with their note |
+| Chord names, tempo, rehearsal marks, segno, coda | stay at their place in the bar, as do marks on rests that give way |
+| A note cut at a barline | the first piece keeps what belongs to the attack; the last keeps the fermata, breath mark and outgoing tie |
+| Pieces that join into one note again | the note keeps the first piece's marks and takes the slurs of the later ones |
+| Octave and trill lines | stay over their notes; no note moves on the page |
+| A clef change inside a bar | with its note |
+| Key and time signatures, barlines, repeats, endings | stay with their bar; notes move across them, pitches stay and accidentals are written again |
+| Another voice or staff | never moves |
+| Written beams | cleared in the bars written, except in free time |
+| Ties | kept while the two notes stay neighbours; a rest put between them takes the tie off |
+
+### What else is selected
+
+The keys above are the mode's only while nothing more than the current note or
+rest is selected. With several notes selected, by Shift-click or a dragged box,
+or with bars selected, keys act as while selecting, on all that is selected, and
+there is no caret; a MIDI key does nothing. Left and Right still belong to the
+mode where notes are selected. A selected mark is deleted by itself. The mode
+goes on afterwards. With nothing selected, only `M`, `E`, Escape, Undo and Redo
+of the keys above do anything.
+
+The palette's value buttons show the current note's value and act as the digits;
+with several notes or bars selected they choose the value of note entry. Insert,
+overwrite, rest, grace and the voices are dimmed. Another document, or a new one,
+ends the mode.
 
 ## Editing text
 

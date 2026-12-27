@@ -1,12 +1,14 @@
 # Entering notes from a MIDI keyboard
 
 In note entry, a key pressed on a connected MIDI keyboard enters its pitch,
-as a click on the staff would. The desktop app takes keys on macOS and Windows,
-and the browser editor where the browser has Web MIDI
+as a click on the staff would. While
+[setting lengths](web-editor.md#setting-lengths) it gives the current note its
+pitch instead. At other times the keyboard does nothing. The desktop app takes
+keys on macOS and Windows, and the browser editor where the browser has Web MIDI
 ([web-editor.md](web-editor.md#entering-notes)).
 
-It is step entry: a note gets the value chosen in the palette or by a digit,
-however long the key is held, and there is no metronome.
+Note entry is step entry: a note gets the value chosen in the palette or by a
+digit, however long the key is held, and there is no metronome.
 
 ## Entering
 
@@ -39,6 +41,15 @@ or out is noticed within about a second; on Windows the first look can take
 about ten seconds, while the system starts its MIDI service. Keys count only
 while the window has the focus and no dialog is open. Velocity, pedals and
 controllers are ignored.
+
+## Lengths after playing
+
+A melody can be played at one value and given its lengths afterwards. `M` after
+playing starts [Setting lengths](web-editor.md#setting-lengths) on the first note
+entered since entry was switched on, in the voice of the latest one, where
+nothing or just the latest note is selected. An arrow key forgets what was
+entered before it, so after one the start is the first note played since. The
+keyboard stays in use in the mode, to put a pitch right.
 
 ## The caret
 
