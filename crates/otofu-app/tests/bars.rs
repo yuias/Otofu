@@ -26,7 +26,7 @@ use otofu_model::{
     Barline, Clef, Command, Event as Music, Id, Instrument, Key as Signature, Measure,
     MeasureAttributes, NoteValue,
 };
-use otofu_session::{BarChange, EntryMode, NewDocument, Reading};
+use otofu_session::{BarChange, EntryMode, NewDocument, Reading, View};
 
 const WINDOW: egui::Vec2 = vec2(1280.0, 800.0);
 
@@ -1142,4 +1142,33 @@ fn the_menu_sets_a_clef_at_a_note() {
     assert_eq!(held_rests(&harness).len(), 1, "premise: one rest");
     assert_eq!(ticked(&harness, treble), None);
     assert_eq!(tick(&harness, BarChange::Clef(Clef::TREBLE)), Some(true));
+}
+
+#[test]
+fn a_gathered_rest_made_notes_keeps_all_its_bars_selected() {
+    let _language = turn();
+    let Some(mut harness) = window() else {
+        return;
+    };
+    let part = harness.state().editor.doc().session().part_views()[0].id;
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .perform(&ctx, Action::ShowView(View::Part(part)));
+    harness.run();
+    // The four empty bars are drawn as one.
+    select(&mut harness, 0, 0);
+    let rests = held_rests(&harness);
+    assert_eq!(rests.len(), 4);
+
+    press(&mut harness, Key::R, Modifiers::NONE);
+    assert_eq!(chords(&harness), 4);
+    assert_eq!(picked(&harness), [(0, 0), (0, 1), (0, 2), (0, 3)]);
+    assert_eq!(harness.state().editor.held().notes.len(), 4);
+
+    // All four go back together.
+    press(&mut harness, Key::R, Modifiers::NONE);
+    assert_eq!(chords(&harness), 0);
+    assert_eq!(picked(&harness), [(0, 0)]);
+    assert_eq!(held_rests(&harness).len(), 4);
 }

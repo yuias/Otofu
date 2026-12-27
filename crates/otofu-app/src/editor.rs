@@ -2440,6 +2440,13 @@ impl Editor {
             Action::Tempo if self.place_marks().is_some() => return Effect::Tempo,
             // The bars stay selected, as places rather than what filled them.
             Action::Delete | Action::Rest if self.bars().is_some() => {
+                // A gathered rest made notes is drawn bar by bar.
+                if action == Action::Rest
+                    && let Some(bars) = self.picks.iter_mut().find_map(|pick| pick.bars.as_mut())
+                    && let Some(range) = self.doc.session().bars_spanned(&bars.range)
+                {
+                    bars.range = range;
+                }
                 let (session, ids) = (self.doc.session(), self.ids());
                 let commands = match action {
                     Action::Delete => session.deletion(&ids),

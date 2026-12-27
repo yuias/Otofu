@@ -349,6 +349,20 @@ impl Session {
         Some(start..end)
     }
 
+    /// `range` with its ends on the first and last measure it covers. An end
+    /// on a gathered rest names its first bar only, which is all the range
+    /// would keep once an edit breaks the rest up.
+    pub fn bars_spanned(&self, range: &BarRange) -> Option<BarRange> {
+        let span = self.span(range)?;
+        let (mut from, mut to) = (range.from, range.to);
+        if from.measure <= to.measure {
+            (from.measure, to.measure) = (span.start, span.end - 1);
+        } else {
+            (from.measure, to.measure) = (span.end - 1, span.start);
+        }
+        Some(BarRange { from, to, ..*range })
+    }
+
     /// How many measures every staff has, or `None` where they differ or there
     /// is no staff.
     pub(super) fn even_len(&self) -> Option<usize> {

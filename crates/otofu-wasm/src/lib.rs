@@ -346,6 +346,19 @@ impl Otofu {
             .transpose()
     }
 
+    /// `range` with its ends on the first and last bar it covers, a gathered
+    /// rest counting as every bar it stands for. Answers nothing where the
+    /// pages no longer draw any of it.
+    #[wasm_bindgen(js_name = barsSpanned)]
+    pub fn bars_spanned(&self, range: &str) -> Result<Option<String>, JsError> {
+        let range: BarRange = serde_json::from_str(range).map_err(refused)?;
+        self.session
+            .bars_spanned(&range)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
     /// Adds as many empty bars as `range` holds, before it or after it, on
     /// every staff. Answers `{"Ok": {commands, select}}`, the batch for `apply`
     /// and the range to select once it is applied, or `{"Err": reason}` where

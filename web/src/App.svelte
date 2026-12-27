@@ -2287,7 +2287,10 @@
   function restToggle() {
     if (!engine || picks.length === 0) return;
     if (heldBars) {
-      carryOut(engine.restToggle(pickedIds));
+      const toggled = engine.restToggle(pickedIds);
+      // A gathered rest made notes is drawn bar by bar.
+      const spanned = engine.barsSpanned(JSON.stringify(heldBars.range));
+      if (toggled) edit(JSON.parse(toggled), spanned ? JSON.parse(spanned) : undefined);
       return;
     }
     const answer = engine.restToggle(pickedIds);
