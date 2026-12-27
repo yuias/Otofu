@@ -2779,3 +2779,28 @@ fn grace_slash_from_the_menu_is_ticked() {
     editor.perform(Action::Undo);
     assert_eq!(editor.doc().session().score(), &before);
 }
+
+#[test]
+fn a_gesture_with_nothing_to_change_leaves_the_document_saved() {
+    let Some(mut editor) = struck(&[60]) else {
+        return;
+    };
+    let file = std::env::temp_dir().join(format!("otofu-nothing-{}.otofu", std::process::id()));
+    editor
+        .doc_mut()
+        .save_to(&file)
+        .expect("the file is written");
+    std::fs::remove_file(&file).expect("the file was written");
+
+    // A stroke goes through a grace note, and the note held is none.
+    editor.perform(Action::Select);
+    editor.perform(Action::GraceSlash);
+    assert!(!editor.doc().unsaved());
+
+    editor.perform(Action::Deselect);
+    editor.perform(Action::Cue);
+    editor.perform(Action::Up);
+    editor.perform(Action::Delete);
+    editor.perform(Action::Rest);
+    assert!(!editor.doc().unsaved());
+}

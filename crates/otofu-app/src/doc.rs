@@ -12,7 +12,7 @@ use otofu_document::{Document, DocumentError, Origin, Sound};
 use otofu_drawlist::Point;
 use otofu_engrave::EngraveOptions;
 use otofu_font::FontLibrary;
-use otofu_model::{EditError, Id};
+use otofu_model::{Command, EditError, Id};
 use otofu_session::{
     Changed, Entry, Graced, History, KeyEntry, KeyEvent, NewDocument, Pressed, Session, View, With,
 };
@@ -201,7 +201,14 @@ impl Doc {
         &self.session
     }
 
-    /// For applying, undoing and redoing; taking it sets the unsaved flag.
+    /// Applies `commands` as one edit; unsaved only if the score took them.
+    pub fn apply(&mut self, commands: Vec<Command>) -> Result<Changed, EditError> {
+        let changed = self.session.apply(commands)?;
+        self.unsaved = true;
+        Ok(changed)
+    }
+
+    /// For edits from outside the editor; taking it sets the unsaved flag.
     pub fn session_mut(&mut self) -> &mut Session {
         self.unsaved = true;
         &mut self.session

@@ -1074,7 +1074,7 @@ impl Editor {
     /// that one undo puts all of it back. The session answers nothing where
     /// the gesture would change nothing, and nothing is sent then.
     fn carry_out(&mut self, commands: Option<Vec<Command>>) -> Option<Changed> {
-        match self.doc.session_mut().apply(commands?) {
+        match self.doc.apply(commands?) {
             Ok(changed) => Some(changed),
             Err(error) => {
                 self.status = Status::Failed(error.to_string());
