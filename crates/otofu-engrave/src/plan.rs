@@ -6275,7 +6275,7 @@ fn widest_grace_head(metrics: &Metrics, chord: &Chord) -> f32 {
     chord
         .graces
         .iter()
-        .map(|grace| metrics.width(grace_head(grace)))
+        .map(|grace| metrics.width(grace_head(metrics, grace)))
         .fold(0.0f32, f32::max)
         * metrics.grace_scale
 }
@@ -6308,11 +6308,11 @@ pub(crate) fn note_head(duration: &Duration, note: &Note) -> &'static str {
     note.head.glyph(drawn_value(duration), note.filled)
 }
 
-/// The glyph a chord is measured and stemmed by.
+/// The glyph a chord is measured by, and its stem placed by.
 ///
 /// The widest of its noteheads, so that a chord whose notes do not agree still
-/// reserves room for all of them and its stem meets the head it is drawn
-/// against rather than a narrower one.
+/// reserves room for all of them. Each head is drawn in its own shape; see
+/// [`chord_heads`].
 pub(crate) fn chord_head(metrics: &Metrics, chord: &Chord) -> &'static str {
     chord
         .notes
@@ -6327,16 +6327,60 @@ pub(crate) fn chord_head(metrics: &Metrics, chord: &Chord) -> &'static str {
         .unwrap_or_else(|| drawn_value(&chord.duration).notehead_glyph())
 }
 
-/// The glyph a grace note is drawn with.
+/// One notehead of a chord as it is drawn.
+struct Head {
+    glyph: &'static str,
+    x: f32,
+    width: f32,
+}
+
+/// The heads of a chord, in the order of its notes and of `positions`.
 ///
-/// A grace is one small chord and is drawn with a single head, so the first of
-/// its notes speaks for the rest; a grace whose notes disagree about their
-/// shape is not something a source writes.
-pub(crate) fn grace_head(grace: &Grace) -> &'static str {
-    match grace.notes.first() {
-        Some(note) => note.head.glyph(grace.value, note.filled),
-        None => grace.value.notehead_glyph(),
-    }
+/// `left` is where the chord's widest head starts. Every head stands against
+/// the stem whatever its width: those on the usual side of it end, or for a
+/// down stem start, where the widest does, and one moved across it for a second
+/// takes its other edge. A stemless chord is set as if it had its stem.
+fn chord_heads(
+    metrics: &Metrics,
+    chord: &Chord,
+    positions: &[i32],
+    stem_up: bool,
+    left: f32,
+    scale: f32,
+) -> Vec<Head> {
+    let column = metrics.width(chord_head(metrics, chord)) * scale;
+    let stem = metrics.stem * scale;
+    chord
+        .notes
+        .iter()
+        .zip(second_displacements(positions, stem_up))
+        .map(|(note, displaced)| {
+            let glyph = note_head(&chord.duration, note);
+            let width = metrics.width(glyph) * scale;
+            let offset = match (stem_up, displaced) {
+                (true, false) => column - width,
+                (true, true) => column - stem,
+                (false, false) => 0.0,
+                (false, true) => stem - width,
+            };
+            Head {
+                glyph,
+                x: left + offset,
+                width,
+            }
+        })
+        .collect()
+}
+
+/// The glyph a run of graces is spaced and stemmed by: the widest of a grace's
+/// noteheads, as for a chord.
+pub(crate) fn grace_head(metrics: &Metrics, grace: &Grace) -> &'static str {
+    grace
+        .notes
+        .iter()
+        .map(|note| note.head.glyph(grace.value, note.filled))
+        .max_by(|a, b| metrics.width(a).total_cmp(&metrics.width(b)))
+        .unwrap_or_else(|| grace.value.notehead_glyph())
 }
 
 /// The glyph a rest is drawn with.
@@ -6874,11 +6918,17 @@ fn accidental_extent(
             StemDirection::Down | StemDirection::None
         ),
     };
-    if down && has_seconds(chord) {
-        metrics.width(chord_head(metrics, chord)) - metrics.stem
-    } else {
-        0.0
+    if !down {
+        return 0.0;
     }
+    let positions: Vec<i32> = chord.notes.iter().map(staffpos::diatonic).collect();
+    chord
+        .notes
+        .iter()
+        .zip(second_displacements(&positions, false))
+        .filter(|(_, displaced)| *displaced)
+        .map(|(note, _)| metrics.width(note_head(&chord.duration, note)) - metrics.stem)
+        .fold(0.0f32, f32::max)
 }
 
 /// The width of an accidental at full size, with the parentheses the source
@@ -11566,7 +11616,6 @@ fn collect_voice_ink(
         let reading = context.readings[index];
         let glyph = chord_head(metrics, chord);
         let scale = chord_scale(metrics, chord);
-        let head_width = metrics.width(glyph) * scale;
         let left = head_left(metrics, glyph, context.positions[index], scale);
         let positions: Vec<i32> = chord
             .notes
@@ -11581,24 +11630,17 @@ fn collect_voice_ink(
             Some(tip) => tip.stem_up,
             None => chord_stem_up(stem, highest, lowest),
         };
-        // The side a second's displaced head lands on, as `emit_chord` has it.
-        let displaced = second_displacements(&positions, stem_up);
+        let heads = chord_heads(metrics, chord, &positions, stem_up, left, scale);
         let stem_thickness = metrics.stem * scale;
-        let across = if stem_up {
-            head_width - stem_thickness
-        } else {
-            stem_thickness - head_width
-        };
-        let (head_above, head_below) = metrics.vertical_extent(glyph);
-        for (note, displaced) in chord.notes.iter().zip(displaced) {
+        for (note, head) in chord.notes.iter().zip(heads) {
             if !note.visible {
                 continue;
             }
-            let head_x = if displaced { left + across } else { left };
+            let (head_above, head_below) = metrics.vertical_extent(head.glyph);
             let y = reading.y(note);
             push(
-                head_x,
-                head_x + head_width,
+                head.x,
+                head.x + head.width,
                 y + head_above * scale,
                 y + head_below * scale,
             );
@@ -11826,25 +11868,10 @@ fn emit_chord(
     // curves belong above them.
     let curve_below = if voices >= 2 { !stem_up } else { stem_up };
 
-    // A displaced notehead crosses the stem, sharing its edge with it.
-    let displaced = second_displacements(&positions, stem_up);
-    let stem_thickness = metrics.stem * scale;
-    let across = if stem_up {
-        head_width - stem_thickness
-    } else {
-        stem_thickness - head_width
-    };
-    let note_x = |index: usize| {
-        if displaced[index] {
-            left + across
-        } else {
-            left
-        }
-    };
-    let dot_column = positions
+    let heads = chord_heads(metrics, chord, &positions, stem_up, left, scale);
+    let dot_column = heads
         .iter()
-        .enumerate()
-        .map(|(index, _)| note_x(index) + head_width)
+        .map(|head| head.x + head.width)
         .fold(left + head_width, f32::max);
     let dot_column = if chord.duration.dots() > 0 {
         dot_column.max(dot_edge)
@@ -11885,7 +11912,11 @@ fn emit_chord(
     for (index, position) in positions.iter().copied().enumerate() {
         let note = &chord.notes[index];
         let y = reading.y(note);
-        let head_x = note_x(index);
+        let Head {
+            glyph,
+            x: head_x,
+            width,
+        } = heads[index];
         // A notehead, its accidental and its dots are the note; the stem, the
         // flag and the ledger lines are the chord's, because one of each is
         // drawn however many notes there are.
@@ -11902,7 +11933,7 @@ fn emit_chord(
                 spanner,
                 staff: curves.staff,
                 left: head_x,
-                right: head_x + head_width,
+                right: head_x + width,
                 y,
                 below: placement.map_or(curve_below, |side| side == Placement::Below),
                 placement,
@@ -11980,13 +12011,23 @@ fn emit_chord(
             chord.tremolo,
         )
     };
+    // Articulations are centred on the head they stand by, which is off the
+    // column's centre where that head is narrower than the widest.
+    let outer = if curve_below { lowest } else { highest };
+    let outer_width = heads
+        .iter()
+        .zip(&positions)
+        .filter(|(_, position)| **position == outer)
+        .map(|(head, _)| head.width)
+        .fold(0.0f32, f32::max);
+    let towards_stem = if stem_up { 0.5 } else { -0.5 };
     let articulation_ink = emit_articulations(
         marks,
         metrics,
         chord,
-        centre,
+        centre + (head_width - outer_width) * towards_stem,
         staff_top,
-        if curve_below { lowest } else { highest },
+        outer,
         !curve_below,
     );
 
@@ -12016,18 +12057,27 @@ fn emit_chord(
 
     // A ledger line has to span every notehead sitting on it, including one
     // that crossed the stem.
-    let ledger_left = positions
-        .iter()
-        .enumerate()
-        .map(|(index, _)| note_x(index))
-        .fold(left, f32::min);
-    let ledger_right = dot_column;
+    let ledger_left = heads.iter().map(|head| head.x).fold(left, f32::min);
+    // Among heads of different widths each line is as long as the heads that
+    // reach it, so that a narrow one does not have it stick out on one side.
+    let mixed = heads.iter().any(|head| head.width != head_width);
     for &ledger in &ledgers {
         let y = staff_top + staffpos::offset(ledger);
+        let (from, to) = if mixed {
+            heads
+                .iter()
+                .zip(&positions)
+                .filter(|(_, position)| staffpos::ledger_positions(**position).contains(&ledger))
+                .fold((f32::MAX, f32::MIN), |(from, to), (head, _)| {
+                    (from.min(head.x), to.max(head.x + head.width))
+                })
+        } else {
+            (ledger_left, dot_column)
+        };
         marks.push(LineMark {
             role: MarkRole::LedgerLine,
-            from: Point::new(ledger_left - metrics.leger_extension * scale, y),
-            to: Point::new(ledger_right + metrics.leger_extension * scale, y),
+            from: Point::new(from - metrics.leger_extension * scale, y),
+            to: Point::new(to + metrics.leger_extension * scale, y),
             thickness: metrics.leger_line,
         });
     }
@@ -12096,8 +12146,8 @@ fn emit_chord(
             curves.spans.glissandi.push(GlissandoAnchor {
                 spanner,
                 staff: curves.staff,
-                left: note_x(index),
-                right: note_x(index) + head_width,
+                left: heads[index].x,
+                right: heads[index].x + heads[index].width,
                 y: reading.y(note),
                 accidental_left: note_accidental_left[index],
                 line,
@@ -12127,14 +12177,14 @@ fn emit_chord(
     // What the slur draws by the note, which the marks stacked on it clear.
     let mut slur_reach = (f32::MAX, f32::MIN);
     if !grace_tips.is_empty() {
-        let heads: Vec<(i32, f32)> = positions
+        let principal_heads: Vec<(i32, f32)> = positions
             .iter()
-            .enumerate()
-            .map(|(index, &position)| (position, note_x(index)))
+            .zip(&heads)
+            .map(|(&position, head)| (position, head.x))
             .collect();
         let principal = GracePrincipal {
             x,
-            heads: &heads,
+            heads: &principal_heads,
             head_width,
             stem_up,
             stem_down: !stem_up && stem_tip.is_some(),
@@ -12158,7 +12208,6 @@ fn emit_chord(
         let ink = chord_ink(
             metrics,
             chord,
-            glyph,
             &reading,
             &positions,
             &ledgers,
@@ -12236,13 +12285,30 @@ fn emit_chord(
         }
         return;
     }
+    // The stem leaves the head at its root where that head's shape has it.
+    let root_heads: Vec<&str> = heads
+        .iter()
+        .zip(&positions)
+        .filter(|(_, position)| **position == if stem_up { lowest } else { highest })
+        .map(|(head, _)| head.glyph)
+        .collect();
     emit_stem(
-        marks, metrics, chord, glyph, x, staff_top, highest, lowest, stem_up, beam_tip, scale,
+        marks,
+        metrics,
+        chord,
+        glyph,
+        &root_heads,
+        x,
+        staff_top,
+        highest,
+        lowest,
+        stem_up,
+        beam_tip,
+        scale,
     );
     let ink = chord_ink(
         metrics,
         chord,
-        glyph,
         &reading,
         &positions,
         &ledgers,
@@ -12425,7 +12491,7 @@ fn emit_graces(
     // Laid out leftwards from the note they ornament, then drawn in playing
     // order, so the first grace stands furthest from it.
     let last_width = chord.graces.last().map_or(0.0, |grace| {
-        metrics.width(grace_head(grace)) * metrics.grace_scale
+        metrics.width(grace_head(metrics, grace)) * metrics.grace_scale
     });
     let first =
         ink_left - GRACE_PRINCIPAL_GAP - last_width - (chord.graces.len() - 1) as f32 * step;
@@ -12455,8 +12521,7 @@ fn emit_graces(
         // group and not to any note of it, which is also where the value a
         // click on one would set is kept.
         let leader = grace.id;
-        let head = grace_head(grace);
-        let width = metrics.width(head) * metrics.grace_scale;
+        let width = metrics.width(grace_head(metrics, grace)) * metrics.grace_scale;
         let head_x = first + index as f32 * step;
         let highest = grace
             .notes
@@ -12484,10 +12549,14 @@ fn emit_graces(
                     rotation: 0,
                 });
             }
+            let head = note.head.glyph(grace.value, note.filled);
+            // A grace's stem is always up, so a narrower head ends where the
+            // widest does.
+            let narrower = width - metrics.width(head) * metrics.grace_scale;
             marks.push(GlyphMark {
                 role: MarkRole::Notehead,
                 glyph: head,
-                position: Point::new(head_x, y),
+                position: Point::new(head_x + narrower, y),
                 scale: metrics.grace_scale,
                 rotation: 0,
             });
@@ -12638,7 +12707,7 @@ fn emit_grace_slur(
         .first()
         .and_then(|grace| grace.notes.first())
         .map_or(chord.id, |note| note.id);
-    let head_width = metrics.width(grace_head(&chord.graces[0])) * metrics.grace_scale;
+    let head_width = metrics.width(grace_head(metrics, &chord.graces[0])) * metrics.grace_scale;
     // The first stem stands at the right edge of the first head.
     let first = tips[0].x + metrics.stem * metrics.grace_scale * 0.5 - head_width;
     let head_x = first + head_width * 0.5;
@@ -13298,7 +13367,6 @@ const FERMATA_GAP: f32 = 0.5;
 fn chord_ink(
     metrics: &Metrics,
     chord: &Chord,
-    glyph: &str,
     reading: &Reading,
     positions: &[i32],
     ledgers: &[i32],
@@ -13309,14 +13377,13 @@ fn chord_ink(
     articulation_ink: (f32, f32),
     scale: f32,
 ) -> (f32, f32) {
-    let (head_above, head_below) = metrics.vertical_extent(glyph);
-    let (head_above, head_below) = (head_above * scale, head_below * scale);
     let mut top = f32::MAX;
     let mut bottom = f32::MIN;
     for note in &chord.notes {
         let y = reading.y(note);
-        top = top.min(y + head_above);
-        bottom = bottom.max(y + head_below);
+        let (head_above, head_below) = metrics.vertical_extent(note_head(&chord.duration, note));
+        top = top.min(y + head_above * scale);
+        bottom = bottom.max(y + head_below * scale);
     }
     for &ledger in ledgers {
         let y = staff_top + staffpos::offset(ledger);
@@ -21007,6 +21074,8 @@ fn emit_stem(
     metrics: &Metrics,
     chord: &Chord,
     notehead: &str,
+    // The heads at the end of the chord the stem starts from.
+    root_heads: &[&str],
     x: f32,
     staff_top: f32,
     highest: i32,
@@ -21016,7 +21085,12 @@ fn emit_stem(
     scale: f32,
 ) {
     let anchor = if stem_up { "stemUpSE" } else { "stemDownNW" };
-    let Some((_, anchor_y)) = metrics.anchor(notehead, anchor) else {
+    let Some(anchor_y) = root_heads
+        .iter()
+        .filter_map(|head| metrics.anchor(head, anchor))
+        .map(|(_, y)| y)
+        .reduce(if stem_up { f32::max } else { f32::min })
+    else {
         return;
     };
     let anchor_y = anchor_y * scale;
@@ -40055,6 +40129,323 @@ mod tests {
                     still.left
                 );
             }
+        });
+    }
+
+    /// The one chord of a bar as engraved: its heads in the order the chord
+    /// lists them, its stem from root to tip, and every mark of the bar.
+    struct DrawnChord {
+        heads: Vec<(&'static str, Point)>,
+        stem: Option<(Point, Point, f32)>,
+        marks: Vec<Mark>,
+    }
+
+    impl DrawnChord {
+        /// The edge of the stem that the heads beside it stand on.
+        fn stem_edge(&self, up: bool) -> f32 {
+            let (from, _, thickness) = self.stem.expect("a stem");
+            from.x + if up { thickness } else { -thickness } * 0.5
+        }
+    }
+
+    /// Engraves a bar holding one chord of `value` with a head of each shape at
+    /// its step and octave, after `change` has had its say.
+    fn drawn_chord(
+        font: &otofu_font::SmuflFont,
+        value: NoteValue,
+        stem: StemDirection,
+        heads: &[(Step, i8, NoteheadShape)],
+        change: impl FnOnce(&mut Chord),
+    ) -> DrawnChord {
+        let notes = heads.iter().map(|&(step, octave, head)| {
+            let mut note = Note::new(Pitch::new(step, 0, octave));
+            note.head = head;
+            note
+        });
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(value));
+        chord.notes = notes.collect();
+        chord.stem = stem;
+        change(&mut chord);
+        let mut score =
+            one_measure_score(TimeSignature::new(4, 4), vec![vec![Event::Chord(chord)]]);
+        score.assign_ids();
+        let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+            unreachable!("the bar holds a chord");
+        };
+        let layout = engrave(
+            &score,
+            font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let marks = layout.pages[0].systems[0].staves[0].measures[0]
+            .marks
+            .clone();
+        let heads = chord
+            .notes
+            .iter()
+            .map(|note| {
+                marks
+                    .iter()
+                    .find_map(|mark| match &mark.kind {
+                        MarkKind::Glyph(glyph)
+                            if glyph.role == MarkRole::Notehead
+                                && mark.source.is_some_and(|source| source.id == note.id) =>
+                        {
+                            Some((glyph.glyph, glyph.position))
+                        }
+                        _ => None,
+                    })
+                    .expect("each note has its head")
+            })
+            .collect();
+        let stem = marks.iter().find_map(|mark| match &mark.kind {
+            MarkKind::Line(line) if line.role == MarkRole::Stem => {
+                Some((line.from, line.to, line.thickness))
+            }
+            _ => None,
+        });
+        DrawnChord { heads, stem, marks }
+    }
+
+    /// That two lengths are the same place on the page.
+    #[track_caller]
+    fn assert_at(found: f32, expected: f32) {
+        assert!(
+            (found - expected).abs() < 1e-3,
+            "found {found}, expected {expected}"
+        );
+    }
+
+    const HI_HAT: (Step, i8, NoteheadShape) = (Step::G, 5, NoteheadShape::X);
+    const SNARE: (Step, i8, NoteheadShape) = (Step::C, 5, NoteheadShape::Normal);
+
+    #[test]
+    fn heads_of_two_shapes_on_an_up_stem_are_each_drawn_against_it() {
+        with_test_font(|font| {
+            let width = |glyph| font.advance_width(glyph).expect("in Bravura");
+            let drawn = drawn_chord(
+                font,
+                NoteValue::Quarter,
+                StemDirection::Up,
+                &[HI_HAT, SNARE],
+                |_| {},
+            );
+            let [(x_glyph, x), (snare_glyph, snare)] = drawn.heads[..] else {
+                panic!("two heads");
+            };
+            assert_eq!([x_glyph, snare_glyph], ["noteheadXBlack", "noteheadBlack"]);
+            assert_at(x.x + width(x_glyph), drawn.stem_edge(true));
+            assert_at(snare.x + width(snare_glyph), drawn.stem_edge(true));
+            let (root, ..) = drawn.stem.unwrap();
+            assert_at(root.y, snare.y - 0.168);
+
+            // The stem leaves an X from its corner, not from where it would
+            // leave the round head above.
+            let drawn = drawn_chord(
+                font,
+                NoteValue::Quarter,
+                StemDirection::Up,
+                &[(Step::F, 4, NoteheadShape::X), SNARE],
+                |_| {},
+            );
+            let (root, ..) = drawn.stem.unwrap();
+            assert_at(root.y, drawn.heads[0].1.y - 0.444);
+        });
+    }
+
+    #[test]
+    fn heads_of_two_shapes_on_a_down_stem_start_at_it() {
+        with_test_font(|font| {
+            let drawn = drawn_chord(
+                font,
+                NoteValue::Quarter,
+                StemDirection::Down,
+                &[HI_HAT, SNARE],
+                |_| {},
+            );
+            let [(x_glyph, x), (snare_glyph, snare)] = drawn.heads[..] else {
+                panic!("two heads");
+            };
+            assert_eq!([x_glyph, snare_glyph], ["noteheadXBlack", "noteheadBlack"]);
+            assert_at(x.x, drawn.stem_edge(false));
+            assert_at(snare.x, drawn.stem_edge(false));
+            let (root, ..) = drawn.stem.unwrap();
+            assert_at(root.y, x.y + 0.44);
+        });
+    }
+
+    #[test]
+    fn a_narrower_head_across_the_stem_of_a_second_still_touches_it() {
+        with_test_font(|font| {
+            let width = |glyph| font.advance_width(glyph).expect("in Bravura");
+            let second = [
+                (Step::C, 5, NoteheadShape::X),
+                (Step::D, 5, NoteheadShape::Normal),
+            ];
+            let up = drawn_chord(font, NoteValue::Quarter, StemDirection::Up, &second, |_| {});
+            let [(x_glyph, x), (_, round)] = up.heads[..] else {
+                panic!("two heads");
+            };
+            assert_eq!(x_glyph, "noteheadXBlack");
+            assert_at(x.x + width(x_glyph), up.stem_edge(true));
+            assert_at(round.x, up.stem_edge(false));
+
+            let down = drawn_chord(
+                font,
+                NoteValue::Quarter,
+                StemDirection::Down,
+                &second,
+                |_| {},
+            );
+            let [(x_glyph, x), (_, round)] = down.heads[..] else {
+                panic!("two heads");
+            };
+            assert_eq!(x_glyph, "noteheadXBlack");
+            assert_at(round.x, down.stem_edge(false));
+            assert_at(x.x + width(x_glyph), round.x + down.stem.unwrap().2);
+        });
+    }
+
+    #[test]
+    fn whole_notes_of_two_shapes_align_on_the_side_a_stem_would_take() {
+        with_test_font(|font| {
+            let width = |glyph| font.advance_width(glyph).expect("in Bravura");
+            let drawn = drawn_chord(
+                font,
+                NoteValue::Whole,
+                StemDirection::Automatic,
+                &[(Step::F, 4, NoteheadShape::X), SNARE],
+                |_| {},
+            );
+            let [(x_glyph, x), (round_glyph, round)] = drawn.heads[..] else {
+                panic!("two heads");
+            };
+            assert_eq!([x_glyph, round_glyph], ["noteheadXWhole", "noteheadWhole"]);
+            assert!(drawn.stem.is_none());
+            assert_at(x.x + width(x_glyph), round.x + width(round_glyph));
+        });
+    }
+
+    #[test]
+    fn a_circled_x_in_a_chord_takes_its_ledger_line_and_staccato_to_itself() {
+        with_test_font(|font| {
+            let width = |glyph| font.advance_width(glyph).expect("in Bravura");
+            let drawn = drawn_chord(
+                font,
+                NoteValue::Quarter,
+                StemDirection::Up,
+                &[(Step::A, 5, NoteheadShape::CircleX), SNARE],
+                |_| {},
+            );
+            let [(circled_glyph, circled), (snare_glyph, snare)] = drawn.heads[..] else {
+                panic!("two heads");
+            };
+            assert_eq!(circled_glyph, "noteheadCircleX");
+            assert_at(
+                circled.x + width(circled_glyph),
+                snare.x + width(snare_glyph),
+            );
+            let ledger = drawn
+                .marks
+                .iter()
+                .find_map(|mark| match &mark.kind {
+                    MarkKind::Line(line) if line.role == MarkRole::LedgerLine => Some(line),
+                    _ => None,
+                })
+                .expect("A5 stands on a ledger line");
+            assert_at(ledger.from.x, circled.x - 0.25);
+            assert_at(ledger.to.x, circled.x + width(circled_glyph) + 0.25);
+
+            let drawn = drawn_chord(
+                font,
+                NoteValue::Quarter,
+                StemDirection::Up,
+                &[(Step::F, 4, NoteheadShape::CircleX), SNARE],
+                |chord| chord.articulations.push(Articulation::Staccato),
+            );
+            let dot = drawn
+                .marks
+                .iter()
+                .find_map(|mark| match &mark.kind {
+                    MarkKind::Glyph(glyph) if glyph.role == MarkRole::Articulation => Some(glyph),
+                    _ => None,
+                })
+                .expect("a staccato");
+            assert_at(
+                dot.position.x + width(dot.glyph) * 0.5,
+                drawn.heads[0].1.x + width("noteheadCircleX") * 0.5,
+            );
+        });
+    }
+
+    #[test]
+    fn a_flagged_chord_of_two_shapes_hangs_its_flag_on_the_one_stem() {
+        with_test_font(|font| {
+            let width = |glyph| font.advance_width(glyph).expect("in Bravura");
+            let drawn = drawn_chord(
+                font,
+                NoteValue::Eighth,
+                StemDirection::Up,
+                &[(Step::D, 4, NoteheadShape::X), SNARE],
+                |_| {},
+            );
+            let [(x_glyph, x), (round_glyph, round)] = drawn.heads[..] else {
+                panic!("two heads");
+            };
+            assert_eq!([x_glyph, round_glyph], ["noteheadXBlack", "noteheadBlack"]);
+            assert_at(x.x + width(x_glyph), round.x + width(round_glyph));
+            let (root, tip, thickness) = drawn.stem.unwrap();
+            assert_at(root.y, x.y - 0.444);
+            let flag = drawn
+                .marks
+                .iter()
+                .find_map(|mark| match &mark.kind {
+                    MarkKind::Glyph(glyph) if glyph.role == MarkRole::Flag => Some(glyph),
+                    _ => None,
+                })
+                .expect("an eighth has a flag");
+            assert_at(flag.position.x, tip.x - thickness * 0.5);
+        });
+    }
+
+    #[test]
+    fn grace_heads_of_two_shapes_are_each_drawn() {
+        with_test_font(|font| {
+            let drawn = drawn_chord(
+                font,
+                NoteValue::Quarter,
+                StemDirection::Up,
+                &[SNARE],
+                |chord| {
+                    let mut grace = Grace::single(Pitch::new(Step::C, 0, 5), NoteValue::Eighth);
+                    let mut hi_hat = Note::new(Pitch::new(Step::G, 0, 5));
+                    hi_hat.head = NoteheadShape::CircleX;
+                    grace.notes.push(hi_hat);
+                    chord.graces.push(grace);
+                },
+            );
+            let scale = Metrics::new(font, &otofu_font::NominalText)
+                .with_grace_size(EngraveOptions::default().graces.size)
+                .grace_scale;
+            let graces: Vec<(&str, f32)> = drawn
+                .marks
+                .iter()
+                .filter_map(|mark| match &mark.kind {
+                    MarkKind::Glyph(glyph)
+                        if glyph.role == MarkRole::Notehead && glyph.scale < 1.0 =>
+                    {
+                        let width = font.advance_width(glyph.glyph).expect("in Bravura");
+                        Some((glyph.glyph, glyph.position.x + width * scale))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let [(first, right), (second, other_right)] = graces[..] else {
+                panic!("two grace heads: {graces:?}");
+            };
+            assert_eq!([first, second], ["noteheadBlack", "noteheadCircleX"]);
+            assert_at(other_right, right);
         });
     }
 }
