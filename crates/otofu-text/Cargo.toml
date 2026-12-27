@@ -1,0 +1,10 @@
+[package]
+name = "otofu-text"
+description = "Scores as text, and checks of their music"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+otofu-model.workspace = true
+serde.workspace = true

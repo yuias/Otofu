@@ -5,7 +5,50 @@ use std::collections::{HashMap, HashSet};
 
 use crate::duration::Beats;
 use crate::pitch::{Accidental, Step};
-use crate::score::{Event, Id, Key, Measure, Note, Staff, TimeSignature};
+use crate::score::{
+    Clef, ClefShape, Event, Id, Key, Measure, Note, Part, Score, SpannerKind, Staff, TimeSignature,
+};
+
+impl Part {
+    /// The notes a tie leads to.
+    pub fn tied_to(&self) -> HashSet<Id> {
+        self.spanners
+            .iter()
+            .filter(|spanner| spanner.kind == SpannerKind::Tie)
+            .map(|spanner| spanner.to)
+            .collect()
+    }
+}
+
+impl Score {
+    /// Calls `visit` on every pitched note with the sign the page needs on it,
+    /// as [`Measure::read_signs`] has it, walking each staff under the key and
+    /// metre in force. A drum takes none, so percussion staves are passed over.
+    pub fn read_signs(&mut self, mut visit: impl FnMut(&mut Note, Option<Accidental>)) {
+        for part in &mut self.parts {
+            let tied = part.tied_to();
+            for staff in &mut part.staves {
+                let mut key = Key::default();
+                let mut time = TimeSignature::new(4, 4);
+                let mut clef = Clef::TREBLE;
+                for measure in &mut staff.measures {
+                    if let Some(stated) = &measure.attributes.key {
+                        key = stated.clone();
+                    }
+                    if let Some(stated) = &measure.attributes.time {
+                        time = stated.clone();
+                    }
+                    clef = measure.attributes.clef.unwrap_or(clef);
+                    // Some imports write a drum staff with pitched notes.
+                    if clef.shape == ClefShape::Percussion {
+                        continue;
+                    }
+                    measure.read_signs(&key, &time, &tied, &mut visit);
+                }
+            }
+        }
+    }
+}
 
 impl Staff {
     /// Sets every note's printed accidental, walking the staff's measures in
@@ -162,9 +205,7 @@ mod tests {
     use super::*;
     use crate::duration::{Duration, NoteValue};
     use crate::pitch::Pitch;
-    use crate::score::{
-        Chord, Grace, Measure, MeasureAttributes, Score, Spanner, SpannerKind, Voice,
-    };
+    use crate::score::{Chord, Grace, Measure, MeasureAttributes, Spanner, Voice};
 
     fn measure_of(number: u32, key: Option<Key>, pitches: &[Pitch]) -> Measure {
         let mut measure = Measure::new(number);

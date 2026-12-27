@@ -27,4 +27,5 @@ otofu-formats.workspace = true
 otofu-model.workspace = true
 otofu-render-pdf.workspace = true
 otofu-render-svg.workspace = true
+otofu-text.workspace = true
 serde_json.workspace = true

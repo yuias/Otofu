@@ -58,6 +58,12 @@ Commands: `render`, `inspect`, `new`, `save`, `export`, `lint`, `fix`. Run
 `cargo run -p otofu-cli -- help <command>` for options. Layout flags are
 described in [docs/page-layout.md](docs/page-layout.md).
 
+`lint` reads any file the other commands read and reports what is wrong with its
+music: bars of the wrong length, ties and tuplets that do not work out, notes
+printed without a sign they need, and more. In a `.otofu` file it also checks
+the structure. It exits with 1 on an error, not on a hint. `--json` prints one
+object a finding, and `--overlaps` adds marks that stand on one another.
+
 To include the `.musx` reader, build with `--features musx`.
 
 ## Browser editor
@@ -164,6 +170,7 @@ see [docs/formats.md](docs/formats.md).
 | `otofu-audio` | Turns a performance into what the `nod` engine plays; kept out of the engine crates |
 | `otofu-midi-input` | Finds the connected MIDI keyboards and hands over their keys; kept out of the engine crates |
 | `otofu-session` | A document being edited: pages, undo stacks, hit testing |
+| `otofu-text` | Scores in words, for the command line: findings, names of places and checks of the music |
 | `otofu-cli` | The `otofu` command |
 | `otofu-app` | The desktop editor |
 | `otofu-wasm` | The engine as called from JavaScript |

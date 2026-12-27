@@ -12,8 +12,8 @@ use otofu_drawlist::Point;
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos;
 use otofu_model::{
-    Accidental, Beats, Chord, Clef, ClefShape, Command, Duration, EditError, Event, EventAt, Grace,
-    Id, Key, Located, Measure, Note, NotePlacement, NoteValue, Part, Pitch, Rest, Score, Spanner,
+    Accidental, Beats, Chord, ClefShape, Command, Duration, EditError, Event, EventAt, Grace, Id,
+    Key, Located, Measure, Note, NotePlacement, NoteValue, Part, Pitch, Rest, Score, Spanner,
     SpannerKind, Step, TimeSignature, Voice,
     percussion::{DRUM_KEYS, drum},
 };
@@ -961,7 +961,7 @@ pub(crate) fn sign_context(
     HashSet<Id>,
     impl Iterator<Item = (&Measure, Key, TimeSignature)>,
 ) {
-    let tied = tied_to(&score.parts[part].spanners);
+    let tied = score.parts[part].tied_to();
     let mut key = Key::default();
     let mut time = TimeSignature::new(4, 4);
     let measures = score.parts[part].staves[staff]
@@ -983,42 +983,12 @@ pub(crate) fn sign_context(
 /// and the sign. A hidden note and a drum take none.
 pub(crate) fn lacking_signs(score: &mut Score) -> BTreeMap<Id, (NotePlacement, Accidental)> {
     let mut lacking = BTreeMap::new();
-    for part in &mut score.parts {
-        let tied = tied_to(&part.spanners);
-        for staff in &mut part.staves {
-            let mut key = Key::default();
-            let mut time = TimeSignature::new(4, 4);
-            let mut clef = Clef::TREBLE;
-            for measure in &mut staff.measures {
-                if let Some(stated) = &measure.attributes.key {
-                    key = stated.clone();
-                }
-                if let Some(stated) = &measure.attributes.time {
-                    time = stated.clone();
-                }
-                clef = measure.attributes.clef.unwrap_or(clef);
-                // Some imports write a drum staff with pitched notes.
-                if clef.shape == ClefShape::Percussion {
-                    continue;
-                }
-                measure.read_signs(&key, &time, &tied, |note, sign| {
-                    if let (true, None, Some(sign)) = (note.visible, note.accidental, sign) {
-                        lacking.insert(note.id, (note.placement, sign));
-                    }
-                });
-            }
+    score.read_signs(|note, sign| {
+        if let (true, None, Some(sign)) = (note.visible, note.accidental, sign) {
+            lacking.insert(note.id, (note.placement, sign));
         }
-    }
+    });
     lacking
-}
-
-/// The notes a tie leads to.
-fn tied_to(spanners: &[Spanner]) -> HashSet<Id> {
-    spanners
-        .iter()
-        .filter(|spanner| spanner.kind == SpannerKind::Tie)
-        .map(|spanner| spanner.to)
-        .collect()
 }
 
 /// Every note of a measure, graces included.

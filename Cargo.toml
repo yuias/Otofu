@@ -22,6 +22,7 @@ otofu-document = { path = "crates/otofu-document" }
 otofu-render-svg = { path = "crates/otofu-render-svg" }
 otofu-render-pdf = { path = "crates/otofu-render-pdf" }
 otofu-session = { path = "crates/otofu-session" }
+otofu-text = { path = "crates/otofu-text" }
 otofu-playback = { path = "crates/otofu-playback" }
 otofu-audio = { path = "crates/otofu-audio" }
 otofu-midi-input = { path = "crates/otofu-midi-input" }

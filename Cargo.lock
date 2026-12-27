@@ -3100,6 +3100,7 @@ dependencies = [
  "otofu-model",
  "otofu-render-pdf",
  "otofu-render-svg",
+ "otofu-text",
  "serde_json",
 ]
 
@@ -3279,6 +3280,14 @@ dependencies = [
  "otofu-playback",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "otofu-text"
+version = "0.1.0"
+dependencies = [
+ "otofu-model",
+ "serde",
 ]
 
 [[package]]

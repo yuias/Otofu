@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use otofu_document::{
-    Document, Opened, Origin, VERSION, apply_source_layout, part_options, source_layout_of,
+    Document, Opened, Origin, Problem, VERSION, apply_source_layout, part_options, source_layout_of,
 };
 use otofu_drawlist::PageSize;
 use otofu_engrave::metrics::Metrics;
@@ -17,7 +17,8 @@ use otofu_engrave::{
 };
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_format::SourceLayout;
-use otofu_model::{Blank, DirectionKind, Id, Instrument, Key, Score, TimeSignature};
+use otofu_model::{Blank, DirectionKind, Id, Instrument, Key, Located, Score, TimeSignature};
+use otofu_text::{Finding, Severity};
 
 #[derive(Debug, Parser)]
 #[command(name = "otofu", version, about = "Engrave music notation")]
@@ -51,11 +52,14 @@ enum Command {
     /// The output's extension chooses the format, and the page settings the
     /// document holds are written with the music.
     Export(ExportArgs),
-    /// Report everything structurally wrong with a saved document.
+    /// Report what is wrong with a score: in a saved document its structure,
+    /// and in any file this build reads its music.
     ///
-    /// Exits with a failure when anything is wrong, so a script can lean on
-    /// it. What it checks is structure — ids, and curves ending on something
-    /// of the right sort — and never whether the music is what was meant.
+    /// Structure is ids, and curves ending on something of the right sort.
+    /// Music is what can be told without knowing what was meant: bars of the
+    /// wrong length, ties and tuplets that do not work out, a note printed
+    /// without the sign it needs. Errors make it exit with a failure, so a
+    /// script can lean on it; hints do not.
     Lint(LintArgs),
     /// Put right what `lint` found, as far as it can be put right.
     ///
@@ -195,8 +199,20 @@ struct ExportArgs {
 
 #[derive(Debug, Args)]
 struct LintArgs {
-    /// Saved document to check.
+    /// A saved document, or a file in any format this build reads.
     input: PathBuf,
+    /// Print one JSON object a line for each finding, and nothing else.
+    #[arg(long)]
+    json: bool,
+    /// Also engrave the score and report the marks that `inspect --overlaps`
+    /// finds standing on one another.
+    #[arg(long)]
+    overlaps: bool,
+    /// Directory holding the font assets; defaults to the usual locations
+    /// relative to the working directory and the executable. Only read with
+    /// `--overlaps`.
+    #[arg(long)]
+    assets: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -486,20 +502,132 @@ fn warn_if_newer(path: &Path, origin: Origin) {
 }
 
 fn lint(args: LintArgs) -> Result<()> {
-    let document = read_document(&args.input)?.document;
-    let problems = otofu_document::lint(&document.score);
-    if problems.is_empty() {
-        println!("{}: nothing wrong", args.input.display());
+    // A saved document is read without the checks `open` makes, which are
+    // what is to be reported. Another format is read into a sound score.
+    let (document, problems) = if is_document(&args.input) {
+        let document = read_document(&args.input)?.document;
+        let problems = otofu_document::lint(&document.score);
+        (document, problems)
+    } else {
+        (
+            read_input(&args.input, &LayoutArgs::default())?.0,
+            Vec::new(),
+        )
+    };
+    let score = &document.score;
+
+    let mut findings: Vec<Finding> = problems
+        .iter()
+        .map(|problem| structure_finding(score, problem))
+        .collect();
+    findings.extend(otofu_text::check(score));
+    if args.overlaps {
+        // The engraver is only given a score that would open.
+        if problems.is_empty() {
+            findings.extend(overlap_findings(&document, args.assets.as_deref())?);
+        } else {
+            eprintln!(
+                "{}: overlaps are not looked for until the structure is sound",
+                args.input.display()
+            );
+        }
+    }
+
+    for finding in &findings {
+        match args.json {
+            true => println!("{}", serde_json::to_string(finding)?),
+            false => println!("{finding}"),
+        }
+    }
+    let errors = findings
+        .iter()
+        .filter(|finding| finding.severity == Severity::Error)
+        .count();
+    let hints = findings.len() - errors;
+    if errors == 0 {
+        if !args.json {
+            match hints {
+                0 => println!("{}: nothing wrong", args.input.display()),
+                _ => println!("{}: {hints} hint(s)", args.input.display()),
+            }
+        }
         return Ok(());
     }
-    for problem in &problems {
-        println!("{problem}");
-    }
+    let remedy = match problems.is_empty() {
+        true => "",
+        false => "; `otofu fix` puts right what it can of the structure",
+    };
     bail!(
-        "{}: {} problem(s); `otofu fix` puts right what it can",
-        args.input.display(),
-        problems.len()
+        "{}: {errors} error(s), {hints} hint(s){remedy}",
+        args.input.display()
     )
+}
+
+/// A structural problem in the shape of every other finding, placed in its bar
+/// where it is inside one.
+fn structure_finding(score: &Score, problem: &Problem) -> Finding {
+    let message = problem.to_string().replace("\n  at ", " at ");
+    let finding = Finding::error("structure", message);
+    let (part, staff, measure) = match problem.at {
+        Located::Measure {
+            part,
+            staff,
+            measure,
+        } => (part, staff, measure),
+        Located::Chord(at)
+        | Located::Rest(at)
+        | Located::Note { event: at, .. }
+        | Located::Grace { event: at, .. }
+        | Located::GraceNote { event: at, .. } => (at.part, at.staff, at.measure),
+        _ => return finding,
+    };
+    finding.at_bar(score, measure).on_staff(score, part, staff)
+}
+
+/// What `inspect --overlaps` finds, as hints that name bars.
+fn overlap_findings(document: &Document, assets: Option<&Path>) -> Result<Vec<Finding>> {
+    let score = &document.score;
+    let options = &document.options;
+    let assets = assets_dir(assets)?;
+    let font = load_font(&assets)?;
+    let mut fonts = FontLibrary::new();
+    for text in text_fonts(&assets, &[], options.lyrics.family.as_deref()) {
+        fonts.insert_text(text);
+    }
+    let layout = engrave(score, &font, &fonts, options);
+    let metrics = Metrics::with_lines(&font, &fonts, &options.lines);
+
+    Ok(overlaps(&layout, &metrics)
+        .into_iter()
+        .map(|found| {
+            let (class, label) = (found.a.0.name(), &found.a.1);
+            let what = match &found.b {
+                Some((other, other_label)) => format!(
+                    "{class} \"{label}\" overlaps {} \"{other_label}\" by {:.2} spaces",
+                    other.name(),
+                    found.amount
+                ),
+                None => format!(
+                    "{class} \"{label}\" stands {:.2} spaces past the right edge of its system",
+                    found.amount
+                ),
+            };
+            let finding = Finding::hint("overlap", format!("{what} on page {}", found.page));
+            // The report counts staves and names bars as the page shows them,
+            // and the layout says which those are in the score.
+            let staff =
+                &layout.pages[found.page - 1].systems[found.system - 1].staves[found.staff - 1];
+            let finding = match staff
+                .measures
+                .iter()
+                .find(|measure| measure.number == found.measure)
+            {
+                Some(measure) => finding.at_bar(score, measure.index),
+                None => finding,
+            };
+            finding.on_staff(score, staff.part, staff.staff)
+        })
+        .collect())
 }
 
 fn fix(args: FixArgs) -> Result<()> {
@@ -794,6 +922,11 @@ fn read_score(path: &Path) -> Result<(Score, SourceLayout)> {
     Ok((imported.score, imported.layout))
 }
 
+fn is_document(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("otofu"))
+}
+
 /// Reads what a command works on: a saved document with its own settings, or
 /// a file in any other format with the settings the layout flags make of what
 /// the file declares. The layout flags change a document only where they name
@@ -802,10 +935,7 @@ fn read_score(path: &Path) -> Result<(Score, SourceLayout)> {
 /// The [`SourceLayout`] is what the file declared, or what the document's
 /// settings would write as one.
 fn read_input(path: &Path, layout: &LayoutArgs) -> Result<(Document, SourceLayout)> {
-    let is_document = path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("otofu"));
-    if is_document {
+    if is_document(path) {
         let bytes =
             std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
         let opened = Document::file_text(&bytes)
