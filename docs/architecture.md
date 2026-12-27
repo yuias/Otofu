@@ -46,3 +46,18 @@ through a thin layer: JSON in, a call, JSON out.
 
 The bindings are generated into `web/src/wasm` by `scripts/build-wasm.sh` and
 are not committed.
+
+## Files the desktop app saves
+
+Another program, such as the command line, may write a `.otofu` file while the
+desktop app has it open. The app does not watch the file, reload it or merge
+it. It keeps the bytes it last read or wrote, and Save compares the file with
+them: where they differ, it asks whether to replace the file, save under another
+name or cancel. This holds for the save offered on closing too. The contents are
+compared, not the modification time and size, which can stay the same across a
+change. A file that is gone is written, and Save As asks only what the system's
+save panel asks.
+
+Nothing is locked, so what another program writes between the comparison and the
+app's own write is lost. So is what it writes while the question is open, if the
+answer is to replace the file.

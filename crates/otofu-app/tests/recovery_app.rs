@@ -13,6 +13,7 @@ use eframe::egui::{self, Key, Theme, ViewportCommand, ViewportId, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use otofu_app::{
     App,
+    actions::Action,
     assets::Fonts,
     i18n::{Locale, Msg, tr, trf},
     prefs::Prefs,
@@ -188,6 +189,38 @@ fn a_copy_left_behind_is_offered_and_restored() {
     let kept = scratch.copies();
     assert_eq!(kept.len(), 1);
     assert_ne!(kept, left_behind, "the old copy was not replaced");
+}
+
+#[test]
+fn a_restored_copy_is_saved_over_its_original() {
+    let scratch = Scratch::new("over-original");
+    leave_copy(&scratch.0, "Sonata.otofu");
+    let original = scratch.path("Sonata.otofu");
+    fs::write(&original, edited_document("Changed since")).unwrap();
+    let Some(mut harness) = harness(&scratch.0) else {
+        return;
+    };
+    harness.run();
+    harness.get_by_label(tr(Msg::RecoverRestore)).click();
+    harness.run();
+
+    // A restored document has no file, so the save asks where to write, and
+    // the panel is what asks about replacing the file picked.
+    let answer = original.clone();
+    harness
+        .state_mut()
+        .set_save_panel(move |_| Some(answer.clone()));
+    let ctx = harness.ctx.clone();
+    harness.state_mut().perform(&ctx, Action::Save);
+    harness.run();
+    assert!(!harness.state().asking());
+    assert!(!harness.state().editor.doc().unsaved());
+    assert_eq!(fs::read(&original).unwrap(), edited_document("Left behind"));
+
+    // From here on the file is the document's own.
+    harness.state_mut().perform(&ctx, Action::Save);
+    harness.run();
+    assert!(!harness.state().asking());
 }
 
 #[test]

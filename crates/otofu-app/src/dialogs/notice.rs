@@ -1,6 +1,7 @@
 //! The notices and prompts that ask nothing beyond a button: the newer-file
-//! notice, the confirm before saving over an older file, the unsaved-changes
-//! prompt, the offer of a recovery copy, and a failure to read or write a file.
+//! notice, the confirm before saving over an older file, the one before saving
+//! over a file that changed, the unsaved-changes prompt, the offer of a
+//! recovery copy, and a failure to read or write a file.
 
 use eframe::egui::{self, Align, Id, Layout, Modal, RichText, Theme};
 
@@ -18,6 +19,8 @@ pub enum Notice<'a> {
     /// Saving would replace a file older builds can read with one they may
     /// not.
     Older,
+    /// Saving would replace what another program wrote to the file.
+    Changed { name: &'a str },
     /// The document has edits that closing or replacing it would lose.
     Unsaved { name: &'a str },
     /// A copy of unsaved edits was left by an Otofu that did not close.
@@ -36,6 +39,8 @@ pub enum Answer {
     DontSave,
     Restore,
     Discard,
+    Replace,
+    SaveAs,
     Cancel,
 }
 
@@ -51,6 +56,10 @@ pub fn show(ctx: &egui::Context, notice: Notice<'_>) -> Option<Answer> {
             tr(Msg::VersionOlderTitle).to_owned(),
             Some(tr(Msg::VersionOlderBody)),
         ),
+        Notice::Changed { name } => (
+            trf(Msg::AppChangedTitle, &[("name", name)]),
+            Some(tr(Msg::AppChangedBody)),
+        ),
         Notice::Unsaved { name } => (
             trf(Msg::AppUnsavedTitle, &[("name", name)]),
             Some(tr(Msg::AppUnsavedBody)),
@@ -63,7 +72,10 @@ pub fn show(ctx: &egui::Context, notice: Notice<'_>) -> Option<Answer> {
     };
     let way_out = match notice {
         Notice::Newer | Notice::Failed(_) => Answer::Ok,
-        Notice::Older | Notice::Unsaved { .. } | Notice::Recover { .. } => Answer::Cancel,
+        Notice::Older
+        | Notice::Changed { .. }
+        | Notice::Unsaved { .. }
+        | Notice::Recover { .. } => Answer::Cancel,
     };
 
     let mut answer = None;
@@ -97,6 +109,18 @@ pub fn show(ctx: &egui::Context, notice: Notice<'_>) -> Option<Answer> {
                         }
                         if text_button(ui, tr(Msg::VersionCancel)).clicked() {
                             answer = Some(Answer::Cancel);
+                        }
+                    }
+                    // The main button keeps both files.
+                    Notice::Changed { .. } => {
+                        if primary_button(ui, tr(Msg::AppChangedSaveAs), &[]).clicked() {
+                            answer = Some(Answer::SaveAs);
+                        }
+                        if text_button(ui, tr(Msg::AppChangedCancel)).clicked() {
+                            answer = Some(Answer::Cancel);
+                        }
+                        if text_button(ui, tr(Msg::AppChangedReplace)).clicked() {
+                            answer = Some(Answer::Replace);
                         }
                     }
                     Notice::Unsaved { .. } => {

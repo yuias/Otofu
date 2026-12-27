@@ -632,6 +632,22 @@ fn japanese_notices() {
             &format!("japanese_prompt_unsaved_{name}"),
         );
 
+        // Saving over a file that another program changed.
+        let changed = dir.write("song.otofu", saved_as_version(VERSION).as_bytes());
+        let mut harness = window(theme, NOTICE, &fonts, |app| {
+            app.open_path(&changed).unwrap()
+        });
+        dir.write("song.otofu", b"changed");
+        perform(&mut harness, Action::Save);
+        harness.get_by_label(&trf(Msg::AppChangedTitle, &[("name", "song.otofu")]));
+        harness.get_by_label(tr(Msg::AppChangedBody));
+        settle(&mut harness);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_prompt_changed_{name}"),
+        );
+
         // A copy of unsaved edits left by an Otofu that did not close.
         let mut harness = window(theme, NOTICE, &fonts, |app| app.attach_recovery(&copies));
         harness.get_by_label(&trf(Msg::RecoverTitle, &[("name", "Sonata.otofu")]));

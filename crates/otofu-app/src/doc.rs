@@ -82,16 +82,23 @@ pub struct Doc {
     session: Session,
     text: Arc<FontLibrary>,
     origin: Origin,
-    path: Option<PathBuf>,
+    file: Option<OnDisk>,
     name: String,
     unsaved: bool,
+}
+
+/// The file a document is saved to, and what it held when this app last read
+/// or wrote it, which tells a change made by another program.
+struct OnDisk {
+    path: PathBuf,
+    bytes: Vec<u8>,
 }
 
 impl Doc {
     fn start(
         document: Document,
         origin: Origin,
-        path: Option<PathBuf>,
+        file: Option<OnDisk>,
         name: String,
         fonts: &Fonts,
     ) -> Doc {
@@ -100,7 +107,7 @@ impl Doc {
             session: Session::open(document, fonts.music(), Box::new(text.clone())),
             text,
             origin,
-            path,
+            file,
             name,
             unsaved: false,
         }
@@ -123,15 +130,13 @@ impl Doc {
         };
 
         if matches!(extension.as_str(), "otofu" | "json") {
-            let text = Document::file_text(&fs::read(path).map_err(read)?)?;
-            let opened = Document::open(&text)?;
-            let doc = Doc::start(
-                opened.document,
-                opened.origin,
-                Some(path.to_owned()),
-                name,
-                fonts,
-            );
+            let bytes = fs::read(path).map_err(read)?;
+            let opened = Document::open(&Document::file_text(&bytes)?)?;
+            let file = OnDisk {
+                path: path.to_owned(),
+                bytes,
+            };
+            let doc = Doc::start(opened.document, opened.origin, Some(file), name, fonts);
             return Ok(Opening::Ready(doc));
         }
 
@@ -342,13 +347,43 @@ impl Doc {
 
     /// None for a new or imported document: Save then acts as Save As.
     pub fn save_target(&self) -> Option<&Path> {
-        self.path.as_deref()
+        self.file.as_ref().map(|file| file.path.as_path())
     }
 
     /// Writes the file, sets the path, and clears the unsaved flag.
     pub fn save_to(&mut self, path: &Path) -> io::Result<()> {
-        fs::write(path, self.session.document().to_file())?;
-        self.path = Some(path.to_owned());
+        let bytes = self.session.document().to_file();
+        self.write(path, bytes)
+    }
+
+    /// [`Doc::save_to`], unless `path` is the document's own file and another
+    /// program has changed it: then nothing is written and `false` comes back.
+    /// A file that is gone is written.
+    pub fn save_if_unchanged(&mut self, path: &Path) -> io::Result<bool> {
+        // Built before the file is read, so that only the write itself comes
+        // after the check.
+        let bytes = self.session.document().to_file();
+        if let Some(file) = &self.file
+            && file.path == path
+        {
+            // The contents, since a program can leave the size and the time as
+            // they were, and can change the time without the contents.
+            match fs::read(path) {
+                Ok(held) if held != file.bytes => return Ok(false),
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        self.write(path, bytes)?;
+        Ok(true)
+    }
+
+    fn write(&mut self, path: &Path, bytes: Vec<u8>) -> io::Result<()> {
+        fs::write(path, &bytes)?;
+        self.file = Some(OnDisk {
+            path: path.to_owned(),
+            bytes,
+        });
         self.name = path.file_name().map_or_else(
             || self.name.clone(),
             |name| name.to_string_lossy().into_owned(),

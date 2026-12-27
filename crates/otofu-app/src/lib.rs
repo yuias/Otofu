@@ -64,7 +64,10 @@ use page::PageView;
 use playback::Playback;
 use prefs::Prefs;
 use recovery::{Orphan, Poll, Recovery, Schedule};
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 /// Whether Command, not Ctrl, is the primary modifier.
 const MAC: bool = cfg!(target_os = "macos");
@@ -81,6 +84,10 @@ enum Ask {
     /// Saving would overwrite a file of an older version.
     Older {
         as_new: bool,
+        then: Option<Leave>,
+    },
+    /// Another program changed the file a save was about to write.
+    Changed {
         then: Option<Leave>,
     },
     /// The document has edits that `Leave` would lose.
@@ -132,6 +139,9 @@ enum Job {
     Print,
 }
 
+/// Asks where to save the document, given the name to suggest.
+type SavePanel = Box<dyn FnMut(&str) -> Option<PathBuf>>;
+
 /// The editor window.
 pub struct App {
     /// What every document opens with.
@@ -165,6 +175,8 @@ pub struct App {
     orphans: Vec<Orphan>,
     /// The title last sent to the window.
     title: String,
+    /// [`system_save_panel`], unless a test has put its own.
+    save_panel: SavePanel,
     /// Whether a menu was open when the last frame ended. egui forgets its open
     /// popups when a pass begins, so the keys cannot ask at the start of one.
     popup_open: bool,
@@ -204,6 +216,7 @@ impl App {
             schedule,
             orphans: Vec::new(),
             title: String::new(),
+            save_panel: Box::new(system_save_panel),
             popup_open: false,
             paste_requested: false,
             #[cfg(any(target_os = "macos", windows))]
@@ -211,6 +224,12 @@ impl App {
             #[cfg(any(target_os = "macos", windows))]
             menu_locale: i18n::Locale::current(),
         }
+    }
+
+    /// Puts `panel` where the system's save panel is asked for, which a test
+    /// cannot answer.
+    pub fn set_save_panel(&mut self, panel: impl FnMut(&str) -> Option<PathBuf> + 'static) {
+        self.save_panel = Box::new(panel);
     }
 
     pub fn menu_model(&self) -> MenuModel {
@@ -482,27 +501,40 @@ impl App {
 
     /// Writes the document, to a file picked first when `as_new` or when it
     /// has none, and then goes on to `then`. Declining the picker keeps
-    /// everything as it was.
-    fn write(&mut self, ctx: &egui::Context, as_new: bool, then: Option<Leave>) {
-        let doc = self.editor.doc();
-        let target = match doc.save_target().filter(|_| !as_new) {
-            Some(path) => path.to_owned(),
+    /// everything as it was. Its own file is asked about first where another
+    /// program has changed it, unless `replace` says that was answered.
+    fn write(&mut self, ctx: &egui::Context, as_new: bool, replace: bool, then: Option<Leave>) {
+        let own = self.editor.doc().save_target().filter(|_| !as_new);
+        let (target, written) = match own.map(Path::to_owned) {
+            Some(path) => {
+                let doc = self.editor.doc_mut();
+                let written = if replace {
+                    doc.save_to(&path).map(|()| true)
+                } else {
+                    doc.save_if_unchanged(&path)
+                };
+                (path, written)
+            }
             None => {
-                let picked = rfd::FileDialog::new()
-                    .add_filter(tr(Msg::AppFilterDocument), &["otofu"])
-                    .set_file_name(doc.suggested_name())
-                    .save_file();
+                let picked = (self.save_panel)(&self.editor.doc().suggested_name());
                 let Some(path) = picked else { return };
-                with_extension(path, "otofu")
+                // The panel has asked about a file that is there.
+                let path = with_extension(path, "otofu");
+                let written = self.editor.doc_mut().save_to(&path).map(|()| true);
+                (path, written)
             }
         };
-        if let Err(error) = self.editor.doc_mut().save_to(&target) {
-            self.ask = Some(Ask::Failed(format!("{}: {error}", target.display())));
-            return;
-        }
-        self.editor.saved();
-        if let Some(leave) = then {
-            self.run(ctx, Job::Leave(leave));
+        match written {
+            Ok(true) => {
+                self.editor.saved();
+                if let Some(leave) = then {
+                    self.run(ctx, Job::Leave(leave));
+                }
+            }
+            Ok(false) => self.ask = Some(Ask::Changed { then }),
+            Err(error) => {
+                self.ask = Some(Ask::Failed(format!("{}: {error}", target.display())));
+            }
         }
     }
 
@@ -559,7 +591,7 @@ impl App {
                 if self.editor.doc().needs_older_confirmation() {
                     self.ask = Some(Ask::Older { as_new, then });
                 } else {
-                    self.write(ctx, as_new, then);
+                    self.write(ctx, as_new, false, then);
                 }
             }
             Job::ExportPdf => {
@@ -1101,6 +1133,7 @@ impl eframe::App for App {
             let notice = match ask {
                 Ask::Newer => Notice::Newer,
                 Ask::Older { .. } => Notice::Older,
+                Ask::Changed { .. } => Notice::Changed { name },
                 Ask::Unsaved(_) => Notice::Unsaved { name },
                 Ask::Recover(orphan) => Notice::Recover {
                     name: orphan.name(),
@@ -1112,7 +1145,15 @@ impl eframe::App for App {
         if let Some(answer) = answer {
             match (self.ask.take(), answer) {
                 (Some(Ask::Older { as_new, then }), Answer::Save) => {
-                    self.write(&ctx, as_new, then);
+                    self.write(&ctx, as_new, false, then);
+                }
+                (Some(Ask::Changed { then }), Answer::Replace) => {
+                    self.write(&ctx, false, true, then);
+                }
+                // Not through `Job::Save`, which would ask about an older
+                // format again.
+                (Some(Ask::Changed { then }), Answer::SaveAs) => {
+                    self.write(&ctx, true, false, then);
                 }
                 (Some(Ask::Unsaved(leave)), Answer::Save) => {
                     self.job = Some(Job::Save {
@@ -1150,10 +1191,17 @@ impl eframe::App for App {
     }
 }
 
+fn system_save_panel(suggested: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter(tr(Msg::AppFilterDocument), &["otofu"])
+        .set_file_name(suggested)
+        .save_file()
+}
+
 /// `path` ending in `.extension`, which a save panel that does not add it
 /// (GTK's) leaves to the caller. Without it a saved document would not open
 /// again as one, since opening goes by the extension.
-fn with_extension(path: std::path::PathBuf, extension: &str) -> std::path::PathBuf {
+fn with_extension(path: PathBuf, extension: &str) -> PathBuf {
     let has = path
         .extension()
         .is_some_and(|held| held.eq_ignore_ascii_case(extension));
@@ -1168,8 +1216,7 @@ fn with_extension(path: std::path::PathBuf, extension: &str) -> std::path::PathB
 
 #[cfg(test)]
 mod tests {
-    use super::with_extension;
-    use std::path::PathBuf;
+    use super::{PathBuf, with_extension};
 
     #[test]
     fn a_saved_name_gets_its_extension_once() {
