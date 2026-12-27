@@ -695,6 +695,9 @@ current note selected.
   on. Right goes over empty bars to the music after them; a digit does not.
 - A `.` straight after a refused digit does nothing.
 - `t` ties to the next note only where that is the same note, and never back.
+  The two notes it ties stay two while the mode is on, also when gone back to and
+  where one value could write them, so a digit still sets one of them. Only the
+  pieces a barline cut read as one note.
 - `9` takes the note, which has no dot, and the next two, rests among them, in
   one bar and in no tuplet. All three take the note's value.
 - `0` does nothing on a rest, only goes to a rest that already stands before the

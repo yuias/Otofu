@@ -67,6 +67,10 @@ pub struct Moved {
     pub last: Option<Id>,
 }
 
+/// The chords the mode's `t` tied on to, each a note of its own however one
+/// value might write it with the note before.
+type Apart = BTreeSet<Id>;
+
 /// One bar of the staff on the run's timeline.
 struct Bar {
     start: Beats,
@@ -206,7 +210,7 @@ impl Session {
         duration: Duration,
         last: Option<Id>,
     ) -> Result<Moved, LengthRefusal> {
-        self.changing(ids, None, duration, last)
+        self.changing(ids, None, duration, last, &Apart::new())
     }
 
     /// [`Session::relength`] of just the events `unit` names. Reading forward
@@ -216,8 +220,9 @@ impl Session {
         unit: &[Id],
         duration: Duration,
         last: Option<Id>,
+        apart: &Apart,
     ) -> Result<Moved, LengthRefusal> {
-        self.changing(unit, Some(unit), duration, last)
+        self.changing(unit, Some(unit), duration, last, apart)
     }
 
     fn changing(
@@ -226,8 +231,9 @@ impl Session {
         extent: Option<&[Id]>,
         duration: Duration,
         last: Option<Id>,
+        apart: &Apart,
     ) -> Result<Moved, LengthRefusal> {
-        let (at, number) = self.unit_start(ids).ok_or(LengthRefusal::NoPlace)?;
+        let (at, _) = self.unit_start(ids).ok_or(LengthRefusal::NoPlace)?;
         let staff = &self.score.parts[at.part].staves[at.staff];
         let voice = &staff.measures[at.measure].voices[at.voice];
         let time = self
@@ -244,7 +250,7 @@ impl Session {
 
         let mut mint = Mint(self.score.unminted());
         let change = Change::Length(duration);
-        let plan = self.movement(at, number, extent, change, last, &mut mint)?;
+        let plan = self.movement(at, extent, change, last, apart, &mut mint)?;
         self.moved(plan)
     }
 
@@ -284,6 +290,7 @@ impl Session {
         at: EventAt,
         duration: Duration,
         last: Option<Id>,
+        apart: &Apart,
     ) -> Result<Moved, LengthRefusal> {
         let voice = self.voice_at(at);
         let number = voice.number;
@@ -309,10 +316,10 @@ impl Session {
                 last,
             });
         }
-        let extent = self.names(&self.unit_from(at));
+        let extent = self.names(&self.unit_from(at, apart));
         let mut mint = Mint(self.score.unminted());
         let change = Change::RestBefore(duration);
-        let plan = self.movement(at, number, Some(&extent), change, last, &mut mint)?;
+        let plan = self.movement(at, Some(&extent), change, last, apart, &mut mint)?;
         self.moved(plan)
     }
 
@@ -324,6 +331,7 @@ impl Session {
         unit: &[EventAt],
         chords: &[Id],
         last: Option<Id>,
+        apart: &Apart,
     ) -> Result<Option<Moved>, LengthRefusal> {
         let Some(&at) = unit.first() else {
             return Ok(None);
@@ -377,7 +385,7 @@ impl Session {
             .planned(&commands, |silent| {
                 let mut mint = Mint(silent.score.unminted());
                 let plan =
-                    silent.movement(at, number, Some(&rests), Change::Remove, last, &mut mint)?;
+                    silent.movement(at, Some(&rests), Change::Remove, last, apart, &mut mint)?;
                 Ok((silent.rewrite(&plan.voices, plan.spanners), plan.last))
             })
             .map_err(|_| LengthRefusal::NoPlace)??;
@@ -638,7 +646,7 @@ impl Session {
     }
 
     /// How many items from `from` on make one unit. Silence does not run on to
-    /// the item `quiet_to`.
+    /// the item `quiet_to`, nor a note on to one of `apart`.
     fn unit_length(
         &self,
         run: &Run,
@@ -646,6 +654,7 @@ impl Session {
         ends: &Ends,
         from: usize,
         quiet_to: usize,
+        apart: &Apart,
     ) -> usize {
         let head = &run.items[from];
         let measure = &source.old[head.bar];
@@ -689,6 +698,7 @@ impl Session {
         let mut to = from;
         while let Some(next) = run.items.get(to + 1)
             && continues(&run.items[to], next, source, ends)
+            && !apart.contains(&next.event.id())
             && !named(ends, next.event.id())
                 .iter()
                 .any(|&(kind, _, other)| {
@@ -717,13 +727,14 @@ impl Session {
     fn movement(
         &self,
         at: EventAt,
-        number: u8,
         extent: Option<&[Id]>,
         change: Change,
         last: Option<Id>,
+        apart: &Apart,
         mint: &mut Mint<impl Iterator<Item = Id>>,
     ) -> Result<Plan, LengthRefusal> {
         const NOWHERE: LengthRefusal = LengthRefusal::NoPlace;
+        let number = self.voice_at(at).number;
         let (mut run, until) = self.run(at, number, last).ok_or(NOWHERE)?;
         let measures = &self.score.parts[run.part].staves[run.staff].measures;
         let zero = Beats::default();
@@ -739,12 +750,12 @@ impl Session {
                     .rposition(|item| item.event.ids().iter().any(|id| extent.contains(id)))
                     .ok_or(NOWHERE)?
             }
-            None => self.unit_length(&run, &source, &ends, 0, run.items.len()),
+            None => self.unit_length(&run, &source, &ends, 0, run.items.len(), apart),
         };
         // A triplet takes in the two units after the first.
         let triplet = match change {
             Change::Triplet(_) => {
-                let spans = self.triplet_spans(&run, &source, &ends, changed)?;
+                let spans = self.triplet_spans(&run, &source, &ends, changed, apart)?;
                 changed = spans[2].end;
                 Some(spans)
             }
@@ -759,7 +770,7 @@ impl Session {
         let mut units: Vec<Range<usize>> = std::iter::once(0..changed).collect();
         let mut next = changed;
         while next <= end {
-            let length = self.unit_length(&run, &source, &ends, next, end + 1);
+            let length = self.unit_length(&run, &source, &ends, next, end + 1, apart);
             units.push(next..next + length);
             next += length;
         }
@@ -1279,6 +1290,7 @@ impl Session {
         source: &Source,
         ends: &Ends,
         first: usize,
+        apart: &Apart,
     ) -> Result<[Range<usize>; 3], LengthRefusal> {
         let mut spans = [0..first, 0..0, 0..0];
         for member in 1..3 {
@@ -1286,7 +1298,8 @@ impl Session {
             if from >= run.items.len() {
                 return Err(LengthRefusal::NotATuplet);
             }
-            spans[member] = from..from + self.unit_length(run, source, ends, from, run.items.len());
+            let length = self.unit_length(run, source, ends, from, run.items.len(), apart);
+            spans[member] = from..from + length;
         }
         let taken = &run.items[..spans[2].end];
         let unfit = taken.iter().enumerate().any(|(index, item)| {
@@ -1306,7 +1319,12 @@ impl Session {
     }
 
     /// What makes the unit and the two after it one triplet of its value.
-    fn tripled(&mut self, unit: &[EventAt], last: Option<Id>) -> Result<Tupled, LengthRefusal> {
+    fn tripled(
+        &mut self,
+        unit: &[EventAt],
+        last: Option<Id>,
+        apart: &Apart,
+    ) -> Result<Tupled, LengthRefusal> {
         const NOT: LengthRefusal = LengthRefusal::NotATuplet;
         let first = *unit.first().ok_or(NOT)?;
         let Some((value, 0)) = self.unit_value(unit) else {
@@ -1342,11 +1360,10 @@ impl Session {
                 last,
             });
         }
-        let number = self.voice_at(first).number;
         let extent = self.names(unit);
         let mut mint = Mint(self.score.unminted());
         let change = Change::Triplet(value);
-        let plan = self.movement(first, number, Some(&extent), change, last, &mut mint)?;
+        let plan = self.movement(first, Some(&extent), change, last, apart, &mut mint)?;
         let members = plan.members.clone();
         let moved = self.moved(plan)?;
         Ok(Tupled {
@@ -1357,7 +1374,12 @@ impl Session {
     }
 
     /// What takes off the tuplet whose members are `block`.
-    fn taken_off(&mut self, block: &[EventAt], last: Option<Id>) -> Result<Tupled, LengthRefusal> {
+    fn taken_off(
+        &mut self,
+        block: &[EventAt],
+        last: Option<Id>,
+        apart: &Apart,
+    ) -> Result<Tupled, LengthRefusal> {
         const NOT: LengthRefusal = LengthRefusal::NotATuplet;
         let first = *block.first().ok_or(NOT)?;
         let voice = self.voice_at(first);
@@ -1395,11 +1417,10 @@ impl Session {
                 last,
             });
         }
-        let number = voice.number;
         let extent = self.names(block);
         let mut mint = Mint(self.score.unminted());
         let change = Change::Untuplet;
-        let plan = self.movement(first, number, Some(&extent), change, last, &mut mint)?;
+        let plan = self.movement(first, Some(&extent), change, last, apart, &mut mint)?;
         let members = plan.members.clone();
         let moved = self.moved(plan)?;
         Ok(Tupled {
@@ -1752,7 +1773,7 @@ impl Session {
     }
 
     /// The unit that starts at `at`, as going right reads it.
-    fn unit_from(&self, at: EventAt) -> Vec<EventAt> {
+    fn unit_from(&self, at: EventAt, apart: &Apart) -> Vec<EventAt> {
         let voice = self.voice_at(at);
         if let Some((first, second)) = voice.tremolo_pair_of(at.event) {
             return [first, second]
@@ -1778,7 +1799,7 @@ impl Session {
             return vec![at];
         };
         let ends = self.curve_ends(at.part);
-        let length = self.unit_length(&run, &source, &ends, 0, run.items.len());
+        let length = self.unit_length(&run, &source, &ends, 0, run.items.len(), apart);
         let measures = &self.score.parts[at.part].staves[at.staff].measures;
         run.items[..length]
             .iter()
@@ -1802,10 +1823,10 @@ impl Session {
     /// The unit `at` is in, as a click or a move to the left reads it: a tied
     /// pair one value could write is one, as on the page it cannot be told from
     /// a note a barline cut.
-    fn unit_over(&self, at: EventAt) -> Vec<EventAt> {
+    fn unit_over(&self, at: EventAt, apart: &Apart) -> Vec<EventAt> {
         let voice = self.voice_at(at);
         if let Some((event, _)) = voice.tremolo_pair_of(at.event) {
-            return self.unit_from(EventAt { event, ..at });
+            return self.unit_from(EventAt { event, ..at }, apart);
         }
         if is_tuplet_member(&voice.events[at.event]) {
             return vec![at];
@@ -1831,6 +1852,7 @@ impl Session {
                 };
                 from.measure + 1 >= to.measure
                     && !free(from.measure)
+                    && !apart.contains(&later.id)
                     && self.score.parts[at.part].spanners.iter().any(|tie| {
                         tie.kind == SpannerKind::Tie
                             && first.notes.iter().any(|note| note.id == tie.from)
@@ -1846,7 +1868,7 @@ impl Session {
         }
         // Read forward from the earliest it might start at, until it is reached.
         loop {
-            let unit = self.unit_from(head);
+            let unit = self.unit_from(head, apart);
             let reached = unit
                 .last()
                 .is_none_or(|end| (end.measure, end.event) >= (at.measure, at.event));
@@ -1859,7 +1881,7 @@ impl Session {
 
     /// Whether events that were a unit still are: an edit made otherwise may
     /// have parted them, and a change would then join two notes into one.
-    fn one_unit(&self, unit: &[EventAt]) -> bool {
+    fn one_unit(&self, unit: &[EventAt], apart: &Apart) -> bool {
         let Some(&first) = unit.first() else {
             return false;
         };
@@ -1885,9 +1907,10 @@ impl Session {
         };
         let ends = self.curve_ends(first.part);
         run.items.get(..unit.len()).is_some_and(|items| {
-            items
-                .windows(2)
-                .all(|pair| continues(&pair[0], &pair[1], &source, &ends))
+            items.windows(2).all(|pair| {
+                continues(&pair[0], &pair[1], &source, &ends)
+                    && !apart.contains(&pair[1].event.id())
+            })
         })
     }
 
@@ -2462,6 +2485,8 @@ struct Place {
     /// The event that ends the run.
     last: Option<Id>,
     played: Played,
+    /// Kept here so that Undo and Redo take it along.
+    apart: Apart,
 }
 
 /// What the next key played does.
@@ -2608,10 +2633,11 @@ impl Lengths {
                         })
                 })?
         };
+        let apart = Apart::new();
         let unit = if played.is_some() {
-            session.unit_from(at)
+            session.unit_from(at, &apart)
         } else {
-            session.unit_over(at)
+            session.unit_over(at, &apart)
         };
         keys.spend_played();
         Some(Self {
@@ -2624,6 +2650,7 @@ impl Lengths {
                 },
                 given: None,
                 played: Played::Here,
+                apart,
             },
             refused: false,
             held: BTreeSet::new(),
@@ -2761,7 +2788,7 @@ impl Lengths {
                 let Some(next) = next else {
                     return Ok(self.refuse(LengthRefusal::LastNote));
                 };
-                let unit = session.unit_from(next);
+                let unit = session.unit_from(next, &self.place.apart);
                 let last = session.end_of_run(&current, self.place.last);
                 let kept = if session.ends_run(&current, last) {
                     session.kept_over(last, first, next)
@@ -2988,14 +3015,14 @@ impl Lengths {
         } else if !was_graced
             && events.iter().all(|at| held.contains(at))
             // A unit a key or a digit made is one, however its pieces read.
-            && (!self.edited || session.one_unit(&held))
+            && (!self.edited || session.one_unit(&held, &self.place.apart))
         {
             // With any note added to a chord since.
             self.place.current = session.names(&held);
             self.edited = false;
             return true;
         }
-        let unit = session.unit_over(first);
+        let unit = session.unit_over(first, &self.place.apart);
         let kept = held
             .first()
             .and_then(|&old| session.kept_over(self.place.last, old, first));
@@ -3004,6 +3031,7 @@ impl Lengths {
             current: if graced { chosen } else { session.names(&unit) },
             given: None,
             played: Played::Here,
+            apart: std::mem::take(&mut self.place.apart),
         };
         self.refused = false;
         self.edited = false;
@@ -3080,7 +3108,7 @@ impl Lengths {
                 session,
                 commands,
                 |session, place| {
-                    let unit = session.unit_over(first);
+                    let unit = session.unit_over(first, &place.apart);
                     place.last = session.end_of_run(&unit, place.last);
                     place.current = session.names(&unit);
                     place.given = None;
@@ -3089,7 +3117,8 @@ impl Lengths {
             );
         }
         let last = session.end_of_run(&current, self.place.last);
-        let moved = match session.relength_unit(&ids, Duration::new(value), last) {
+        let apart = &self.place.apart;
+        let moved = match session.relength_unit(&ids, Duration::new(value), last, apart) {
             Ok(moved) => moved,
             Err(refusal) => {
                 self.place.given = None;
@@ -3111,7 +3140,7 @@ impl Lengths {
                 }
                 place.current = next.map_or_else(
                     || moved.unit.clone(),
-                    |next| session.names(&session.unit_from(next)),
+                    |next| session.names(&session.unit_from(next, &place.apart)),
                 );
                 place.given = Some(Given {
                     unit: moved.unit,
@@ -3142,7 +3171,7 @@ impl Lengths {
         };
         let last = session.end_of_run(&target, kept);
         let duration = Duration::dotted(value, u8::from(dots == 0));
-        let moved = match session.relength_unit(&ids, duration, last) {
+        let moved = match session.relength_unit(&ids, duration, last, &self.place.apart) {
             Ok(moved) => moved,
             Err(refusal) => {
                 self.place.given.take_if(|given| given.tripled);
@@ -3171,7 +3200,7 @@ impl Lengths {
                     // A tuplet's rest may be used up, with nothing after it.
                     place.current = next.map_or_else(
                         || moved.unit.clone(),
-                        |next| session.names(&session.unit_from(next)),
+                        |next| session.names(&session.unit_from(next, &place.apart)),
                     );
                 }
                 if same || follows {
@@ -3211,7 +3240,7 @@ impl Lengths {
                 session,
                 Vec::new(),
                 |session, place| {
-                    let unit = session.unit_over(rest);
+                    let unit = session.unit_over(rest, &place.apart);
                     place.last = session.end_of_run(&unit, kept);
                     place.current = session.names(&unit);
                 },
@@ -3225,7 +3254,8 @@ impl Lengths {
             .unit_value(&current)
             .map_or(NoteValue::Quarter, |(value, _)| value);
         let last = session.end_of_run(&current, self.place.last);
-        let moved = match session.rest_before(first, Duration::new(value), last) {
+        let apart = &self.place.apart;
+        let moved = match session.rest_before(first, Duration::new(value), last, apart) {
             Ok(moved) => moved,
             Err(refusal) => return Ok(LengthStep::Refused(refusal)),
         };
@@ -3283,7 +3313,7 @@ impl Lengths {
                 session,
                 commands,
                 |session, place| {
-                    let unit = session.unit_over(first);
+                    let unit = session.unit_over(first, &place.apart);
                     place.last = session.end_of_run(&unit, place.last);
                     place.current = session.names(&unit);
                 },
@@ -3318,7 +3348,7 @@ impl Lengths {
 
         let last = session.end_of_run(&current, self.place.last);
         let was_last = session.ends_run(&current, last);
-        let moved = match session.removal_of(&current, &chords, last) {
+        let moved = match session.removal_of(&current, &chords, last, &self.place.apart) {
             Ok(Some(moved)) => moved,
             Ok(None) => return Ok(LengthStep::Ignored),
             Err(refusal) => return Ok(LengthStep::Refused(refusal)),
@@ -3341,9 +3371,10 @@ impl Lengths {
                                 && (before.measure..first.measure)
                                     .all(|measure| !session.bare(before, measure))
                     })
-                    .map(|before| session.unit_over(before));
-                let unit = back
-                    .unwrap_or_else(|| next.map_or_else(Vec::new, |next| session.unit_from(next)));
+                    .map(|before| session.unit_over(before, &place.apart));
+                let unit = back.unwrap_or_else(|| {
+                    next.map_or_else(Vec::new, |next| session.unit_from(next, &place.apart))
+                });
                 // Where the end was taken out, the unit before is it: found anew
                 // it could reach into the music after a gap just filled.
                 let kept = if was_last {
@@ -3386,21 +3417,32 @@ impl Lengths {
                 .chain(&to.notes)
                 .map(|note| note.id)
                 .collect();
-            session.tie_toggle(&notes)
+            let onto = to.id;
+            session.tie_toggle(&notes).map(|commands| (commands, onto))
         });
         let spent = self.place.played == Played::Spent;
         match commands {
-            Some(commands) => self.finish(
-                session,
-                commands,
-                |_, place| {
-                    place.given.take_if(|given| given.tripled);
-                    if spent {
-                        place.played = Played::Spent;
-                    }
-                },
-                false,
-            ),
+            Some((commands, onto)) => {
+                let ties = commands.iter().any(|command| {
+                    matches!(command, Command::AddSpanner { spanner } if spanner.kind == SpannerKind::Tie)
+                });
+                self.finish(
+                    session,
+                    commands,
+                    |_, place| {
+                        if ties {
+                            place.apart.insert(onto);
+                        } else {
+                            place.apart.remove(&onto);
+                        }
+                        place.given.take_if(|given| given.tripled);
+                        if spent {
+                            place.played = Played::Spent;
+                        }
+                    },
+                    false,
+                )
+            }
             None => {
                 self.place.given.take_if(|given| given.tripled);
                 Ok(LengthStep::Refused(LengthRefusal::NoTie))
@@ -3433,9 +3475,9 @@ impl Lengths {
         let whole = if block.is_empty() { &target } else { &block };
         let last = session.end_of_run(whole, kept);
         let made = if block.is_empty() {
-            session.tripled(&target, last)
+            session.tripled(&target, last, &self.place.apart)
         } else {
-            session.taken_off(&block, last)
+            session.taken_off(&block, last, &self.place.apart)
         };
         let Tupled {
             commands,
@@ -3459,7 +3501,8 @@ impl Lengths {
             session,
             commands,
             |session, place| {
-                let unit_at = |at: EventAt| session.names(&session.unit_from(at));
+                let apart = &place.apart;
+                let unit_at = |at: EventAt| session.names(&session.unit_from(at, apart));
                 let after = |ids: &[Id]| {
                     let unit = session.events_named(ids);
                     unit.last()
@@ -3514,9 +3557,9 @@ impl Lengths {
             return LengthStep::Ignored;
         };
         let unit = if forward {
-            session.unit_from(found)
+            session.unit_from(found, &self.place.apart)
         } else {
-            session.unit_over(found)
+            session.unit_over(found, &self.place.apart)
         };
         let Some(&start) = unit.first() else {
             return LengthStep::Ignored;
@@ -3535,6 +3578,7 @@ impl Lengths {
             },
             current,
             played: Played::Here,
+            apart: std::mem::take(&mut self.place.apart),
         };
         LengthStep::Done {
             changed: None,

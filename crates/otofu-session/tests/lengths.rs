@@ -1557,6 +1557,84 @@ fn mode_tie_then_a_digit_sets_the_second_note_alone() {
     }
 }
 
+/// In 2/4, `t` ties a dotted quarter to the eighth over the barline, which one
+/// value could write as a half.
+fn tied_by_t(font: SmuflFont) -> Mode {
+    let written = "A4:8 C4:8 C4:8 D4:8 | E4:8 r:8 r:4 |";
+    let session = open(scored((2, 4), &[written]), font);
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+    mode.presses("8 4 . t");
+    assert_eq!(mode.read(), TIED_BY_T);
+    mode
+}
+
+const TIED_BY_T: &str = "A4:8 C4:4.~ | C4:8 D4:8 E4:8 r:8 | r:w";
+
+#[test]
+fn mode_tied_by_t_stays_two_notes_when_gone_back_to() {
+    let mut mode = tied_by_t(font_or_skip!());
+
+    mode.press("<");
+    assert_eq!(mode.selected.len(), 1);
+    assert_eq!(mode.current(), 1);
+    mode.presses("4 .");
+    assert_eq!(mode.read(), TIED_BY_T);
+
+    // By a click too.
+    mode.selected = vec![at(&mode.session, 1, 0)];
+    mode.lengths.touched();
+    mode.press("4");
+    assert_eq!(mode.read(), "A4:8 C4:4.~ | C4:4 D4:8 E4:8 | r:w");
+}
+
+#[test]
+fn mode_tied_by_t_stays_two_notes_while_earlier_ones_move_them() {
+    let mut mode = tied_by_t(font_or_skip!());
+
+    mode.presses("< <");
+    // The first of the pair is cut at the barline as any note is, and is one
+    // again.
+    mode.presses("4");
+    assert_eq!(mode.read(), "A4:4 C4:4~ | C4:8~ C4:8 D4:8 E4:8 | r:w");
+    mode.presses("< 8");
+    assert_eq!(mode.read(), TIED_BY_T);
+    mode.presses("8");
+    assert_eq!(mode.read(), "A4:8 C4:8~ C4:8 D4:8 | E4:8 r:8 r:4 | r:w");
+    mode.presses("< .");
+    assert_eq!(
+        mode.read(),
+        "A4:8 C4:8.~ C4:8 D4:16~ | D4:16 E4:8 r:16 r:4 | r:w"
+    );
+}
+
+#[test]
+fn mode_tied_by_t_stays_two_notes_through_undo_and_redo() {
+    let mut mode = tied_by_t(font_or_skip!());
+
+    mode.history(false);
+    assert_eq!(mode.read(), "A4:8 C4:4. | C4:8 D4:8 E4:8 r:8 | r:w");
+    mode.history(true);
+    mode.press("<");
+
+    assert_eq!(mode.selected.len(), 1);
+    assert_eq!(mode.read(), TIED_BY_T);
+}
+
+#[test]
+fn mode_tie_made_otherwise_reads_as_one_note() {
+    let mut mode = tied_by_t(font_or_skip!());
+    // `t` again takes it off.
+    mode.press("t");
+    let ids = [at(&mode.session, 0, 1), at(&mode.session, 1, 0)];
+    let tie = mode.session.tie_toggle(&ids).expect("a tie goes on");
+    mode.session.apply(tie).expect("a good batch");
+
+    mode.press("<");
+
+    assert_eq!(mode.selected, ids);
+}
+
 #[test]
 fn mode_tie_to_another_pitch_is_refused() {
     let font = font_or_skip!();
