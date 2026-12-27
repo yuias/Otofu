@@ -868,11 +868,15 @@ fn time_signature_dialog_looks_right() {
 /// Enters an eighth at the start of the first bar with a key, which leaves it
 /// selected and the editor entering.
 fn strike_eighth(harness: &mut Harness<'_, App>) {
+    strike_eighth_on(harness, 60);
+}
+
+fn strike_eighth_on(harness: &mut Harness<'_, App>, key: u8) {
     let editor = &mut harness.state_mut().editor;
     editor.choose_value(NoteValue::Eighth);
     editor.perform(Action::Enter);
-    editor.key(KeyEvent::Down(60), true);
-    editor.key(KeyEvent::Up(60), true);
+    editor.key(KeyEvent::Down(key), true);
+    editor.key(KeyEvent::Up(key), true);
     harness.run();
 }
 
@@ -947,7 +951,9 @@ fn tuplet_dialog_ok_is_one_undo() {
         (false, ("40", "8"), (16, 8)),
     ] {
         let mut harness = harness(Theme::Light, &fonts);
-        strike_eighth(&mut harness);
+        // The stem goes down: the flag of an upward one keeps the next place as
+        // far off within the tuplet as without it, and the caret would not move.
+        strike_eighth_on(&mut harness, 72);
         if !entering {
             harness.state_mut().editor.perform(Action::Select);
         }

@@ -127,8 +127,9 @@ struct InspectArgs {
     #[arg(long)]
     widths: bool,
     /// Engrave the score and print, tab-separated, every pair of marks on a
-    /// direction row that overlap and every mark past a system's right edge,
-    /// then a summary line. Replaces the lines describing the score.
+    /// direction row that overlap, every flag on another note's head and every
+    /// mark past a system's right edge, then a summary line. Replaces the lines
+    /// describing the score.
     #[arg(long)]
     overlaps: bool,
     /// Engrave one part on its own: the source id `otofu inspect` lists, such

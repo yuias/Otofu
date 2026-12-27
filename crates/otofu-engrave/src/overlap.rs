@@ -3,8 +3,9 @@
 //! The engraver tiers directions against each other from the same boxes
 //! [`hit::bounds`] answers with, so this reads a finished [`Layout`] with them
 //! and says where tiering missed: words over words, a line of dashes through a
-//! word, a pedal's star past the system's right edge. It is a measuring tool,
-//! for the corpus as much as for tests; it changes nothing.
+//! word, a pedal's star past the system's right edge. It also says where a flag
+//! runs into another note's head. It is a measuring tool, for the corpus as
+//! much as for tests; it changes nothing.
 
 use std::collections::HashMap;
 
@@ -22,6 +23,10 @@ const MIN_OVERLAP: f32 = 0.01;
 /// How far an item must stand past the system's right edge to be reported.
 const MIN_BEYOND: f32 = 0.05;
 
+/// How far right of a flag's start a head of its own chord can begin: a second
+/// across an up stem starts at the stem.
+const OWN_HEAD_REACH: f32 = 0.1;
+
 /// Longest text a label keeps.
 const LABEL_LENGTH: usize = 24;
 
@@ -35,6 +40,8 @@ pub enum ItemClass {
     Hairpin,
     Fingering,
     Octave,
+    Flag,
+    Notehead,
 }
 
 impl ItemClass {
@@ -48,6 +55,8 @@ impl ItemClass {
             Self::Hairpin => "hairpin",
             Self::Fingering => "fingering",
             Self::Octave => "octave",
+            Self::Flag => "flag",
+            Self::Notehead => "notehead",
         }
     }
 }
@@ -113,12 +122,12 @@ struct ItemBox<'a> {
 /// Every overlap between the items of one staff's rows, or between the rows
 /// of two neighbouring staves of one part (which share the gap between the
 /// hands), and every item of them past its system's right edge, in page,
-/// system, staff order.
+/// system, staff order, and every flag standing on another note's head.
 ///
 /// An item is the marks of one source and role on one staff. The pieces of a
 /// line at one height are one box, so that something standing in a gap between
 /// dashes still counts. Marks of roles that are not rows (notes, slurs,
-/// lyrics) are not looked at.
+/// lyrics) are not looked at, flags on heads apart.
 pub fn overlaps(layout: &Layout, metrics: &Metrics) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (page_index, page) in layout.pages.iter().enumerate() {
@@ -139,6 +148,40 @@ pub fn overlaps(layout: &Layout, metrics: &Metrics) -> Vec<Finding> {
                     b,
                     amount,
                 };
+                let marks = staff
+                    .marks
+                    .iter()
+                    .chain(staff.measures.iter().flat_map(|measure| &measure.marks));
+                for flag in marks.clone() {
+                    let MarkKind::Glyph(flag_glyph) = &flag.kind else {
+                        continue;
+                    };
+                    if flag_glyph.role != MarkRole::Flag {
+                        continue;
+                    }
+                    let flag_box = bounds(flag, metrics);
+                    for head in marks.clone() {
+                        let MarkKind::Glyph(head_glyph) = &head.kind else {
+                            continue;
+                        };
+                        // The flag's own heads stand on its stem, which is
+                        // where the flag starts, or left of it.
+                        if head_glyph.role != MarkRole::Notehead
+                            || head_glyph.position.x <= flag_glyph.position.x + OWN_HEAD_REACH
+                        {
+                            continue;
+                        }
+                        if let Some(shared) = intersection(&flag_box, &bounds(head, metrics)) {
+                            findings.push(at(
+                                FindingKind::Other,
+                                (shared.left + shared.right) * 0.5,
+                                (ItemClass::Flag, label(flag_glyph.glyph)),
+                                Some((ItemClass::Notehead, label(head_glyph.glyph))),
+                                shared.width(),
+                            ));
+                        }
+                    }
+                }
                 let items = &staff_items[staff_index];
                 // The next staff's items, where it is of the same part.
                 let next: &[Item] = match system.staves.get(staff_index + 1) {
@@ -641,5 +684,29 @@ mod tests {
         };
         let measures: Vec<u32> = findings.iter().map(|finding| finding.measure).collect();
         assert_eq!(measures, [7, 8], "{findings:?}");
+    }
+
+    #[test]
+    fn overlap_reports_a_flag_on_another_notes_head() {
+        // The flag of a stem rising from the head at x 10, which stands left of
+        // it, and a head further on at the flag's height.
+        let marks = |next: f32| {
+            vec![
+                glyph(MarkRole::Notehead, "noteheadBlack", 10.0, 5.0, source(1)),
+                glyph(MarkRole::Flag, "flag8thUp", 11.06, 1.46, source(2)),
+                glyph(MarkRole::Notehead, "noteheadBlack", next, 4.0, source(3)),
+            ]
+        };
+        let Some(findings) = found(marks(11.6)) else {
+            return;
+        };
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].kind, FindingKind::Other);
+        assert_eq!(findings[0].a.0, ItemClass::Flag);
+        assert_eq!(
+            findings[0].b.as_ref().map(|b| b.0),
+            Some(ItemClass::Notehead)
+        );
+        assert_eq!(found(marks(12.5)).map(|clear| clear.len()), Some(0));
     }
 }

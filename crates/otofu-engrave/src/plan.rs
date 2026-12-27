@@ -792,6 +792,15 @@ const COLUMN_GAP: f32 = 0.4;
 const TREMOLO_PAIR_LEAD: f32 = 1.0;
 /// Gap between a notehead and its first augmentation dot.
 const DOT_GAP: f32 = 0.3;
+
+/// Smallest gap between a flag and what stands beside it in a later column.
+/// Under the 0.36 by which a down flag already clears a head one [`COLUMN_GAP`]
+/// on, so that nothing moves where a flag does not touch.
+const FLAG_GAP: f32 = 0.3;
+/// How far over or under a flag ink still counts as beside it: a head one step
+/// below the flagged one comes 0.3 under its flag and reads as run into, a head
+/// two steps below, 0.8 under, does not.
+const FLAG_HEADROOM: f32 = COLUMN_GAP;
 /// Gap between an accidental and whatever stands to its right.
 const ACCIDENTAL_GAP: f32 = 0.16;
 
@@ -1393,6 +1402,17 @@ struct Column {
     /// size, so they do not take a share of a stretched line. The measure's
     /// first column has no step into it, and its `lead` already holds this.
     grace_room: f32,
+    /// What flags of earlier columns ask of this one; see [`flag_rooms`].
+    flag_rooms: Vec<FlagRoom>,
+}
+
+/// The least distance from an earlier column of the measure that keeps its
+/// flag clear of this column's ink.
+#[derive(Debug, Clone, Copy)]
+struct FlagRoom {
+    from: usize,
+    least: f32,
+    source: FloorSource,
 }
 
 impl Column {
@@ -5330,6 +5350,17 @@ fn plan_measure(
     let mut number = index as u32 + 1;
     let mut id = Id::UNASSIGNED;
     let clearance = options.spacing.clearance;
+    // Any staff may hold the chord a flag runs into, so one flag in the measure
+    // has every staff's ink looked at.
+    let flagged = staves.iter().any(|key| {
+        measure_of(score, *key, index).is_some_and(|measure| {
+            measure.voices.iter().flat_map(|voice| &voice.events).any(
+                |event| matches!(event, Event::Chord(chord) if drawn_value(&chord.duration).flag_count() > 0),
+            )
+        })
+    });
+    let mut flags: Vec<SideInk> = Vec::new();
+    let mut fronts: Vec<SideInk> = Vec::new();
 
     for (staff_index, key) in staves.iter().enumerate() {
         let Some(measure) = measure_of(score, *key, index) else {
@@ -5356,6 +5387,26 @@ fn plan_measure(
             measure,
         );
         let accidentals = accidental_stacks(measure, metrics, time, &readings, &displaced);
+        if flagged {
+            let context = ReadingContext {
+                staves,
+                attributes,
+                staff_index,
+                index,
+                staff_tops: &[],
+                octaves,
+            };
+            collect_flag_ink(
+                metrics,
+                &context,
+                measure,
+                &readings,
+                &displaced,
+                &accidentals,
+                &mut flags,
+                &mut fronts,
+            );
+        }
         for (voice_index, voice) in measure.voices.iter().enumerate() {
             let mut onset = Beats::from_integer(0);
             for (event_index, event) in voice.events.iter().enumerate() {
@@ -5702,6 +5753,7 @@ fn plan_measure(
                 }],
                 sounding: None,
                 grace_room: 0.0,
+                flag_rooms: Vec::new(),
             },
             Column {
                 onset: length,
@@ -5716,6 +5768,7 @@ fn plan_measure(
                 }],
                 sounding: None,
                 grace_room: 0.0,
+                flag_rooms: Vec::new(),
             },
         ];
     }
@@ -5744,6 +5797,10 @@ fn plan_measure(
     });
     let opening = left.map_or(0.0, |form| barline_width(metrics, form));
     let absorbed = key.is_some_and(|key| index > 0 && closes_repeat(score, key, index - 1));
+    // A barline narrower than the padding before it stands that much past the
+    // last column (see the `suffix` below).
+    let barline = (MEASURE_END_PADDING - barline_width(metrics, right)).max(0.0);
+    flag_rooms(&mut columns, &flags, &fronts, barline);
 
     MeasurePlan {
         id,
@@ -5777,6 +5834,290 @@ fn plan_measure(
             name_rooms(score, staves, attributes, index, metrics)
         },
         pedals: PedalRooms::default(),
+    }
+}
+
+/// A box of one event's ink, `x` from its column and `y` from the top line of
+/// the staff it is drawn on.
+#[derive(Debug, Clone, Copy)]
+struct SideInk {
+    onset: Beats,
+    part: usize,
+    staff: usize,
+    rect: Rect,
+}
+
+/// The flags of one staff's measure, and in `fronts` every event's ink that a
+/// flag before it could run into.
+///
+/// Measured with the geometry the chords and rests are drawn by, so that the
+/// room asked for is the room the drawing needs.
+#[allow(clippy::too_many_arguments)]
+fn collect_flag_ink(
+    metrics: &Metrics,
+    context: &ReadingContext,
+    measure: &Measure,
+    readings: &[Vec<Reading>],
+    displaced: &[Vec<VoiceShift>],
+    accidentals: &AccidentalStacks,
+    flags: &mut Vec<SideInk>,
+    fronts: &mut Vec<SideInk>,
+) {
+    let ReadingContext {
+        staves,
+        attributes,
+        staff_index,
+        index,
+        ..
+    } = *context;
+    let home = staves[staff_index];
+    let time = &attributes[staff_index][index].time;
+    let beamed = beamed_stems(measure, time, readings);
+    let span = |glyph: &str, x: f32, y: f32, scale: f32| {
+        let (left, right) = metrics.horizontal_extent(glyph);
+        let (above, below) = metrics.vertical_extent(glyph);
+        Rect::new(
+            x + left * scale,
+            y + above * scale,
+            x + right * scale,
+            y + below * scale,
+        )
+    };
+    for (voice_index, voice) in measure.voices.iter().enumerate() {
+        let (rank, voice_count) = voice_slot(measure, voice_index);
+        let mut onset = Beats::from_integer(0);
+        for (event_index, event) in voice.events.iter().enumerate() {
+            let at = onset;
+            onset += event.whole_notes(time);
+            let reading = readings[voice_index][event_index];
+            let ink = |key: StaffKey, rect: Rect| SideInk {
+                onset: at,
+                part: key.part,
+                staff: key.staff,
+                rect,
+            };
+            if let Some(clef) = event.clef_change() {
+                let lead = onset_ink_lead(metrics, measure, time, accidentals, displaced, at)
+                    + clef_change_lead(metrics, &clef);
+                let line = (i32::from(clef.line) - 1) * 2;
+                let glyph = clef.glyph_name();
+                let y = staffpos::offset(line);
+                fronts.push(ink(home, span(glyph, -lead, y, CLEF_CHANGE_SCALE)));
+            }
+            let chord = match event {
+                Event::Chord(chord) if !chord.is_hidden() && !chord.notes.is_empty() => chord,
+                Event::Chord(_) => continue,
+                Event::Rest(rest) => {
+                    let fills = rest_fills_measure(rest, voice, voice_count, time);
+                    // A rest for the whole measure is centred in it, not drawn
+                    // at its column.
+                    if rest.visible
+                        && !fills
+                        && let Some(placed) = rest_placement(
+                            metrics,
+                            measure,
+                            time,
+                            readings,
+                            voice_index,
+                            at,
+                            rest,
+                            0.0,
+                        )
+                    {
+                        let glyph = rest_glyph(&placed.rest, fills);
+                        let scale = if placed.rest.cue {
+                            metrics.cue_scale
+                        } else {
+                            1.0
+                        };
+                        let y = rest_y(
+                            metrics,
+                            &placed.rest,
+                            glyph,
+                            0.0,
+                            &reading.clef,
+                            placed.voice_shift,
+                            &placed.peers,
+                        );
+                        let x = head_left(metrics, glyph, 0.0, scale);
+                        fronts.push(ink(home, span(glyph, x, y, scale)));
+                    }
+                    continue;
+                }
+            };
+            let key = shift_target(staves, staff_index, chord.staff_shift)
+                .map_or(home, |target| staves[target]);
+            let glyph = chord_head(metrics, chord);
+            let scale = chord_scale(metrics, chord);
+            let shift = displaced[voice_index][event_index];
+            let x = voice_displacement(metrics, chord, shift);
+            let positions: Vec<i32> = chord
+                .notes
+                .iter()
+                .map(|note| reading.position(note))
+                .collect();
+            let highest = *positions.iter().max().unwrap_or(&0);
+            let lowest = *positions.iter().min().unwrap_or(&0);
+            let stem = voice_stem(chord.stem, rank, voice_count);
+            let beam_up = beamed[voice_index][event_index];
+            let stem_up = beam_up.unwrap_or_else(|| chord_stem_up(stem, highest, lowest));
+            let left = head_left(metrics, glyph, x, scale);
+            let heads = chord_heads(metrics, chord, &positions, stem_up, left, scale);
+            for (note, head) in chord.notes.iter().zip(&heads) {
+                fronts.push(ink(key, span(head.glyph, head.x, reading.y(note), scale)));
+            }
+
+            let ledger_left = heads.iter().map(|head| head.x).fold(left, f32::min);
+            let reach = ledger_left - voice_clearance(metrics, chord, shift);
+            let mut accidental_left: Option<f32> = None;
+            for &(note, column) in accidentals.of(voice_index, event_index) {
+                let Some(accidental) = chord.notes[note].accidental else {
+                    continue;
+                };
+                let parentheses = chord.notes[note].accidental_parentheses;
+                let name = accidental.glyph_name();
+                let edge = reach
+                    - accidentals.inset(voice_index, event_index)
+                    - ACCIDENTAL_GAP
+                    - accidental_width(metrics, name, parentheses) * scale
+                    - column as f32 * accidentals.grid(voice_index, event_index).1;
+                accidental_left = Some(accidental_left.map_or(edge, |left| left.min(edge)));
+                let y = staffpos::offset(positions[note]);
+                let mut rect = span(name, edge, y, scale);
+                if parentheses {
+                    let paren = span("accidentalParensLeft", edge, y, scale);
+                    rect = Rect::new(
+                        edge,
+                        rect.top.min(paren.top),
+                        rect.right,
+                        rect.bottom.max(paren.bottom),
+                    );
+                }
+                fronts.push(ink(key, rect));
+            }
+
+            // A ledger line only has not to be crossed, so its box gives up
+            // the headroom, and of the gap all but the line's own thickness.
+            let extension = metrics.leger_extension * scale;
+            for &note in &positions {
+                for ledger in staffpos::ledger_positions(note) {
+                    let y = staffpos::offset(ledger);
+                    fronts.push(ink(
+                        key,
+                        Rect::new(
+                            ledger_left - extension + FLAG_GAP - metrics.leger_line,
+                            y + FLAG_HEADROOM,
+                            ledger_left,
+                            y - FLAG_HEADROOM,
+                        ),
+                    ));
+                }
+            }
+
+            // Arpeggios and graces draw from their arguments alone, so their
+            // boxes are read off the marks themselves.
+            let edge = accidental_left.unwrap_or(reach);
+            let ink_left = chord
+                .arpeggio
+                .map_or(edge, |arpeggio| edge - arpeggio_lead(metrics, arpeggio));
+            let mut scratch = Vec::new();
+            let mut marks = Marks::new(&mut scratch);
+            emit_arpeggio(&mut marks, metrics, chord, reading, edge - ARPEGGIO_GAP);
+            let graces = grace_readings(context, chord, reading, at);
+            emit_graces(&mut marks, metrics, chord, &graces, ink_left);
+            for mark in &scratch {
+                fronts.push(ink(key, hit::bounds(mark, metrics)));
+            }
+
+            let value = drawn_value(&chord.duration);
+            if stem == StemDirection::None || !value.has_stem() {
+                continue;
+            }
+            let Some(tip) = stem_end(
+                metrics,
+                glyph,
+                x,
+                0.0,
+                highest,
+                lowest,
+                stem_up,
+                None,
+                scale,
+                chord.tremolo,
+            ) else {
+                continue;
+            };
+            let root = staffpos::offset(if stem_up { lowest } else { highest });
+            let half = metrics.stem * scale * 0.5;
+            fronts.push(ink(
+                key,
+                Rect::new(tip.x - half, tip.y.min(root), tip.x + half, tip.y.max(root)),
+            ));
+            if beam_up.is_none()
+                && let Some(flag) = flag_mark(metrics, value, tip, stem_up, scale)
+            {
+                flags.push(ink(key, hit::glyph_bounds(&flag, metrics)));
+            }
+        }
+    }
+}
+
+/// Gives each column the distance it must keep from the earlier columns whose
+/// flags stand beside its ink.
+///
+/// Every later column is asked, not only the next, since another staff's or
+/// voice's column can stand in between. The last column stands for the barline,
+/// whose left edge is `barline` past it.
+fn flag_rooms(columns: &mut [Column], flags: &[SideInk], fronts: &[SideInk], barline: f32) {
+    if flags.is_empty() {
+        return;
+    }
+    // By column, so that a dense measure does not search all its ink for every
+    // pair of a flag and a column.
+    let mut at: Vec<Vec<&SideInk>> = vec![Vec::new(); columns.len()];
+    for front in fronts {
+        if let Ok(index) = columns.binary_search_by(|column| column.onset.cmp(&front.onset)) {
+            at[index].push(front);
+        }
+    }
+    let last = columns.len().saturating_sub(1);
+    for flag in flags {
+        let Ok(from) = columns.binary_search_by(|column| column.onset.cmp(&flag.onset)) else {
+            continue;
+        };
+        // Columns only move on, so a distance no greater than one an earlier
+        // column already keeps asks for nothing, and is left out.
+        let mut kept = f32::NEG_INFINITY;
+        for (index, column) in columns.iter_mut().enumerate().skip(from + 1) {
+            // The barline whatever its height: one joining staves runs through
+            // the room between them, and a flag hanging past one reads as the
+            // next bar's.
+            let barline = (index == last).then_some(barline);
+            let least = at[index]
+                .iter()
+                .filter(|front| {
+                    (front.part, front.staff) == (flag.part, flag.staff)
+                        && front.rect.top < flag.rect.bottom + FLAG_HEADROOM
+                        && front.rect.bottom > flag.rect.top - FLAG_HEADROOM
+                })
+                .map(|front| front.rect.left)
+                .chain(barline)
+                .map(|left| flag.rect.right + FLAG_GAP - left)
+                .reduce(f32::max);
+            if let Some(least) = least
+                && least > kept
+            {
+                kept = least;
+                column.flag_rooms.push(FlagRoom {
+                    from,
+                    least,
+                    source: FloorSource::Staff {
+                        part: flag.part,
+                        staff: flag.staff,
+                    },
+                });
+            }
+        }
     }
 }
 
@@ -5835,6 +6176,7 @@ fn ensure_column(columns: &mut Vec<Column>, onset: Beats) {
             // `plan_measure`.
             sounding: None,
             grace_room: 0.0,
+            flag_rooms: Vec::new(),
         });
     }
 }
@@ -7173,6 +7515,13 @@ fn place_columns(
                 if candidate > required {
                     required = candidate;
                     floor_source = source;
+                }
+            }
+            for room in &column.flag_rooms {
+                let candidate = (positions[room.from] - x) + room.least;
+                if candidate > required {
+                    required = candidate;
+                    floor_source = Some(room.source);
                 }
             }
             // The graces stand in front of the principal note, so the step
@@ -11042,46 +11391,28 @@ fn emit_measure(
                             onset,
                             &columns_layout,
                         );
-                        let shared = shared_rest_at(measure, &attributes.time, onset);
-                        // The voices' rests are one mark, kept by the first
-                        // voice's rest. Spacing, directions and the other
-                        // rest's id are unaffected.
-                        if shared.is_none_or(|shared| shared.first == voice_index) {
-                            let merged;
-                            let (drawn, voice_shift, placed_peers) = match shared {
-                                Some(shared) => {
-                                    merged = Rest {
-                                        position: shared.position,
-                                        ..rest.clone()
-                                    };
-                                    (&merged, 0.0, Vec::new())
-                                }
-                                None => (
-                                    rest,
-                                    rest_shift(rank, voice_count),
-                                    placed_rests_at(
-                                        metrics,
-                                        measure,
-                                        &attributes.time,
-                                        &readings,
-                                        voice_index,
-                                        onset,
-                                        staff_top,
-                                    ),
-                                ),
-                            };
+                        if let Some(placed) = rest_placement(
+                            metrics,
+                            measure,
+                            &attributes.time,
+                            &readings,
+                            voice_index,
+                            onset,
+                            rest,
+                            staff_top,
+                        ) {
                             emit_rest(
                                 &mut Marks::of(&mut layout.marks, Source::new(rest.id)),
                                 metrics,
-                                drawn,
+                                &placed.rest,
                                 positions[index],
                                 staff_top,
                                 content_start,
                                 music_right,
                                 fills,
                                 &readings[voice_index][index].clef,
-                                voice_shift,
-                                &placed_peers,
+                                placed.voice_shift,
+                                &placed.peers,
                             );
                         }
                     }
@@ -11559,6 +11890,62 @@ fn placed_rests_at(
         }
     }
     extents
+}
+
+/// A rest as one voice draws it.
+struct RestPlacement<'a> {
+    rest: Cow<'a, Rest>,
+    voice_shift: f32,
+    /// The rests it has to step clear of; see [`placed_rests_at`].
+    peers: Vec<(f32, f32)>,
+}
+
+/// What voice `voice_index` draws for `rest` at `onset`; `None` where another
+/// voice's rest stands for both.
+#[allow(clippy::too_many_arguments)]
+fn rest_placement<'a>(
+    metrics: &Metrics,
+    measure: &Measure,
+    time: &TimeSignature,
+    readings: &[Vec<Reading>],
+    voice_index: usize,
+    onset: Beats,
+    rest: &'a Rest,
+    staff_top: f32,
+) -> Option<RestPlacement<'a>> {
+    // The voices' rests are one mark, kept by the first voice's rest. Spacing,
+    // directions and the other rest's id are unaffected.
+    match shared_rest_at(measure, time, onset) {
+        Some(shared) if shared.first != voice_index => None,
+        Some(shared) => {
+            let merged = Rest {
+                position: shared.position,
+                ..rest.clone()
+            };
+            Some(RestPlacement {
+                rest: Cow::Owned(merged),
+                voice_shift: 0.0,
+                peers: Vec::new(),
+            })
+        }
+        None => {
+            let (rank, voice_count) = voice_slot(measure, voice_index);
+            let peers = placed_rests_at(
+                metrics,
+                measure,
+                time,
+                readings,
+                voice_index,
+                onset,
+                staff_top,
+            );
+            Some(RestPlacement {
+                rest: Cow::Borrowed(rest),
+                voice_shift: rest_shift(rank, voice_count),
+                peers,
+            })
+        }
+    }
 }
 
 /// A piece of one voice's ink, as a box in page coordinates (`y` down), that a
@@ -21068,6 +21455,28 @@ fn stem_end(
     ))
 }
 
+/// The flag of `value` on a stem ending at `tip`, or `None` for a value
+/// without one.
+fn flag_mark(
+    metrics: &Metrics,
+    value: NoteValue,
+    tip: Point,
+    stem_up: bool,
+    scale: f32,
+) -> Option<GlyphMark> {
+    let glyph = flag_glyph(value, stem_up)?;
+    let anchor = if stem_up { "stemUpNW" } else { "stemDownSW" };
+    let (x, y) = metrics.anchor(glyph, anchor).unwrap_or((0.0, 0.0));
+    let stem_left = tip.x - metrics.stem * scale * 0.5;
+    Some(GlyphMark {
+        role: MarkRole::Flag,
+        glyph,
+        position: Point::new(stem_left - x * scale, tip.y - y * scale),
+        scale,
+        rotation: 0,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_stem(
     marks: &mut Marks<'_>,
@@ -21128,19 +21537,9 @@ fn emit_stem(
     if beam_tip.is_some() {
         return;
     }
-    let Some(flag) = flag_glyph(drawn_value(&chord.duration), stem_up) else {
-        return;
-    };
-    let stem_left = stem_x - thickness * 0.5;
-    let flag_anchor = if stem_up { "stemUpNW" } else { "stemDownSW" };
-    let (ax, ay) = metrics.anchor(flag, flag_anchor).unwrap_or((0.0, 0.0));
-    marks.push(GlyphMark {
-        role: MarkRole::Flag,
-        glyph: flag,
-        position: Point::new(stem_left - ax * scale, tip_y - ay * scale),
-        scale,
-        rotation: 0,
-    });
+    if let Some(flag) = flag_mark(metrics, drawn_value(&chord.duration), tip, stem_up, scale) {
+        marks.push(flag);
+    }
 }
 
 /// The least space between the glyphs of two rests of different voices.
@@ -21159,6 +21558,49 @@ fn rest_source_y(rest: &Rest, staff_top: f32, clef: &Clef) -> Option<f32> {
     };
     let position = i32::from(octave) * 7 + step.diatonic_index() - clef.bottom_line_position();
     Some(staff_top + staffpos::offset(position))
+}
+
+/// Where a rest stands when nothing moves it: a whole rest hangs below the
+/// second line from the top, every other rest is centred on the middle line.
+fn rest_anchor(glyph: &str, staff_top: f32) -> f32 {
+    staff_top
+        + if glyph == NoteValue::Whole.rest_glyph() {
+            1.0
+        } else {
+            staffpos::offset(MIDDLE_POSITION)
+        }
+}
+
+/// The height `rest` is drawn at.
+fn rest_y(
+    metrics: &Metrics,
+    rest: &Rest,
+    glyph: &str,
+    staff_top: f32,
+    clef: &Clef,
+    voice_shift: f32,
+    placed_peers: &[(f32, f32)],
+) -> f32 {
+    // A position the source states replaces the voice shift: it already says
+    // where this rest stands among the other voices.
+    if let Some(y) = rest_source_y(rest, staff_top, clef) {
+        return y;
+    }
+    let scale = if rest.cue { metrics.cue_scale } else { 1.0 };
+    let (above, below) = metrics.vertical_extent(glyph);
+    let (above, below) = (above * scale, below * scale);
+    // A rest the source placed in another voice does not move for this one, so
+    // this one steps away from it on its own voice's side until the two glyphs
+    // clear each other.
+    let mut y = rest_anchor(glyph, staff_top) + voice_shift;
+    while voice_shift != 0.0
+        && placed_peers.iter().any(|&(top, bottom)| {
+            y + below + REST_CLEARANCE > top && y + above < bottom + REST_CLEARANCE
+        })
+    {
+        y += voice_shift;
+    }
+    y
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -21181,36 +21623,18 @@ fn emit_rest(
     let glyph = rest_glyph(rest, fills_measure);
     let scale = if rest.cue { metrics.cue_scale } else { 1.0 };
     let width = metrics.width(glyph) * scale;
-    // A whole rest hangs below the second line from the top; every other rest
-    // is centred on the middle line.
-    let anchor = staff_top
-        + if glyph == NoteValue::Whole.rest_glyph() {
-            1.0
-        } else {
-            staffpos::offset(MIDDLE_POSITION)
-        };
+    let anchor = rest_anchor(glyph, staff_top);
     let (glyph_above, glyph_below) = metrics.vertical_extent(glyph);
     let (glyph_above, glyph_below) = (glyph_above * scale, glyph_below * scale);
-    // A position the source states replaces the voice shift: it already says
-    // where this rest stands among the other voices.
-    let y = match rest_source_y(rest, staff_top, clef) {
-        Some(y) => y,
-        None => {
-            // A rest the source placed in another voice does not move for this
-            // one, so this one steps away from it on its own voice's side
-            // until the two glyphs clear each other.
-            let mut y = anchor + voice_shift;
-            while voice_shift != 0.0
-                && placed_peers.iter().any(|&(top, bottom)| {
-                    y + glyph_below + REST_CLEARANCE > top
-                        && y + glyph_above < bottom + REST_CLEARANCE
-                })
-            {
-                y += voice_shift;
-            }
-            y
-        }
-    };
+    let y = rest_y(
+        metrics,
+        rest,
+        glyph,
+        staff_top,
+        clef,
+        voice_shift,
+        placed_peers,
+    );
     let position_x = if fills_measure {
         // A rest standing for the whole measure belongs in its centre, not at
         // the position its duration would give it.
@@ -22361,6 +22785,7 @@ mod tests {
                     extents: vec![extent()],
                     sounding: None,
                     grace_room: 0.0,
+                    flag_rooms: Vec::new(),
                 })
                 .collect(),
             prefix_inline: 0.0,
@@ -22391,6 +22816,7 @@ mod tests {
                 extents: Vec::new(),
                 sounding: None,
                 grace_room: 0.0,
+                flag_rooms: Vec::new(),
             }],
             prefix_inline: prefix,
             prefix_at_system_start: prefix,
@@ -22622,6 +23048,7 @@ mod tests {
                     }],
                     sounding: None,
                     grace_room: 0.0,
+                    flag_rooms: Vec::new(),
                 },
                 Column {
                     // A wide lead (an accidental stack, say) that dwarfs the
@@ -22639,6 +23066,7 @@ mod tests {
                     }],
                     sounding: None,
                     grace_room: 0.0,
+                    flag_rooms: Vec::new(),
                 },
             ],
             prefix_inline: 0.0,
@@ -37960,6 +38388,7 @@ mod tests {
                 extents: Vec::new(),
                 sounding: None,
                 grace_room: 0.0,
+                flag_rooms: Vec::new(),
             })
             .collect();
         let offsets = [2.0, 6.0];
@@ -40446,6 +40875,220 @@ mod tests {
             };
             assert_eq!([first, second], ["noteheadBlack", "noteheadCircleX"]);
             assert_at(other_right, right);
+        });
+    }
+
+    /// Engraves one 4/4 bar on a page too narrow for it, so that the system is
+    /// squeezed as far as a full one is. `voices` of one staff each.
+    fn squeezed_bar(font: &otofu_font::SmuflFont, voices: Vec<Vec<Event>>) -> Layout {
+        let mut options = unstretched_options();
+        options.system.least_stretch = EngraveOptions::default().system.least_stretch;
+        let score = one_measure_score(TimeSignature::new(4, 4), voices);
+        engrave(&score, font, &otofu_font::NominalText, &options)
+    }
+
+    /// The boxes of the first staff's marks of `role`, left to right.
+    fn boxes_of(layout: &Layout, metrics: &Metrics, role: MarkRole) -> Vec<Rect> {
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let mut boxes: Vec<Rect> = staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .filter(|mark| mark.role() == role)
+            .map(|mark| hit::bounds(mark, metrics))
+            .collect();
+        boxes.sort_by(|a, b| a.left.total_cmp(&b.left));
+        boxes
+    }
+
+    fn event(step: Step, octave: i8, value: NoteValue) -> Event {
+        Event::Chord(Chord::single(
+            Pitch::new(step, 0, octave),
+            Duration::new(value),
+        ))
+    }
+
+    fn rest(value: NoteValue) -> Event {
+        Event::Rest(Rest::new(Duration::new(value)))
+    }
+
+    fn unprinted_rest(value: NoteValue) -> Event {
+        let mut rest = Rest::new(Duration::new(value));
+        rest.visible = false;
+        Event::Rest(rest)
+    }
+
+    /// A dotted quarter, a lone eighth of `octave`'s `step` and what follows.
+    fn lone_eighth(step: Step, octave: i8, after: Vec<Event>) -> Vec<Event> {
+        let long = Chord::single(
+            Pitch::new(step, 0, octave),
+            Duration::dotted(NoteValue::Quarter, 1),
+        );
+        let mut events = vec![Event::Chord(long), event(step, octave, NoteValue::Eighth)];
+        events.extend(after);
+        events
+    }
+
+    /// From the flag's right edge to the left edge of the first mark of `role`
+    /// that stands right of the flag's stem.
+    fn after_flag(font: &otofu_font::SmuflFont, layout: &Layout, role: MarkRole) -> f32 {
+        let metrics = Metrics::new(font, &otofu_font::NominalText);
+        let flag = boxes_of(layout, &metrics, MarkRole::Flag)[0];
+        let next = boxes_of(layout, &metrics, role)
+            .into_iter()
+            .find(|rect| rect.left > flag.left + 0.25)
+            .unwrap_or_else(|| panic!("no {role:?} after the flag"));
+        next.left - flag.right
+    }
+
+    #[track_caller]
+    fn assert_flag_clear(gap: f32) {
+        assert!(gap > FLAG_GAP - 1e-3, "the flag is {gap} from what follows");
+    }
+
+    #[test]
+    fn an_up_flag_keeps_clear_of_the_next_head_at_its_height() {
+        with_test_font(|font| {
+            let events = lone_eighth(Step::G, 4, vec![event(Step::G, 4, NoteValue::Half)]);
+            let layout = squeezed_bar(font, vec![events]);
+            assert_flag_clear(after_flag(font, &layout, MarkRole::Notehead));
+        });
+    }
+
+    #[test]
+    fn a_sixteenth_flag_keeps_clear_of_the_next_head() {
+        with_test_font(|font| {
+            let events = vec![
+                Event::Rest(Rest::new(Duration::dotted(NoteValue::Eighth, 1))),
+                event(Step::G, 4, NoteValue::Sixteenth),
+                event(Step::G, 4, NoteValue::Quarter),
+                rest(NoteValue::Half),
+            ];
+            let layout = squeezed_bar(font, vec![events]);
+            assert_flag_clear(after_flag(font, &layout, MarkRole::Notehead));
+        });
+    }
+
+    #[test]
+    fn a_flag_keeps_clear_of_the_barline() {
+        with_test_font(|font| {
+            // An up flag, and a down flag, which reaches less far.
+            for (step, octave) in [(Step::G, 4), (Step::D, 5)] {
+                let events = vec![
+                    rest(NoteValue::Half),
+                    rest(NoteValue::Quarter),
+                    rest(NoteValue::Eighth),
+                    event(step, octave, NoteValue::Eighth),
+                ];
+                let layout = squeezed_bar(font, vec![events]);
+                assert_flag_clear(after_flag(font, &layout, MarkRole::Barline));
+            }
+            // The shortest step: a down flag of a sixteenth.
+            let events = vec![
+                rest(NoteValue::Half),
+                rest(NoteValue::Quarter),
+                rest(NoteValue::Eighth),
+                rest(NoteValue::Sixteenth),
+                event(Step::D, 5, NoteValue::Sixteenth),
+            ];
+            let layout = squeezed_bar(font, vec![events]);
+            assert_flag_clear(after_flag(font, &layout, MarkRole::Barline));
+        });
+    }
+
+    #[test]
+    fn a_flag_keeps_clear_of_what_stands_before_the_next_note() {
+        with_test_font(|font| {
+            let mut sharp =
+                Chord::single(Pitch::new(Step::G, 1, 4), Duration::new(NoteValue::Half));
+            sharp.notes[0].accidental = Some(Accidental::Sharp);
+            let events = lone_eighth(Step::G, 4, vec![Event::Chord(sharp)]);
+            let layout = squeezed_bar(font, vec![events]);
+            assert_flag_clear(after_flag(font, &layout, MarkRole::Accidental));
+
+            let events = lone_eighth(
+                Step::G,
+                4,
+                vec![rest(NoteValue::Quarter), rest(NoteValue::Quarter)],
+            );
+            let layout = squeezed_bar(font, vec![events]);
+            let metrics = Metrics::new(font, &otofu_font::NominalText);
+            let flag = boxes_of(&layout, &metrics, MarkRole::Flag)[0];
+            let next = boxes_of(&layout, &metrics, MarkRole::Rest)[0];
+            assert_flag_clear(next.left - flag.right);
+
+            let mut graced =
+                Chord::single(Pitch::new(Step::B, 0, 4), Duration::new(NoteValue::Half));
+            graced
+                .graces
+                .push(Grace::single(Pitch::new(Step::A, 0, 4), NoteValue::Eighth));
+            let events = lone_eighth(Step::G, 4, vec![Event::Chord(graced)]);
+            let layout = squeezed_bar(font, vec![events]);
+            assert_flag_clear(after_flag(font, &layout, MarkRole::Notehead));
+        });
+    }
+
+    #[test]
+    fn a_flag_stands_over_a_head_well_below_it() {
+        with_test_font(|font| {
+            let events = lone_eighth(Step::A, 4, vec![event(Step::D, 4, NoteValue::Half)]);
+            let layout = squeezed_bar(font, vec![events]);
+            let metrics = Metrics::new(font, &otofu_font::NominalText);
+            let heads = boxes_of(&layout, &metrics, MarkRole::Notehead);
+            // The plain floor between two heads, as without a flag.
+            assert_at(heads[2].left - heads[1].right, COLUMN_GAP);
+            let flag = boxes_of(&layout, &metrics, MarkRole::Flag)[0];
+            assert!(heads[2].left < flag.right, "the flag should overhang");
+        });
+    }
+
+    #[test]
+    fn a_flag_keeps_clear_of_the_other_voices_next_note() {
+        with_test_font(|font| {
+            let upper = vec![
+                event(Step::G, 4, NoteValue::Eighth),
+                unprinted_rest(NoteValue::Eighth),
+                unprinted_rest(NoteValue::Quarter),
+                unprinted_rest(NoteValue::Half),
+            ];
+            let lower = vec![
+                unprinted_rest(NoteValue::Eighth),
+                event(Step::G, 4, NoteValue::Quarter),
+                unprinted_rest(NoteValue::Eighth),
+                unprinted_rest(NoteValue::Half),
+            ];
+            let layout = squeezed_bar(font, vec![upper, lower]);
+            assert_flag_clear(after_flag(font, &layout, MarkRole::Notehead));
+        });
+    }
+
+    #[test]
+    fn a_flag_keeps_clear_of_a_note_past_another_staffs_column() {
+        with_test_font(|font| {
+            let mut upper = Measure::new(1);
+            upper.attributes.clef = Some(Clef::TREBLE);
+            upper.attributes.time = Some(TimeSignature::new(4, 4));
+            let mut voice = Voice::new(1);
+            voice.events = lone_eighth(Step::G, 4, vec![event(Step::G, 4, NoteValue::Half)]);
+            upper.voices.push(voice);
+            let mut lower = upper.clone();
+            let mut voice = Voice::new(1);
+            // A column of the lower staff's own between the flag and the head,
+            // so that the head is not in the column next to the flag's.
+            voice.events = vec![
+                rest(NoteValue::Quarter),
+                rest(NoteValue::Eighth),
+                unprinted_rest(NoteValue::Sixteenth),
+                rest(NoteValue::Sixteenth),
+                unprinted_rest(NoteValue::Quarter),
+                rest(NoteValue::Quarter),
+            ];
+            lower.voices = vec![voice];
+            let score = score_of(vec![part_of("P1", vec![vec![upper], vec![lower]])]);
+            let mut options = unstretched_options();
+            options.system.least_stretch = EngraveOptions::default().system.least_stretch;
+            let layout = engrave(&score, font, &otofu_font::NominalText, &options);
+            assert_flag_clear(after_flag(font, &layout, MarkRole::Notehead));
         });
     }
 }
