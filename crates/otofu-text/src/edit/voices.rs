@@ -6,6 +6,7 @@ use super::score::{clef_before, events_of, from_lowest, onsets, pitches, rhythm,
 use super::tokens::{Flat, Grace, Sort, flatten, stood_in};
 use super::{Editing, StaffAt};
 use crate::build::{self, CLEF_ON_FIRST, Laid, LaidVoice, Staffing};
+use crate::check::{close, open_groups};
 use crate::drums;
 use crate::finding::Finding;
 use crate::form::{self, Body, Length, SignMark, Token};
@@ -77,6 +78,11 @@ impl Editing {
                 }
             }
             let (new, new_trailing) = flatten(&tokens);
+            // `show` writes such a group as a whole one, so the line sent back
+            // means it to be one.
+            if !open_groups(held).is_empty() {
+                self.unclosed.push((block.bar, staff, number));
+            }
             if (&new, &new_trailing) == (&old, &old_trailing) {
                 continue;
             }
@@ -123,6 +129,22 @@ impl Editing {
             });
         }
         changes
+    }
+
+    /// Stops the tuplets that the lines sent left without a stop.
+    pub(super) fn close_tuplets(&mut self) {
+        for &(bar, (part, staff), number) in &self.unclosed {
+            let measure = &mut self.next.parts[part].staves[staff].measures[bar];
+            if let Some(voice) = measure
+                .voices
+                .iter_mut()
+                .find(|voice| voice.number == number)
+            {
+                for (range, _) in open_groups(&voice.events) {
+                    close(&mut voice.events[range.end - 1]);
+                }
+            }
+        }
     }
 
     /// The rests of a whole bar, or of a short one.

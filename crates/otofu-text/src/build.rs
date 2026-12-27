@@ -23,6 +23,14 @@ use crate::form::{
 };
 use crate::place;
 
+/// Whether `written`, the values of a tuplet's notes added up, makes the parts
+/// its number says: all one value, plain or dotted, however the notes divide
+/// them.
+pub(crate) fn equal_parts(written: Beats, ratio: TupletRatio) -> bool {
+    let part = written / i64::from(ratio.actual.max(1));
+    matches!(*part.numer(), 1 | 3) && (*part.denom() as u64).is_power_of_two()
+}
+
 /// Reads `text` and builds the score it describes. The errors are those of
 /// reading and of building together, by line.
 pub fn from_text(text: &str) -> Result<Score, Vec<Finding>> {
@@ -193,10 +201,7 @@ impl Laying<'_> {
         self.tokens(tokens, Some(ratio));
         let written =
             (self.voice.length - before) * i64::from(ratio.actual) / i64::from(ratio.normal.max(1));
-        // The parts of a tuplet are all one value, plain or dotted, however
-        // the notes divide them.
-        let part = written / i64::from(ratio.actual.max(1));
-        let whole = matches!(*part.numer(), 1 | 3) && (*part.denom() as u64).is_power_of_two();
+        let whole = equal_parts(written, ratio);
         let end = self.voice.events.len();
         if !whole && !self.voice.broken {
             self.error(

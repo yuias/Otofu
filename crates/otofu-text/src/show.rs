@@ -919,7 +919,7 @@ fn unwritable(score: &Score, part: usize, percussion: bool, event: &Event) -> Op
     None
 }
 
-fn starts_and_stops(event: &Event) -> (bool, bool, TupletNumber) {
+pub(crate) fn starts_and_stops(event: &Event) -> (bool, bool, TupletNumber) {
     match event {
         Event::Chord(chord) => (
             chord.tuplet_start,
@@ -935,7 +935,7 @@ fn starts_and_stops(event: &Event) -> (bool, bool, TupletNumber) {
 }
 
 /// The events of a voice cut into those of one tuplet and those of none.
-fn tuplets(events: &[Event]) -> Vec<(Range<usize>, Option<TupletRatio>)> {
+pub(crate) fn tuplets(events: &[Event]) -> Vec<(Range<usize>, Option<TupletRatio>)> {
     let mut groups = Vec::new();
     let mut at = 0;
     while at < events.len() {

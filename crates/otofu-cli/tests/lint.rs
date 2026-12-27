@@ -268,3 +268,44 @@ fn lint_of_music_does_not_stop_opening() {
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(pdf);
 }
+
+#[test]
+fn fix_closes_a_tuplet_that_ends_plainly() {
+    let triplet = |start: &str| {
+        format!(
+            "<note><pitch><step>C</step><octave>5</octave></pitch><duration>2</duration><type>eighth</type>\
+             <time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>{start}</note>"
+        )
+    };
+    let group = |count: usize| {
+        let first = triplet("<notations><tuplet type=\"start\"/></notations>");
+        first + &triplet("").repeat(count - 1)
+    };
+    let divisions = "<attributes><divisions>6</divisions></attributes>";
+    let half = "<note><pitch><step>C</step><octave>5</octave></pitch><duration>12</duration><type>half</type></note>";
+    let quarter = "<note><pitch><step>C</step><octave>5</octave></pitch><duration>6</duration><type>quarter</type></note>";
+    let plain = format!("{divisions}{}{half}{quarter}", group(3));
+    // Six eighths may be one group or two.
+    let unclear = format!("{}{half}", group(6));
+    let input = musicxml("tuplet.musicxml", &[&[&plain, &unclear]]);
+    let path = scratch("tuplet.otofu");
+    let out = otofu(&["save"], &[&input, Path::new("-o"), &path]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let out = otofu(&["lint"], &[&path]);
+    assert_eq!(text(&out.stdout).matches("tuplet-open").count(), 2);
+
+    let out = otofu(&["fix", "--in-place"], &[&path]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout)
+            .starts_with("bar 1 P1.1, beat 1: the open tuplet now stops after 3 notes\n"),
+        "{}",
+        text(&out.stdout)
+    );
+    let out = otofu(&["lint"], &[&path]);
+    let stdout = text(&out.stdout);
+    assert_eq!(stdout.matches("tuplet-open").count(), 1, "{stdout}");
+    assert!(stdout.contains("error tuplet-open: bar 2 "), "{stdout}");
+    let _ = std::fs::remove_file(input);
+    let _ = std::fs::remove_file(path);
+}

@@ -68,8 +68,8 @@ enum Command {
     /// Put right what `lint` found, as far as it can be put right.
     ///
     /// First aid rather than repair: it gives ids to things that have none,
-    /// stops two things sharing one, and drops a curve with nowhere to hang.
-    /// Anything that would need music invented is left alone and still
+    /// stops two things sharing one, drops a curve with nowhere to hang, and
+    /// stops a tuplet where its notes leave no doubt that it ends. Anything that would need music invented is left alone and still
     /// reported.
     Fix(FixArgs),
     /// Print a score of any readable file as text, a line for each voice of
@@ -700,12 +700,16 @@ fn fix(args: FixArgs) -> Result<()> {
         origin,
     } = read_document(&args.input)?;
     let done = otofu_document::repair(&mut document.score);
-    if done.is_empty() {
+    let closed = otofu_text::check::close_tuplets(&mut document.score);
+    if done.is_empty() && closed.is_empty() {
         println!("{}: nothing to put right", args.input.display());
         return Ok(());
     }
     for repair in &done {
         println!("{repair}");
+    }
+    for line in &closed {
+        println!("{line}");
     }
     std::fs::write(&output, document.to_file())
         .with_context(|| format!("failed to write {}", output.display()))?;
@@ -718,7 +722,7 @@ fn fix(args: FixArgs) -> Result<()> {
     println!(
         "{}: {} repair(s) written to {}",
         args.input.display(),
-        done.len(),
+        done.len() + closed.len(),
         output.display()
     );
     Ok(())

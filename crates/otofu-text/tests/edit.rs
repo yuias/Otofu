@@ -9,7 +9,7 @@ use otofu_model::{
     StemDirection, Step,
 };
 use otofu_text::form::{self, Body, Statement, Token};
-use otofu_text::{Finding, Outcome, edit_text, from_text, show};
+use otofu_text::{Finding, Outcome, check, edit_text, from_text, show};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -1166,4 +1166,53 @@ fn a_clef_is_written_on_the_first_voice() {
         "bar 2\nP1v2: clef=treble A4/1\nP1: clef=treble C5/1\n",
     );
     assert_eq!(lines(&added.document, 1)[0], "P1: clef=treble C5/1");
+}
+
+/// `text` built, with the stop of each tuplet of the bar at `index` taken off,
+/// as a file may have it.
+fn unstopped(text: &str, index: usize) -> Document {
+    let mut document = built(text);
+    let measure = &mut document.score.parts[0].staves[0].measures[index];
+    for event in &mut measure.voices[0].events {
+        match event {
+            Event::Chord(chord) => chord.tuplet_stop = false,
+            Event::Rest(rest) => rest.tuplet_stop = false,
+        }
+    }
+    document
+}
+
+fn open_tuplets(document: &Document) -> usize {
+    check(&document.score)
+        .iter()
+        .filter(|finding| finding.code == "tuplet-open")
+        .count()
+}
+
+#[test]
+fn a_line_sent_back_closes_an_open_tuplet() {
+    font_or_skip!();
+    let piece = unstopped(
+        "part P1\nbar 1\nP1: C5/1\nbar 2\nP1: 3{E5/8 D5 C5} D5/4 E5 F5\n",
+        1,
+    );
+    assert_eq!(open_tuplets(&piece), 1);
+    let whole = shown(&piece);
+    let outcome = edited(&piece, &whole);
+    assert_eq!(runs(&outcome), [(1, 2)]);
+    assert_eq!(open_tuplets(&outcome.document), 0);
+    assert_eq!(shown(&outcome.document), whole);
+
+    // A line that changes a note of the group closes it as well.
+    let outcome = edited(&piece, "bar 2\nP1: 3{E5/8 D5 B4} D5/4 E5 F5\n");
+    assert_eq!(open_tuplets(&outcome.document), 0);
+
+    // Notes that do not make whole parts stay as the file has them.
+    let mut short = piece.clone();
+    short.score.parts[0].staves[0].measures[1].voices[0]
+        .events
+        .remove(2);
+    let outcome = edited(&short, &shown(&short));
+    assert!(outcome.changed.is_empty(), "{:?}", outcome.changed);
+    assert!(outcome.document == short);
 }

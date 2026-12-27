@@ -164,6 +164,9 @@ struct Editing {
     findings: Vec<Finding>,
     lost: Vec<Finding>,
     orphaned: Vec<Orphaned>,
+    /// The voices a line was sent for that hold a tuplet without its stop, by
+    /// bar, staff and the number the score gives the voice.
+    unclosed: Vec<(usize, StaffAt, u8)>,
     /// By part, staff, and bar.
     metres: Vec<Vec<Vec<TimeSignature>>>,
 }
@@ -292,6 +295,7 @@ fn segment(
         findings: Vec::new(),
         lost: Vec::new(),
         orphaned: Vec::new(),
+        unclosed: Vec::new(),
         metres,
     };
 
@@ -312,6 +316,7 @@ fn segment(
     }
     editing.drums(&blocks, &changes);
     editing.joins(&changes);
+    editing.close_tuplets();
     editing.carry_lyrics(&blocks);
     editing.lyrics(&blocks);
     editing.chords(&blocks);

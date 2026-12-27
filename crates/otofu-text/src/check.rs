@@ -2,17 +2,18 @@
 //! worth a second look.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ops::Range as Span;
 
 use otofu_model::{
     Accidental, Barline, Beats, Clef, ClefShape, DirectionKind, Duration, Event, Hairpin, Id, Key,
     Lyric, Measure, NotePlacement, NoteheadShape, Pitch, Placement, Score, Spanner, SpannerKind,
-    Staff, Syllabic, TimeSignature, Voice,
+    Staff, Syllabic, TimeSignature, TupletRatio, Voice,
 };
 
 use crate::finding::{Finding, Outside};
 use crate::form::pitch_name;
-use crate::place;
 use crate::range::Range;
+use crate::{build, place, show};
 
 /// Checks the music of `score`. A finding about one bar says which; the order
 /// is that of the bars, with what concerns a whole part last.
@@ -770,6 +771,101 @@ fn tuplets(score: &Score, bars: &Bars, findings: &mut Vec<Finding>) {
             }
         }
     }
+}
+
+/// The groups of a voice, as `show` writes them, that `tuplet-open` is about
+/// and whose notes make the equal parts a tuplet has.
+pub(crate) fn open_groups(events: &[Event]) -> Vec<(Span<usize>, TupletRatio)> {
+    show::tuplets(events)
+        .into_iter()
+        .filter_map(|(range, ratio)| {
+            let ratio = ratio?;
+            let (starts, stops, _) = show::starts_and_stops(&events[range.start]);
+            let stopped = stops
+                || events[range.start + 1..]
+                    .iter()
+                    .map(show::starts_and_stops)
+                    .take_while(|&(starts, ..)| !starts)
+                    .any(|(_, stops, _)| stops);
+            let whole = build::equal_parts(written(&events[range.clone()], ratio), ratio);
+            (starts && !stopped && whole).then_some((range, ratio))
+        })
+        .collect()
+}
+
+/// The values written for the events of a tuplet, added up.
+fn written(events: &[Event], ratio: TupletRatio) -> Beats {
+    let sounding: Beats = events
+        .iter()
+        .map(|event| event.whole_notes(&TimeSignature::Free))
+        .sum();
+    sounding * Beats::new(ratio.actual.into(), ratio.normal.max(1).into())
+}
+
+/// Whether a group could as well be two: a shorter run from its start makes
+/// equal parts too, none shorter than its shortest note.
+fn may_be_two(events: &[Event], ratio: TupletRatio) -> bool {
+    let shortest = events
+        .iter()
+        .map(|event| written(std::slice::from_ref(event), ratio))
+        .min()
+        .unwrap_or_default();
+    (2..events.len()).any(|count| {
+        let written = written(&events[..count], ratio);
+        build::equal_parts(written, ratio) && written / i64::from(ratio.actual.max(1)) >= shortest
+    })
+}
+
+pub(crate) fn close(event: &mut Event) {
+    match event {
+        Event::Chord(chord) => chord.tuplet_stop = true,
+        Event::Rest(rest) => rest.tuplet_stop = true,
+    }
+}
+
+/// Stops each tuplet that lacks its stop where the values of its notes leave no
+/// doubt about where it ends, and says where.
+pub fn close_tuplets(score: &mut Score) -> Vec<String> {
+    let bars = Bars::read(score);
+    let mut found = Vec::new();
+    for (part, held) in score.parts.iter().enumerate() {
+        for (staff, held) in held.staves.iter().enumerate() {
+            for (bar, measure) in held.measures.iter().enumerate() {
+                for voice in &measure.voices {
+                    for (range, ratio) in open_groups(&voice.events) {
+                        if may_be_two(&voice.events[range.clone()], ratio) {
+                            continue;
+                        }
+                        let onset = voice.events[..range.start]
+                            .iter()
+                            .map(|event| event.whole_notes(&bars.metres[part][staff][bar]))
+                            .sum();
+                        let mut finding = Finding::hint("tuplet-open", "")
+                            .at_bar(score, bar)
+                            .on_staff(score, part, staff);
+                        finding.voice = Some(place::voice_number(held, voice.number));
+                        let said = format!(
+                            "{}, beat {}: the open tuplet now stops after {} notes",
+                            finding.place(),
+                            beat_at(onset, &bars.metres[part][staff][bar]),
+                            range.len()
+                        );
+                        found.push(((part, staff, bar, voice.number), range.end - 1, said));
+                    }
+                }
+            }
+        }
+    }
+    found
+        .into_iter()
+        .map(|((part, staff, bar, number), last, said)| {
+            let measure = &mut score.parts[part].staves[staff].measures[bar];
+            if let Some(voice) = measure.voices.iter_mut().find(|v| v.number == number) {
+                close(&mut voice.events[last]);
+            }
+            said
+        })
+        .collect()
 }
 
 /// Where a note is and when it sounds.
