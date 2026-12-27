@@ -42,6 +42,8 @@ pub enum BarRefusal {
     Crosses { number: u32 },
     /// The music is in free time.
     FreeTime,
+    /// The bar has notes, so it cannot be made shorter.
+    HasNotes,
 }
 
 impl Session {

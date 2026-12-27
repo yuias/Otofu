@@ -1,18 +1,23 @@
 //! Changes of what stands on the bars a [`BarRange`] chooses: barlines,
-//! repeat signs, endings, clefs, keys and metres. Barlines, repeats, endings and
-//! metres reach every staff of the score, as the other commands on bars do; a
-//! key every staff but a percussion one; a clef the selected staves alone. The
-//! range stays selected, but for a metre that divides the music again.
+//! repeat signs, endings, clefs, keys, metres and a pickup. Barlines, repeats,
+//! endings, metres and a pickup reach every staff of the score, as the other
+//! commands on bars do; a key every staff but a percussion one; a clef the
+//! selected staves alone. The range stays selected, but for a metre that
+//! divides the music again.
 //!
 //! A clef, key or metre holds over several selected bars, or from a single one
 //! up to where the music next changes it. A clef can also be chosen at a note,
 //! and holds from there up to the next change.
 
+use super::insert::written_rests;
 use super::keys::{notes_of, sign_context};
-use super::{BarEdit, BarRange, BarRefusal, EventAt, InForce, Located, Session};
+use super::{
+    BarEdit, BarRange, BarRefusal, EventAt, InForce, Located, Session, filled_value, rehomed,
+};
 use otofu_model::{
-    Accidental, BarStaff, Barline, Beats, Clef, ClefShape, Command, EndingStop, Event, Id, Key,
-    Measure, MeasureAttributes, TimeSignature, write_bar_accidentals,
+    Accidental, BarStaff, Barline, Beats, Clef, ClefShape, Command, Duration, EndingStop, Event,
+    Id, Key, Measure, MeasureAttributes, NoteValue, Rest, TimeSignature, Voice,
+    write_bar_accidentals,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -41,6 +46,9 @@ pub enum BarChange {
     /// The metre from the first selected bar, on every staff. The music is
     /// divided into bars of its length.
     Time { beats: u8, unit: u8 },
+    /// Makes the first bar as short as this value with its dots, on every
+    /// staff, or with `None` a full bar again.
+    Pickup(Option<(NoteValue, u8)>),
 }
 
 /// What the page menu ticks for selected bars.
@@ -61,6 +69,11 @@ pub struct BarMarks {
     pub key: Option<Key>,
     /// At the first bar.
     pub time: TimeSignature,
+    /// Whether one bar is selected and it is the first of the score.
+    pub takes_pickup: bool,
+    /// What the first bar is as long as where it is shorter than its metre and
+    /// can take a pickup; `None` also where one value cannot write that.
+    pub pickup: Option<(NoteValue, u8)>,
 }
 
 /// One ending of the score as playback reads it, any staff counting.
@@ -79,7 +92,8 @@ impl Session {
     /// but for a clef, which goes on the selected staves, and a key, which
     /// percussion staves do not take. No commands where the bars already are
     /// that way or cannot take it. A second ending with no first one before it
-    /// is refused, and so is a metre the music cannot be divided by.
+    /// is refused, and so are a metre the music cannot be divided by and a
+    /// pickup shorter than the notes of the first bar.
     pub fn change_bars(&self, range: &BarRange, change: BarChange) -> Result<BarEdit, BarRefusal> {
         let span = self.span(range).ok_or(BarRefusal::Gone)?;
         let len = self.even_len().ok_or(BarRefusal::Uneven)?;
@@ -265,6 +279,16 @@ impl Session {
                 return Ok(edit);
             }
             BarChange::Time { .. } => {}
+            BarChange::Pickup(pickup) => {
+                if marks.takes_pickup {
+                    let written = self.write_pickup(pickup)?;
+                    commands = self.bars_with_lines(written, &HashMap::new());
+                }
+                return Ok(BarEdit {
+                    commands,
+                    select: Some(*range),
+                });
+            }
         }
         // An ending left following one that goes would never be played.
         for next in 1..endings.len() {
@@ -348,7 +372,17 @@ impl Session {
                     .all(|bar| bar.ending_stop.is_none())
                 && bars[1..].iter().all(|bar| bar.ending_start.is_none())
         });
+        let metre = (*span == (0..1)).then(|| self.first_metre()).flatten();
         BarMarks {
+            takes_pickup: metre.is_some(),
+            pickup: metre.and_then(|metre| {
+                let length = self.bar_end(0);
+                let value = filled_value(length, &TimeSignature::new(4, 4));
+                match value.filter(|_| length < metre)? {
+                    Duration::Written { value, dots, .. } => Some((value, dots)),
+                    _ => None,
+                }
+            }),
             barline: last.right_barline,
             repeat: closes
                 && !split
@@ -366,6 +400,226 @@ impl Session {
                 .in_force(part, staff, span.start)
                 .map_or_else(|| TimeSignature::new(4, 4), |force| force.time),
         }
+    }
+
+    /// The shortest metre of the first bar on any staff, which a pickup has to
+    /// be shorter than; `None` where a staff is in free time.
+    fn first_metre(&self) -> Option<Beats> {
+        let mut shortest: Option<Beats> = None;
+        for (part, held) in self.score.parts.iter().enumerate() {
+            for staff in 0..held.staves.len() {
+                let time = self.in_force(part, staff, 0)?.time;
+                if matches!(time, TimeSignature::Free) {
+                    return None;
+                }
+                let length = time.measure_length();
+                shortest = Some(shortest.map_or(length, |held| held.min(length)));
+            }
+        }
+        shortest
+    }
+
+    /// What makes the first bar as long as `pickup` on every staff, numbered 0
+    /// with the bars after it counted on from there, or with `None` a full bar
+    /// numbered 1 again. Silent voices are written anew; where there are notes
+    /// the bar only grows, by rests before them.
+    fn write_pickup(&self, pickup: Option<(NoteValue, u8)>) -> Result<Vec<Command>, BarRefusal> {
+        let Some(metre) = self.first_metre() else {
+            return Ok(Vec::new());
+        };
+        let short = match pickup {
+            Some((value, dots)) => {
+                let length = Duration::dotted(value, dots).whole_notes(&TimeSignature::new(4, 4));
+                if length >= metre {
+                    return Ok(Vec::new());
+                }
+                Some(length)
+            }
+            None => None,
+        };
+        let numbers: Vec<u32> = self
+            .score
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .next()
+            .map_or_else(Vec::new, |staff| {
+                staff.measures.iter().map(|bar| bar.number).collect()
+            });
+        let current = self.bar_end(0);
+        // A full bar that was never a pickup stays as it is written.
+        if short.is_none() && current >= metre && numbers[0] != 0 {
+            return Ok(Vec::new());
+        }
+        let noted = self
+            .score
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .flat_map(|staff| &staff.measures[0].voices)
+            .flat_map(|voice| &voice.events)
+            .any(|event| matches!(event, Event::Chord(_)));
+        if noted && short.is_some_and(|length| length < current) {
+            return Err(BarRefusal::HasNotes);
+        }
+
+        let mut commands = Vec::new();
+        for (part, held) in self.score.parts.iter().enumerate() {
+            for (staff, held) in held.staves.iter().enumerate() {
+                let bar = &held.measures[0];
+                let Some(InForce { time, .. }) = self.in_force(part, staff, 0) else {
+                    continue;
+                };
+                let full = time.measure_length();
+                let length = short.unwrap_or(full);
+                let mut voices = bar.voices.clone();
+                if voices.is_empty() {
+                    voices.push(Voice::new(1));
+                }
+                for voice in &mut voices {
+                    let sounds = voice
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, Event::Chord(_)));
+                    // Spelled as the end of a full bar, where a pickup's beats
+                    // stand.
+                    let spelled = if sounds {
+                        if length <= current {
+                            continue;
+                        }
+                        written_rests(&time, full - length, length - current)
+                    } else if short.is_none() {
+                        Some(vec![Duration::Measure])
+                    } else {
+                        written_rests(&time, full - length, length)
+                    };
+                    // A tuplet can leave a gap that no written rest fills.
+                    let Some(spelled) = spelled else {
+                        return Ok(Vec::new());
+                    };
+                    let mut rests: Vec<Rest> = spelled.into_iter().map(Rest::new).collect();
+                    if sounds {
+                        let before = rests.into_iter().map(Event::Rest);
+                        voice.events.splice(0..0, before);
+                        continue;
+                    }
+                    if voice.events.len() == rests.len()
+                        && voice
+                            .events
+                            .iter()
+                            .zip(&rests)
+                            .all(|(event, rest)| event.duration() == rest.duration)
+                    {
+                        continue;
+                    }
+
+                    // What the old rests carried goes on the first new one, a
+                    // mark keeping its moment where the bar still has it.
+                    let mut onset = Beats::default();
+                    let mut directions = Vec::new();
+                    for event in &voice.events {
+                        let carried = event.directions().to_vec();
+                        directions.extend(rehomed(carried, onset, Beats::default()));
+                        onset += event.whole_notes(&time);
+                    }
+                    for direction in &mut directions {
+                        if direction.offset >= length {
+                            direction.offset = Beats::default();
+                        }
+                    }
+                    let hidden = !voice.events.is_empty()
+                        && voice
+                            .events
+                            .iter()
+                            .all(|event| matches!(event, Event::Rest(rest) if !rest.visible));
+                    for (rest, old) in rests.iter_mut().zip(&voice.events) {
+                        // Curves and lines stay on a rest that keeps its id.
+                        rest.id = old.id();
+                    }
+                    for rest in &mut rests {
+                        rest.visible = !hidden;
+                    }
+                    if let Some(first) = rests.first_mut() {
+                        first.directions = directions;
+                        first.clef_change = voice.events.iter().rev().find_map(Event::clef_change);
+                        first.fermata = voice.events.iter().find_map(Event::fermata);
+                    }
+                    voice.events = rests.into_iter().map(Event::Rest).collect();
+                }
+                if voices != bar.voices {
+                    let kept: HashSet<Id> = voices
+                        .iter()
+                        .flat_map(|voice| &voice.events)
+                        .flat_map(Event::ids)
+                        .collect();
+                    let gone: HashSet<Id> = bar
+                        .voices
+                        .iter()
+                        .flat_map(|voice| &voice.events)
+                        .flat_map(Event::ids)
+                        .filter(|id| !kept.contains(id))
+                        .collect();
+                    commands.extend(
+                        self.score.parts[part]
+                            .spanners
+                            .iter()
+                            .filter(|line| gone.contains(&line.from) || gone.contains(&line.to))
+                            .map(|line| Command::RemoveSpanner { id: line.id }),
+                    );
+                    commands.push(Command::SetVoices {
+                        measure: bar.id,
+                        voices,
+                    });
+                }
+            }
+        }
+        // A declared rest cannot begin on a bar of written rests.
+        if short.is_some() {
+            commands.extend(self.split_rests(&[1]));
+            commands.extend(
+                self.score
+                    .parts
+                    .iter()
+                    .flat_map(|part| &part.staves)
+                    .filter(|staff| staff.measures[0].multiple_rest.is_some())
+                    .map(|staff| Command::SetMultipleRest {
+                        measure: staff.measures[0].id,
+                        count: None,
+                    }),
+            );
+        }
+
+        let number = u32::from(short.is_none());
+        if numbers[0] != number {
+            commands.extend(
+                self.score
+                    .parts
+                    .iter()
+                    .flat_map(|part| &part.staves)
+                    .map(|staff| Command::SetMeasureNumber {
+                        measure: staff.measures[0].id,
+                        number,
+                    }),
+            );
+            // The bars after follow on, unless the source counts anew right
+            // there, and up to where it next does.
+            if numbers.get(1).is_some_and(|&next| next >= numbers[0]) {
+                let by = i64::from(number) + 1 - i64::from(numbers[1]);
+                let stop = (2..numbers.len())
+                    .find(|&bar| numbers[bar] < numbers[bar - 1])
+                    .unwrap_or(numbers.len());
+                if by != 0
+                    && let Ok(by) = i32::try_from(by)
+                {
+                    commands.push(Command::ShiftMeasureNumbers {
+                        from: 1,
+                        to: stop,
+                        by,
+                    });
+                }
+            }
+        }
+        Ok(commands)
     }
 
     /// The staff a key is chosen for: the first selected one that takes a key,

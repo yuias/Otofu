@@ -10,7 +10,11 @@ use otofu_model::{
     NoteValue, Part, Pitch, Score, SourceBreak, Spanner, SpannerKind, Staff, Step, TimeSignature,
     Voice,
 };
-use otofu_session::{BarAt, BarEdit, BarRange, BarRefusal, Session, View};
+use otofu_model::{Beats, Blank, Direction, DirectionKind};
+use otofu_session::{
+    BarAt, BarChange, BarEdit, BarRange, BarRefusal, EntryMode, KeyEntry, KeyEvent, Session, View,
+    With,
+};
 use std::collections::BTreeSet;
 
 fn font() -> Option<SmuflFont> {
@@ -1110,4 +1114,339 @@ fn a_signature_announced_at_the_end_of_a_line_belongs_to_the_bar_it_opens() {
         .expect("the signature is picked");
     assert_eq!(target.role, MarkRole::KeySignature);
     assert_eq!(target.source.id, announced);
+}
+
+/// `bars` empty bars of `time`, a staff for each clef.
+fn empty(clefs: Vec<Clef>, time: TimeSignature, bars: u32) -> Score {
+    Score::blank(&Blank {
+        clefs,
+        time,
+        measures: bars,
+        ..Blank::default()
+    })
+}
+
+/// Three-four on two staves.
+fn waltz(bars: u32) -> Score {
+    empty(
+        vec![Clef::TREBLE, Clef::BASS],
+        TimeSignature::new(3, 4),
+        bars,
+    )
+}
+
+const QUARTER: Option<(NoteValue, u8)> = Some((NoteValue::Quarter, 0));
+
+/// Opened as a new score is, with each empty bar drawn by itself.
+fn barred(score: Score, font: SmuflFont) -> Session {
+    let mut options = EngraveOptions::default();
+    options.rests.consolidate = false;
+    Session::open(Document::new(score, options), font, Box::new(NominalText))
+}
+
+fn pickup(session: &mut Session, value: Option<(NoteValue, u8)>) -> Result<BarEdit, BarRefusal> {
+    let edit = session.change_bars(&range(0, 0, 0), BarChange::Pickup(value))?;
+    if !edit.commands.is_empty() {
+        applied(session, &edit);
+    }
+    Ok(edit)
+}
+
+/// What each event of the first voice of the first bar of a staff is written
+/// as, a note with `true`.
+fn opening(session: &Session, part: usize, staff: usize) -> Vec<(bool, Duration)> {
+    session.score().parts[part].staves[staff].measures[0].voices[0]
+        .events
+        .iter()
+        .map(|event| (matches!(event, Event::Chord(_)), event.duration()))
+        .collect()
+}
+
+fn rest(value: NoteValue, dots: u8) -> (bool, Duration) {
+    (false, Duration::dotted(value, dots))
+}
+
+fn note(value: NoteValue) -> (bool, Duration) {
+    (true, Duration::new(value))
+}
+
+/// Presses and lets go a key of a MIDI keyboard, entering a quarter.
+fn played_key(session: &mut Session, keys: &mut KeyEntry, mode: EntryMode) {
+    let with = With {
+        value: NoteValue::Quarter,
+        voice: None,
+        mode,
+    };
+    for event in [KeyEvent::Down(67), KeyEvent::Up(67)] {
+        keys.key(session, event, true, with).expect("a good batch");
+    }
+}
+
+#[test]
+fn pickup_shortens_every_staff() {
+    let mut score = waltz(2);
+    // The lower staff counts in another metre, and a second part is there.
+    score.parts[0].staves[1].measures[0].attributes.time = Some(TimeSignature::new(6, 8));
+    let mut flute = score.parts[0].clone();
+    flute.source_id = "P2".to_owned();
+    flute.staves.truncate(1);
+    for bar in &mut flute.staves[0].measures {
+        bar.id = Id::UNASSIGNED;
+        for event in bar.voices.iter_mut().flat_map(|voice| &mut voice.events) {
+            let Event::Rest(held) = event else {
+                unreachable!("the score is empty")
+            };
+            held.id = Id::UNASSIGNED;
+        }
+    }
+    score.parts.push(flute);
+    score.assign_ids();
+    let mut session = barred(score, font_or_skip!());
+
+    pickup(&mut session, QUARTER).expect("an empty bar");
+
+    for (part, staff) in [(0, 0), (0, 1), (1, 0)] {
+        assert_eq!(
+            opening(&session, part, staff),
+            [rest(NoteValue::Quarter, 0)]
+        );
+    }
+    let marks = session.bar_marks(&range(0, 0, 0)).expect("drawn");
+    assert_eq!(marks.pickup, QUARTER);
+    assert_eq!(
+        otofu_playback::bar_lengths(session.score())[0] * 3,
+        otofu_playback::bar_lengths(session.score())[1],
+        "it plays as one beat of three"
+    );
+
+    // Another length while still empty, spelled as the end of a full bar.
+    pickup(&mut session, Some((NoteValue::Quarter, 1))).expect("still empty");
+    assert_eq!(
+        opening(&session, 0, 0),
+        [rest(NoteValue::Eighth, 0), rest(NoteValue::Quarter, 0)]
+    );
+    pickup(&mut session, Some((NoteValue::Eighth, 0))).expect("still empty");
+    assert_eq!(opening(&session, 1, 0), [rest(NoteValue::Eighth, 0)]);
+
+    let none = pickup(&mut session, None).expect("still empty");
+    assert!(!none.commands.is_empty());
+    for (part, staff) in [(0, 0), (0, 1), (1, 0)] {
+        assert_eq!(opening(&session, part, staff), [(false, Duration::Measure)]);
+    }
+    assert_eq!(numbers(session.score(), 0), [1, 2]);
+}
+
+#[test]
+fn pickup_numbers_the_bars_after_it_from_one() {
+    let mut score = waltz(5);
+    // The source counts anew at the fourth bar.
+    for staff in &mut score.parts[0].staves {
+        for (bar, number) in staff.measures.iter_mut().zip([1, 2, 3, 1, 2]) {
+            bar.number = number;
+        }
+    }
+    let mut session = barred(score, font_or_skip!());
+
+    pickup(&mut session, QUARTER).expect("an empty bar");
+
+    for staff in 0..2 {
+        let measures = &session.score().parts[0].staves[staff].measures;
+        let numbers: Vec<u32> = measures.iter().map(|bar| bar.number).collect();
+        assert_eq!(numbers, [0, 1, 2, 1, 2]);
+    }
+    pickup(&mut session, Some((NoteValue::Half, 0))).expect("an empty bar");
+    assert_eq!(numbers(session.score(), 0), [0, 1, 2, 1, 2]);
+    pickup(&mut session, None).expect("an empty bar");
+    assert_eq!(numbers(session.score(), 0), [1, 2, 3, 1, 2]);
+}
+
+#[test]
+fn pickup_is_full_after_its_notes() {
+    for mode in [EntryMode::Insert, EntryMode::Overwrite] {
+        let mut session = barred(waltz(3), font_or_skip!());
+        pickup(&mut session, QUARTER).expect("an empty bar");
+        let mut keys = KeyEntry::default();
+        keys.start(&session, &[], None, 0);
+
+        played_key(&mut session, &mut keys, mode);
+        played_key(&mut session, &mut keys, mode);
+
+        assert_eq!(
+            opening(&session, 0, 0),
+            [note(NoteValue::Quarter)],
+            "{mode:?}"
+        );
+        assert_eq!(opening(&session, 0, 1), [rest(NoteValue::Quarter, 0)]);
+        let second = &session.score().parts[0].staves[0].measures[1].voices[0].events;
+        assert!(matches!(second[0], Event::Chord(_)), "{mode:?}");
+        assert_eq!(numbers(session.score(), 0), [0, 1, 2]);
+    }
+}
+
+#[test]
+fn pickup_with_notes_is_refused() {
+    let mut session = barred(waltz(3), font_or_skip!());
+    let mut keys = KeyEntry::default();
+    keys.start(&session, &[], None, 0);
+    played_key(&mut session, &mut keys, EntryMode::Overwrite);
+    let before = session.score().clone();
+
+    assert_eq!(
+        pickup(&mut session, QUARTER),
+        Err(BarRefusal::HasNotes),
+        "a full bar with a note"
+    );
+    assert_eq!(session.score(), &before);
+
+    let mut session = barred(waltz(3), font_or_skip!());
+    pickup(&mut session, Some((NoteValue::Half, 0))).expect("an empty bar");
+    let mut keys = KeyEntry::default();
+    keys.start(&session, &[], None, 0);
+    played_key(&mut session, &mut keys, EntryMode::Overwrite);
+    played_key(&mut session, &mut keys, EntryMode::Overwrite);
+    assert_eq!(pickup(&mut session, QUARTER), Err(BarRefusal::HasNotes));
+    let same = pickup(&mut session, Some((NoteValue::Half, 0))).expect("as it is");
+    assert!(same.commands.is_empty());
+}
+
+#[test]
+fn pickup_none_puts_rests_before_the_notes() {
+    let mut session = barred(waltz(3), font_or_skip!());
+    pickup(&mut session, QUARTER).expect("an empty bar");
+    let mut keys = KeyEntry::default();
+    keys.start(&session, &[], None, 0);
+    played_key(&mut session, &mut keys, EntryMode::Overwrite);
+
+    pickup(&mut session, Some((NoteValue::Half, 0))).expect("the bar grows");
+    assert_eq!(
+        opening(&session, 0, 0),
+        [rest(NoteValue::Quarter, 0), note(NoteValue::Quarter)]
+    );
+    assert_eq!(numbers(session.score(), 0), [0, 1, 2]);
+
+    pickup(&mut session, None).expect("the bar fills");
+
+    assert_eq!(
+        opening(&session, 0, 0),
+        [
+            rest(NoteValue::Quarter, 0),
+            rest(NoteValue::Quarter, 0),
+            note(NoteValue::Quarter)
+        ]
+    );
+    assert_eq!(opening(&session, 0, 1), [(false, Duration::Measure)]);
+    assert_eq!(numbers(session.score(), 0), [1, 2, 3]);
+    let marks = session.bar_marks(&range(0, 0, 0)).expect("drawn");
+    assert_eq!(marks.pickup, None);
+}
+
+#[test]
+fn pickup_is_offered_on_the_first_bar_only() {
+    let mut session = barred(waltz(3), font_or_skip!());
+    let takes = |session: &Session, first, last| {
+        session
+            .bar_marks(&range(0, first, last))
+            .is_some_and(|marks| marks.takes_pickup)
+    };
+    assert!(takes(&session, 0, 0));
+    assert!(!takes(&session, 0, 1));
+    assert!(!takes(&session, 1, 1));
+    let elsewhere = session
+        .change_bars(&range(0, 1, 1), BarChange::Pickup(QUARTER))
+        .expect("nothing to refuse");
+    assert!(elsewhere.commands.is_empty());
+    // One as long as the bar is none, and None of a full bar changes nothing.
+    for value in [
+        Some((NoteValue::Half, 1)),
+        Some((NoteValue::Whole, 0)),
+        None,
+    ] {
+        let edit = pickup(&mut session, value).expect("nothing to refuse");
+        assert!(edit.commands.is_empty(), "{value:?}");
+    }
+
+    let free = opened(
+        empty(vec![Clef::TREBLE], TimeSignature::Free, 2),
+        font_or_skip!(),
+    );
+    assert!(!takes(&free, 0, 0));
+
+    // Where empty bars are gathered into one rest, as a part draws them, the
+    // first bar is not selected by itself.
+    let mut session = opened(waltz(3), font_or_skip!());
+    let part = session.score().parts[0].id;
+    session.set_view(View::Part(part)).expect("a part");
+    let held = session
+        .bar_marks(&range(0, 0, 0))
+        .expect("the rest is drawn");
+    assert!(!held.takes_pickup);
+}
+
+#[test]
+fn pickup_undoes_in_one_step() {
+    let mut score = waltz(3);
+    for staff in &mut score.parts[0].staves {
+        staff.measures[0].left_barline = Some(Barline::RepeatStart);
+        staff.measures[0].multiple_rest = Some(3);
+    }
+    let Event::Rest(marked) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        unreachable!("the score is empty")
+    };
+    marked.directions = vec![Direction {
+        kind: DirectionKind::Segno,
+        placement: None,
+        source_height: None,
+        offset: Beats::default(),
+        shift: 0,
+        align: None,
+    }];
+    let held = marked.id;
+    let mut session = barred(score, font_or_skip!());
+    let before = session.score().clone();
+
+    pickup(&mut session, QUARTER).expect("an empty bar");
+    let after = session.score().clone();
+
+    let first = &after.parts[0].staves[0].measures[0];
+    assert_eq!(first.left_barline, Some(Barline::RepeatStart));
+    // The declared rest goes on from the bar after.
+    let rests: Vec<Option<u32>> = after.parts[0].staves[1]
+        .measures
+        .iter()
+        .map(|bar| bar.multiple_rest)
+        .collect();
+    assert_eq!(rests, [None, Some(2), None]);
+    let Event::Rest(rest) = &first.voices[0].events[0] else {
+        panic!("a rest")
+    };
+    assert_eq!((rest.id, rest.directions.len()), (held, 1));
+
+    session.undo().expect("one step");
+    assert_eq!(session.score(), &before);
+    assert!(!session.can_undo());
+    session.redo().expect("it comes again");
+    assert_eq!(session.score(), &after);
+}
+
+#[test]
+fn pickup_reads_back_from_musicxml() {
+    let mut session = barred(waltz(3), font_or_skip!());
+    pickup(&mut session, QUARTER).expect("an empty bar");
+    let mut keys = KeyEntry::default();
+    keys.start(&session, &[], None, 0);
+    played_key(&mut session, &mut keys, EntryMode::Insert);
+
+    let xml = otofu_musicxml::write_score(session.score(), &Default::default());
+    let back = otofu_musicxml::parse_score(&xml).expect("what was written reads");
+
+    assert_eq!(numbers(&back, 0), [0, 1, 2]);
+    assert_eq!(
+        otofu_playback::bar_lengths(&back),
+        otofu_playback::bar_lengths(session.score())
+    );
+    for staff in &back.parts[0].staves {
+        let events = &staff.measures[0].voices[0].events;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].duration(), Duration::new(NoteValue::Quarter));
+    }
 }

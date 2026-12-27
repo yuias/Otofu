@@ -153,6 +153,8 @@ fn repeat_marks_every_staff_and_undoes() {
         takes_clef: true,
         key: Some(Key::C_MAJOR),
         time: TimeSignature::new(4, 4),
+        takes_pickup: false,
+        pickup: None,
     };
     assert_eq!(session.bar_marks(&range(1, 2)), Some(off));
 
@@ -171,6 +173,8 @@ fn repeat_marks_every_staff_and_undoes() {
         takes_clef: true,
         key: Some(Key::C_MAJOR),
         time: TimeSignature::new(4, 4),
+        takes_pickup: false,
+        pickup: None,
     };
     assert_eq!(session.bar_marks(&range(1, 2)), Some(on));
 

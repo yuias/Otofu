@@ -648,6 +648,7 @@ impl Editor {
                         return trf(Msg::StatusBarsCrossing, &[("number", &number.to_string())]);
                     }
                     BarRefusal::FreeTime => Msg::StatusFreeTime,
+                    BarRefusal::HasNotes => Msg::StatusHasNotes,
                 };
                 tr(message).to_owned()
             }

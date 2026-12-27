@@ -634,6 +634,7 @@ fn a_bar_refusal_crosses_as_err() {
         (BarRefusal::Gone, "Gone"),
         (BarRefusal::NoFirstEnding, "NoFirstEnding"),
         (BarRefusal::FreeTime, "FreeTime"),
+        (BarRefusal::HasNotes, "HasNotes"),
     ] {
         let json = serde_json::to_string(&Err::<BarEdit, _>(refusal)).expect("writable");
         assert_eq!(json, format!(r#"{{"Err":"{name}"}}"#));
@@ -664,6 +665,11 @@ fn a_bar_change_crosses() {
             BarChange::Time { beats: 6, unit: 8 },
             r#"{"Time":{"beats":6,"unit":8}}"#,
         ),
+        (
+            BarChange::Pickup(Some((NoteValue::Quarter, 1))),
+            r#"{"Pickup":["Quarter",1]}"#,
+        ),
+        (BarChange::Pickup(None), r#"{"Pickup":null}"#),
     ] {
         assert_eq!(serde_json::to_string(&change).expect("writable"), written);
         assert_eq!(
@@ -685,6 +691,8 @@ fn bar_marks_cross() {
         takes_clef: true,
         key: Some(Key::Fifths(-3)),
         time: TimeSignature::new(3, 4),
+        takes_pickup: true,
+        pickup: Some((NoteValue::Quarter, 0)),
     };
     let json = serde_json::to_string(&marks).expect("writable");
     assert_eq!(
@@ -694,7 +702,8 @@ fn bar_marks_cross() {
             r#""first_ending":true,"second_ending":false,"times":3,"#,
             r#""clef":{"shape":"G","line":2,"octave_change":0},"takes_clef":true,"#,
             r#""key":{"Fifths":-3},"#,
-            r#""time":{"Measured":{"groups":[3],"beat_type":4,"symbol":"Numeric"}}}"#
+            r#""time":{"Measured":{"groups":[3],"beat_type":4,"symbol":"Numeric"}},"#,
+            r#""takes_pickup":true,"pickup":["Quarter",0]}"#
         )
     );
     assert_eq!(
@@ -711,6 +720,8 @@ fn bar_marks_cross() {
         takes_clef: false,
         key: None,
         time: TimeSignature::new(4, 4),
+        takes_pickup: false,
+        pickup: None,
     };
     assert_eq!(
         serde_json::to_string(&plain).expect("writable"),
@@ -718,7 +729,8 @@ fn bar_marks_cross() {
             r#"{"barline":"Regular","repeat":false,"#,
             r#""first_ending":false,"second_ending":false,"times":null,"#,
             r#""clef":null,"takes_clef":false,"key":null,"#,
-            r#""time":{"Measured":{"groups":[4],"beat_type":4,"symbol":"Numeric"}}}"#
+            r#""time":{"Measured":{"groups":[4],"beat_type":4,"symbol":"Numeric"}},"#,
+            r#""takes_pickup":false,"pickup":null}"#
         )
     );
 }

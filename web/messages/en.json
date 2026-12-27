@@ -28,6 +28,7 @@
   "status_no_first_ending": "A second ending goes right after a first ending with a repeat",
   "status_bars_crossing": "Measure {number} holds a tuplet or a length that cannot be cut at a barline",
   "status_free_time": "Music in free time cannot be divided into measures",
+  "status_has_notes": "The first measure has notes. Insert a measure before it for the pickup",
   "status_saved": "Saved as {name}",
   "status_exported": "Exported {name}",
   "status_print_blocked": "The browser blocked the tab with the PDF to print. Allow pop-ups for this site and print again.",
