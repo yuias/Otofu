@@ -92,7 +92,8 @@ fn lint_reads_musicxml() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         text(&out.stdout),
-        "error sign-missing: bar 2 P1.1, beat 1: F#4 is printed without the sharp it needs\n\
+        "error sign-missing: bar 2 P1.1, beat 1: F#4 is printed without a sharp, so it reads as \
+         F4: write F4 if that is meant, or F#4= to print the sharp\n\
          error bar-short: bar 3 P1.1: 3 1/2 beats written, 4 needed; 1/2 beat is missing from \
          beat 4.5\n"
     );
@@ -183,7 +184,8 @@ fn lint_json_is_one_object_a_line() {
             "staff": 1,
             "voice": 1,
             "beat": "1",
-            "message": "F#4 is printed without the sharp it needs",
+            "message": "F#4 is printed without a sharp, so it reads as F4: write F4 if that is \
+                        meant, or F#4= to print the sharp",
         })
     );
     // What does not apply is absent rather than null.

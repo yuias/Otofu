@@ -116,7 +116,11 @@ pub fn report(score: &Score, findings: &[Finding]) -> Vec<String> {
             }
             "sign-missing" if no_signs => {
                 if !std::mem::replace(&mut signs_said, true) {
+                    // Every note lacks its sign, so none is to be rewritten.
                     let first = finding.to_string();
+                    let first = first
+                        .split_once(SO_IT_READS)
+                        .map_or(first.as_str(), |(what, _)| what);
                     lines.push(format!(
                         "error sign-missing: the file gives no signs; {} notes need one, the \
                          first: {}",
@@ -1024,14 +1028,31 @@ fn sign_name(sign: Accidental) -> &'static str {
     }
 }
 
+/// What `sign-missing` says between what is wrong and what to write.
+const SO_IT_READS: &str = ", so it reads as";
+
 /// `sign-missing`. Only the first such note on a line of a bar is found, since
 /// its pitch holds from there on for those after it.
 fn signs(score: &mut Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Finding>) {
     let mut wrong = BTreeMap::new();
-    score.read_signs(|note, needed| {
+    score.read_signs_against(|note, needed, in_force| {
         let Some(pitch) = note.pitch() else { return };
         let message = match (note.accidental, needed) {
             _ if !note.visible => return,
+            // What was lost may be the sign, or the sharp or flat of a note
+            // that the pitch no longer says, so both ways out are told.
+            (None, Some(needed)) if in_force % 2 == 0 && in_force != pitch.alter_quarters => {
+                let read = pitch_name(Pitch {
+                    alter_quarters: in_force,
+                    ..pitch
+                });
+                let name = pitch_name(pitch);
+                let sign = sign_name(needed);
+                format!(
+                    "{name} is printed without a {sign}{SO_IT_READS} {read}: write {read} if that \
+                     is meant, or {name}= to print the {sign}"
+                )
+            }
             (None, Some(needed)) => format!(
                 "{} is printed without the {} it needs",
                 pitch_name(pitch),

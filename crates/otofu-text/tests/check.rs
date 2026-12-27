@@ -3,7 +3,7 @@
 
 use otofu_model::{
     Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Duration, Event, Hairpin,
-    Lyric, LyricAlign, Measure, NoteValue, NoteheadShape, Part, Pitch, Rest, Score, Spanner,
+    Key, Lyric, LyricAlign, Measure, NoteValue, NoteheadShape, Part, Pitch, Rest, Score, Spanner,
     SpannerKind, Staff, Step, Syllabic, TimeSignature, Transpose, TupletRatio, Voice,
 };
 use otofu_text::{Finding, Severity, check, place};
@@ -234,7 +234,18 @@ fn finds_sign_missing() {
     assert_eq!(found.severity, Severity::Error);
     assert_eq!(
         found.to_string(),
-        "error sign-missing: bar 2 P1.1, beat 1: F#4 is printed without the sharp it needs"
+        "error sign-missing: bar 2 P1.1, beat 1: F#4 is printed without a sharp, so it reads as \
+         F4: write F4 if that is meant, or F#4= to print the sharp"
+    );
+
+    // What the key makes of the note may be what was meant.
+    let mut key = full();
+    key.attributes.key = Some(Key::Fifths(1));
+    key.voices[0].events[0] = chord(Step::F, 0, NoteValue::Quarter);
+    assert_eq!(
+        only(&one_staff(vec![key]), "sign-missing").message,
+        "F4 is printed without a natural, so it reads as F#4: write F#4 if that is meant, or F4= \
+         to print the natural"
     );
 
     let mut hidden = one_staff(vec![bar()]);
@@ -664,8 +675,8 @@ fn finds_sign_missing_on_the_staff_drawn_on() {
     assert_eq!((found.staff, found.voice), (Some(2), None));
     assert_eq!(
         found.to_string(),
-        "error sign-missing: bar 2 P1.2, beat 1: F#3 is printed without the sharp it needs (a \
-         note of P1.1)"
+        "error sign-missing: bar 2 P1.2, beat 1: F#3 is printed without a sharp, so it reads as \
+         F3: write F3 if that is meant, or F#3= to print the sharp (a note of P1.1)"
     );
 }
 
@@ -857,7 +868,7 @@ fn says_once_that_a_file_gives_no_signs() {
         check::report(&score, &found),
         [
             "error sign-missing: the file gives no signs; 2 notes need one, the first: bar 1 P1.1, \
-          beat 1: F#4 is printed without the sharp it needs"
+          beat 1: F#4 is printed without a sharp"
         ]
     );
 

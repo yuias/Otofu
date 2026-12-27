@@ -73,6 +73,12 @@ impl Score {
     /// metres in force. A drum takes none, so percussion staves are passed
     /// over.
     pub fn read_signs(&mut self, mut visit: impl FnMut(&mut Note, Option<Accidental>)) {
+        self.read_signs_against(|note, sign, _| visit(note, sign));
+    }
+
+    /// [`Score::read_signs`], giving as well the alteration in quarter tones
+    /// in force where each note stands: what it reads as without a sign.
+    pub fn read_signs_against(&mut self, mut visit: impl FnMut(&mut Note, Option<Accidental>, i8)) {
         for part in &mut self.parts {
             let tied = part.tied_to();
             let mut force =
@@ -121,7 +127,7 @@ impl Score {
 pub fn read_bar_signs(
     bar: &mut [BarStaff<'_>],
     tied_continuations: &HashSet<Id>,
-    mut visit: impl FnMut(&mut Note, Option<Accidental>),
+    mut visit: impl FnMut(&mut Note, Option<Accidental>, i8),
 ) {
     // The lines where a tied note sounds other than the bar says. Its sign
     // was printed before the barline and covers that note alone, so the
@@ -148,14 +154,14 @@ pub fn read_bar_signs(
             // toward its natural.
             None
         };
-        visit(note, sign);
+        visit(note, sign, in_force);
     });
 }
 
 /// Sets every note's printed accidental in a bar of a part, as
 /// [`read_bar_signs`] has it.
 pub fn write_bar_accidentals(bar: &mut [BarStaff<'_>], tied_continuations: &HashSet<Id>) {
-    read_bar_signs(bar, tied_continuations, |note, sign| {
+    read_bar_signs(bar, tied_continuations, |note, sign, _| {
         note.accidental = sign;
     });
 }
@@ -300,7 +306,7 @@ impl Measure {
         key: &Key,
         time: &TimeSignature,
         tied_continuations: &HashSet<Id>,
-        visit: impl FnMut(&mut Note, Option<Accidental>),
+        mut visit: impl FnMut(&mut Note, Option<Accidental>),
     ) {
         let alone = BarStaff {
             staff: 0,
@@ -308,7 +314,9 @@ impl Measure {
             key,
             time,
         };
-        read_bar_signs(&mut [alone], tied_continuations, visit);
+        read_bar_signs(&mut [alone], tied_continuations, |note, sign, _| {
+            visit(note, sign)
+        });
     }
 
     /// [`read_bar_through`] for this measure alone, where a chord moved across
