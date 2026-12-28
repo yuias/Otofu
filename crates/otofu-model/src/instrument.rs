@@ -95,6 +95,24 @@ pub enum Family {
     Staves,
 }
 
+impl Family {
+    /// In English and Japanese, the languages of the interface, for the heading
+    /// of its instruments in a list.
+    pub fn names(self) -> [&'static str; 2] {
+        match self {
+            Self::Woodwinds => ["Woodwinds", "木管楽器"],
+            Self::Saxophones => ["Saxophones", "サックス"],
+            Self::Brass => ["Brass", "金管楽器"],
+            Self::Percussion => ["Percussion", "打楽器"],
+            Self::Keyboards => ["Keyboards", "鍵盤楽器"],
+            Self::Plucked => ["Plucked Strings", "撥弦楽器"],
+            Self::Voices => ["Voices", "声楽"],
+            Self::Strings => ["Strings", "弦楽器"],
+            Self::Staves => ["Staves", "譜表"],
+        }
+    }
+}
+
 /// A language that names are written into a score in, whatever the language
 /// of the interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -172,6 +190,17 @@ impl Instrument {
     /// the words an instrument is read by.
     pub fn search(text: &str) -> Vec<Self> {
         names::search(text)
+    }
+
+    /// The one of [`Instrument::search`] to have chosen before the user picks,
+    /// by its full names: those in `language`, that of the interface, before
+    /// the English ones before the rest; a name that starts with the text before
+    /// one that has it at a later word; then the shortest, and of those that
+    /// differ in their key alone the one the bare name is read as for a part in
+    /// B flat. Where no name has the text, the one the text is read as, else the
+    /// first found. `None` for a text with no letters.
+    pub fn best_match(text: &str, language: NameLanguage) -> Option<Self> {
+        names::best_match(text, language)
     }
 
     /// `name` with the number that tells a player from the others of the
@@ -1337,6 +1366,48 @@ mod tests {
         // A flat sign is found as the letter that is typed for it.
         assert_eq!(Instrument::search("clarinet in bb"), [ClarinetBFlat]);
         assert_eq!(Instrument::search("Clarinet in B♭"), [ClarinetBFlat]);
+    }
+
+    #[test]
+    fn instrument_search_preselects_the_likeliest() {
+        use Instrument::*;
+        use NameLanguage::{English, Italian, Japanese};
+        // The same with the interface in English and in Japanese.
+        for (text, expected) in [
+            // Not the harpsichord, which Italian calls Clavicembalo.
+            ("cl", Some(ClarinetBFlat)),
+            ("clarinet", Some(ClarinetBFlat)),
+            ("trumpet", Some(TrumpetBFlat)),
+            ("clarinet in a", Some(ClarinetA)),
+            ("clarinet in", Some(ClarinetBFlat)),
+            ("Trumpet in C", Some(TrumpetC)),
+            ("くら", Some(ClarinetBFlat)),
+            ("クラリネット", Some(ClarinetBFlat)),
+            ("トラ", Some(TrumpetBFlat)),
+            ("ヴァ", Some(Violin)),
+            ("バイ", Some(Violin)),
+            ("チェ", Some(Cello)),
+            ("ちぇろ", Some(Cello)),
+            ("bass", Some(Bass)),
+            ("sax", Some(AltoSax)),
+            ("horn", Some(Horn)),
+            ("cel", Some(Cello)),
+            ("FL", Some(Flute)),
+            ("vc", Some(Cello)),
+            ("xyz", None),
+            (" ", None),
+        ] {
+            for language in [English, Japanese] {
+                assert_eq!(
+                    Instrument::best_match(text, language),
+                    expected,
+                    "{text} {language:?}"
+                );
+            }
+        }
+        // A name in the language of the interface goes first.
+        assert_eq!(Instrument::best_match("cor", English), Some(Cornet));
+        assert_eq!(Instrument::best_match("cor", Italian), Some(Horn));
     }
 
     #[test]

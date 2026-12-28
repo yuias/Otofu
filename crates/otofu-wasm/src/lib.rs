@@ -36,11 +36,13 @@ use otofu_engrave::EngraveOptions;
 use otofu_engrave::layout::{MarkRole, Source};
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{
-    Accidental, Articulation, Clef, Command, Hairpin, Id, NoteValue, NoteheadShape, TupletRatio,
+    Accidental, Articulation, Clef, Command, Ensemble, Hairpin, Id, Instrument, NameLanguage,
+    NoteValue, NoteheadShape, TupletRatio, instrument,
 };
 use otofu_session::{
     BarChange, BarRange, ChordMark, EntryMode, KeyEntry, KeyEvent, LengthKey, LengthStep, Lengths,
-    LineGrip, LineKind, LineStop, MarkChange, NewDocument, Pressed, Session, TypePlace, View, With,
+    LineGrip, LineKind, LineStop, MarkChange, NewDocument, PartEdit, Pressed, Session, TypePlace,
+    View, With,
 };
 use serde::{
     Serialize,
@@ -298,6 +300,37 @@ impl Otofu {
         let options: EngraveOptions = serde_json::from_str(options).map_err(refused)?;
         self.session
             .set_options(options)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// Every part, in score order, as `PartRow` JSON.
+    #[wasm_bindgen(js_name = partRows)]
+    pub fn part_rows(&self) -> Result<String, JsError> {
+        written(self.session.part_rows())
+    }
+
+    /// Plans one `PartEdit`, given as JSON, and applies it as one undoable
+    /// edit. `names` is the language of the names put in, where the score's own
+    /// do not tell. Answers `{"Ok": PartsDone}`, `{"Ok": null}` where nothing
+    /// would change, or `{"Err": PartRefusal}`.
+    #[wasm_bindgen(js_name = editParts)]
+    pub fn edit_parts(&mut self, edit: &str, names: &str) -> Result<String, JsError> {
+        let edit: PartEdit = serde_json::from_str(edit).map_err(refused)?;
+        let names: NameLanguage = read_name(names)?;
+        written(self.session.edit_parts(&edit, names))
+    }
+
+    /// `range` on the staves with the ids in `staves`, `[from, to]` as
+    /// [`Otofu::bars_held`] gave them, wherever they stand now. Answers nothing
+    /// where one is gone.
+    #[wasm_bindgen(js_name = rangeOn)]
+    pub fn range_on(&self, range: &str, staves: &str) -> Result<Option<String>, JsError> {
+        let range: BarRange = serde_json::from_str(range).map_err(refused)?;
+        let staves: (Id, Id) = serde_json::from_str(staves).map_err(refused)?;
+        self.session
+            .range_on(&range, staves)
             .as_ref()
             .map(written)
             .transpose()
@@ -1623,6 +1656,77 @@ pub fn blank_document(settings: &str) -> Result<String, JsError> {
     Ok(settings.document().to_json())
 }
 
+/// A row of the instrument table. The names are in the order of
+/// `NameLanguage`, the family's in English and Japanese.
+#[derive(Serialize)]
+struct TableRow {
+    instrument: Instrument,
+    family: [&'static str; 2],
+    names: [&'static str; 3],
+    short: [&'static str; 3],
+}
+
+/// Every instrument, in the order of a full score, where those of a family
+/// stand together.
+#[wasm_bindgen(js_name = instrumentTable)]
+pub fn instrument_table() -> Result<String, JsError> {
+    let rows: Vec<_> = Instrument::all()
+        .iter()
+        .map(|row| TableRow {
+            instrument: row.instrument,
+            family: row.family.names(),
+            names: row.names,
+            short: row.short,
+        })
+        .collect();
+    written(rows)
+}
+
+/// What a search field shows for its text.
+#[derive(Serialize)]
+struct Found {
+    found: Vec<Instrument>,
+    best: Option<Instrument>,
+}
+
+/// The instruments a search finds, and the one to have chosen already, where
+/// `language` is that of the interface.
+#[wasm_bindgen(js_name = searchInstruments)]
+pub fn search_instruments(text: &str, language: &str) -> Result<String, JsError> {
+    written(Found {
+        found: Instrument::search(text),
+        best: Instrument::best_match(text, read_name(language)?),
+    })
+}
+
+/// An ensemble a new score can start as, named in English and Japanese.
+#[derive(Serialize)]
+struct EnsembleRow {
+    names: [&'static str; 2],
+    instruments: &'static [Instrument],
+}
+
+/// Every ensemble offered, the one a new score starts as first.
+#[wasm_bindgen]
+pub fn ensembles() -> Result<String, JsError> {
+    let rows: Vec<_> = Ensemble::all()
+        .iter()
+        .map(|ensemble| EnsembleRow {
+            names: ensemble.names,
+            instruments: ensemble.instruments,
+        })
+        .collect();
+    written(rows)
+}
+
+/// Where one more instrument goes among those picked for a new score, `held` a
+/// JSON array from the top. Answers nothing where their order does not tell.
+#[wasm_bindgen]
+pub fn placed(held: &str, new: &str) -> Result<Option<usize>, JsError> {
+    let held: Vec<Option<Instrument>> = serde_json::from_str(held).map_err(refused)?;
+    Ok(instrument::placed(&held, read_name(new)?))
+}
+
 /// The text of a `.otofu` file's bytes, for the [`Otofu`] constructor.
 ///
 /// A file saved by this build is compressed and one from an older build is
@@ -1791,6 +1895,7 @@ fn refused(error: impl std::fmt::Display) -> JsError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use otofu_session::{Changed, HeldBars, PartRefusal, PartRow, PartsDone};
 
     /// `drawnAt`'s answer is read by the front end by these names.
     #[test]
@@ -1823,6 +1928,109 @@ mod tests {
         assert_eq!(
             read(r#"{"Value":"Eighth"}"#),
             Some(LengthKey::Value(NoteValue::Eighth))
+        );
+    }
+
+    /// The panel of instruments sends each change of the parts by these names,
+    /// and reads the answer by them.
+    #[test]
+    fn a_part_edit_crosses_by_name() {
+        let read = |json: &str| serde_json::from_str::<PartEdit>(json).expect("an edit is read");
+        let id = |number: u64| serde_json::from_str::<Id>(&number.to_string()).expect("an id");
+        assert_eq!(
+            read(r#"{"Add":{"instrument":"Cello","below":null}}"#),
+            PartEdit::Add {
+                instrument: Instrument::Cello,
+                below: None
+            }
+        );
+        assert_eq!(
+            read(r#"{"Remove":{"part":5}}"#),
+            PartEdit::Remove { part: id(5) }
+        );
+        assert_eq!(
+            read(r#"{"Move":{"part":5,"to":2}}"#),
+            PartEdit::Move { part: id(5), to: 2 }
+        );
+        assert_eq!(
+            read(r#"{"Change":{"part":5,"instrument":"ClarinetBFlat"}}"#),
+            PartEdit::Change {
+                part: id(5),
+                instrument: Instrument::ClarinetBFlat
+            }
+        );
+        assert_eq!(
+            read(r#"{"Rename":{"part":5,"name":"Solo","short":null}}"#),
+            PartEdit::Rename {
+                part: id(5),
+                name: Some("Solo".to_owned()),
+                short: None
+            }
+        );
+
+        let answer = |done: Result<Option<PartsDone>, PartRefusal>| written(done).ok();
+        let done = PartsDone {
+            changed: Changed {
+                pages: 1,
+                redraw: vec![0],
+                added: vec![],
+                parts: true,
+            },
+            part: Some(id(5)),
+            octaves: -2,
+            parted: false,
+        };
+        assert_eq!(
+            answer(Ok(Some(done))).as_deref(),
+            Some(
+                r#"{"Ok":{"changed":{"pages":1,"redraw":[0],"added":[],"parts":true},"part":5,"octaves":-2,"parted":false}}"#
+            )
+        );
+        assert_eq!(answer(Ok(None)).as_deref(), Some(r#"{"Ok":null}"#));
+        for (refusal, name) in [
+            (PartRefusal::LastPart, "LastPart"),
+            (PartRefusal::Drums, "Drums"),
+            (PartRefusal::Gone, "Gone"),
+        ] {
+            assert_eq!(answer(Err(refusal)), Some(format!(r#"{{"Err":"{name}"}}"#)));
+        }
+
+        let row = PartRow {
+            id: id(5),
+            label: "Cello".to_owned(),
+            name: Some("Cello".to_owned()),
+            short: None,
+            instrument: Some(Instrument::Cello),
+        };
+        assert_eq!(
+            written(row).ok().as_deref(),
+            Some(r#"{"id":5,"label":"Cello","name":"Cello","short":null,"instrument":"Cello"}"#)
+        );
+        let held = HeldBars {
+            first: 1,
+            last: 2,
+            ids: vec![],
+            staves: (id(3), id(9)),
+        };
+        assert_eq!(
+            written(held).ok().as_deref(),
+            Some(r#"{"first":1,"last":2,"ids":[],"staves":[3,9]}"#)
+        );
+
+        assert!(
+            search_instruments("bass", "English")
+                .ok()
+                .is_some_and(|found| found.ends_with(r#""best":"Bass"}"#))
+        );
+        assert!(instrument_table().ok().is_some_and(|table| table.contains(
+            r#"{"instrument":"Cello","family":["Strings","弦楽器"],"names":["Cello","チェロ","Violoncello"]"#
+        )));
+        assert!(ensembles().ok().is_some_and(|all| {
+            all.starts_with(r#"[{"names":["Piano","ピアノ"],"instruments":["Piano"]}"#)
+        }));
+        assert_eq!(
+            placed(r#"["Violin","Cello"]"#, "Viola").ok().flatten(),
+            Some(1)
         );
     }
 

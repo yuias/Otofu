@@ -3,6 +3,7 @@
   import { ContextMenu, Tooltip } from 'bits-ui';
   import { m } from './paraglide/messages.js';
   import FileInfoDialog from './components/FileInfoDialog.svelte';
+  import InstrumentPanel from './components/InstrumentPanel.svelte';
   import LayoutDialog from './components/LayoutDialog.svelte';
   import MidiImportDialog from './components/MidiImportDialog.svelte';
   import NewScoreDialog from './components/NewScoreDialog.svelte';
@@ -59,6 +60,7 @@
     type Enterable,
   } from './lib/shortcuts';
   import { KEYS } from './lib/keys';
+  import { getLocale } from './paraglide/runtime.js';
   import { key, type FontSpec, type Hit, type Page, type Source } from './lib/drawlist';
   import {
     after,
@@ -104,6 +106,10 @@
     type Origin,
     type NoteheadShape,
     type NoteValue,
+    type PartEdit,
+    type PartRefusal,
+    type PartRow,
+    type PartsDone,
     type PartView,
     type QuantiseSettings,
     type Reading,
@@ -133,9 +139,15 @@
     bottom: number;
     line: number;
   };
-  /// A selected block of bars, with its printed numbers and the notes and rests
-  /// in it as the score stands.
-  type PickedBars = { range: BarRange; first: number; last: number; ids: number[] };
+  /// A selected block of bars, with its printed numbers, the notes and rests
+  /// in it as the score stands, and the staves of the range's two ends.
+  type PickedBars = {
+    range: BarRange;
+    first: number;
+    last: number;
+    ids: number[];
+    staves: [number, number];
+  };
   /// One thing the selection holds: the ink it colours, the id it was read
   /// from, what was clicked on, and what the engine says it is. `nth` says which
   /// of an id's marks it is, so that Delete can tell them apart.
@@ -168,6 +180,12 @@
   let fonts: FontSpec[] = $state([]);
   let partViews: PartView[] = $state([]);
   let view = $state<View>('Score');
+  /// The parts as the panel of instruments lists them, read again after every
+  /// change. A copy, for the same reason as `caret`.
+  let partRows: PartRow[] = $state([]);
+  let partsOpen = $state(false);
+  /// The part of the row last touched in that panel.
+  let touched: number | null = $state(null);
   let family = $state('serif');
   let capHeight = $state(0.7);
   let page: Page | null = $state(null);
@@ -1051,6 +1069,8 @@
       opened = name;
       fonts = JSON.parse(engine.fonts());
       partViews = JSON.parse(engine.partViews());
+      partRows = JSON.parse(engine.partRows());
+      touched = null;
       view = 'Score';
       pages = engine.pageCount();
       picks = [];
@@ -2313,15 +2333,31 @@
     if (engine) {
       fonts = JSON.parse(engine.fonts());
       partViews = JSON.parse(engine.partViews());
+      partRows = JSON.parse(engine.partRows());
+      // The part shown can be gone, which leaves the score shown.
+      view = JSON.parse(engine.view());
+    }
+    // Both modes hold their places by where the parts stood, so they end before
+    // anything is asked of them.
+    if (changed.parts) {
+      settingLengths = false;
+      entering = false;
+      rests = false;
+      gracing = false;
+      engine?.keysReleased();
+      engine?.lengthsReleased();
+      hovered = undefined;
     }
     pages = changed.pages;
     // Its box is where the bar stood before the edit; the next move of the
     // pointer finds what is under it now.
     hoveredBar = undefined;
-    if (index >= pages) {
+    const past = index >= pages;
+    if (past) {
       index = pages - 1;
     }
-    if (changed.redraw.includes(index)) {
+    // Parts that trade places can draw the same ink under other ids.
+    if (past || changed.parts || changed.redraw.includes(index)) {
       show(index);
     }
     engine?.keysRefresh(index);
@@ -2337,10 +2373,22 @@
     // removed, but may now read as something else, and an undone step has to
     // say so.
     picks = picks.flatMap((pick) => {
-      if (!pick.bars) return [{ ...pick, reading: readingOf(pick.id) }];
+      if (!pick.bars) {
+        // A part that went took what was written in it.
+        if (changed.parts && engine?.locate(pick.id) === undefined) return [];
+        return [{ ...pick, reading: readingOf(pick.id) }];
+      }
+      let range = pick.bars.range;
+      // Only where the parts changed: a command on bars names its own staves,
+      // which may be more than were held.
+      if (changed.parts) {
+        const moved = engine?.rangeOn(JSON.stringify(range), JSON.stringify(pick.bars.staves));
+        if (!moved) return [];
+        range = JSON.parse(moved);
+      }
       // An undo can take away the bars an entry appended.
-      const answer = engine?.bars_held(JSON.stringify(pick.bars.range));
-      return answer ? [{ ...pick, bars: { ...pick.bars, ...JSON.parse(answer) } }] : [];
+      const answer = engine?.bars_held(JSON.stringify(range));
+      return answer ? [{ ...pick, bars: { ...pick.bars, range, ...JSON.parse(answer) } }] : [];
     });
     // The edit may have moved what the field along the notes stands on.
     if (along) {
@@ -2675,6 +2723,95 @@
   ]);
   const viewKey = $derived(view === 'Score' ? 'score' : `${view.Part}`);
 
+  /// The part of the page's selection, which the panel has selected where no
+  /// row was touched.
+  const pickedPart: number | null = $derived.by(() => {
+    const pick = picks[0];
+    if (!pick || !engine) return null;
+    let at = pick.bars?.range.from.part;
+    if (!pick.bars) {
+      const answer = engine.locate(pick.id);
+      if (!answer) return null;
+      const [found] = Object.values(JSON.parse(answer)) as { part?: number; event?: { part: number } }[];
+      at = found.part ?? found.event?.part;
+    }
+    return at === undefined ? null : (partRows[at]?.id ?? null);
+  });
+  const selectedPart = $derived(partRows.some((row) => row.id === touched) ? touched : pickedPart);
+
+  /// Opens the panel of instruments, with no row touched, or closes it.
+  function toggleParts() {
+    partsOpen = !partsOpen;
+    touched = null;
+  }
+
+  /// One change of the parts, as one step of Undo.
+  function editParts(edit: PartEdit) {
+    commit();
+    if (!engine) return;
+    let answer: { Ok: PartsDone | null } | { Err: PartRefusal };
+    try {
+      const names = getLocale() === 'ja' ? 'Japanese' : 'English';
+      answer = JSON.parse(engine.editParts(JSON.stringify(edit), names));
+    } catch (error) {
+      status = `${error}`;
+      return;
+    }
+    if ('Err' in answer) {
+      // The only part's remove is off, and a part that is gone has no row.
+      if (answer.Err === 'Drums') status = m.status_parts_drums();
+      return;
+    }
+    const done = answer.Ok;
+    if (!done) return;
+    if (done.part !== null) touched = done.part;
+    settle(done.changed);
+    // After `settle`, which words the status line from the selection.
+    const at = partRows.findIndex((row) => row.id === done.part);
+    const said: string[] = [];
+    if (done.octaves !== 0 && at >= 0) {
+      const part = partRows[at].label || m.view_part_unnamed({ number: at + 1 });
+      said.push(m.status_parts_octaves({ part, count: Math.abs(done.octaves) }));
+    }
+    if (done.parted) said.push(m.status_parts_parted());
+    if (said.length > 0) status = said.join(' \u00b7 ');
+  }
+
+  /// Renames a part by what one of its two fields reads now, `short` for the
+  /// short one; the other stays as the score has it.
+  function renamePart(part: number, short: boolean, text: string) {
+    // Before the row is read: a name being typed on the page would be put back
+    // by what the row said before it.
+    commit();
+    const row = partRows.find((each) => each.id === part);
+    if (!row) return;
+    const typed = text || null;
+    editParts({
+      Rename: { part, name: short ? row.name : typed, short: short ? typed : row.short },
+    });
+  }
+
+  /// A key pressed in the panel of instruments or one of its lists, of which
+  /// only Undo, Redo and Save go on to the score.
+  function partsKey(event: KeyboardEvent) {
+    const action = actionFor(event);
+    if (action === 'undo' || action === 'redo') {
+      // A name half typed has an undo of its own.
+      const field = event.target as HTMLInputElement;
+      if (field.dataset.shown !== undefined && field.value !== field.dataset.shown) return;
+      event.preventDefault();
+      history(action === 'redo');
+    } else if (action === 'save') {
+      event.preventDefault();
+      // Which applies a name half typed.
+      (document.activeElement as HTMLElement | null)?.blur();
+      save();
+    } else if (action === 'print' || action === 'fileInfo') {
+      // The browser would act on these itself.
+      event.preventDefault();
+    }
+  }
+
   /// Shows the score or one part. A switch is not an edit, so nothing is
   /// added to the undo history; the selection is dropped because it names ink
   /// of the view just left.
@@ -2855,10 +2992,16 @@
     // a field and an open menu take all of them. A selection can make a text
     // node the target of a clipboard event.
     const element = target instanceof Element ? target : (target as Node | null)?.parentElement;
-    return !element?.closest('input, select, textarea, [role="menu"], [role="dialog"]');
+    return !element?.closest('input, select, textarea, [role="menu"], [role="dialog"], [data-parts]');
   }
 
   function typed(event: KeyboardEvent) {
+    // By the path the event was sent along: the panel may have taken the target
+    // away since.
+    if (event.composedPath().some((each) => each instanceof Element && each.hasAttribute('data-parts'))) {
+      partsKey(event);
+      return;
+    }
     if (!takesInput(event.target)) return;
     const target = event.target as HTMLElement | null;
 
@@ -3515,6 +3658,7 @@
       onsave={save}
       oninfo={openInfo}
       onlayout={openLayout}
+      oninstruments={toggleParts}
       onprint={print}
       onundo={undo}
       onredo={redo}
@@ -3835,6 +3979,9 @@
                       if (contextPoint) openAt(contextPoint.x, contextPoint.y);
                     })}
                   {/if}
+                  {#if picks.some((pick) => pick.role === 'PartName')}
+                    {@render menuItem(m.menu_instruments(), toggleParts)}
+                  {/if}
                   {#if topGroup || midGroup || contextTextHit}
                     <ContextMenu.Separator class="menu-separator" />
                   {/if}
@@ -3914,6 +4061,19 @@
         />
       {/if}
     </div>
+    {#if partsOpen && engine}
+      <!-- Afresh for another document, which may use the same ids. -->
+      {#key engine}
+        <InstrumentPanel
+          rows={partRows}
+          selected={selectedPart}
+          onedit={editParts}
+          onrename={renamePart}
+          onselect={(part) => (touched = part)}
+          onclose={toggleParts}
+        />
+      {/key}
+    {/if}
     <StatusBar {status} {hints} />
   </div>
   <NewScoreDialog bind:open={creating} oncreate={create} />
@@ -3983,8 +4143,22 @@
     height: 100vh;
   }
 
+  /* A second column for the panel of instruments, beside the page. A narrower
+     window has the panel over the page instead. */
+  @media (min-width: 720px) {
+    .app {
+      grid-template-columns: 1fr auto;
+    }
+
+    .app > :global(.bar),
+    .app > :global(footer) {
+      grid-column: 1 / -1;
+    }
+  }
+
   /* The palette floats over the page and stays put while the page scrolls. */
   .workspace {
+    grid-area: 2 / 1;
     position: relative;
     overflow: hidden;
   }

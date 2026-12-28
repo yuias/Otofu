@@ -32,6 +32,7 @@
     onsave,
     oninfo,
     onlayout,
+    oninstruments,
     onprint,
     onundo,
     onredo,
@@ -74,6 +75,8 @@
     oninfo: () => void;
     /// Opens the Page Layout dialog on the settings of the view shown.
     onlayout: () => void;
+    /// Opens or closes the panel of instruments.
+    oninstruments: () => void;
     /// Prints the view shown through the browser.
     onprint: () => void;
     onundo: () => void;
@@ -173,6 +176,7 @@
             </Menubar.SubContent>
           </Menubar.Sub>
           {@render item(m.menu_save(), !ready, onsave, keysFor('save'))}
+          {@render item(m.menu_instruments(), !ready, oninstruments)}
           {@render item(m.menu_file_info(), !ready, oninfo, keysFor('fileInfo'))}
           {@render item(m.menu_layout(), !ready, onlayout)}
           {@render item(m.menu_print(), !ready, onprint, keysFor('print'))}
@@ -248,8 +252,9 @@
   <span class="opened">{opened ?? ''}</span>
 
   <!-- A one-part score has nothing to pick between: its part view would only
-       gather every bar into one rest. -->
-  {#if ready && views.length > 2}
+       gather every bar into one rest. Parts taken out while one is shown can
+       leave that view of the only part, to be left here. -->
+  {#if ready && (views.length > 2 || viewKey !== 'score')}
     <DropdownMenu.Root>
       <DropdownMenu.Trigger class="number zoom view" aria-label={m.bar_view()}>
         {views.find((each) => each.key === viewKey)?.label}
@@ -271,6 +276,11 @@
               </DropdownMenu.RadioItem>
             {/each}
           </DropdownMenu.RadioGroup>
+          <DropdownMenu.Separator class="menu-separator" />
+          <!-- Run once the menu has closed, as `item` does. -->
+          <DropdownMenu.Item class="menu-item" onSelect={() => setTimeout(oninstruments)}>
+            <span>{m.menu_instruments()}</span>
+          </DropdownMenu.Item>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

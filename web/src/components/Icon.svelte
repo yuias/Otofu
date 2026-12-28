@@ -7,6 +7,8 @@
     | 'minus'
     | 'plus'
     | 'down'
+    | 'up'
+    | 'close'
     | 'select'
     | 'enter'
     | 'lengths'
@@ -63,6 +65,10 @@
     <path d="M5 10h10M10 5v10" />
   {:else if name === 'down'}
     <path d="M6 8l4 4 4-4" />
+  {:else if name === 'up'}
+    <path d="M6 12l4-4 4 4" />
+  {:else if name === 'close'}
+    <path d="M6 6l8 8M14 6l-8 8" />
   {:else if name === 'select'}
     <path d="M5.5 3.5 15 9.2l-4.3 1.1-2.2 4.2z" />
   {:else if name === 'enter'}

@@ -9,7 +9,7 @@
 //! understood. "Bass Flute" or "Basset Horn" sounds well enough as a flute or
 //! a horn, but has notes a flute or a horn lacks.
 
-use super::{Family, Instrument};
+use super::{Family, Instrument, NameLanguage};
 use crate::Transpose;
 
 /// Words that say the same, and what they may mean.
@@ -1103,24 +1103,28 @@ fn searched(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Where the words of a search are in a text: `Some(false)` at its start,
+/// `Some(true)` at that of a later word.
+fn placed_in(text: &str, query: &[String]) -> Option<bool> {
+    let words = searched(text);
+    // Japanese has no spaces to tell where a word starts.
+    let at = if query.iter().any(|word| word.chars().any(is_japanese)) {
+        words.concat().find(&query.concat())?
+    } else {
+        words.windows(query.len()).position(|window| {
+            window
+                .iter()
+                .zip(query)
+                .all(|(word, start)| word.starts_with(start.as_str()))
+        })?
+    };
+    Some(at > 0)
+}
+
 /// See [`Instrument::search`].
 pub(super) fn search(text: &str) -> Vec<Instrument> {
     let query = searched(text);
-    let japanese = query.iter().any(|word| word.chars().any(is_japanese));
-    let found = |candidate: &str| {
-        let words = searched(candidate);
-        // Japanese has no spaces to tell where a word starts.
-        if japanese {
-            words.concat().contains(&query.concat())
-        } else {
-            words.windows(query.len()).any(|window| {
-                window
-                    .iter()
-                    .zip(&query)
-                    .all(|(word, start)| word.starts_with(start.as_str()))
-            })
-        }
-    };
+    let found = |candidate: &str| placed_in(candidate, &query).is_some();
     Instrument::all()
         .iter()
         .filter(|row| {
@@ -1134,4 +1138,59 @@ pub(super) fn search(text: &str) -> Vec<Instrument> {
         })
         .map(|row| row.instrument)
         .collect()
+}
+
+/// A full name of the table without the key it states: "Clarinet in B♭" and
+/// "B♭クラリネット" name the clarinet.
+fn keyless(name: &str) -> &str {
+    let name = name.split(" in ").next().unwrap_or(name);
+    // Japanese has the key in front, "C管" or "B♭".
+    let rest =
+        name.trim_start_matches(|c: char| c.is_ascii_uppercase() || matches!(c, '♭' | '♯' | '管'));
+    match rest.starts_with(is_japanese) {
+        true => rest,
+        false => name,
+    }
+}
+
+/// See [`Instrument::best_match`].
+pub(super) fn best_match(text: &str, language: NameLanguage) -> Option<Instrument> {
+    let query = searched(text);
+    if query.is_empty() {
+        return None;
+    }
+    let found = search(text);
+    // Read as for a part in B flat, which is the usual clarinet and trumpet: one
+    // without a transposition would be the trumpet in C.
+    let usual = Instrument::TrumpetBFlat.row().transpose;
+    let best = found
+        .iter()
+        .flat_map(|&instrument| {
+            let query = &query;
+            NameLanguage::ALL.into_iter().filter_map(move |each| {
+                // Full names only: "Cel." would make "cel" the celesta.
+                let name = instrument.row().name(each);
+                let bare = keyless(name);
+                let (keyed, later) = match placed_in(bare, query) {
+                    Some(later) => (false, later),
+                    // The text says the key too.
+                    None => (true, placed_in(name, query)?),
+                };
+                let rank = (
+                    keyed,
+                    each != language,
+                    each != NameLanguage::English,
+                    later,
+                    searched(bare).join(" ").chars().count(),
+                    // Of those that share a name, the one it is read as.
+                    read(bare, usual) != Some(instrument),
+                );
+                Some((rank, instrument))
+            })
+        })
+        .min_by_key(|&(rank, _)| rank)
+        .map(|(_, instrument)| instrument);
+    // A word that no name has, such as "vc".
+    best.or_else(|| read(text, usual).filter(|read| found.contains(read)))
+        .or_else(|| found.first().copied())
 }

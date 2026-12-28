@@ -14,6 +14,10 @@ import init, {
   chordNamePaste,
   midiSummary as midiSummaryBinding,
   quantisationDefaults as quantisationDefaultsBinding,
+  instrumentTable as instrumentTableBinding,
+  searchInstruments as searchInstrumentsBinding,
+  ensembles as ensemblesBinding,
+  placed as placedBinding,
 } from '../wasm/otofu.js';
 import bravura from '../../../assets/fonts/Bravura.otf?url';
 import metadata from '../../../assets/fonts/bravura_metadata.json?url';
@@ -27,6 +31,8 @@ import type { TextFace } from './drawlist';
 import type {
   FileSummary,
   FormatInfo,
+  Instrument,
+  NameLanguage,
   MidiImportOptions,
   NewDocument,
   QuantiseSettings,
@@ -152,6 +158,46 @@ export function defaultMapping(summary: FileSummary): StaffMapping[] {
 export async function quantisationDefaults(): Promise<QuantiseSettings> {
   await ready();
   return JSON.parse(quantisationDefaultsBinding());
+}
+
+/// A row of the instrument table. `names` and `short` are in English, Japanese
+/// and Italian, `family` in the first two.
+export type InstrumentRow = {
+  instrument: Instrument;
+  family: [string, string];
+  names: [string, string, string];
+  short: [string, string, string];
+};
+
+export type Ensemble = { names: [string, string]; instruments: Instrument[] };
+
+// What follows answers at once, so it is for after the engine has started,
+// which `formats` waits for as the page is loaded.
+
+let rows: InstrumentRow[] | undefined;
+
+/// Every instrument, in the order of a full score.
+export function instrumentTable(): InstrumentRow[] {
+  return (rows ??= JSON.parse(instrumentTableBinding()));
+}
+
+/// What a search field finds, and the one to have chosen already, where
+/// `language` is that of the interface.
+export function searchInstruments(
+  text: string,
+  language: NameLanguage,
+): { found: Instrument[]; best: Instrument | null } {
+  return JSON.parse(searchInstrumentsBinding(text, language));
+}
+
+export function ensembles(): Ensemble[] {
+  return JSON.parse(ensemblesBinding());
+}
+
+/// Where one more instrument goes among those picked for a new score, or
+/// nothing where their order does not tell.
+export function placed(held: Instrument[], next: Instrument): number | undefined {
+  return placedBinding(JSON.stringify(held), next);
 }
 
 /// Opens a saved document, the file `otofu save` writes.
