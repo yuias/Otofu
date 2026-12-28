@@ -1527,3 +1527,72 @@ fn a_held_system_that_no_longer_fits_is_refused_and_not_passed_over() {
         Err(BarRefusal::NoRoom { number: 1 })
     );
 }
+
+#[test]
+fn bars_moved_on_that_do_not_fit_leave_nothing_held() {
+    let setting = Setting::Unbroken;
+    let mut session = opened_at(setting, LONG, font_or_skip!(), |_| {});
+    assert!(step(&mut session, range(0, 12, 23), BarChange::OneSystem));
+    assert!(step(&mut session, range(0, 24, 35), BarChange::OneSystem));
+    assert!(step(&mut session, range(0, 14, 14), BarChange::Next));
+    assert_eq!(held(&session, 14), setting.written(Some(Break::System)));
+    assert_held(&session, 15..36, setting.written(None));
+    // A break put in later holds nothing together either.
+    assert!(step(&mut session, range(0, 24, 24), BarChange::SystemBreak));
+    assert!(!signs(&session).contains(&(24, BreakKind::Kept)));
+}
+
+#[test]
+fn a_held_stretch_that_had_to_divide_has_no_padlock() {
+    let setting = Setting::Unbroken;
+    let session = opened_at(setting, LONG, font_or_skip!(), |score| {
+        setting.mark_all(score, 1, Break::System);
+        for bar in 2..38 {
+            setting.mark_all(score, bar, Break::Never);
+        }
+        setting.mark_all(score, 38, Break::System);
+    });
+    assert!(lines(&session).len() > 3, "premise: it divides");
+    let kinds = signs(&session);
+    assert!(kinds.iter().all(|&(_, kind)| kind != BreakKind::Kept));
+}
+
+#[test]
+fn a_moved_page_break_takes_its_size_and_leaves_none_behind() {
+    let setting = Setting::Unbroken;
+    let sized = |score: &mut Score, bar: usize, size: u16| {
+        for part in &mut score.parts {
+            part.staves[0].measures[bar].staff_size = Some(size);
+        }
+    };
+    // Bars moved on, where the joined ones do not fit and divide.
+    let mut session = opened_at(setting, LONG, font_or_skip!(), |score| {
+        setting.mark_all(score, 12, Break::System);
+        setting.mark_all(score, 36, Break::System);
+        sized(score, 24, 9000);
+    });
+    assert!(step(&mut session, range(0, 14, 14), BarChange::Next));
+    assert_eq!(held(&session, 14).map(|(.., size)| size), [Some(9000); 2]);
+    assert_eq!(held(&session, 24), setting.written(None));
+
+    // Bars moved back up to a bar that has a size of its own, which it keeps.
+    let mut session = opened(setting, font_or_skip!(), |score| {
+        sized(score, 4, 9000);
+        sized(score, 8, 8000);
+    });
+    assert!(step(&mut session, range(0, 7, 7), BarChange::Previous));
+    assert_eq!(held(&session, 8).map(|(.., size)| size), [Some(8000); 2]);
+}
+
+#[test]
+fn a_single_bar_beside_a_kept_system_does_not_keep_its_break() {
+    let setting = Setting::Unbroken;
+    let mut session = opened(setting, font_or_skip!(), |score| {
+        setting.mark_all(score, 5, Break::System);
+    });
+    let chosen = range(0, 6, 8);
+    assert!(step(&mut session, chosen, BarChange::OneSystem));
+    assert!(step(&mut session, chosen, BarChange::OneSystem));
+    assert_eq!(held(&session, 5), setting.written(Some(Break::System)));
+    assert_held(&session, 6..10, setting.written(None));
+}

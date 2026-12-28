@@ -253,6 +253,19 @@ impl Session {
                 return commands;
             }
         }
+        // What held the next system together goes too: left behind, a break put
+        // in later could make a kept system of it again.
+        let never = |at: usize| {
+            self.break_staves()
+                .any(|staff| self.break_field(&staff.measures[at]) == Some(Break::Never))
+        };
+        for at in (a + 1..end).filter(|&at| never(at)) {
+            let none = Wanted {
+                kind: None,
+                size: None,
+            };
+            plan.entry(at).or_insert(none);
+        }
         self.write_layouts(&plan)
     }
 

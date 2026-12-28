@@ -644,12 +644,13 @@ score's, which no part view follows.
 Moving bars and the two commands that keep bars together may set a line closer
 than Otofu does by itself, down to 0.5 of its natural spacing. Bars that still
 do not fit are refused, with the number of the first one in the status line;
-only Move to Next System then divides them instead. Music added later that no longer fits divides the system again.
+only Move to Next System then divides them instead. Music added later that no
+longer fits divides the system again.
 
 Inserting, deleting and pasting bars leave the breaks where they are; a break on
 a deleted bar goes to the bar after it. A change of metre keeps the breaks and
-releases kept systems. After a layout command the page follows the selected bars
-where none of them is left in view.
+releases the kept systems whose bars it divides anew. After a layout command the
+page follows the selected bars where none of them is left in view.
 
 While bars are selected, small signs at the right of the systems show the breaks
 of the page and a padlock the kept systems. They are not printed or exported.
