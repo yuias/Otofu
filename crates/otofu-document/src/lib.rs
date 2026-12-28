@@ -296,7 +296,9 @@ impl Document {
     pub fn imported(imported: otofu_format::Imported) -> Self {
         let mut options = EngraveOptions::default();
         apply_source_layout(&mut options, &imported.layout);
-        options.page.source_pages = source_pages(&imported.score);
+        if imported.layout.states_pages {
+            options.page.source_pages = source_pages(&imported.score);
+        }
         Self::new(imported.score, options)
     }
 

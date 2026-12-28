@@ -200,6 +200,7 @@ pub fn source_layout_of(options: &EngraveOptions) -> SourceLayout {
             top_system: system.top_gap,
         },
         system_breaks: false,
+        states_pages: false,
         first_system_indent: Some(part_names.first_indent),
         lyric_baselines: lyrics.verse_baselines.clone(),
         // `apply_source_layout` takes the step only along with the baselines.
@@ -286,6 +287,7 @@ mod tests {
         let mut options = EngraveOptions::default();
         let before = options.clone();
         let layout = SourceLayout {
+            states_pages: false,
             page: None,
             margins: Some(SourceMargins {
                 top: 12.7,
@@ -749,6 +751,7 @@ mod tests {
     #[test]
     fn source_layout_of_inverts_apply_source_layout() {
         let full = SourceLayout {
+            states_pages: false,
             page: Some(SourcePage {
                 width_mm: 215.9,
                 height_mm: 279.4,

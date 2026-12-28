@@ -105,6 +105,7 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
         lyric_size_pt,
         distances,
         system_breaks: false,
+        states_pages: false,
         first_system_indent,
         lyric_baselines,
         lyric_verse_gap,

@@ -536,6 +536,7 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
             top_system: None,
         },
         system_breaks: systems.len() > 1,
+        states_pages: true,
         first_system_indent,
         lyric_baselines,
         lyric_verse_gap,

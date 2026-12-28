@@ -1340,3 +1340,24 @@ fn an_import_keeps_the_page_count_of_its_source() {
         Some(4)
     );
 }
+
+/// A file of Otofu's own holds the breaks put in by hand and not where every
+/// page ends, so their count says nothing of how many pages the score had.
+#[test]
+fn page_breaks_in_a_file_of_otofus_own_are_no_page_count() {
+    let xml = include_str!("../../otofu-musicxml/tests/fixtures/page_staff_sizes.musicxml");
+    let document = Document::imported(
+        otofu_musicxml::parse_score_with_layout(xml).expect("a readable fixture"),
+    );
+    let own = otofu_musicxml::write_score(
+        &document.score,
+        &otofu_document::source_layout_of(&document.options),
+    );
+    let read = Document::imported(otofu_musicxml::parse_score_with_layout(&own).expect("reads"));
+    assert_eq!(
+        otofu_engrave::source_pages(&read.score),
+        Some(4),
+        "the breaks are there"
+    );
+    assert_eq!(read.options.page.source_pages, None);
+}

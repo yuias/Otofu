@@ -177,6 +177,7 @@ pub fn parse_score_with_layout(xml: &str) -> Result<Imported, MusicXmlError> {
     let (mut score, curves) = convert::score_from_root(&root)?;
     let mut source_layout = layout::read_source_layout(&root);
     source_layout.system_breaks = layout::has_system_breaks(&score);
+    source_layout.states_pages = source_layout.system_breaks && !written_by_otofu(&root);
     layout::read_page_sizes(&root, &mut score, source_layout.staff_scale.unwrap_or(1.0));
     // Before the curves are joined, not after: an end names what it connects
     // by id, and nothing carries one until the score adopts it. Nothing

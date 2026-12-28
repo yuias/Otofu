@@ -1092,7 +1092,7 @@ fn read_input(path: &Path, layout: &LayoutArgs) -> Result<(Document, SourceLayou
                 }
             }
         }
-        if options.system.breaks != SystemBreaks::Own {
+        if source.states_pages && options.system.breaks != SystemBreaks::Own {
             options.page.source_pages = source_pages(&score);
         }
         Ok((Document::new(score, options), source))
@@ -1426,6 +1426,7 @@ mod tests {
                 top_system: None,
             },
             system_breaks: false,
+            states_pages: false,
             first_system_indent: None,
             lyric_baselines: Vec::new(),
             lyric_verse_gap: None,

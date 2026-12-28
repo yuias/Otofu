@@ -286,9 +286,6 @@ back as, where there is one:
 - **A measure held on the system before.** `new-system="no"` is not read,
   because programs write it without meaning it, so it reads back with no break.
 - **A part's own breaks, in a file of the whole score.** They are not written.
-- **How many pages the source had.** A file read back is taken to have as many
-  pages as its page breaks make, so a score with a page break or two in a long
-  run of pages is made smaller than before to keep to that count.
 - **A staff size on a measure that does not start a source page.** It reads
   back at the next page start.
 - **A staff size on the first measure** (a Finale page 1 at a size other than

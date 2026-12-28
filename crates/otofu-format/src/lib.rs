@@ -79,6 +79,10 @@ pub struct SourceLayout {
     pub distances: SourceDistances,
     /// Whether any measure of the file starts a new system or page.
     pub system_breaks: bool,
+    /// Whether the file's page breaks tell how many pages it was set on, as
+    /// those of a program that writes its own layout out do. Not in a file of
+    /// Otofu's, which holds the score's breaks and not where its pages end.
+    pub states_pages: bool,
     /// How far the score's first system is set in from the left page margin,
     /// in staff spaces.
     pub first_system_indent: Option<f32>,
