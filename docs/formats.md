@@ -252,8 +252,9 @@ The export writes the page settings the document holds, from
 - `<staff-size>` in each staff's first measure when the layout states a scale,
   and on each measure where the model's staff size changes;
 - on every `<lyric>`: `default-y`, from the verse baselines;
-- the model's own `Measure::system_break`, as `<print new-system>` or
-  `<print new-page>`, because that is score data.
+- the model's own `Measure::system_break`, because that is score data: a system
+  break as `<print new-system="yes">`, a page break as `<print new-page="yes">`
+  and a measure held on the system before as `<print new-system="no">`.
 
 It does not write the breaks Otofu's engraver chose. Reading such a file back
 would put a `system_break` on measures that had none, so the round trip would
@@ -261,6 +262,12 @@ no longer be equal, and `export` would need fonts and an engraving pass. A
 numbering of every n-th measure with n other than 1 has no MusicXML form and is
 not written. A layout with no value for a field writes nothing for it, and an
 empty layout writes no `<defaults>`.
+
+A part written on its own (`--part`, or an export from a part view) holds that
+part's breaks in those elements, and none of the score's breaks or page staff
+sizes. Read back, the part's breaks are the breaks of the score in that file.
+A file of the whole score holds no part's breaks. The writer takes a break from
+the first staff of each part.
 
 ### What no MusicXML maps back to
 
@@ -276,6 +283,9 @@ back as, where there is one:
 - **An exact-length rest** that is visible, is a 256th or longer, is last in its
   voice or carries any mark. It is written as `<forward>`, so it reads back as
   hidden spacing.
+- **A measure held on the system before.** `new-system="no"` is not read,
+  because programs write it without meaning it, so it reads back with no break.
+- **A part's own breaks, in a file of the whole score.** They are not written.
 - **A staff size on a measure that does not start a source page.** It reads
   back at the next page start.
 - **A staff size on the first measure** (a Finale page 1 at a size other than

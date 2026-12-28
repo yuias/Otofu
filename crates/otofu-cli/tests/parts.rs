@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use otofu_document::{Document, part_options};
+use otofu_model::{Break, Measure};
 
 /// A flute that plays whole notes in four bars, and a cello that rests all
 /// four.
@@ -198,6 +199,103 @@ fn a_part_s_saved_settings_are_used() {
         first_available(&with) > first_available(&without),
         "without:\n{without}\nwith:\n{with}"
     );
+}
+
+/// A document of [`TWO_PARTS`] in which the score starts a page at bar 3, at a
+/// smaller staff size, and the flute's part starts a system at bar 2.
+fn broken_document(name: &str) -> PathBuf {
+    let imported = otofu_formats::reader("musicxml")
+        .expect("this build reads MusicXML")
+        .read(TWO_PARTS.as_bytes())
+        .expect("the score must import");
+    let mut document = Document::imported(imported);
+    for part in &mut document.score.parts {
+        let measure = &mut part.staves[0].measures[2];
+        measure.system_break = Some(Break::Page);
+        measure.staff_size = Some(8000);
+    }
+    document.score.parts[0].staves[0].measures[1].part_break = Some(Break::System);
+    let path = scratch(&format!("{name}.otofu"));
+    std::fs::write(&path, document.to_file()).expect("the scratch file must be writable");
+    path
+}
+
+#[test]
+fn a_part_is_laid_out_by_its_own_breaks() {
+    if !has_assets() {
+        return;
+    }
+    let input = broken_document("laid-out");
+    let pdf = scratch("laid-out.pdf");
+    let systems = |rest: &[&str]| -> Vec<String> {
+        stdout(&otofu(&["inspect"], &input, rest))
+            .lines()
+            .filter(|line| line.starts_with("system"))
+            .filter_map(|line| line.split_whitespace().nth(2).map(str::to_owned))
+            .collect()
+    };
+    let rendered = |rest: &[&str]| {
+        let mut args = vec!["-o", pdf.to_str().unwrap()];
+        args.extend_from_slice(rest);
+        stdout(&otofu(&["render"], &input, &args))
+    };
+
+    assert_eq!(systems(&["--widths"]), ["1-2", "3-4"]);
+    assert_eq!(systems(&["--widths", "--part", "P1"]), ["1-1", "2-4"]);
+    let (whole, part) = (rendered(&[]), rendered(&["--part", "P1"]));
+    assert!(whole.contains("(2 pages)"), "{whole}");
+    assert!(part.contains("(1 pages)"), "{part}");
+    let _ = std::fs::remove_file(&input);
+    let _ = std::fs::remove_file(&pdf);
+}
+
+#[test]
+fn an_exported_file_holds_the_breaks_of_what_it_writes() {
+    let input = broken_document("exported");
+    let out = scratch("exported.musicxml");
+    let exported = |rest: &[&str]| -> (String, Vec<Vec<Measure>>) {
+        let mut args = vec!["-o", out.to_str().unwrap()];
+        args.extend_from_slice(rest);
+        stdout(&otofu(&["export"], &input, &args));
+        let xml = std::fs::read_to_string(&out).expect("export wrote the file");
+        let score = otofu_formats::reader("musicxml")
+            .expect("this build reads MusicXML")
+            .read(xml.as_bytes())
+            .expect("the file must read")
+            .score;
+        let measures = score
+            .parts
+            .into_iter()
+            .map(|mut part| part.staves.remove(0).measures)
+            .collect();
+        (xml, measures)
+    };
+    let breaks = |measures: &[Measure]| -> Vec<Option<Break>> {
+        measures
+            .iter()
+            .map(|measure| measure.system_break)
+            .collect()
+    };
+
+    let (xml, whole) = exported(&[]);
+    for part in &whole {
+        assert_eq!(breaks(part), [None, None, Some(Break::Page), None]);
+        assert_eq!(part[2].staff_size, Some(8000));
+    }
+    assert!(!xml.contains("new-system"), "{xml}");
+
+    // Opened again, the part's breaks are that score's.
+    let (xml, flute) = exported(&["--part", "P1"]);
+    assert_eq!(breaks(&flute[0]), [None, Some(Break::System), None, None]);
+    assert!(!xml.contains("new-page"), "{xml}");
+    assert!(!xml.contains("<staff-size>"), "{xml}");
+
+    let (xml, cello) = exported(&["--part", "P2"]);
+    assert_eq!(breaks(&cello[0]), [None; 4]);
+    assert!(!xml.contains("<print new-"), "{xml}");
+    assert!(!xml.contains("<staff-size>"), "{xml}");
+    let _ = std::fs::remove_file(&input);
+    let _ = std::fs::remove_file(&out);
 }
 
 #[test]

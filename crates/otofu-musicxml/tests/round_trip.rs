@@ -834,6 +834,37 @@ fn measure_hidden_staves_and_breaks_round_trip() {
 }
 
 #[test]
+fn a_kept_system_is_lost_and_a_part_break_is_not_written() {
+    let measures = (1..=3)
+        .map(|number| {
+            let clef = (number == 1).then_some(Clef::TREBLE);
+            measure_of(
+                number,
+                clef,
+                vec![Event::Chord(note(Step::C, 4, NoteValue::Whole))],
+            )
+        })
+        .collect();
+    let mut score = score_of(vec![Staff::new(measures)]);
+    let held = &mut score.parts[0].staves[0].measures;
+    held[1].part_break = Some(Break::System);
+    held[2].system_break = Some(Break::Never);
+
+    // Not `assert_reads_back_as`: its layout check expects a break to come back.
+    let xml = write_score(&score, &SourceLayout::default());
+    assert_eq!(
+        xml.matches("<print new-system=\"no\"/>").count(),
+        1,
+        "{xml}"
+    );
+    assert!(!xml.contains("new-system=\"yes\""), "{xml}");
+    let read = parse_score(&xml).expect("the export reads back");
+    for measure in &read.parts[0].staves[0].measures {
+        assert_eq!((measure.system_break, measure.part_break), (None, None));
+    }
+}
+
+#[test]
 fn page_staff_sizes_are_written() {
     let measures = || -> Vec<Measure> {
         (1..=4)

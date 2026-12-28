@@ -3288,15 +3288,22 @@ impl Score {
     /// This score with only the part `part`, for writing that part on its own,
     /// with the marks for every player that other parts hold.
     ///
+    /// What is written is a score of its own, so the part's breaks become its
+    /// breaks, and the full score's breaks and page staff sizes are dropped.
+    ///
     /// Groups are dropped: they name parts by position, and a group around one
     /// part says nothing its own staves do not. `None` where no part has that
     /// id.
     pub fn part_alone(&self, part: Id) -> Option<Score> {
-        let part = self
+        let mut part = self
             .with_shared_marks(part)
             .parts
             .into_iter()
             .find(|candidate| candidate.id == part)?;
+        for measure in part.staves.iter_mut().flat_map(|staff| &mut staff.measures) {
+            measure.system_break = measure.part_break.take();
+            measure.staff_size = None;
+        }
         Some(Score {
             next_id: self.next_id,
             info: self.info.clone(),

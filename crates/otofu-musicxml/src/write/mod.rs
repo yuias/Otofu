@@ -595,13 +595,16 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
             layout::first_print(xml, layout);
         }
         if index > 0 {
+            // The reader ignores `no`, which other programs write without
+            // meaning it, so a kept system does not come back.
             let attribute = match lead.system_break {
-                Some(Break::System) => Some("new-system"),
-                Some(Break::Page) => Some("new-page"),
-                Some(Break::Never) | None => None,
+                Some(Break::System) => Some(("new-system", "yes")),
+                Some(Break::Page) => Some(("new-page", "yes")),
+                Some(Break::Never) => Some(("new-system", "no")),
+                None => None,
             };
             if let Some(attribute) = attribute {
-                xml.empty("print", &[(attribute, "yes")]);
+                xml.empty("print", &[attribute]);
             }
         }
         let first = index == 0;

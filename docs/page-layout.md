@@ -185,7 +185,8 @@ part with no entry follows the score as the score changes.
 `.otofu` document they use the part's saved settings, else the derived ones.
 A layout flag such as `--paper` or `--staff-size` is applied on top of either,
 so an explicit flag wins. `otofu export --part` writes the part alone, with
-its source id and without the score's groups.
+its source id and without the score's groups. The file holds the part's own
+breaks, which are its score's breaks when it is opened again.
 
 ```sh
 cargo run -p otofu-cli -- render score.musicxml --part P2 -o violin.pdf
