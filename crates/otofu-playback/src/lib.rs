@@ -14,7 +14,8 @@ use otofu_model::{Beats, Id, Score};
 pub use notes::sound_of;
 use order::ticks;
 pub use order::{bar_lengths, played_order};
-pub use sounds::{PartSound, drum_key, name_words, part_name, part_sound};
+pub use otofu_model::instrument::name_words;
+pub use sounds::{PartSound, drum_key, part_name, part_sound};
 
 /// A point in time, counted in ticks of the written (not the heard) tempo.
 pub type Tick = u64;

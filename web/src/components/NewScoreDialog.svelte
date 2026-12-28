@@ -29,8 +29,8 @@
 
   const INSTRUMENTS: [NewDocument['instrument'], () => string, number][] = [
     ['Piano', m.instrument_piano, 2],
-    ['Treble', m.instrument_treble, 1],
-    ['Bass', m.instrument_bass, 1],
+    ['TrebleStaff', m.instrument_treble, 1],
+    ['BassStaff', m.instrument_bass, 1],
   ];
 
   // Held apart from the settings the engine takes so that cancelling leaves

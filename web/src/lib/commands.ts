@@ -414,7 +414,7 @@ export type Entry = { onset: Beats; commands: Command[]; entered: number[] };
 /// What a new document is made of, as `blankDocument` asks for it. The page is
 /// in millimetres, turned the way it is to be read.
 export type NewDocument = {
-  instrument: 'Piano' | 'Treble' | 'Bass';
+  instrument: 'Piano' | 'TrebleStaff' | 'BassStaff';
   fifths: number;
   time: [number, number];
   measures: number;

@@ -167,7 +167,7 @@ fn new_score_clamps_and_builds_the_document() {
 
     assert!(!harness.state().dialog_open());
     let wanted = NewDocument {
-        instrument: Instrument::Treble,
+        instrument: Instrument::TrebleStaff,
         fifths: -3,
         time: (32, 8),
         measures: 12,

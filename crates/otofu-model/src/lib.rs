@@ -17,6 +17,7 @@ mod accidentals;
 pub mod duration;
 pub mod edit;
 mod harmony;
+pub mod instrument;
 pub mod percussion;
 pub mod pitch;
 pub mod score;
@@ -24,14 +25,15 @@ pub mod score;
 pub use accidentals::{BarStaff, read_bar_signs, read_bar_through, tied_to, write_bar_accidentals};
 pub use duration::{Beats, Duration, NoteValue, NoteheadShape, TupletRatio};
 pub use edit::{Command, EditError, EventAt, Located, VoiceRef};
+pub use instrument::{Family, Instrument, NameLanguage};
 pub use pitch::{Accidental, Pitch, Step};
 pub use score::{
     Arpeggio, Articulation, Barline, BeamAction, Blank, BreathShape, CaesuraShape, Chord,
     ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign, DirectionKind,
     Enclosure, EndingStop, Event, Fermata, FermataShape, Fingering, GlissandoLine, Grace,
-    GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Instrument, Key, LineEnd, Lyric, LyricAlign,
-    Measure, MeasureAttributes, Note, NotePlacement, Ornament, OrnamentKind, Part, PartGroup,
-    Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff,
-    StemDirection, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo,
-    TupletBracket, TupletNumber, TupletStyle, Voice,
+    GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LineEnd, Lyric, LyricAlign, Measure,
+    MeasureAttributes, Note, NotePlacement, Ornament, OrnamentKind, Part, PartGroup, Placement,
+    Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff, StemDirection,
+    Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket,
+    TupletNumber, TupletStyle, Voice,
 };

@@ -191,8 +191,8 @@ impl From<Staves> for Instrument {
     fn from(staves: Staves) -> Self {
         match staves {
             Staves::Piano => Self::Piano,
-            Staves::Treble => Self::Treble,
-            Staves::Bass => Self::Bass,
+            Staves::Treble => Self::TrebleStaff,
+            Staves::Bass => Self::BassStaff,
         }
     }
 }

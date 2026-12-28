@@ -1,4 +1,7 @@
-use otofu_model::{Event, NotePlacement, NoteheadShape, Part, Score, Step, percussion::DRUM_KEYS};
+use otofu_model::{
+    Event, NotePlacement, NoteheadShape, Part, Score, Step, instrument::name_words,
+    percussion::DRUM_KEYS,
+};
 
 /// What plays a part: a General MIDI program, counted from 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -484,25 +487,9 @@ fn stated_sound(
         })
 }
 
-/// What the part at `part` is called, or its group where the name is only its
-/// players' numbers. Empty where it has no name.
+/// See [`Score::part_name`].
 pub fn part_name(score: &Score, part: usize) -> String {
-    let Some(found) = score.parts.get(part) else {
-        return String::new();
-    };
-    let name = found
-        .name
-        .as_deref()
-        .or(found.name_display.as_deref())
-        .unwrap_or_default();
-    // A group names parts that have text of their own only by numbers; one with
-    // no text at all is left alone, as the engraver does.
-    if name.is_empty() {
-        return String::new();
-    }
-    score
-        .group_name_of(part, name)
-        .unwrap_or_else(|| name.to_owned())
+    score.part_name(part)
 }
 
 fn has_lyrics(part: &Part) -> bool {
@@ -512,27 +499,6 @@ fn has_lyrics(part: &Part) -> bool {
         .flat_map(|measure| &measure.voices)
         .flat_map(|voice| &voice.events)
         .any(|event| matches!(event, Event::Chord(chord) if !chord.lyrics.is_empty()))
-}
-
-/// The lower-case words of a text. Full-width Latin letters and spaces, as a
-/// Japanese keyboard types them, are folded to plain ones; digits, accidentals
-/// and punctuation separate words.
-pub fn name_words(text: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    for c in text.chars() {
-        let c = match c {
-            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
-            _ => c,
-        };
-        if c.is_alphabetic() {
-            word.extend(c.to_lowercase());
-        } else if !word.is_empty() {
-            words.push(std::mem::take(&mut word));
-        }
-    }
-    words.extend((!word.is_empty()).then_some(word));
-    words
 }
 
 fn is_japanese(term: &str) -> bool {

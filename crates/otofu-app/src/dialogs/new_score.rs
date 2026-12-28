@@ -29,8 +29,8 @@ pub const PAPERS: [(&str, f32, f32); 5] = [
 /// The instruments, with how many staves each draws.
 const INSTRUMENTS: [(Instrument, Msg, usize); 3] = [
     (Instrument::Piano, Msg::InstrumentPiano, 2),
-    (Instrument::Treble, Msg::InstrumentTreble, 1),
-    (Instrument::Bass, Msg::InstrumentBass, 1),
+    (Instrument::TrebleStaff, Msg::InstrumentTreble, 1),
+    (Instrument::BassStaff, Msg::InstrumentBass, 1),
 ];
 
 /// The key signatures by how many sharps they carry, flats counting negative.

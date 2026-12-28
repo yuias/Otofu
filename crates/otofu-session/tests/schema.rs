@@ -323,7 +323,7 @@ fn what_a_new_document_asks_for_crosses_both_ways() {
 fn a_new_document_is_one_the_engine_will_open() {
     let font = font_or_skip!();
     let document = NewDocument {
-        instrument: Instrument::Treble,
+        instrument: Instrument::TrebleStaff,
         fifths: -2,
         time: (6, 8),
         measures: 3,

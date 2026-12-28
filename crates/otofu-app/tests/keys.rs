@@ -41,7 +41,7 @@ fn blank(measures: u32) -> Option<Editor> {
     Locale::En.set();
     let settings = NewDocument {
         measures,
-        instrument: Instrument::Treble,
+        instrument: Instrument::TrebleStaff,
         ..NewDocument::default()
     };
     Some(Editor::new(Doc::new_blank(&settings, &fonts)))

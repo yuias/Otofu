@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use crate::duration::{Beats, Duration, NoteValue, NoteheadShape, TupletRatio};
+use crate::instrument::Instrument;
 use crate::pitch::{Accidental, Pitch, Step};
 
 /// Names one thing in a score, and goes on naming it across every edit.
@@ -2969,30 +2970,6 @@ pub struct Score {
     pub groups: Vec<PartGroup>,
 }
 
-/// What a new score is for, which is what decides its staves.
-///
-/// A convenience over [`Blank::clefs`] for the two callers that ask a person
-/// rather than a file: nobody starting a document names a clef per staff, they
-/// say what they are writing for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum Instrument {
-    /// Two staves, which the engraver braces because they are one part.
-    #[default]
-    Piano,
-    Treble,
-    Bass,
-}
-
-impl Instrument {
-    pub fn clefs(self) -> Vec<Clef> {
-        match self {
-            Self::Piano => vec![Clef::TREBLE, Clef::BASS],
-            Self::Treble => vec![Clef::TREBLE],
-            Self::Bass => vec![Clef::BASS],
-        }
-    }
-}
-
 /// What a new score is made of.
 ///
 /// One part, because a new document is a piece being started rather than an
@@ -3225,6 +3202,37 @@ impl Score {
             .min_by_key(|group| group.len())
             .and_then(|group| group.name.as_ref())
             .map(|name| name.replace('\n', " "))
+    }
+
+    /// What the part at `part` is called, or its group where the name is only
+    /// its players' numbers. Empty where it has no name.
+    pub fn part_name(&self, part: usize) -> String {
+        let Some(found) = self.parts.get(part) else {
+            return String::new();
+        };
+        let name = found
+            .name
+            .as_deref()
+            .or(found.name_display.as_deref())
+            .unwrap_or_default();
+        // A group names parts that have text of their own only by numbers; one
+        // with no text at all is left alone, as the engraver does.
+        if name.is_empty() {
+            return String::new();
+        }
+        self.group_name_of(part, name)
+            .unwrap_or_else(|| name.to_owned())
+    }
+
+    /// The instrument of the part at `part`: the one its name says, else a
+    /// piano for a nameless part of two staves.
+    pub fn instrument_of(&self, part: usize) -> Option<Instrument> {
+        let held = self.parts.get(part)?;
+        let name = self.part_name(part);
+        if name.is_empty() {
+            return (held.staves.len() == 2).then_some(Instrument::Piano);
+        }
+        Instrument::from_name(&name, held.transpose)
     }
 
     /// This score with only the part `part`, for writing that part on its own,
