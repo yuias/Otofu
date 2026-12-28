@@ -15,13 +15,12 @@ use serde::{Deserialize, Serialize};
 
 use otofu_drawlist::{FontStyle, PageSize, Path, PathCommand, Point, Rect, TextAlign};
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, Beats, Chord, Clef, ClefShape, Direction,
+    Accidental, Arpeggio, Articulation, Barline, Beats, Break, Chord, Clef, ClefShape, Direction,
     DirectionAlign, DirectionKind, Duration, Enclosure, EndingStop, Event, EventAt, Fermata,
     Fingering, GlissandoLine, Grace, GroupSymbol, Hairpin, Id, Key, LineEnd, Located, LyricAlign,
     Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup, Placement, Rest,
-    RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, StemDirection, Step,
-    Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
-    score::is_dynamic_name,
+    RollDirection, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Step, Syllabic,
+    TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice, score::is_dynamic_name,
 };
 
 use crate::beam;
@@ -103,6 +102,10 @@ pub struct PageStyle {
     /// `None`: every page takes `margins`.
     #[serde(default)]
     pub even_left: Option<f32>,
+    /// The pages the source set the score on (see [`source_pages`]); `None`
+    /// where it marked no page start.
+    #[serde(default)]
+    pub source_pages: Option<u16>,
 }
 
 impl Default for PageStyle {
@@ -112,6 +115,7 @@ impl Default for PageStyle {
             margins: Margins::default(),
             overflow: Overflow::default(),
             even_left: None,
+            source_pages: None,
         }
     }
 }
@@ -166,14 +170,18 @@ pub enum HideEmptyStaves {
 /// Where systems break.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SystemBreaks {
-    /// Otofu fills each system with as many measures as fit.
-    #[default]
+    /// Otofu fills each system with as many measures as fit, whatever the
+    /// score marks. For a render only: a saved document never holds it.
     Own,
-    /// A system starts wherever the source file started one, and a page
-    /// wherever it started a page or changed the staff size
-    /// (`Measure::staff_size`). A source system too wide for the line is
-    /// still split where it overflows.
-    AsSource,
+    /// A system starts wherever the score marks one (`Measure::system_break`),
+    /// and a page wherever it marks one or changes the staff size
+    /// (`Measure::staff_size`). A marked system too wide for the line is still
+    /// split where it overflows.
+    #[default]
+    Written,
+    /// As `Written`, but by the shown part's own marks (`Measure::part_break`):
+    /// the score's breaks and staff sizes are for the full score's lines.
+    Part,
 }
 
 /// How the staves and systems of a page are stacked.
@@ -275,12 +283,12 @@ impl Default for SystemStyle {
             // Honours what an imported source already chose to hide; Otofu's
             // own line breaks never hide a staff by themselves unless asked.
             hide_empty: HideEmptyStaves::AsSource,
-            breaks: SystemBreaks::Own,
+            breaks: SystemBreaks::Written,
             // Measured against imported scores that carry their own system
             // breaks: the share of source systems Otofu keeps whole plateaus
             // across a wide range of floors, including this one, so nothing
             // is gained by going lower; a higher floor in that plateau also
-            // leaves a system Otofu breaks by itself (`SystemBreaks::Own`,
+            // leaves a system Otofu breaks by itself (no mark in the score,
             // packed greedily to the floor) less cramped.
             least_stretch: 0.65,
         }
@@ -444,9 +452,11 @@ impl EngraveOptions {
         // A source's indent is sized for the full score's names.
         options.part_names.first_indent = PartNameStyle::default().first_indent;
         options.rests.consolidate = true;
-        // The source's hidden staves and breaks belong to the full score.
+        // The source's hidden staves, the score's breaks and its page count
+        // belong to the full score.
         options.system.hide_empty = HideEmptyStaves::Never;
-        options.system.breaks = SystemBreaks::Own;
+        options.system.breaks = SystemBreaks::Part;
+        options.page.source_pages = None;
         // An orchestral score's small staff is too small for a player.
         options.staff.space_mm = options.staff.space_mm.max(StaffStyle::default().space_mm);
         options
@@ -782,8 +792,8 @@ const KEY_CANCEL_GAP: f32 = 0.4;
 const COURTESY_END_GAP: f32 = 0.5;
 
 /// The share of [`SystemStyle::least_stretch`] a line may go down to where only
-/// the signatures it announces keep it from fitting. Dividing a line the source
-/// fixed for the sake of that sign would leave two sparse ones.
+/// the signatures it announces keep it from fitting. Dividing a marked line
+/// for the sake of that sign would leave two sparse ones.
 const COURTESY_SQUEEZE: f32 = 0.9;
 /// Smallest gap between the body of one column and the next column's symbols.
 const COLUMN_GAP: f32 = 0.4;
@@ -1870,9 +1880,9 @@ fn shrink_to_fit(
         .pages
         .len()
     });
-    // A source page break fixes how many pages the source set the score on;
+    // The page starts say how many pages the source set the score on;
     // the music is made smaller to keep to that rather than spill a system.
-    let source_pages = 1 + forced_page_breaks(score, options.system.breaks)
+    let source_pages = 1 + forced_page_breaks(score, options)
         .iter()
         .skip(1)
         .filter(|&&starts| starts)
@@ -2053,7 +2063,7 @@ fn engrave_pass(
     // `offsets` alone cannot show; the pass below that measures it and
     // widens the indent to match restores that invariant.
     let mut indents = plan_indents(score, &staves, &offsets, &metrics, options, several);
-    let forced = forced_breaks(score, options.system.breaks);
+    let forced = forced_breaks(score, options);
     let mut breaks = break_systems(&plans, options, &width_at, &indents, &forced);
 
     let mut layout = Layout::default();
@@ -2294,10 +2304,10 @@ fn engrave_pass(
         (systems, spans, shown_staves, needs_by_system) = settle_all(&indents, &breaks);
     }
 
-    // A source page break starts a system (it is in `forced`) and, with it, a
+    // A marked page break starts a system (it is in `forced`) and, with it, a
     // page. Read off the final `breaks`, which the brace pass above may have
     // redrawn.
-    let forced_pages = forced_page_breaks(score, options.system.breaks);
+    let forced_pages = forced_page_breaks(score, options);
     let page_starts: Vec<bool> = breaks
         .iter()
         .enumerate()
@@ -2583,7 +2593,7 @@ fn engrave_pass(
 /// [`skyline_clearances`] of the systems. `lead` gives the distance a later
 /// page's first staff line stands below its top margin for a first system
 /// whose topmost ink is the argument; that distance is not available to the
-/// systems. `page_starts[i]` marks a system the source started a page with:
+/// systems. `page_starts[i]` marks a system a marked page break opens a page with:
 /// the page before it closes there however much room it has left, so a page
 /// break shortens pages and never merges them.
 #[allow(clippy::too_many_arguments)]
@@ -2660,7 +2670,7 @@ fn page_end(
     end
 }
 
-/// Whether system `index` opens a page the source forced. A slice shorter than
+/// Whether system `index` opens a page the marks force. A slice shorter than
 /// the systems (empty, where nothing is forced) reads as no break.
 fn starts_page(page_starts: &[bool], index: usize) -> bool {
     page_starts.get(index).copied().unwrap_or(false)
@@ -2672,7 +2682,7 @@ struct PageRoom<'a> {
     first_page_height: f32,
     /// Printable height on every other page, before `lead`.
     page_height: f32,
-    /// The systems a source page break opens a page with; see `assign_pages`.
+    /// The systems a marked page break opens a page with; see `assign_pages`.
     page_starts: &'a [bool],
     /// See `assign_pages`.
     lead: &'a dyn Fn(f32) -> f32,
@@ -4876,7 +4886,7 @@ fn plan_measures(
     options: &EngraveOptions,
 ) -> Vec<MeasurePlan> {
     let count = score.measure_count();
-    let forced = forced_breaks(score, options.system.breaks);
+    let forced = forced_breaks(score, options);
     // Built once per pass: every measure asks it, and scanning every spanner
     // per measure grows with the square of an orchestral score's length.
     let tie_stops: FxHashSet<Id> = score
@@ -8028,24 +8038,42 @@ fn plan_indents(
     }
 }
 
-/// Which measures of the score `SystemBreaks::AsSource` must start a system
-/// on, indexed by measure index (`true` at every index a measure carries
-/// `Measure::source_break` or a usable `Measure::staff_size`).
+/// Which measures the marks say must start a system, indexed by measure index:
+/// those with a [`Break::System`] or [`Break::Page`] in the field
+/// `options.system.breaks` reads, or under `Written` a usable
+/// `Measure::staff_size`.
 ///
-/// Read from every part and staff of the whole score, unfiltered by
-/// `--parts`: a break the source marked on a part this render leaves out
-/// still applies to the parts that are shown, matching "independent of the
-/// staves being engraved" — the staves a system leaves out are decided later,
-/// by `visible_staves`, after `break_systems` has already run once for the
-/// whole score.
-fn forced_breaks(score: &Score, mode: SystemBreaks) -> Vec<bool> {
-    marked_measures(score, mode, |_| true)
+/// Under `Written` every part and staff of the score is read, whatever
+/// `--parts` leaves out: a break marked on a part that is not shown still
+/// applies to the parts that are, and the staves a system leaves out are
+/// decided later, by `visible_staves`. Under `Part` only the shown part is
+/// read, since its breaks are its own.
+fn forced_breaks(score: &Score, options: &EngraveOptions) -> Vec<bool> {
+    marked_measures(score, &options.parts, options.system.breaks, |kind| {
+        kind != Break::Never
+    })
 }
 
-/// The subset of [`forced_breaks`] where the source started a new page or
-/// changed the staff size, which starts a page as well as a system.
-fn forced_page_breaks(score: &Score, mode: SystemBreaks) -> Vec<bool> {
-    marked_measures(score, mode, |kind| kind == SourceBreak::Page)
+/// The subset of [`forced_breaks`] that starts a page as well as a system: a
+/// page break or a change of staff size.
+fn forced_page_breaks(score: &Score, options: &EngraveOptions) -> Vec<bool> {
+    marked_measures(score, &options.parts, options.system.breaks, |kind| {
+        kind == Break::Page
+    })
+}
+
+/// The pages the source set the score on, as `PageStyle::source_pages` holds
+/// them: one more than the measures where the score's marks start a page.
+/// `None` where none does.
+pub fn source_pages(score: &Score) -> Option<u16> {
+    let starts = marked_measures(score, &Parts::All, SystemBreaks::Written, |kind| {
+        kind == Break::Page
+    })
+    .iter()
+    .skip(1)
+    .filter(|&&starts| starts)
+    .count();
+    (starts > 0).then(|| u16::try_from(starts + 1).unwrap_or(u16::MAX))
 }
 
 /// The factor a usable `Measure::staff_size` stands for. A value outside
@@ -8057,12 +8085,12 @@ fn usable_staff_size(size: Option<u16>) -> Option<f32> {
 }
 
 /// The factor each measure's page is drawn at against the staff space of the
-/// pass, indexed by measure. 1.0 throughout unless `mode` is `AsSource`; then
+/// pass, indexed by measure. 1.0 throughout unless `mode` is `Written`; then
 /// a measure's usable size holds from that measure on. A measure's size is the
 /// first usable one among its staves, in score order.
 fn page_scales(score: &Score, mode: SystemBreaks) -> Vec<f32> {
     let mut scales = vec![1.0; score.measure_count()];
-    if mode != SystemBreaks::AsSource {
+    if mode != SystemBreaks::Written {
         return scales;
     }
     let mut current = 1.0;
@@ -8083,23 +8111,30 @@ fn page_scales(score: &Score, mode: SystemBreaks) -> Vec<f32> {
 
 fn marked_measures(
     score: &Score,
+    parts: &Parts,
     mode: SystemBreaks,
-    wanted: impl Fn(SourceBreak) -> bool,
+    wanted: impl Fn(Break) -> bool,
 ) -> Vec<bool> {
     let count = score.measure_count();
     let mut marked = vec![false; count];
-    if mode != SystemBreaks::AsSource {
+    if mode == SystemBreaks::Own {
         return marked;
     }
+    let own_part = mode == SystemBreaks::Part;
     for part in &score.parts {
+        if own_part && !parts.covers(part.id) {
+            continue;
+        }
         for staff in &part.staves {
             for (index, measure) in staff.measures.iter().enumerate() {
-                // A size change starts a page whatever break the source
-                // marked, so the page's frame never straddles two sizes.
-                let kind = if usable_staff_size(measure.staff_size).is_some() {
-                    Some(SourceBreak::Page)
+                // A size change starts a page whatever break is marked, so
+                // the page's frame never straddles two sizes.
+                let kind = if own_part {
+                    measure.part_break
+                } else if usable_staff_size(measure.staff_size).is_some() {
+                    Some(Break::Page)
                 } else {
-                    measure.source_break
+                    measure.system_break
                 };
                 if kind.is_some_and(&wanted)
                     && let Some(marked_here) = marked.get_mut(index)
@@ -8117,15 +8152,14 @@ fn marked_measures(
 /// first index (`MeasurePlan::index`) is forced. `silent_run` never gathers a
 /// rest across a forced index, so none falls inside a span.
 ///
-/// With no forced index at all — [`SystemBreaks::Own`], or a source that
-/// never broke its own systems — this packs greedily, one system at a time,
-/// same as before source breaks could be kept at all.
+/// With no forced index at all — [`SystemBreaks::Own`], or no break marked —
+/// this packs greedily, one system at a time.
 ///
-/// With at least one forced index — [`SystemBreaks::AsSource`] — a forced
+/// With at least one forced index — a marked break — a forced
 /// index still always starts a system, but the measures between two such
 /// indices (or one and an end) are no longer packed greedily within that
 /// span: greedily filling every system but the last, as the single loop
-/// above does, leaves the last one however wide is left over, so a source
+/// above does, leaves the last one however wide is left over, so a marked
 /// span that overflows a line by one measure draws that measure alone,
 /// stretched across the whole width. `balanced_segment` instead finds the
 /// fewest lines the span fits across, then picks the split points that keep
@@ -8189,9 +8223,9 @@ fn break_systems(
 
 /// Packs `plans[start..end]` into systems one at a time, breaking as soon as
 /// the next measure would overflow the line — the body of the old
-/// unconditional loop `break_systems` used before `SystemBreaks::AsSource`
-/// needed anything else, kept verbatim (as a range within a larger `plans`)
-/// so [`SystemBreaks::Own`] never changes.
+/// unconditional loop `break_systems` used before marked breaks needed
+/// anything else, kept verbatim (as a range within a larger `plans`) so an
+/// unmarked score never changes.
 #[allow(clippy::too_many_arguments)]
 fn greedy_fill(
     plans: &[MeasurePlan],
@@ -8228,7 +8262,7 @@ fn greedy_fill(
     systems
 }
 
-/// Fills one forced-break segment (`plans[start..end]`, a source span that
+/// Fills one forced-break segment (`plans[start..end]`, a marked span that
 /// must start a system on `start` and never breaks inside it on its own).
 ///
 /// A segment that already fits one line at [`SystemStyle::least_stretch`] is
@@ -22128,7 +22162,8 @@ mod tests {
         score.lyrics.family = Some("Lyric Serif".to_owned());
         score.staff.space_mm = 1.2;
         score.system.hide_empty = HideEmptyStaves::AsSource;
-        score.system.breaks = SystemBreaks::AsSource;
+        score.system.breaks = SystemBreaks::Written;
+        score.page.source_pages = Some(3);
         score.part_names.show = PartNames::WhenSeveral;
         score.part_names.first_indent = 0.0;
         score.rests.consolidate = false;
@@ -22143,9 +22178,15 @@ mod tests {
         );
         assert!(own.rests.consolidate);
         assert_eq!(own.system.hide_empty, HideEmptyStaves::Never);
-        assert_eq!(own.system.breaks, SystemBreaks::Own);
+        assert_eq!(own.system.breaks, SystemBreaks::Part);
         assert_eq!(own.staff.space_mm, StaffStyle::default().space_mm);
-        assert_eq!(own.page, score.page);
+        assert_eq!(
+            own.page,
+            PageStyle {
+                source_pages: None,
+                ..score.page
+            }
+        );
         assert_eq!(own.lyrics, score.lyrics);
         assert_eq!(own.lines, score.lines);
 
@@ -23193,7 +23234,7 @@ mod tests {
     }
 
     #[test]
-    fn as_source_splits_a_four_bar_overflow_two_and_two_not_three_and_one() {
+    fn written_breaks_split_a_four_bar_overflow_two_and_two_not_three_and_one() {
         // A forced segment of 4 bars that fits neither on one line nor,
         // packed greedily, on two even ones: greedy would leave bars 1-3
         // together and bar 4 alone, stretched across the whole next line.
@@ -23267,10 +23308,9 @@ mod tests {
 
     #[test]
     fn own_mode_keeps_the_same_four_bar_overflow_greedy() {
-        // The same 4-bar overflow as above, but with no source break at
-        // all: `SystemBreaks::Own` (and a source with no breaks) must still
-        // pack greedily, leaving bar 4 alone, exactly as before balancing
-        // existed.
+        // The same 4-bar overflow as above, but with no break at all:
+        // an unmarked score must still pack greedily, leaving bar 4 alone,
+        // exactly as before balancing existed.
         let plans = equal_measures(4, 4);
         let options = EngraveOptions {
             system: SystemStyle {
@@ -23295,7 +23335,7 @@ mod tests {
     }
 
     #[test]
-    fn as_source_splits_a_five_bar_overflow_three_and_two_not_four_and_one() {
+    fn written_breaks_split_a_five_bar_overflow_three_and_two_not_four_and_one() {
         // A forced segment of 5 bars fits two lines only as 2+3 or 3+2;
         // greedy fills the first line as full as it can (4+1), so the
         // balance must pick the split that keeps that same line count even,
@@ -23509,7 +23549,7 @@ mod tests {
                 measure.attributes.clef = Some(*clef);
                 measure.attributes.key = Some(Key::C_MAJOR);
                 measure.attributes.time = Some(TimeSignature::new(4, 4));
-                measure.source_break = breaks.then_some(SourceBreak::System);
+                measure.system_break = breaks.then_some(Break::System);
                 let mut voice = Voice::new(1);
                 voice
                     .events
@@ -23697,7 +23737,7 @@ mod tests {
         ]);
         let options = EngraveOptions {
             system: SystemStyle {
-                breaks: SystemBreaks::AsSource,
+                breaks: SystemBreaks::Written,
                 ..EngraveOptions::default().system
             },
             ..EngraveOptions::default()
@@ -23764,7 +23804,7 @@ mod tests {
                                 measure.attributes.clef = Some(Clef::TREBLE);
                                 measure.attributes.time = Some(TimeSignature::new(4, 4));
                             }
-                            measure.source_break = (index == 2).then_some(SourceBreak::System);
+                            measure.system_break = (index == 2).then_some(Break::System);
                             edit(part, index, &mut measure);
                             measure
                         })
@@ -23775,9 +23815,9 @@ mod tests {
         )
     }
 
-    fn as_source() -> EngraveOptions {
+    fn written_breaks() -> EngraveOptions {
         let mut options = EngraveOptions::default();
-        options.system.breaks = SystemBreaks::AsSource;
+        options.system.breaks = SystemBreaks::Written;
         options
     }
 
@@ -23865,7 +23905,7 @@ mod tests {
     #[test]
     fn a_line_ending_before_a_new_metre_announces_it() {
         let score = signature_score(1, metre_at_bar_three);
-        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+        let Some(layout) = engrave_signatures(&score, &written_breaks()) else {
             return;
         };
         let systems = &layout.pages[0].systems;
@@ -23882,7 +23922,7 @@ mod tests {
         assert!((digit.position.x - last.right - MEASURE_START_PADDING).abs() < 0.2);
         assert!(staff_end(&systems[0]) > systems[0].right + 1.5);
         let page = &layout.pages[0];
-        let options = as_source();
+        let options = written_breaks();
         let edge = (options.page.size.width_mm - options.page.margins.right) / page.staff_space_mm;
         assert!(
             (staff_end(&systems[0]) - edge).abs() < 1e-2,
@@ -23901,7 +23941,7 @@ mod tests {
     #[test]
     fn a_new_key_is_announced_behind_its_naturals() {
         let score = signature_score(1, |_, index, measure| key_change(index, measure, 2, -1));
-        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+        let Some(layout) = engrave_signatures(&score, &written_breaks()) else {
             return;
         };
         let systems = &layout.pages[0].systems;
@@ -23915,7 +23955,7 @@ mod tests {
     #[test]
     fn naturals_cancelling_into_c_stand_only_at_the_end_of_the_line() {
         let score = signature_score(1, |_, index, measure| key_change(index, measure, 2, 0));
-        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+        let Some(layout) = engrave_signatures(&score, &written_breaks()) else {
             return;
         };
         let systems = &layout.pages[0].systems;
@@ -23932,7 +23972,7 @@ mod tests {
             key_change(index, measure, 1, -1);
             metre_at_bar_three(part, index, measure);
         });
-        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+        let Some(layout) = engrave_signatures(&score, &written_breaks()) else {
             return;
         };
         let system = &layout.pages[0].systems[0];
@@ -23955,7 +23995,7 @@ mod tests {
             key_change(index, measure, shift, 1 + shift);
             metre_at_bar_three(part, index, measure);
         });
-        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+        let Some(layout) = engrave_signatures(&score, &written_breaks()) else {
             return;
         };
         let system = &layout.pages[0].systems[0];
@@ -23983,7 +24023,7 @@ mod tests {
             }
             metre_at_bar_three(part, index, measure);
         });
-        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+        let Some(layout) = engrave_signatures(&score, &written_breaks()) else {
             return;
         };
         let system = &layout.pages[0].systems[0];
@@ -24009,7 +24049,7 @@ mod tests {
                     edit(measure);
                 }
             });
-            let Some(layout) = engrave_signatures(&score, &as_source()) else {
+            let Some(layout) = engrave_signatures(&score, &written_breaks()) else {
                 return;
             };
             let system = &layout.pages[0].systems[0];
@@ -24027,7 +24067,7 @@ mod tests {
             key_change(index, measure, 2, 0);
             metre_at_bar_three(part, index, measure);
         });
-        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+        let Some(layout) = engrave_signatures(&score, &written_breaks()) else {
             return;
         };
         let systems = &layout.pages[0].systems;
@@ -24053,7 +24093,7 @@ mod tests {
                 }
                 metre_at_bar_three(part, index, measure);
             });
-            let Some(layout) = engrave_signatures(&score, &as_source()) else {
+            let Some(layout) = engrave_signatures(&score, &written_breaks()) else {
                 return;
             };
             let system = &layout.pages[0].systems[0];
@@ -24069,7 +24109,7 @@ mod tests {
                 measure.hidden_in_source = index < 2;
             }
         });
-        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+        let Some(layout) = engrave_signatures(&score, &written_breaks()) else {
             return;
         };
         let systems = &layout.pages[0].systems;
@@ -24097,13 +24137,13 @@ mod tests {
                 let mut measure = rest_measure(index as u32 + 1);
                 if index == 3 {
                     measure.attributes.time = Some(TimeSignature::new(3, 4));
-                    measure.source_break = Some(SourceBreak::System);
+                    measure.system_break = Some(Break::System);
                 }
                 measure
             })
             .collect();
         let score = score_of(vec![part_of("P1", vec![measures])]);
-        let mut options = as_source();
+        let mut options = written_breaks();
         options.rests.consolidate = true;
         let Some(layout) = engrave_signatures(&score, &options) else {
             return;
@@ -24120,7 +24160,7 @@ mod tests {
             let shift = 2 * part as i8;
             key_change(index, measure, shift, 1 + shift);
         });
-        let mut options = as_source();
+        let mut options = written_breaks();
         options.parts = Parts::Only(vec![score.parts[1].id]);
         let Some(layout) = engrave_signatures(&score, &options) else {
             return;
@@ -24153,7 +24193,7 @@ mod tests {
                 if index == 2 {
                     chord.directions = vec![hairpin_stop(1, Placement::Below)];
                     measure.ending_stop = Some(EndingStop::Hooked);
-                    measure.source_break = Some(SourceBreak::System);
+                    measure.system_break = Some(Break::System);
                     measure.attributes.time = Some(TimeSignature::new(3, 4));
                 }
                 measure
@@ -24180,7 +24220,7 @@ mod tests {
         let slur = Spanner::new(SpannerKind::Slur, chord(&score, 1, 2), chord(&score, 2, 1));
         score.parts[0].spanners.extend([tie, slur]);
         score.assign_ids();
-        let Some(layout) = engrave_signatures(&score, &as_source()) else {
+        let Some(layout) = engrave_signatures(&score, &written_breaks()) else {
             return;
         };
         let system = &layout.pages[0].systems[0];
@@ -24310,7 +24350,7 @@ mod tests {
                     measure.attributes.clef = Some(*clef);
                     measure.attributes.key = Some(Key::C_MAJOR);
                     measure.attributes.time = Some(TimeSignature::new(4, 4));
-                    measure.source_break = (index == 2).then_some(SourceBreak::System);
+                    measure.system_break = (index == 2).then_some(Break::System);
                     measure.hidden_in_source = hidden && index < 2;
                     let mut voice = Voice::new(1);
                     voice
@@ -24346,7 +24386,7 @@ mod tests {
         let font = otofu_font::SmuflFont::load_bravura(&assets).expect("the font should load");
         let options = EngraveOptions {
             system: SystemStyle {
-                breaks: SystemBreaks::AsSource,
+                breaks: SystemBreaks::Written,
                 ..EngraveOptions::default().system
             },
             ..EngraveOptions::default()
@@ -26208,7 +26248,7 @@ mod tests {
                     measure.attributes.clef = Some(Clef::TREBLE);
                 }
                 if index == 2 {
-                    measure.source_break = Some(SourceBreak::System);
+                    measure.system_break = Some(Break::System);
                 }
                 if index == 3 {
                     measure.right_barline = Barline::Final;
@@ -26235,7 +26275,7 @@ mod tests {
     /// can take and the ink decides whether it takes more.
     fn skyline_pair_options(gap: f32) -> EngraveOptions {
         let mut options = EngraveOptions::default();
-        options.system.breaks = SystemBreaks::AsSource;
+        options.system.breaks = SystemBreaks::Written;
         options.system.gap = gap;
         options
     }
@@ -34467,7 +34507,7 @@ mod tests {
     /// A bar that starts a system.
     fn system_bar(number: u32, directions: [Vec<Direction>; 4]) -> Measure {
         let mut bar = quarter_bar(number, directions);
-        bar.source_break = Some(SourceBreak::System);
+        bar.system_break = Some(Break::System);
         bar
     }
 
@@ -35079,7 +35119,7 @@ mod tests {
         score.assign_ids();
 
         let mut options = EngraveOptions::default();
-        options.system.breaks = SystemBreaks::AsSource;
+        options.system.breaks = SystemBreaks::Written;
         let margins = options.page.margins;
         // Mirrored, the narrower right margin serves every page.
         for (even_left, margin_mm) in [
@@ -35145,7 +35185,7 @@ mod tests {
         // `emit_pedals` closes it the same way: the release is on the second
         // system.
         let mut options = EngraveOptions::default();
-        options.system.breaks = SystemBreaks::AsSource;
+        options.system.breaks = SystemBreaks::Written;
         let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
         let (second, _) = system_pedals(&layout, 1);
         assert_eq!(pedal_names(&second), ["keyboardPedalUp"]);
@@ -39043,7 +39083,7 @@ mod tests {
         let mut score = score_of(vec![part_of("P1", vec![bars])]);
         score.assign_ids();
         let mut options = EngraveOptions::default();
-        options.system.breaks = SystemBreaks::AsSource;
+        options.system.breaks = SystemBreaks::Written;
         engrave(&score, font, &otofu_font::NominalText, &options)
     }
 
@@ -39245,7 +39285,7 @@ mod tests {
                 vec![dashes_stop(1)],
             ],
         );
-        second.source_break = Some(SourceBreak::System);
+        second.system_break = Some(Break::System);
         let layout = engrave_bars(
             &font,
             vec![
@@ -39859,7 +39899,7 @@ mod tests {
                     measure.attributes.clef = Some(Clef::TREBLE);
                 }
                 if index == 2 || index == 4 {
-                    measure.source_break = Some(SourceBreak::System);
+                    measure.system_break = Some(Break::System);
                 }
                 let mut voice = Voice::new(1);
                 voice.events.push(Event::Chord(Chord::single(
@@ -39878,7 +39918,7 @@ mod tests {
 
     fn mirrored_options(even_left: Option<f32>) -> EngraveOptions {
         let mut options = EngraveOptions::default();
-        options.system.breaks = SystemBreaks::AsSource;
+        options.system.breaks = SystemBreaks::Written;
         options.system.per_page = SystemsPerPage::AtMost(1);
         options.part_names.show = PartNames::Always;
         options.page.even_left = even_left;
@@ -40049,7 +40089,7 @@ mod tests {
                 measure.attributes.key = key.clone();
                 measure.attributes.key_hidden = *hidden;
                 measure.attributes.time = Some(TimeSignature::new(4, 4));
-                measure.source_break = breaks.then_some(SourceBreak::System);
+                measure.system_break = breaks.then_some(Break::System);
                 let mut voice = Voice::new(1);
                 voice
                     .events
@@ -40203,9 +40243,9 @@ mod tests {
     }
 
     #[test]
-    fn a_staff_size_starts_a_page_under_as_source() {
+    fn a_staff_size_starts_a_page_under_written_breaks() {
         with_test_font(|font| {
-            let options = staff_size_options(SystemBreaks::AsSource);
+            let options = staff_size_options(SystemBreaks::Written);
             let plain = engrave(
                 &staff_size_score(3, None),
                 font,
@@ -40247,7 +40287,7 @@ mod tests {
     #[test]
     fn an_unusable_staff_size_starts_no_page() {
         with_test_font(|font| {
-            let options = staff_size_options(SystemBreaks::AsSource);
+            let options = staff_size_options(SystemBreaks::Written);
             for size in [0, 50000] {
                 let layout = engrave(
                     &staff_size_score(3, Some(size)),
@@ -40261,19 +40301,19 @@ mod tests {
     }
 
     #[test]
-    fn page_scales_carry_a_size_forward_under_as_source() {
+    fn page_scales_carry_a_size_forward_under_written_breaks() {
         let mut score = staff_size_score(0, None);
         let measures = &mut score.parts[0].staves[0].measures;
         measures[2].staff_size = Some(8000);
         measures[4].staff_size = Some(10000);
         assert_eq!(
-            page_scales(&score, SystemBreaks::AsSource),
+            page_scales(&score, SystemBreaks::Written),
             [1.0, 1.0, 0.8, 0.8, 1.0, 1.0]
         );
         assert_eq!(page_scales(&score, SystemBreaks::Own), [1.0; 6]);
         score.parts[0].staves[0].measures[4].staff_size = Some(0);
         assert_eq!(
-            page_scales(&score, SystemBreaks::AsSource),
+            page_scales(&score, SystemBreaks::Written),
             [1.0, 1.0, 0.8, 0.8, 0.8, 0.8],
             "an unusable size is ignored"
         );
@@ -40284,16 +40324,16 @@ mod tests {
         with_test_font(|font| {
             const BARS: usize = 72;
             const AT: usize = 24;
-            let bars = |size: Option<u16>, source_break: Option<SourceBreak>| {
+            let bars = |size: Option<u16>, system_break: Option<Break>| {
                 let mut score = staff_size_score(0, None);
                 let template = score.parts[0].staves[0].measures[1].clone();
                 let measures = &mut score.parts[0].staves[0].measures;
                 measures.resize(BARS, template);
                 measures[AT].staff_size = size;
-                measures[AT].source_break = source_break;
+                measures[AT].system_break = system_break;
                 score
             };
-            let options = staff_size_options(SystemBreaks::AsSource);
+            let options = staff_size_options(SystemBreaks::Written);
             let systems_of = |score: &Score| -> Vec<SystemLayout> {
                 engrave(score, font, &otofu_font::NominalText, &options)
                     .pages
@@ -40302,7 +40342,7 @@ mod tests {
                     .collect()
             };
             let sized = systems_of(&bars(Some(8000), None));
-            let paged = systems_of(&bars(None, Some(SourceBreak::Page)));
+            let paged = systems_of(&bars(None, Some(Break::Page)));
             let first_bar = |system: &SystemLayout| system.staves[0].measures[0].index;
 
             let line = (options.page.size.width_mm - options.page.margins.right)
@@ -40347,7 +40387,7 @@ mod tests {
     #[test]
     fn each_page_is_drawn_at_its_own_staff_size() {
         with_test_font(|font| {
-            let options = staff_size_options(SystemBreaks::AsSource);
+            let options = staff_size_options(SystemBreaks::Written);
             let layout = engrave(
                 &staff_size_score(3, Some(8000)),
                 font,
@@ -40370,13 +40410,13 @@ mod tests {
         with_test_font(|font| {
             const BARS: usize = 9;
             const AT: usize = 2;
-            let options = staff_size_options(SystemBreaks::AsSource);
+            let options = staff_size_options(SystemBreaks::Written);
             // One bar to a system, so the larger page's narrower line cannot
             // change the system count and only the page height can add pages.
             let one_bar_systems = |sizes: &[(usize, u16)]| {
                 let mut score = sized_bars(BARS, sizes);
                 for measure in &mut score.parts[0].staves[0].measures[1..] {
-                    measure.source_break = Some(SourceBreak::System);
+                    measure.system_break = Some(Break::System);
                 }
                 score
             };
@@ -40408,11 +40448,11 @@ mod tests {
         with_test_font(|font| {
             const BARS: usize = 300;
             const AT: usize = 150;
-            let mut options = staff_size_options(SystemBreaks::AsSource);
+            let mut options = staff_size_options(SystemBreaks::Written);
             options.page.overflow = Overflow::Shrink { least_scale: 0.5 };
             let mut score = sized_bars(BARS, &[(AT, 8000)]);
             for measure in &mut score.parts[0].staves[0].measures[1..] {
-                measure.source_break = Some(SourceBreak::System);
+                measure.system_break = Some(Break::System);
             }
             let layout = engrave(&score, font, &otofu_font::NominalText, &options);
             let first = layout.pages[0].staff_space_mm;
@@ -40450,7 +40490,7 @@ mod tests {
             // Tall enough that one system overruns the page even with every gap
             // at its floor, so the staff itself has to get smaller.
             const PARTS: usize = 30;
-            let mut options = staff_size_options(SystemBreaks::AsSource);
+            let mut options = staff_size_options(SystemBreaks::Written);
             options.page.overflow = Overflow::Shrink { least_scale: 0.3 };
             let parts = (0..PARTS)
                 .map(|part| {
@@ -40508,7 +40548,7 @@ mod tests {
     #[test]
     fn spacing_report_uses_each_pages_width() {
         with_test_font(|font| {
-            let options = staff_size_options(SystemBreaks::AsSource);
+            let options = staff_size_options(SystemBreaks::Written);
             let score = staff_size_score(3, Some(8000));
             let layout = engrave(&score, font, &otofu_font::NominalText, &options);
             assert_eq!(layout.pages.len(), 2);
@@ -40540,7 +40580,7 @@ mod tests {
     #[test]
     fn even_pages_shift_by_their_own_staff_space() {
         with_test_font(|font| {
-            let mut options = staff_size_options(SystemBreaks::AsSource);
+            let mut options = staff_size_options(SystemBreaks::Written);
             let score = staff_size_score(3, Some(8000));
             let plain = engrave(&score, font, &otofu_font::NominalText, &options);
             options.page.even_left = Some(options.page.margins.left + 10.0);

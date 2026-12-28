@@ -6,8 +6,8 @@ use otofu_document::{
 };
 use otofu_engrave::{EngraveOptions, HideEmptyStaves, Parts};
 use otofu_model::{
-    Beats, Direction, DirectionAlign, DirectionKind, Event, Grace, Id, Located, NoteValue,
-    PartGroup, Pitch, Score, SourceBreak, SpannerKind, Step,
+    Beats, Break, Direction, DirectionAlign, DirectionKind, Event, Grace, Id, Located, NoteValue,
+    PartGroup, Pitch, Score, SpannerKind, Step,
 };
 
 /// A real score, read from the importer's own fixture rather than built by
@@ -752,24 +752,24 @@ fn a_file_written_before_source_breaks_existed_still_loads() {
         .as_object_mut()
         .expect("a measure is an object");
     assert!(
-        measure.remove("source_break").is_some(),
-        "the measure should carry source_break"
+        measure.remove("system_break").is_some(),
+        "the measure should carry system_break"
     );
     let json = serde_json::to_string(&value).expect("still a document");
 
     let read = Document::from_json(&json).expect("a file silent about source breaks");
-    assert_eq!(read.score.parts[0].staves[0].measures[0].source_break, None);
+    assert_eq!(read.score.parts[0].staves[0].measures[0].system_break, None);
 }
 
 #[test]
 fn a_source_break_mark_survives_being_written_and_read() {
     let mut score = imported();
-    score.parts[0].staves[0].measures[0].source_break = Some(SourceBreak::System);
+    score.parts[0].staves[0].measures[0].system_break = Some(Break::System);
 
     let read = Document::from_json(&saved(score.clone())).expect("the document should be read");
     assert_eq!(
-        read.score.parts[0].staves[0].measures[0].source_break,
-        Some(SourceBreak::System)
+        read.score.parts[0].staves[0].measures[0].system_break,
+        Some(Break::System)
     );
     assert_eq!(read.score, score);
 }
@@ -1328,4 +1328,15 @@ fn sounds_checked_hold_a_program_and_a_gain_to_their_range() {
     assert_eq!(chosen(part, Some(127), 0.0).checked().program, Some(127));
     // The most that controller 7 can give, from 100 at 0 dB up to 127.
     assert!(100.0 * 10f32.powf(Sound::MAX_GAIN_DB / 40.0) <= 127.0);
+}
+
+#[test]
+fn an_import_keeps_the_page_count_of_its_source() {
+    let xml = include_str!("../../otofu-musicxml/tests/fixtures/page_staff_sizes.musicxml");
+    let imported = otofu_musicxml::parse_score_with_layout(xml).expect("a readable fixture");
+    // Pages start at bars 2, 4 and 6.
+    assert_eq!(
+        Document::imported(imported).options.page.source_pages,
+        Some(4)
+    );
 }

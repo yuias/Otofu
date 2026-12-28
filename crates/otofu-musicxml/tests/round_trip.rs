@@ -12,11 +12,11 @@ use otofu_format::{
     SourcePage,
 };
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
-    Chord, Clef, Direction, DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata,
-    FermataShape, Fingering, Grace, Hairpin, Harmony, Id, Instrument, Key, Lyric, LyricAlign,
-    Measure, Note, NotePlacement, NoteValue, Ornament, OrnamentKind, Part, Pitch, Placement, Rest,
-    Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff, Step, Syllabic, TimeSignature,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Break, BreathShape,
+    CaesuraShape, Chord, Clef, Direction, DirectionKind, Duration, Enclosure, EndingStop, Event,
+    Fermata, FermataShape, Fingering, Grace, Hairpin, Harmony, Id, Instrument, Key, Lyric,
+    LyricAlign, Measure, Note, NotePlacement, NoteValue, Ornament, OrnamentKind, Part, Pitch,
+    Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, Step, Syllabic, TimeSignature,
     Tremolo, Voice,
 };
 use otofu_musicxml::{parse_score, parse_score_with_layout, write_score};
@@ -301,7 +301,7 @@ fn check_round_trip(
         .iter()
         .flat_map(|part| &part.staves)
         .flat_map(|staff| &staff.measures)
-        .any(|measure| measure.source_break.is_some());
+        .any(|measure| measure.system_break.is_some());
     if let Some(found) = layout_difference(layout, &read.layout, has_breaks) {
         return Err(format!("{name}: the layout read back differs at {found}"));
     }
@@ -809,10 +809,10 @@ fn measure_hidden_staves_and_breaks_round_trip() {
     }
     let mut upper = measures(Clef::TREBLE);
     // Breaks are set per part, on every one of its staves.
-    upper[2].source_break = Some(SourceBreak::System);
-    lower[2].source_break = Some(SourceBreak::System);
+    upper[2].system_break = Some(Break::System);
+    lower[2].system_break = Some(Break::System);
     let mut second = measures(Clef::TREBLE);
-    second[4].source_break = Some(SourceBreak::Page);
+    second[4].system_break = Some(Break::Page);
 
     let mut score = score_of(vec![Staff::new(upper), Staff::new(lower)]);
     score.parts.push(Part {

@@ -19,10 +19,10 @@ use crate::duration::{Duration, NoteValue, NoteheadShape};
 use crate::instrument::Instrument;
 use crate::pitch::{Accidental, Step};
 use crate::score::{
-    Arpeggio, Articulation, Barline, BeamAction, Chord, Clef, Direction, EndingStop, Event,
+    Arpeggio, Articulation, Barline, BeamAction, Break, Chord, Clef, Direction, EndingStop, Event,
     Fermata, Fingering, Grace, Id, Lyric, Measure, MeasureAttributes, Note, NotePlacement,
-    Ornament, Part, PartGroup, Placement, Rest, Score, ScoreInfo, SourceBreak, Spanner,
-    SpannerKind, StemDirection, Transpose, Tremolo, Voice,
+    Ornament, Part, PartGroup, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind,
+    StemDirection, Transpose, Tremolo, Voice,
 };
 
 /// Where an event sits: which part, which of its staves, which measure of that
@@ -515,11 +515,13 @@ pub enum Command {
         to: usize,
         by: i32,
     },
-    /// Where the source broke before the measure, and the staff size its page
-    /// is drawn at; the two are set together, as an import states them.
+    /// The breaks before the measure, in the score and in its part, and the
+    /// staff size its page is drawn at; set together, since a size is only
+    /// followed from a page start.
     SetMeasureLayout {
         measure: Id,
-        source_break: Option<SourceBreak>,
+        system_break: Option<Break>,
+        part_break: Option<Break>,
         staff_size: Option<u16>,
     },
     /// Replaces everything a measure holds, in one command rather than one
@@ -832,13 +834,15 @@ impl Score {
             }
             Command::SetMeasureLayout {
                 measure,
-                source_break,
+                system_break,
+                part_break,
                 staff_size,
             } => {
                 let target = self.measure_mut(measure)?;
                 Ok(Command::SetMeasureLayout {
                     measure,
-                    source_break: mem::replace(&mut target.source_break, source_break),
+                    system_break: mem::replace(&mut target.system_break, system_break),
+                    part_break: mem::replace(&mut target.part_break, part_break),
                     staff_size: mem::replace(&mut target.staff_size, staff_size),
                 })
             }
@@ -2077,7 +2081,8 @@ mod tests {
                 "SetMeasureLayout",
                 Command::SetMeasureLayout {
                     measure: at.measure,
-                    source_break: Some(SourceBreak::Page),
+                    system_break: Some(Break::Page),
+                    part_break: Some(Break::Never),
                     staff_size: Some(9259),
                 },
             ),
@@ -2349,6 +2354,30 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{name}'s inverse was refused: {error:?}"));
             assert_eq!(edited, before, "{name} was not undone");
         }
+    }
+
+    #[test]
+    fn a_measure_layout_is_undone_to_the_three_values_it_replaced() {
+        let mut score = score();
+        let measure = score.parts[0].staves[0].measures[0].id;
+        let layout = |system_break, part_break, staff_size| Command::SetMeasureLayout {
+            measure,
+            system_break,
+            part_break,
+            staff_size,
+        };
+        let held = layout(Some(Break::System), Some(Break::Page), Some(8000));
+        score.apply(held.clone()).expect("applied");
+
+        let changed = layout(Some(Break::Never), None, Some(12000));
+        let inverse = score.apply(changed.clone()).expect("applied");
+        assert_eq!(inverse, held);
+        assert_eq!(score.apply(inverse).expect("undone"), changed);
+        let target = &score.parts[0].staves[0].measures[0];
+        assert_eq!(
+            (target.system_break, target.part_break, target.staff_size),
+            (Some(Break::System), Some(Break::Page), Some(8000))
+        );
     }
 
     #[test]

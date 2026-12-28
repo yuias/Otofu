@@ -14,7 +14,7 @@ use otofu_format::{
     SourceDistances, SourceLayout, SourceLineWidths, SourceMargins, SourceMeasureNumbers,
     SourcePage,
 };
-use otofu_model::{Score, SourceBreak};
+use otofu_model::{Break, Score};
 
 use crate::tree::Element;
 
@@ -26,7 +26,7 @@ use crate::tree::Element;
 /// [`read_even_margins`]). A `<print>` element in a measure can restate
 /// `<page-layout>` for a later page, but that restated size and its margins are
 /// ignored even though the break itself is read elsewhere (see
-/// `Measure::source_break`): honouring a later page's size without the break
+/// `Measure::system_break`): honouring a later page's size without the break
 /// that puts it in force would misapply it to the wrong page. Only the first
 /// measure's `<print>` is read for the first system's margin. The staff size
 /// is read twice: the first measure's by [`read_staff_scale`] into the layout,
@@ -209,7 +209,7 @@ pub(crate) fn read_page_sizes(root: &Element, score: &mut Score, base: f32) {
     let mut is_start = vec![false; measure_count];
     for staff in score.parts.iter().flat_map(|part| &part.staves) {
         for (index, measure) in staff.measures.iter().enumerate() {
-            if measure.source_break == Some(SourceBreak::Page) {
+            if measure.system_break == Some(Break::Page) {
                 is_start[index] = true;
             }
         }
@@ -561,7 +561,7 @@ pub(crate) fn has_system_breaks(score: &Score) -> bool {
         .iter()
         .flat_map(|part| &part.staves)
         .flat_map(|staff| &staff.measures)
-        .any(|measure| measure.source_break.is_some())
+        .any(|measure| measure.system_break.is_some())
 }
 
 /// `<millimeters>` / `<tenths>`, `None` unless both parse to a finite,

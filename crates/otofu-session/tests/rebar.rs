@@ -5,10 +5,10 @@ use otofu_document::{Document, lint};
 use otofu_engrave::EngraveOptions;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Articulation, Barline, BeamAction, Beats, BreathShape, Chord, Clef, ClefShape,
-    Command, Direction, DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape,
-    Fingering, Grace, Hairpin, Id, Key, Lyric, LyricAlign, Measure, Note, NoteValue, Part, Pitch,
-    Rest, Score, SourceBreak, Spanner, SpannerKind, Staff, Step, Syllabic, TimeSignature,
+    Accidental, Articulation, Barline, BeamAction, Beats, Break, BreathShape, Chord, Clef,
+    ClefShape, Command, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
+    FermataShape, Fingering, Grace, Hairpin, Id, Key, Lyric, LyricAlign, Measure, Note, NoteValue,
+    Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, Syllabic, TimeSignature,
     TimeSymbol, TupletRatio, Voice,
 };
 use otofu_playback::{PPQ, bar_lengths, perform, played_order};
@@ -997,7 +997,7 @@ fn divide_undoes_exactly() {
         // leaves them.
         measures[0].multiple_rest = Some(2);
         measures[3].multiple_rest = Some(3);
-        measures[2].source_break = Some(SourceBreak::Page);
+        measures[2].system_break = Some(Break::Page);
         measures[3].staff_size = Some(9000);
         measures[2].hidden_in_source = true;
     }
@@ -1016,7 +1016,7 @@ fn divide_undoes_exactly() {
     assert_eq!(measures.len(), 6);
     let runs: Vec<_> = measures.iter().map(|bar| bar.multiple_rest).collect();
     assert_eq!(runs, vec![Some(1), None, None, None, Some(2), None]);
-    assert_eq!(measures[2].source_break, Some(SourceBreak::Page));
+    assert_eq!(measures[2].system_break, Some(Break::Page));
     // It stood at beat nine of the run, which the third new bar starts after.
     assert_eq!(measures[2].staff_size, None);
     assert_eq!(measures[3].staff_size, Some(9000));

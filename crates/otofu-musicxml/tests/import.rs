@@ -4,14 +4,14 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
-    Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Break, BreathShape,
+    CaesuraShape, Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
     DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, GlissandoLine,
     GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Instrument, Key, LineEnd, LyricAlign, Note,
     NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement, Rest,
-    RollDirection, Score, SourceBreak, Spanner, SpannerKind, StemDirection, Step,
-    TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber,
-    TupletRatio, TupletStyle,
+    RollDirection, Score, Spanner, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
+    TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio,
+    TupletStyle,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -4602,10 +4602,10 @@ fn a_new_system_mark_in_one_part_only_sets_it_on_that_parts_measure() {
     let score = parse(xml);
 
     assert_eq!(
-        score.parts[0].staves[0].measures[1].source_break,
-        Some(SourceBreak::System)
+        score.parts[0].staves[0].measures[1].system_break,
+        Some(Break::System)
     );
-    assert_eq!(score.parts[1].staves[0].measures[1].source_break, None);
+    assert_eq!(score.parts[1].staves[0].measures[1].system_break, None);
 }
 
 #[test]
@@ -4625,12 +4625,12 @@ fn a_new_system_mark_reaches_every_staff_of_a_two_staff_part() {
     let score = parse(xml);
 
     assert_eq!(
-        score.parts[0].staves[0].measures[1].source_break,
-        Some(SourceBreak::System)
+        score.parts[0].staves[0].measures[1].system_break,
+        Some(Break::System)
     );
     assert_eq!(
-        score.parts[0].staves[1].measures[1].source_break,
-        Some(SourceBreak::System)
+        score.parts[0].staves[1].measures[1].system_break,
+        Some(Break::System)
     );
 }
 
@@ -4646,8 +4646,8 @@ fn a_new_page_mark_gives_a_page_break_rather_than_a_system_one() {
     let score = parse(xml);
 
     assert_eq!(
-        score.parts[0].staves[0].measures[1].source_break,
-        Some(SourceBreak::Page)
+        score.parts[0].staves[0].measures[1].system_break,
+        Some(Break::Page)
     );
 }
 
@@ -4666,9 +4666,9 @@ fn no_print_or_an_explicit_no_leaves_the_break_unset() {
     let score = parse(xml);
 
     // The first measure never carries a break, however the source marks it.
-    assert_eq!(score.parts[0].staves[0].measures[0].source_break, None);
-    assert_eq!(score.parts[0].staves[0].measures[1].source_break, None);
-    assert_eq!(score.parts[0].staves[0].measures[2].source_break, None);
+    assert_eq!(score.parts[0].staves[0].measures[0].system_break, None);
+    assert_eq!(score.parts[0].staves[0].measures[1].system_break, None);
+    assert_eq!(score.parts[0].staves[0].measures[2].system_break, None);
 }
 
 #[test]

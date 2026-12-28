@@ -4,8 +4,8 @@ use std::fs;
 use std::path::Path;
 
 use otofu_document::{Document, DocumentError, Opened, Origin, VERSION};
-use otofu_engrave::{EngraveOptions, HideEmptyStaves, Parts};
-use otofu_model::{Beats, Chord, DirectionKind, Enclosure, Event, Instrument, Score};
+use otofu_engrave::{EngraveOptions, HideEmptyStaves, Parts, SystemBreaks};
+use otofu_model::{Beats, Break, Chord, DirectionKind, Enclosure, Event, Instrument, Score};
 use serde_json::{Value, json};
 
 /// A real score, read from the importer's own fixture rather than built by
@@ -435,4 +435,114 @@ fn sounds_in_a_newer_file_are_read_leniently() {
     })
     .expect("a newer document opens");
     assert!(opened.document.sounds.is_empty());
+}
+
+/// The version 17 fixture after `edit`, opened. Its file follows the source's
+/// breaks: a page break at bars 2, 4 and 6, a system break at bar 3, and page
+/// staff sizes at bars 2, 4 and 6.
+fn open_version_17(edit: impl FnOnce(&mut Value)) -> Document {
+    let json = Document::file_text(
+        &fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v17.otofu")).unwrap(),
+    )
+    .expect("the version 17 fixture");
+    assert!(json.contains(r#""breaks":"AsSource""#));
+    let mut value: Value = serde_json::from_str(&json).expect("a document");
+    edit(&mut value);
+    Document::open(&value.to_string())
+        .expect("the version 17 fixture should open")
+        .document
+}
+
+/// Every measure's score break and page staff size, staff by staff.
+fn marks(document: &Document) -> Vec<Vec<(Option<Break>, Option<u16>)>> {
+    document
+        .score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .map(|staff| {
+            staff
+                .measures
+                .iter()
+                .map(|measure| (measure.system_break, measure.staff_size))
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn the_step_to_version_18_keeps_followed_breaks_as_the_scores_own() {
+    let document = open_version_17(|_| {});
+    let expected = vec![
+        (None, None),
+        (Some(Break::Page), Some(9259)),
+        (Some(Break::System), None),
+        (Some(Break::Page), Some(10000)),
+        (None, None),
+        (Some(Break::Page), Some(9259)),
+    ];
+    assert_eq!(marks(&document), vec![expected; 3]);
+    assert_eq!(document.options.system.breaks, SystemBreaks::Written);
+    assert_eq!(document.options.page.source_pages, Some(4));
+    // The other setting spelled `AsSource` is not the break setting.
+    assert_eq!(
+        document.options.system.hide_empty,
+        HideEmptyStaves::AsSource
+    );
+}
+
+#[test]
+fn the_step_to_version_18_counts_a_page_at_a_staff_size_without_a_break() {
+    let size = |value: &mut Value, measure: usize| {
+        value["score"]["parts"][0]["staves"][0]["measures"][measure]["staff_size"] = 8000.into();
+    };
+    let document = open_version_17(|value| {
+        // The first bar starts the first page whatever it carries.
+        size(value, 0);
+        size(value, 4);
+    });
+    assert_eq!(document.options.page.source_pages, Some(5));
+}
+
+#[test]
+fn the_step_to_version_18_drops_breaks_that_were_not_followed() {
+    let own = open_version_17(|value| value["options"]["system"]["breaks"] = "Own".into());
+    // A file silent about the setting meant `Own` too.
+    let silent = open_version_17(|value| {
+        let system = value["options"]["system"].as_object_mut().unwrap();
+        system.remove("breaks");
+    });
+    for document in [own, silent] {
+        assert!(
+            marks(&document)
+                .iter()
+                .flatten()
+                .all(|mark| *mark == (None, None))
+        );
+        assert_eq!(document.options.system.breaks, SystemBreaks::Written);
+        assert_eq!(document.options.page.source_pages, None);
+    }
+}
+
+#[test]
+fn the_step_to_version_18_gives_part_layouts_the_parts_own_breaks() {
+    let document = open_version_17(|value| {
+        let ids: Vec<Value> = value["score"]["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|part| part["id"].clone())
+            .collect();
+        let mut full = value["options"].clone();
+        full["parts"] = json!({ "Only": [ids[0]] });
+        full["system"]["breaks"] = "Own".into();
+        let sparse = json!({ "parts": { "Only": [ids[1]] } });
+        value["part_layouts"] = json!([full, sparse]);
+    });
+    let breaks: Vec<SystemBreaks> = document
+        .part_layouts
+        .iter()
+        .map(|layout| layout.system.breaks)
+        .collect();
+    assert_eq!(breaks, [SystemBreaks::Part; 2]);
 }

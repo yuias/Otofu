@@ -214,7 +214,7 @@ skipped, and the rest of the score is read.
 ### Layout
 
 Finale's page and system layout comes in as `SourceLayout` and as
-`Measure::source_break`, as a MusicXML import's does.
+`Measure::system_break`, as a MusicXML import's does.
 
 - The page size, and the margins of page 1.
 - The staff space, from the most common (staff height, system percentage) pair

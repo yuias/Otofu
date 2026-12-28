@@ -16,7 +16,7 @@ use otofu_engrave::metrics::Metrics;
 use otofu_engrave::overlap::{FindingKind, overlaps};
 use otofu_engrave::{
     Clearance, EngraveOptions, GapFloors, HideEmptyStaves, MeasureWidthMode, SystemBreaks,
-    SystemsPerPage, engrave, to_drawlist,
+    SystemsPerPage, engrave, source_pages, to_drawlist,
 };
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_format::SourceLayout;
@@ -312,9 +312,10 @@ struct LayoutArgs {
     /// Ignore the page size, margins, staff size, lyric size, lyric font,
     /// words size, page staff sizes, staff and system distances, line widths,
     /// grace-note size and system breaks the input file declares, and use
-    /// Otofu's own defaults for whatever no flag sets. On a saved document,
-    /// which holds its own settings, this does nothing and every flag changes
-    /// only the setting it names.
+    /// Otofu's own defaults for whatever no flag sets. `save` also takes the
+    /// break marks off the score it writes, unless `--system-breaks written`
+    /// keeps them. On a saved document, which holds its own settings, this
+    /// does nothing and every flag changes only the setting it names.
     #[arg(long)]
     no_source_layout: bool,
     /// What ink one column has to clear: `per-staff` (the default) clears
@@ -324,11 +325,12 @@ struct LayoutArgs {
     #[arg(long, value_enum)]
     clearance: Option<ClearanceArg>,
     /// Where systems break: `own` fills each system with as many measures as
-    /// fit; `as-source` starts a system (and a page, for a page break)
-    /// wherever the input file did, splitting a source system further if it
-    /// does not fit the line. The
-    /// default is `as-source` when the input file carries breaks of its own
-    /// (unless `--no-source-layout` is given), otherwise `own`.
+    /// fit, ignoring the score's break marks and page staff sizes, which
+    /// `save` also takes off the score it writes; `written` starts a system
+    /// (and a page, for a page break) wherever the score marks one, splitting
+    /// a marked system further if it does not fit the line. The default is
+    /// what a saved document holds, else `written`, or `own` with
+    /// `--no-source-layout`.
     #[arg(long, value_enum)]
     system_breaks: Option<SystemBreaksArg>,
 }
@@ -355,14 +357,14 @@ impl From<ClearanceArg> for Clearance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum SystemBreaksArg {
     Own,
-    AsSource,
+    Written,
 }
 
 impl From<SystemBreaksArg> for SystemBreaks {
     fn from(arg: SystemBreaksArg) -> Self {
         match arg {
             SystemBreaksArg::Own => Self::Own,
-            SystemBreaksArg::AsSource => Self::AsSource,
+            SystemBreaksArg::Written => Self::Written,
         }
     }
 }
@@ -829,7 +831,11 @@ fn render(args: RenderArgs) -> Result<()> {
 /// Otofu's own default.
 fn layout_options(args: &LayoutArgs, source: &SourceLayout) -> EngraveOptions {
     let mut options = EngraveOptions::default();
-    if !args.no_source_layout {
+    if args.no_source_layout {
+        // The marks are in the score, so skipping the source layout does not
+        // reach them.
+        options.system.breaks = SystemBreaks::Own;
+    } else {
         apply_source_layout(&mut options, source);
     }
     apply_layout_flags(&mut options, args);
@@ -966,7 +972,8 @@ fn new(args: NewArgs) -> Result<()> {
     // Gathered rests are for a part on its own. In an empty score they would
     // also leave no bars to put a note into.
     options.rests.consolidate = false;
-    let document = Document::new(score, options);
+    let mut document = Document::new(score, options);
+    drop_ignored_breaks(&mut document);
     std::fs::write(&args.output, document.to_file())
         .with_context(|| format!("failed to write {}", args.output.display()))?;
     println!(
@@ -1062,7 +1069,7 @@ fn read_input(path: &Path, layout: &LayoutArgs) -> Result<(Document, SourceLayou
     } else {
         let (mut score, source) =
             read_score(path).with_context(|| format!("failed to read {}", path.display()))?;
-        let options = layout_options(layout, &source);
+        let mut options = layout_options(layout, &source);
         if layout.no_source_layout {
             // Unlike the lyric size, a words size and a page's staff size live
             // in the score, so skipping the source layout does not reach them.
@@ -1085,13 +1092,37 @@ fn read_input(path: &Path, layout: &LayoutArgs) -> Result<(Document, SourceLayou
                 }
             }
         }
+        if options.system.breaks != SystemBreaks::Own {
+            options.page.source_pages = source_pages(&score);
+        }
         Ok((Document::new(score, options), source))
     }
 }
 
+/// Makes `document` one that may be saved. Only a render has a use for `Own`,
+/// so the marks it would ignore are taken off the score instead.
+fn drop_ignored_breaks(document: &mut Document) {
+    if document.options.system.breaks != SystemBreaks::Own {
+        return;
+    }
+    for measure in document
+        .score
+        .parts
+        .iter_mut()
+        .flat_map(|part| &mut part.staves)
+        .flat_map(|staff| &mut staff.measures)
+    {
+        measure.system_break = None;
+        measure.staff_size = None;
+    }
+    document.options.system.breaks = SystemBreaks::Written;
+    document.options.page.source_pages = None;
+}
+
 fn save(args: SaveArgs) -> Result<()> {
     require_document_name(&args.output)?;
-    let (document, _) = read_input(&args.input, &args.layout)?;
+    let (mut document, _) = read_input(&args.input, &args.layout)?;
+    drop_ignored_breaks(&mut document);
     std::fs::write(&args.output, document.to_file())
         .with_context(|| format!("failed to write {}", args.output.display()))?;
     println!(
@@ -1472,7 +1503,9 @@ mod tests {
             ..Default::default()
         };
         let with_flag = layout_options(&args, &letter_source());
-        let without_source = layout_options(&LayoutArgs::default(), &SourceLayout::default());
+        let mut without_source = layout_options(&LayoutArgs::default(), &SourceLayout::default());
+        // An empty source states no marks, but the flag must ignore the score's.
+        without_source.system.breaks = SystemBreaks::Own;
         assert_eq!(with_flag, without_source);
     }
 
@@ -1519,19 +1552,9 @@ mod tests {
     }
 
     #[test]
-    fn system_breaks_defaults_to_own_without_source_breaks() {
+    fn system_breaks_defaults_to_written_without_source_breaks() {
         let options = layout_options(&LayoutArgs::default(), &letter_source());
-        assert_eq!(options.system.breaks, SystemBreaks::Own);
-    }
-
-    #[test]
-    fn system_breaks_defaults_to_as_source_with_source_breaks() {
-        let source = SourceLayout {
-            system_breaks: true,
-            ..letter_source()
-        };
-        let options = layout_options(&LayoutArgs::default(), &source);
-        assert_eq!(options.system.breaks, SystemBreaks::AsSource);
+        assert_eq!(options.system.breaks, SystemBreaks::Written);
     }
 
     #[test]
@@ -1551,11 +1574,12 @@ mod tests {
     #[test]
     fn system_breaks_flag_beats_the_default() {
         let args = LayoutArgs {
-            system_breaks: Some(SystemBreaksArg::AsSource),
+            no_source_layout: true,
+            system_breaks: Some(SystemBreaksArg::Written),
             ..Default::default()
         };
         let options = layout_options(&args, &letter_source());
-        assert_eq!(options.system.breaks, SystemBreaks::AsSource);
+        assert_eq!(options.system.breaks, SystemBreaks::Written);
     }
 
     #[test]

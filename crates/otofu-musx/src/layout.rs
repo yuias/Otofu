@@ -1,6 +1,6 @@
 //! Finale's page and system layout, as the source layout a front end folds
 //! into its own settings, and the system and page starts that become
-//! `Measure::source_break`, and the size a page is drawn at when it is not the
+//! `Measure::system_break`, and the size a page is drawn at when it is not the
 //! score's, as `Measure::staff_size`.
 //!
 //! Three units meet here. Page sizes, page margins and a system's side margins
@@ -15,7 +15,7 @@ use otofu_format::{
     SourceDistances, SourceLayout, SourceLineWidths, SourceMargins, SourceMeasureNumbers,
     SourcePage,
 };
-use otofu_model::{Event, Score, SourceBreak};
+use otofu_model::{Break, Event, Score};
 
 use crate::enigma::{Element, Enigma};
 use crate::score::{StaffAddr, StaffMap};
@@ -143,7 +143,7 @@ pub(crate) fn printed_points(stated: f64, fixed: bool, scale: Option<f64>) -> Op
     }
 }
 
-/// Reads the layout, and sets `Measure::source_break` where a system or page
+/// Reads the layout, and sets `Measure::system_break` where a system or page
 /// starts and `Measure::staff_size` where a page is drawn at another size than
 /// the page before.
 pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> SourceLayout {
@@ -442,16 +442,16 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
 
     // A page starts a system, so its first system is a page break; the first
     // page and the first measure need none.
-    let mut breaks: HashMap<i32, SourceBreak> = HashMap::new();
+    let mut breaks: HashMap<i32, Break> = HashMap::new();
     for &(cmper, record) in &systems {
         if let Some(start) = record.small("startMeas").filter(|start| *start > 1) {
             let on_page_start = pages
                 .iter()
                 .any(|page| page.cmper > 1 && page.first_system == cmper);
             let kind = if on_page_start {
-                SourceBreak::Page
+                Break::Page
             } else {
-                SourceBreak::System
+                Break::System
             };
             breaks.insert(start, kind);
         }
@@ -492,7 +492,7 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
         .flat_map(|part| &mut part.staves)
         .flat_map(|staff| &mut staff.measures)
     {
-        measure.source_break = breaks.get(&(measure.number as i32)).copied();
+        measure.system_break = breaks.get(&(measure.number as i32)).copied();
         measure.staff_size = page_sizes.get(&(measure.number as i32)).copied();
     }
 

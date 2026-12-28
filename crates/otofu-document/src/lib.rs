@@ -53,7 +53,7 @@
 
 use std::cmp::Ordering;
 
-use otofu_engrave::{EngraveOptions, Parts};
+use otofu_engrave::{EngraveOptions, Parts, source_pages};
 use otofu_model::{Id, Score};
 use serde::{Deserialize, Serialize};
 
@@ -69,7 +69,7 @@ pub use source::{apply_source_layout, source_layout_of};
 ///
 /// A file of an older version is migrated step by step when it is read, and one
 /// of a newer version is read as far as this build can.
-pub const VERSION: u32 = 17;
+pub const VERSION: u32 = 18;
 
 /// `STEPS[n - 1]` rewrites a version-`n` document into version `n + 1`'s shape.
 ///
@@ -93,6 +93,7 @@ const STEPS: [fn(&mut serde_json::Value); (VERSION - 1) as usize] = [
     unchanged,
     unchanged,
     unchanged,
+    make_breaks_the_scores_own,
 ];
 
 /// Which version of the format a document was read from, against this build's.
@@ -295,6 +296,7 @@ impl Document {
     pub fn imported(imported: otofu_format::Imported) -> Self {
         let mut options = EngraveOptions::default();
         apply_source_layout(&mut options, &imported.layout);
+        options.page.source_pages = source_pages(&imported.score);
         Self::new(imported.score, options)
     }
 
@@ -506,6 +508,80 @@ fn list_verse_baselines(value: &mut serde_json::Value) {
         .and_then(serde_json::Value::as_array_mut)
     {
         layouts.iter_mut().for_each(lyrics);
+    }
+}
+
+/// Version 17 kept one break to a measure, the source's (`source_break`), which
+/// options followed (`AsSource`) or ignored (`Own`, also what no setting meant).
+/// 18 calls it `system_break` and follows it (`Written`), so where it was
+/// ignored it is taken off, with the page staff sizes that went unread too. A
+/// part's layout follows the part's own breaks (`Part`), of which there are
+/// none yet.
+fn make_breaks_the_scores_own(value: &mut serde_json::Value) {
+    use serde_json::Value;
+
+    if let Some(layouts) = value.get_mut("part_layouts").and_then(Value::as_array_mut) {
+        for layout in layouts.iter_mut().filter_map(Value::as_object_mut) {
+            let system = layout
+                .entry("system")
+                .or_insert_with(|| Value::Object(Default::default()));
+            if let Some(system) = system.as_object_mut() {
+                system.insert("breaks".to_owned(), "Part".into());
+            }
+        }
+    }
+
+    let followed = match value.pointer("/options/system/breaks") {
+        Some(breaks) if breaks == "AsSource" => true,
+        Some(breaks) if breaks == "Own" => false,
+        None => false,
+        // Not a version 17 value: left for reading to refuse.
+        Some(_) => return,
+    };
+    if let Some(breaks) = value.pointer_mut("/options/system/breaks") {
+        *breaks = "Written".into();
+    }
+
+    // The pages the source set the score on, counted as the engraver starts
+    // them: at a page break or a usable staff size on any staff.
+    let mut page_starts = std::collections::BTreeSet::new();
+    let parts = value
+        .pointer_mut("/score/parts")
+        .and_then(Value::as_array_mut);
+    for part in parts.into_iter().flatten() {
+        let staves = part.get_mut("staves").and_then(Value::as_array_mut);
+        for staff in staves.into_iter().flatten() {
+            let measures = staff.get_mut("measures").and_then(Value::as_array_mut);
+            for (index, measure) in measures.into_iter().flatten().enumerate() {
+                let Some(measure) = measure.as_object_mut() else {
+                    continue;
+                };
+                let mark = measure.remove("source_break");
+                if !followed {
+                    measure.remove("staff_size");
+                    continue;
+                }
+                let sized = measure
+                    .get("staff_size")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|size| (1000..=40000).contains(&size));
+                if index > 0 && (sized || mark.as_ref().is_some_and(|mark| mark == "Page")) {
+                    page_starts.insert(index);
+                }
+                if let Some(mark) = mark {
+                    measure.insert("system_break".to_owned(), mark);
+                }
+            }
+        }
+    }
+
+    // A `page` object made here would lack fields the reader requires.
+    if !page_starts.is_empty()
+        && let Some(page) = value
+            .pointer_mut("/options/page")
+            .and_then(Value::as_object_mut)
+    {
+        page.insert("source_pages".to_owned(), (page_starts.len() + 1).into());
     }
 }
 

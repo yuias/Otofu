@@ -83,7 +83,7 @@ cargo build -p otofu-app --features musx
 ```
 
 The reader keeps the score's own data and skips linked parts. Finale's page and
-system layout crosses the boundary as `SourceLayout` and `Measure::source_break`,
+system layout crosses the boundary as `SourceLayout` and `Measure::system_break`,
 as MusicXML's does. Only files from Finale 25 have been checked. What is read,
 what is left out, the choices made where a file is silent, and the sources the
 format's facts came from (MIT and CC0 projects, SMuFL glyph names, and
@@ -252,11 +252,11 @@ The export writes the page settings the document holds, from
 - `<staff-size>` in each staff's first measure when the layout states a scale,
   and on each measure where the model's staff size changes;
 - on every `<lyric>`: `default-y`, from the verse baselines;
-- the model's own `Measure::source_break`, as `<print new-system>` or
+- the model's own `Measure::system_break`, as `<print new-system>` or
   `<print new-page>`, because that is score data.
 
 It does not write the breaks Otofu's engraver chose. Reading such a file back
-would put a `source_break` on measures that had none, so the round trip would
+would put a `system_break` on measures that had none, so the round trip would
 no longer be equal, and `export` would need fonts and an engraving pass. A
 numbering of every n-th measure with n other than 1 has no MusicXML form and is
 not written. A layout with no value for a field writes nothing for it, and an

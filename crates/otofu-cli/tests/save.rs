@@ -3,6 +3,7 @@
 use std::process::Command;
 
 use otofu_drawlist::PageSize;
+use otofu_engrave::SystemBreaks;
 use otofu_model::DirectionKind;
 
 /// `Document::from_json` refuses a score it cannot trust — an id missing or
@@ -257,4 +258,69 @@ fn save_and_fix_write_only_an_otofu_name() {
         assert!(!path.exists(), "{command}");
     }
     std::fs::remove_dir_all(dir).ok();
+}
+
+/// A saved document never holds `Own`, so the flags that ask for it take the
+/// marks off the score instead, from a source file and from a document alike.
+#[test]
+fn save_takes_off_the_breaks_it_is_told_to_ignore() {
+    const FIXTURE: &str = "../otofu-musicxml/tests/fixtures/page_staff_sizes.musicxml";
+    let dir = std::env::temp_dir().join(format!("otofu-save-breaks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let save = |input: &std::ffi::OsStr, flags: &[&str], name: &str| {
+        let out = dir.join(name);
+        let status = Command::new(env!("CARGO_BIN_EXE_otofu"))
+            .arg("save")
+            .arg(input)
+            .arg("-o")
+            .arg(&out)
+            .args(flags)
+            .status()
+            .expect("the binary must run");
+        assert!(status.success(), "save refused {flags:?}");
+        let json =
+            otofu_document::Document::file_text(&std::fs::read(&out).expect("save wrote nothing"))
+                .expect("a document file");
+        otofu_document::Document::from_json(&json).expect("the document must open")
+    };
+    let measures = |document: &otofu_document::Document| {
+        document
+            .score
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .flat_map(|staff| &staff.measures)
+            .map(|measure| (measure.system_break, measure.staff_size))
+            .collect::<Vec<_>>()
+    };
+    let assert_unmarked = |document: otofu_document::Document| {
+        assert!(measures(&document).iter().all(|m| *m == (None, None)));
+        assert_eq!(document.options.system.breaks, SystemBreaks::Written);
+        assert_eq!(document.options.page.source_pages, None);
+    };
+
+    let kept = save(FIXTURE.as_ref(), &[], "kept.otofu");
+    assert!(measures(&kept).iter().any(|m| m.0.is_some()));
+    assert_eq!(kept.options.page.source_pages, Some(4));
+
+    for (flags, name) in [
+        (&["--system-breaks", "own"][..], "own.otofu"),
+        (&["--no-source-layout"][..], "no-source.otofu"),
+    ] {
+        assert_unmarked(save(FIXTURE.as_ref(), flags, name));
+    }
+    let document = dir.join("kept.otofu");
+    assert_unmarked(save(
+        document.as_os_str(),
+        &["--system-breaks", "own"],
+        "from-document.otofu",
+    ));
+    // On a document, `--no-source-layout` changes nothing.
+    let untouched = save(
+        document.as_os_str(),
+        &["--no-source-layout"],
+        "untouched.otofu",
+    );
+    assert_eq!(measures(&untouched), measures(&kept));
+    let _ = std::fs::remove_dir_all(&dir);
 }

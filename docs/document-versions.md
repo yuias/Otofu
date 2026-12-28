@@ -183,6 +183,22 @@ instrument and is checked against that instrument's range, whatever it is called
 An instrument this build does not know is dropped with the warning a newer file
 gives, and the part goes by its name.
 
+## Breaks in the score
+
+Version 18 makes breaks part of the score rather than a record of the source. A
+measure's `source_break` is renamed `system_break`, gains the value `Never` (no
+system starts here), and is joined by `part_break`, the break in the part's own
+view. `options.system.breaks` is `Written` (the default), `Own` or `Part`; a
+saved document never holds `Own`. `options.page.source_pages` keeps the number
+of pages the source set the score on, where it marked a page start.
+
+The step from 17 keeps what the file showed. Where the score followed the
+source's breaks (`AsSource`), they stay, as `Written`, and `source_pages` is
+counted from them. Where it did not (`Own`, also what a file without the setting
+meant), the breaks and the page staff sizes are removed, since nothing drew
+them. Settings of parts become `Part`, under which a part with no breaks of its
+own is drawn as before.
+
 ## Changing the format
 
 This applies to any change to the JSON a document is written as (`Document::to_json`; `Document::to_file` writes the same fields compact and compressed): a field or

@@ -1951,11 +1951,14 @@ pub struct MeasureAttributes {
     pub time_hidden: bool,
 }
 
-/// Where the source file started a new system or page before a measure.
+/// What the layout is told about the start of a measure, by the file the score
+/// was read from or by an edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SourceBreak {
+pub enum Break {
     System,
     Page,
+    /// No system starts here: the bar stays on the system of the bar before.
+    Never,
 }
 
 /// One measure of one staff.
@@ -2005,18 +2008,22 @@ pub struct Measure {
     /// (see `otofu_engrave::HideEmptyStaves`).
     #[serde(default)]
     pub hidden_in_source: bool,
-    /// Where the source file broke a system or page before this measure, on
-    /// every staff of its part (see `otofu_engrave::SystemBreaks`). `None` on
-    /// the score's first measure regardless of what the source wrote there,
-    /// since a system always starts on it anyway.
+    /// The break before this measure in the score, on every staff of every
+    /// part (see `otofu_engrave::SystemBreaks`). Importers leave the score's
+    /// first measure without one, since a system always starts on it.
     #[serde(default)]
-    pub source_break: Option<SourceBreak>,
+    pub system_break: Option<Break>,
+    /// The break before this measure in its part's own view, on every staff of
+    /// that part. Kept apart from [`system_break`](Self::system_break) because
+    /// a part holds more bars to a line than the score does.
+    #[serde(default)]
+    pub part_break: Option<Break>,
     /// The staff size the page this measure starts, and the pages after it, are
     /// drawn at, as a ratio to the document's staff space in hundredths of a
     /// percent (10000 is the document's own size, 9259 is 100/108). Set where
     /// the source changed the size, on every staff of every part; `None` keeps
     /// the size of the page before. The engraver follows it only where it
-    /// follows the source's breaks (`otofu_engrave::SystemBreaks::AsSource`),
+    /// follows the score's breaks (`otofu_engrave::SystemBreaks::Written`),
     /// and a measure carrying one then starts a page.
     #[serde(default)]
     pub staff_size: Option<u16>,
@@ -2587,7 +2594,8 @@ eq_ignoring_id!(Measure, |a, b| a.number == b.number
     && a.multiple_rest == b.multiple_rest
     && a.repeat_times == b.repeat_times
     && a.hidden_in_source == b.hidden_in_source
-    && a.source_break == b.source_break
+    && a.system_break == b.system_break
+    && a.part_break == b.part_break
     && a.staff_size == b.staff_size
     && a.closing_clef == b.closing_clef);
 

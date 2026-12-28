@@ -15,9 +15,9 @@ use std::io::{Cursor, Write};
 
 use otofu_format::SourceLayout;
 use otofu_model::{
-    Accidental, Barline, Beats, Clef, ClefShape, EndingStop, Event, GroupSymbol, Instrument, Key,
-    Measure, MeasureAttributes, NameLanguage, NotePlacement, Part, PartGroup, Score, ScoreInfo,
-    SourceBreak, Staff, TimeSignature, TimeSymbol, Transpose, Voice,
+    Accidental, Barline, Beats, Break, Clef, ClefShape, EndingStop, Event, GroupSymbol, Instrument,
+    Key, Measure, MeasureAttributes, NameLanguage, NotePlacement, Part, PartGroup, Score,
+    ScoreInfo, Staff, TimeSignature, TimeSymbol, Transpose, Voice,
 };
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event as XmlEvent};
@@ -449,7 +449,7 @@ struct Bar<'a> {
     multiple_rest: Option<u32>,
     repeat_times: Option<u8>,
     hidden: bool,
-    source_break: Option<SourceBreak>,
+    system_break: Option<Break>,
     staff_size: Option<u16>,
 }
 
@@ -550,7 +550,8 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                     multiple_rest,
                     repeat_times,
                     hidden_in_source,
-                    source_break,
+                    system_break,
+                    part_break: _,
                     staff_size,
                     closing_clef,
                 } = measures.get(index)?;
@@ -578,7 +579,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                     multiple_rest: *multiple_rest,
                     repeat_times: *repeat_times,
                     hidden: *hidden_in_source,
-                    source_break: *source_break,
+                    system_break: *system_break,
                     staff_size: *staff_size,
                 })
             })
@@ -593,14 +594,15 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
         if index == 0 && first_part {
             layout::first_print(xml, layout);
         }
-        if index > 0
-            && let Some(source_break) = lead.source_break
-        {
-            let attribute = match source_break {
-                SourceBreak::System => "new-system",
-                SourceBreak::Page => "new-page",
+        if index > 0 {
+            let attribute = match lead.system_break {
+                Some(Break::System) => Some("new-system"),
+                Some(Break::Page) => Some("new-page"),
+                Some(Break::Never) | None => None,
             };
-            xml.empty("print", &[(attribute, "yes")]);
+            if let Some(attribute) = attribute {
+                xml.empty("print", &[(attribute, "yes")]);
+            }
         }
         let first = index == 0;
         let clefs: Vec<(usize, Clef)> = bars

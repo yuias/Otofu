@@ -1231,7 +1231,7 @@ fn hand_bar_lines(score: &mut Score, from: StaffAt, to: StaffAt) {
         held.ending_start = held.ending_start.take().or(from.ending_start);
         held.ending_stop = held.ending_stop.or(from.ending_stop);
         held.repeat_times = held.repeat_times.or(from.repeat_times);
-        held.source_break = held.source_break.or(from.source_break);
+        held.system_break = held.system_break.or(from.system_break);
         held.staff_size = held.staff_size.or(from.staff_size);
         if held.attributes.time.is_none() {
             held.attributes.time = from.attributes.time;
@@ -1417,7 +1417,7 @@ fn resting(
                 ending_stop: from.ending_stop,
                 multiple_rest: from.multiple_rest,
                 repeat_times: from.repeat_times,
-                source_break: from.source_break,
+                system_break: from.system_break,
                 staff_size: from.staff_size,
                 ..Measure::default()
             });

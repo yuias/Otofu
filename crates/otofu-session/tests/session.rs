@@ -1708,7 +1708,7 @@ fn text_is_measured_by_the_font_the_session_was_opened_with() {
     options.spacing.clearance = Clearance::AllStaves;
     // The rest bar has to stand on a system of its own whatever the notes
     // cost, or the sung bar would not end the score on a final system.
-    options.system.breaks = SystemBreaks::AsSource;
+    options.system.breaks = SystemBreaks::Written;
 
     let guessed = Session::open(
         Document::new(sung(), options.clone()),

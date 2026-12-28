@@ -28,12 +28,12 @@ pub use edit::{Command, EditError, EventAt, Located, PartLabel, VoiceRef};
 pub use instrument::{Ensemble, Family, Instrument, NameLanguage};
 pub use pitch::{Accidental, Pitch, Step};
 pub use score::{
-    Arpeggio, Articulation, Barline, BeamAction, Blank, BreathShape, CaesuraShape, Chord,
+    Arpeggio, Articulation, Barline, BeamAction, Blank, Break, BreathShape, CaesuraShape, Chord,
     ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign, DirectionKind,
     Enclosure, EndingStop, Event, Fermata, FermataShape, Fingering, GlissandoLine, Grace,
     GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LineEnd, Lyric, LyricAlign, Measure,
     MeasureAttributes, Note, NotePlacement, Ornament, OrnamentKind, Part, PartGroup, Placement,
-    Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff, StemDirection,
-    Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket,
-    TupletNumber, TupletStyle, Voice,
+    Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Syllabic,
+    TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber,
+    TupletStyle, Voice,
 };

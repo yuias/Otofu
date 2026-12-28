@@ -61,16 +61,19 @@ Flags that restore the older behaviour:
 | --- | --- |
 | `--clearance all-staves` | Each column clears the ink of every staff and lyric line together |
 | `--least-stretch 1` | A system never compresses below natural spacing |
-| `--system-breaks own` | Fill each system with as many measures as fit, ignoring the source's breaks |
+| `--system-breaks own` | Fill each system with as many measures as fit, ignoring the score's breaks |
 
 ## Layout read from the source file
 
-A MusicXML file that breaks its own systems keeps those breaks; a source system
-too wide for the line is split into even lines. A source page break starts a
-system and a page: the page before it ends there, however much room it has
-left, and the packing and shrinking above never move a system across it.
-`--system-breaks own` ignores page breaks together with system breaks. The
-following are also read from the source:
+A MusicXML file that breaks its own systems keeps those breaks, which become
+the score's; a marked system too wide for the line is split into even lines. A
+page break starts a system and a page: the page before it ends there, however
+much room it has left, and the packing and shrinking above never move a system
+across it. `--system-breaks own` ignores page breaks together with system
+breaks; `--system-breaks written`, the default, follows them. A saved document
+never holds `own`: `otofu save --system-breaks own` removes the breaks and page
+staff sizes from the score it writes, as `--no-source-layout` does for a source
+file. The following are also read from the source:
 
 - page size, margins, staff size, lyric size and font, words size
 - staff and system distances, first-system indent, verse positions, line widths
@@ -79,7 +82,7 @@ following are also read from the source:
   between staves, systems and parts scale with it
 - a `<staff-size>` that every staff restates where a source page opens: that
   page and the ones after it are drawn at that size, relative to the first
-  page's. This holds only while the source's breaks are followed
+  page's. This holds only while the score's breaks are followed
   (`--system-breaks own` and part views draw every page at one size), and
   `--staff-size` scales every page together
 - mirrored margins: even pages take their own left margin and keep the odd
@@ -118,8 +121,9 @@ sake:
   names beside the staves (flats and sharps as music glyphs) and fitted to at
   most a third of the text block beside a title, instead of beside the first
   system;
-- the source's system breaks and hidden staves are not followed, so a piano
-  part keeps both its staves;
+- the score's system and page breaks are not followed: a part has its own.
+  The source's hidden staves are not followed either, so a piano part keeps
+  both its staves;
 - the staff is not smaller than the default 1.75 mm.
 
 Paper, orientation, margins, fonts, lyric and line styles, spacing and

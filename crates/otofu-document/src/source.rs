@@ -148,11 +148,10 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
     // staff <= part <= group as a hierarchy.
     system.part_gap = system.part_gap.max(system.staff_gap);
     system.group_gap = system.group_gap.max(system.part_gap);
-    // A file that chose its own breaks is followed rather than re-flowed;
-    // one that did not (`system_breaks == false`) leaves Otofu's own
-    // `SystemStyle::breaks` default in force.
+    // A file that chose its own breaks is followed rather than re-flowed, even
+    // where `options` said otherwise.
     if layout.system_breaks {
-        options.system.breaks = SystemBreaks::AsSource;
+        options.system.breaks = SystemBreaks::Written;
     }
 }
 
@@ -161,7 +160,7 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
 /// `Every(n)` measure numbering with n != 1, which no source form states.
 ///
 /// `staff_scale` is `None`: the scale is already in `staff_space_mm`.
-/// `system_breaks` is false; breaks are score data (`Measure::source_break`).
+/// `system_breaks` is false; breaks are score data (`Measure::system_break`).
 pub fn source_layout_of(options: &EngraveOptions) -> SourceLayout {
     let EngraveOptions {
         page,
@@ -581,25 +580,27 @@ mod tests {
     }
 
     #[test]
-    fn source_breaks_switch_to_as_source() {
+    fn source_breaks_are_followed() {
         let mut options = EngraveOptions::default();
+        options.system.breaks = SystemBreaks::Own;
         let layout = SourceLayout {
             system_breaks: true,
             ..Default::default()
         };
         apply_source_layout(&mut options, &layout);
-        assert_eq!(options.system.breaks, otofu_engrave::SystemBreaks::AsSource);
+        assert_eq!(options.system.breaks, SystemBreaks::Written);
     }
 
     #[test]
-    fn no_source_breaks_leaves_own() {
+    fn no_source_breaks_leaves_the_setting() {
         let mut options = EngraveOptions::default();
+        options.system.breaks = SystemBreaks::Own;
         let layout = SourceLayout {
             system_breaks: false,
             ..Default::default()
         };
         apply_source_layout(&mut options, &layout);
-        assert_eq!(options.system.breaks, otofu_engrave::SystemBreaks::Own);
+        assert_eq!(options.system.breaks, SystemBreaks::Own);
     }
 
     #[test]

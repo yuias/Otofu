@@ -27,8 +27,8 @@ use super::{
     is_tuplet_member, rehomed,
 };
 use otofu_model::{
-    Barline, Beats, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Key, Measure,
-    MeasureAttributes, Rest, SourceBreak, Spanner, SpannerKind, TimeSignature, Voice,
+    Barline, Beats, Break, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Key,
+    Measure, MeasureAttributes, Rest, Spanner, SpannerKind, TimeSignature, Voice,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
@@ -343,7 +343,7 @@ impl Session {
                         .zip(&grid.starts)
                         .filter(|&(_, &at)| at > last)
                     {
-                        next.source_break = page_over(next.source_break, old.source_break);
+                        next.system_break = page_over(next.system_break, old.system_break);
                         next.staff_size = next.staff_size.or(old.staff_size);
                     }
                     for (start, bar) in held[..b].iter().enumerate() {
@@ -1665,7 +1665,7 @@ fn assemble(
     for (held, &at) in old.iter().zip(&grid.starts) {
         let bar = grid.edges[..grid.bars()].partition_point(|&edge| edge < at);
         if let Some(measure) = new.get_mut(bar) {
-            measure.source_break = page_over(measure.source_break, held.source_break);
+            measure.system_break = page_over(measure.system_break, held.system_break);
             measure.staff_size = held.staff_size.or(measure.staff_size);
         }
     }
@@ -1676,8 +1676,8 @@ fn assemble(
 }
 
 /// Two breaks that fall on one bar are a page break if either is.
-fn page_over(held: Option<SourceBreak>, other: Option<SourceBreak>) -> Option<SourceBreak> {
-    if held == Some(SourceBreak::Page) {
+fn page_over(held: Option<Break>, other: Option<Break>) -> Option<Break> {
+    if held == Some(Break::Page) {
         held
     } else {
         other.or(held)

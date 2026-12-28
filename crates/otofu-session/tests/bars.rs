@@ -6,9 +6,8 @@ use otofu_engrave::layout::{MarkKind, MarkRole};
 use otofu_engrave::{EngraveOptions, SystemBreaks};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Barline, Chord, Clef, Duration, EndingStop, Event, Id, Key, Measure, Note,
-    NoteValue, Part, Pitch, Score, SourceBreak, Spanner, SpannerKind, Staff, Step, TimeSignature,
-    Voice,
+    Accidental, Barline, Break, Chord, Clef, Duration, EndingStop, Event, Id, Key, Measure, Note,
+    NoteValue, Part, Pitch, Score, Spanner, SpannerKind, Staff, Step, TimeSignature, Voice,
 };
 use otofu_model::{Beats, Blank, Direction, DirectionKind};
 use otofu_session::{
@@ -1010,9 +1009,9 @@ fn carry_an_ending_start_and_stop() {
 fn carry_a_staff_size_and_a_break() {
     let _ = font_or_skip!();
     let mut sized = numbered(6);
-    sized[1].source_break = Some(SourceBreak::System);
+    sized[1].system_break = Some(Break::System);
     sized[1].staff_size = Some(9000);
-    sized[2].source_break = Some(SourceBreak::Page);
+    sized[2].system_break = Some(Break::Page);
     // The bar after has a size of its own, and keeps it.
     let mut own = sized.clone();
     own[3].staff_size = Some(8000);
@@ -1021,16 +1020,10 @@ fn carry_a_staff_size_and_a_break() {
     let (session, before) = removed(score.clone(), 1, 2);
     let layout = |session: &Session, part: usize, bar: usize| {
         let bar = &bars(session, part)[bar];
-        (bar.source_break, bar.staff_size)
+        (bar.system_break, bar.staff_size)
     };
-    assert_eq!(
-        layout(&session, 0, 1),
-        (Some(SourceBreak::Page), Some(9000))
-    );
-    assert_eq!(
-        layout(&session, 1, 1),
-        (Some(SourceBreak::Page), Some(8000))
-    );
+    assert_eq!(layout(&session, 0, 1), (Some(Break::Page), Some(9000)));
+    assert_eq!(layout(&session, 1, 1), (Some(Break::Page), Some(8000)));
     assert_eq!(layout(&session, 0, 0), (None, None));
     undone(session, &before);
 
@@ -1083,11 +1076,11 @@ fn a_signature_announced_at_the_end_of_a_line_belongs_to_the_bar_it_opens() {
     let font = font_or_skip!();
     let mut bars = numbered(4);
     bars[2].attributes.key = Some(Key::Fifths(2));
-    bars[2].source_break = Some(SourceBreak::System);
+    bars[2].system_break = Some(Break::System);
     let score = score_of(vec![bars]);
     let announced = score.parts[0].staves[0].measures[2].id;
     let mut options = EngraveOptions::default();
-    options.system.breaks = SystemBreaks::AsSource;
+    options.system.breaks = SystemBreaks::Written;
     let session = Session::open(Document::new(score, options), font, Box::new(NominalText));
 
     let system = &session.layout().pages[0].systems[0];

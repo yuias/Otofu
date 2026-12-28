@@ -5,12 +5,12 @@ use std::path::Path;
 
 use otofu_format::{Format, Imported, SourceLayout, SourceMeasureNumbers};
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
-    Chord, ChordKind, Clef, Direction, DirectionKind, Duration, Enclosure, EndingStop, Event,
-    Fermata, FermataShape, GlissandoLine, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id,
-    Instrument, Key, LineEnd, Lyric, Measure, Note, NotePlacement, NoteValue, NoteheadShape,
-    Ornament, OrnamentKind, Pitch, Placement, Rest, SourceBreak, SpannerKind, StemDirection, Step,
-    Syllabic, TimeSignature, Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Break, BreathShape,
+    CaesuraShape, Chord, ChordKind, Clef, Direction, DirectionKind, Duration, Enclosure,
+    EndingStop, Event, Fermata, FermataShape, GlissandoLine, GroupSymbol, Hairpin, Harmony,
+    HarmonyNote, Id, Instrument, Key, LineEnd, Lyric, Measure, Note, NotePlacement, NoteValue,
+    NoteheadShape, Ornament, OrnamentKind, Pitch, Placement, Rest, SpannerKind, StemDirection,
+    Step, Syllabic, TimeSignature, Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio,
 };
 use otofu_musx::{FORMAT, MusxError, read_enigma};
 
@@ -2637,17 +2637,11 @@ fn layout_system_and_page_starts_become_source_breaks() {
             let breaks: Vec<_> = staff
                 .measures
                 .iter()
-                .map(|measure| measure.source_break)
+                .map(|measure| measure.system_break)
                 .collect();
             assert_eq!(
                 breaks,
-                [
-                    None,
-                    None,
-                    Some(SourceBreak::System),
-                    None,
-                    Some(SourceBreak::Page)
-                ]
+                [None, None, Some(Break::System), None, Some(Break::Page)]
             );
         }
     }

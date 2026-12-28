@@ -251,18 +251,19 @@ impl Session {
 
                 // The first bar never starts with a break of its own.
                 if let Some(next) = next {
-                    let source_break = next.source_break.or(if before.is_some() {
-                        gone.iter().rev().find_map(|bar| bar.source_break)
+                    let system_break = next.system_break.or(if before.is_some() {
+                        gone.iter().rev().find_map(|bar| bar.system_break)
                     } else {
                         None
                     });
                     let staff_size = next
                         .staff_size
                         .or_else(|| gone.iter().rev().find_map(|bar| bar.staff_size));
-                    if (source_break, staff_size) != (next.source_break, next.staff_size) {
+                    if (system_break, staff_size) != (next.system_break, next.staff_size) {
                         commands.push(Command::SetMeasureLayout {
                             measure: next.id,
-                            source_break,
+                            system_break,
+                            part_break: next.part_break,
                             staff_size,
                         });
                     }
@@ -432,7 +433,8 @@ impl Session {
                                 if beside.staff_size.is_some() {
                                     moved.push(Command::SetMeasureLayout {
                                         measure: beside.id,
-                                        source_break: beside.source_break,
+                                        system_break: beside.system_break,
+                                        part_break: beside.part_break,
                                         staff_size: None,
                                     });
                                 }
