@@ -7,11 +7,11 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Break, BreathShape,
     CaesuraShape, Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
     DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, GlissandoLine,
-    GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Instrument, Key, LineEnd, LyricAlign, Note,
-    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement, Rest,
-    RollDirection, Score, Spanner, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
-    TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio,
-    TupletStyle,
+    GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Instrument, InstrumentSwitch, Key, LineEnd,
+    LyricAlign, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch,
+    Placement, Rest, RollDirection, Score, Spanner, SpannerKind, StemDirection, Step,
+    TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber,
+    TupletRatio, TupletStyle,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -5491,4 +5491,277 @@ fn an_instrument_sound_is_read() {
         ));
         assert_eq!(score.parts[0].instrument, expected, "{declared}");
     }
+}
+
+/// A one-part score whose measures hold `bars`, each after the last one's
+/// number.
+fn one_part(name: &str, bars: &[String]) -> Score {
+    let measures: String = bars
+        .iter()
+        .enumerate()
+        .map(|(at, bar)| format!("<measure number=\"{}\">{bar}</measure>", at + 1))
+        .collect();
+    parse(&format!(
+        "<score-partwise><part-list><score-part id=\"P1\"><part-name>{name}</part-name>\
+         </score-part></part-list><part id=\"P1\">{measures}</part></score-partwise>"
+    ))
+}
+
+const WHOLE_C: &str =
+    "<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note>";
+
+fn transposed_by(diatonic: i8, chromatic: i8, staff: &str) -> String {
+    format!(
+        "<attributes><divisions>1</divisions><transpose{staff}><diatonic>{diatonic}</diatonic>\
+         <chromatic>{chromatic}</chromatic></transpose></attributes>"
+    )
+}
+
+fn changes_to(sound: &str) -> String {
+    format!(
+        "<sound><instrument-change id=\"P1-I1\"><instrument-sound>{sound}</instrument-sound>\
+         </instrument-change></sound>"
+    )
+}
+
+/// The changes of instrument a staff states, by measure index.
+fn switches(part: &Part, staff: usize) -> Vec<(usize, InstrumentSwitch)> {
+    part.staves[staff]
+        .measures
+        .iter()
+        .enumerate()
+        .filter_map(|(at, measure)| Some((at, measure.attributes.switch.clone()?)))
+        .collect()
+}
+
+fn switch(instrument: Option<Instrument>, transpose: Option<(i8, i8)>) -> InstrumentSwitch {
+    InstrumentSwitch {
+        instrument,
+        transpose: transpose.map(|(diatonic, chromatic)| Transpose {
+            diatonic,
+            chromatic,
+            octave_change: 0,
+        }),
+        short: None,
+    }
+}
+
+#[test]
+fn switch_is_read_from_a_second_transpose() {
+    let note = WHOLE_C.to_owned();
+    let score = one_part(
+        "Clarinet",
+        &[
+            format!(
+                "<attributes><divisions>1</divisions><staves>2</staves></attributes>{}{note}",
+                transposed_by(-1, -2, "")
+            ),
+            // Said again, so nothing changes.
+            transposed_by(-1, -2, "") + &note,
+            transposed_by(-2, -3, "") + &note,
+            // For the second staff alone, which the model cannot hold.
+            transposed_by(-4, -7, " number=\"2\"") + &note,
+            transposed_by(-1, -2, " number=\"1\"") + &note,
+        ],
+    );
+    let part = &score.parts[0];
+    let b_flat = switch(None, Some((-1, -2)));
+    assert_eq!(part.transpose, b_flat.transpose);
+    let expected = vec![(2, switch(None, Some((-2, -3)))), (4, b_flat)];
+    assert_eq!(switches(part, 0), expected);
+    assert_eq!(switches(part, 1), expected);
+    // Only the sound changes.
+    for measure in &part.staves[0].measures {
+        let note = &chord(&measure.voices[0].events[0]).notes[0];
+        assert_eq!(pitched(note), Pitch::new(Step::C, 0, 4));
+    }
+
+    // A first transposition further on is not the whole part's: it plays at
+    // concert pitch up to there.
+    let late = one_part(
+        "Clarinet",
+        &[
+            format!("<attributes><divisions>1</divisions></attributes>{WHOLE_C}"),
+            transposed_by(-1, -2, "") + WHOLE_C,
+        ],
+    );
+    assert_eq!(late.parts[0].transpose, None);
+    assert_eq!(
+        switches(&late.parts[0], 0),
+        vec![(1, switch(None, Some((-1, -2))))]
+    );
+}
+
+#[test]
+fn switch_is_read_from_an_instrument_change() {
+    let score = parse(include_str!("fixtures/instrument_switch.musicxml"));
+    let (flute, clarinet) = (&score.parts[0], &score.parts[1]);
+    let piccolo = InstrumentSwitch {
+        instrument: Some(Instrument::Piccolo),
+        transpose: Some(Transpose {
+            chromatic: 0,
+            diatonic: 0,
+            octave_change: 1,
+        }),
+        short: Some("Picc.".to_owned()),
+    };
+    assert_eq!(
+        switches(flute, 0),
+        vec![(1, piccolo), (3, switch(Some(Instrument::Flute), None))]
+    );
+    let in_a = InstrumentSwitch {
+        short: Some("A Cl.".to_owned()),
+        ..switch(Some(Instrument::ClarinetA), Some((-2, -3)))
+    };
+    let back = switch(Some(Instrument::ClarinetBFlat), Some((-1, -2)));
+    assert_eq!(switches(clarinet, 0), vec![(2, in_a), (4, back)]);
+
+    // A short name alone is no change, and a way back that writes the part's
+    // own name out keeps following it.
+    let restated = include_str!("fixtures/instrument_switch.musicxml");
+    let named_at = |xml: &str, measure: &str, name: &str| {
+        let display = format!(
+            "{measure}<print><part-abbreviation-display><display-text>{name}</display-text>\
+             </part-abbreviation-display></print>"
+        );
+        xml.replace(measure, &display)
+    };
+    let restated = named_at(restated, "<measure number=\"2\">", "Elsewhere");
+    let restated = named_at(&restated, "<measure number=\"5\">", "Cl.");
+    let restated = parse(&restated);
+    assert_eq!(switches(&restated.parts[1], 0), switches(clarinet, 0));
+
+    let sounding = |part: &Part, at: usize| {
+        let note = &chord(&part.staves[0].measures[at].voices[0].events[0]).notes[0];
+        Transpose::sounding(part.transpose_at(at), pitched(note))
+    };
+    // G4, E5, C5 written, then G4 (B flat), G4 (A), A4 (B flat).
+    assert_eq!([0, 1, 3].map(|at| sounding(flute, at)), [67, 88, 72]);
+    assert_eq!([1, 2, 4].map(|at| sounding(clarinet, at)), [65, 64, 67]);
+
+    // Inside a direction, with no transposition, in a part that states no
+    // sound of its own: the way back has to name what the part's name told.
+    let changed = |sound: &str| format!("<direction>{}</direction>{WHOLE_C}", changes_to(sound));
+    let named = one_part(
+        "Flute",
+        &[
+            format!("<attributes><divisions>1</divisions></attributes>{WHOLE_C}"),
+            changed("wind.flutes.flute.piccolo"),
+            changed("wind.flutes.flute"),
+            changed("wind.flutes.flute"),
+        ],
+    );
+    let part = &named.parts[0];
+    assert_eq!(part.instrument, Some(Instrument::Flute));
+    assert_eq!(
+        switches(part, 0),
+        vec![
+            (1, switch(Some(Instrument::Piccolo), None)),
+            (2, switch(Some(Instrument::Flute), None)),
+        ]
+    );
+
+    // In the first measure it is the part's own.
+    let own = one_part(
+        "Solo",
+        &[format!(
+            "<attributes><divisions>1</divisions></attributes>{}{WHOLE_C}",
+            changes_to("wind.reed.oboe")
+        )],
+    );
+    assert_eq!(own.parts[0].instrument, Some(Instrument::Oboe));
+    assert!(!own.parts[0].switches());
+}
+
+#[test]
+fn switch_inside_a_bar_holds_from_the_next() {
+    let divisions = "<attributes><divisions>1</divisions></attributes>";
+    let score = one_part(
+        "Clarinet",
+        &[
+            transposed_by(-1, -2, "") + WHOLE_C,
+            format!("{WHOLE_C}{}", transposed_by(-2, -3, "")),
+            divisions.to_owned() + WHOLE_C,
+            // The offset puts the sound past the barline it is written at.
+            format!(
+                "<sound><instrument-change id=\"P1-I1\"><instrument-sound>wind.reed.oboe\
+                 </instrument-sound></instrument-change><offset>1</offset></sound>{WHOLE_C}"
+            ),
+            divisions.to_owned() + WHOLE_C,
+            // A direction's offset moves the sound only where it says so.
+            format!(
+                "<direction><offset sound=\"yes\">1</offset>{}</direction>{WHOLE_C}",
+                changes_to("wind.reed.bassoon")
+            ),
+            format!(
+                "<direction><offset>1</offset>{}</direction>{WHOLE_C}",
+                changes_to("wind.flutes.flute")
+            ),
+            // No bar follows for this one to hold from.
+            format!("{WHOLE_C}{}", transposed_by(0, 0, "")),
+        ],
+    );
+    assert_eq!(
+        switches(&score.parts[0], 0),
+        vec![
+            (2, switch(None, Some((-2, -3)))),
+            (4, switch(Some(Instrument::Oboe), Some((-2, -3)))),
+            (6, switch(Some(Instrument::Flute), Some((-2, -3)))),
+        ]
+    );
+}
+
+#[test]
+fn switch_is_not_made_of_instruments_that_play_together() {
+    let declared: String = [("I1", "wind.flutes.flute"), ("I2", "wind.reed.oboe")]
+        .iter()
+        .map(|(id, sound)| {
+            format!(
+                "<score-instrument id=\"P1-{id}\"><instrument-name>x</instrument-name>\
+                 <instrument-sound>{sound}</instrument-sound></score-instrument>"
+            )
+        })
+        .collect();
+    let played_by = |id: &str| {
+        format!(
+            "<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration>\
+             <instrument id=\"P1-{id}\"/></note>"
+        )
+    };
+    let score = parse(&format!(
+        "<score-partwise><part-list><score-part id=\"P1\"><part-name>Winds</part-name>\
+         {declared}</score-part></part-list><part id=\"P1\">\
+         <measure number=\"1\"><attributes><divisions>1</divisions></attributes>{}</measure>\
+         <measure number=\"2\">{}</measure></part></score-partwise>",
+        played_by("I1"),
+        played_by("I2")
+    ));
+    assert_eq!(score.parts[0].instrument, None);
+    assert!(!score.parts[0].switches());
+
+    // A change for one of several declared instruments is not the part's, in
+    // the first measure or later.
+    let one_of_them = changes_to("wind.reed.bassoon");
+    for (first, second) in [("", one_of_them.as_str()), (one_of_them.as_str(), "")] {
+        let score = parse(&format!(
+            "<score-partwise><part-list><score-part id=\"P1\"><part-name>Winds</part-name>\
+             {declared}</score-part></part-list><part id=\"P1\">\
+             <measure number=\"1\"><attributes><divisions>1</divisions></attributes>{first}{WHOLE_C}\
+             </measure><measure number=\"2\">{second}{WHOLE_C}</measure></part></score-partwise>"
+        ));
+        assert_eq!(score.parts[0].instrument, None);
+        assert!(!score.parts[0].switches());
+    }
+
+    // Nor of one `<sound>` that changes two instruments to different sounds.
+    let both = changes_to("wind.reed.oboe").replace("</sound>", "")
+        + &changes_to("wind.reed.bassoon").replace("<sound>", "");
+    let score = one_part(
+        "Winds",
+        &[
+            format!("<attributes><divisions>1</divisions></attributes>{WHOLE_C}"),
+            both + WHOLE_C,
+        ],
+    );
+    assert!(!score.parts[0].switches());
 }

@@ -17,9 +17,10 @@
 //! `score-partwise`, plain or in a compressed `.mxl` container. Reading the
 //! output gives the same score, and the output validates against the 4.0
 //! schema. It writes the page settings it is given, and the breaks the score
-//! itself holds. It leaves out `<sound>` and playback data, engraved positions,
-//! the breaks an engraver chose and the cue-note size. `docs/formats.md` in the
-//! repository lists these, and the model states that no MusicXML maps back to.
+//! itself holds. It leaves out playback data (`<sound>` only names the
+//! instrument a part changes to), engraved positions, the breaks an engraver
+//! chose and the cue-note size. `docs/formats.md` in the repository lists
+//! these, and the model states that no MusicXML maps back to.
 //!
 //! ```
 //! # fn main() -> Result<(), otofu_musicxml::MusicXmlError> {

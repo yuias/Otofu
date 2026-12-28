@@ -14,10 +14,10 @@ use otofu_format::{
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Break, BreathShape,
     CaesuraShape, Chord, Clef, Direction, DirectionKind, Duration, Enclosure, EndingStop, Event,
-    Fermata, FermataShape, Fingering, Grace, Hairpin, Harmony, Id, Instrument, Key, Lyric,
-    LyricAlign, Measure, Note, NotePlacement, NoteValue, Ornament, OrnamentKind, Part, Pitch,
-    Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, Step, Syllabic, TimeSignature,
-    Tremolo, Voice,
+    Fermata, FermataShape, Fingering, Grace, Hairpin, Harmony, Id, Instrument, InstrumentSwitch,
+    Key, Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue, Ornament, OrnamentKind, Part,
+    Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, Step, Syllabic,
+    TimeSignature, Tremolo, Voice,
 };
 use otofu_musicxml::{parse_score, parse_score_with_layout, write_score};
 use serde_json::Value;
@@ -2023,4 +2023,41 @@ fn layout_an_empty_layout_writes_no_defaults() {
     assert!(!xml.contains("<print"), "{xml}");
     let read = parse_score_with_layout(&xml).expect("the export reads back");
     assert_eq!(read.layout, SourceLayout::default());
+}
+
+#[test]
+fn switch_short_name_survives() {
+    let mut score = fixture("instrument_switch");
+    let flute = &mut score.parts[0].staves[0].measures;
+    // A break shares the `<print>` of the name; nothing printed is not the
+    // same as the part's own.
+    flute[1].system_break = Some(Break::System);
+    flute[1]
+        .attributes
+        .switch
+        .as_mut()
+        .expect("the piccolo")
+        .short = Some(String::new());
+    flute[3]
+        .attributes
+        .switch
+        .as_mut()
+        .expect("the way back")
+        .short = Some("Fl. \u{266d}".to_owned());
+    // Concert pitch after a transposing instrument has to be said.
+    let clarinet = &mut score.parts[1].staves[0].measures;
+    clarinet[3].attributes.switch = Some(InstrumentSwitch {
+        instrument: Some(Instrument::Oboe),
+        transpose: None,
+        short: None,
+    });
+
+    let xml = assert_round_trips("instrument_switch_names", &score);
+    assert!(xml.contains("<part-abbreviation-display print-object=\"no\"/>"));
+    assert!(xml.contains("<chromatic>0</chromatic>"));
+
+    // Without a declared instrument there is nothing for a change to name.
+    score.parts[1].instrument = None;
+    let xml = write_score(&score, &SourceLayout::default());
+    assert_eq!(xml.matches("<instrument-change ").count(), 2);
 }

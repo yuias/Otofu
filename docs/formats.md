@@ -156,6 +156,34 @@ sounds. A part with several sounds, as a drum part has, one with any other name
 (`wind.reed.clarinet`, which states no key) and one with no sound has none, and
 is played and checked by its name. `<instrument-name>` is not read for this.
 
+A part may change instrument inside the piece. Every `<transpose>` is read, and
+every `<instrument-change>` whose `<instrument-sound>` names an instrument of
+the table, in a `<sound>` of the measure or of a `<direction>`. Written pitches
+and keys are taken as they stand; only what sounds changes.
+
+- A change starts at a barline: what is stated at the start of a measure holds
+  from it, what is stated further in from the next one.
+- What the first measure states is the part's own. A `<transpose>` that first
+  appears later does not reach back: the part is at concert pitch up to there.
+- A statement of the instrument, transposition and short name in force already
+  is no change. Going back to the
+  part's own transposition, with no instrument or the part's own named, is the
+  part's own again.
+- A new transposition with no instrument named leaves the instrument to be told
+  by the part's name.
+- In a measure that states a `<transpose>` or an `<instrument-change>`,
+  `<part-abbreviation-display>` is the short name from there on, and one with
+  `print-object="no"` or no text prints none. Elsewhere it is not read.
+- A `<transpose>` with a `number` other than 1 after the first measure is not
+  read: a part has one instrument on all its staves.
+- A part that declares several `<score-instrument>` has no `<instrument-change>`
+  read, since one there changes one of them; its transpositions are still read.
+  The `<instrument>` of a note makes no change either, so a part of several
+  instruments playing together stays one.
+- An `<instrument-change>` with no `<instrument-sound>` is not read.
+- A part that states no sound of its own and names one in a change takes the
+  instrument its name tells.
+
 ## MusicXML export
 
 `otofu export score.otofu -o score.musicxml` writes MusicXML 4.0
@@ -183,11 +211,12 @@ directories of absolute paths and run
 cargo test -p otofu-musicxml --test round_trip samples_round_trip -- --nocapture
 ```
 
-There are two exceptions. A part whose `source_id` is not a valid, unique XML
+There are three exceptions. A part whose `source_id` is not a valid, unique XML
 name is written as `P<n>` and reads back with that id. A part with an instrument
 that MusicXML has no way to state here (Percussion, Synthesizer, or any on a
 part with unpitched notes) reads back without it; a Finale score with drums is
-one.
+one. A change of instrument that no `<instrument-change>` can name reads back
+without its instrument (see below).
 
 Output is deterministic: writing the same score twice gives the same bytes,
 and no encoding date is written.
@@ -205,6 +234,14 @@ writer handles it.
 A part that holds an instrument declares it as a `<score-instrument>`, with the
 instrument's English name and its `<instrument-sound>`. A drum part declares
 its drums instead.
+
+A measure where the instrument changes states its `<transpose>`, concert pitch
+included, and a `<sound><instrument-change>` with the new instrument's sound.
+The change names the part's `<score-instrument>`, so a part that declares none
+writes the transposition alone. The change's short name is written in the
+measure's `<print>`: one of its own as `<part-abbreviation-display>`, an emptied
+one as that element with `print-object="no"`, and none where the change prints
+the part's own.
 
 Writing follows what the reader reads, so that the round trip holds:
 
@@ -228,10 +265,10 @@ Writing follows what the reader reads, so that the round trip holds:
 
 ### What is left out
 
-- `score-timewise` output, `<sound>` and playback data (tempo, jumps, the
-  sounds chosen for playback, MIDI channels) and `<listening>`. The exception is
-  the drum an unpitched note sounds as, written as `<midi-unpitched>` on an
-  instrument of the part.
+- `score-timewise` output, playback data (tempo, jumps, the sounds chosen for
+  playback, MIDI channels) and `<listening>`. The exceptions are the drum an
+  unpitched note sounds as, written as `<midi-unpitched>` on an instrument of
+  the part, and the `<instrument-change>` above, which is all `<sound>` holds.
 - Engraved positions: `default-x` on notes, stem lengths and beam slopes.
 - The cue-note size. `SourceLayout` has no field for it and the reader does not
   read `<note-size type="cue">`, so the cue size set in the engraving options
@@ -328,6 +365,18 @@ back as, where there is one:
   not sorted by number.
 - **A duplicate source id, or one that is not a valid XML name.** See the round
   trip above.
+- **A change of instrument that no `<instrument-change>` can name:** one to an
+  instrument with no sound name, or any in a part that declares no instrument
+  (its instrument has no sound name, or neither the file nor its name tells
+  one, or it has unpitched notes). It reads back without the instrument. If it
+  also transposes as the stretch before it, it reads back as no change, or
+  with the instrument before; if as the part's own, as the part's own. Reading
+  a file can produce this, where a part whose name tells no instrument changes
+  to one.
+- **A change back to the part's own that writes the part's short name out**
+  reads back as stating none. **A change that only takes back a short name of
+  its own**, with the instrument and transposition of the stretch before it,
+  reads back as no change.
 - **An instrument with no sound name (Percussion, Synthesizer), and the
   instrument of a part with unpitched notes** (a Drum Set). Nothing is written
   for it, so the part reads back with no instrument. Unlike the states above,

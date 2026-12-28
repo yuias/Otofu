@@ -8,11 +8,12 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Break, BreathShape,
     CaesuraShape, Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
     DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, Fingering,
-    GlissandoLine, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Instrument, Key, LineEnd,
-    Lyric, LyricAlign, Measure, MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape,
-    Ornament, OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score,
-    ScoreInfo, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol,
-    Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
+    GlissandoLine, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Instrument,
+    InstrumentSwitch, Key, LineEnd, Lyric, LyricAlign, Measure, MeasureAttributes, Note,
+    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch,
+    Placement, Rest, RollDirection, Score, ScoreInfo, SpannerKind, Staff, StemDirection, Step,
+    Syllabic, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber,
+    TupletRatio, TupletStyle, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -45,6 +46,8 @@ pub(crate) fn score_from_root(root: &Element) -> Result<(Score, Vec<Curves>), Mu
 
     let mut parts = declared_parts(root);
     let mut curves = vec![Curves::default(); parts.len()];
+    let mut changes: Vec<BTreeMap<usize, Stated>> = Vec::new();
+    changes.resize_with(parts.len(), BTreeMap::new);
     for element in root.children("part") {
         let id = element.attribute("id").unwrap_or_default();
         let index = match parts.iter().position(|part| part.source_id == id) {
@@ -57,21 +60,28 @@ pub(crate) fn score_from_root(root: &Element) -> Result<(Score, Vec<Curves>), Mu
                     ..Part::default()
                 });
                 curves.push(Curves::default());
+                changes.push(BTreeMap::new());
                 parts.len() - 1
             }
         };
         let drums = declared_drums(root, id);
-        let read = read_part(element, &mut parts[index], drums, from_moment)?;
+        let (read, stated) = read_part(element, &mut parts[index], drums, from_moment)?;
+        changes[index] = stated;
         curves[index].ends.extend(read.ends);
         curves[index].octave_lines.extend(read.octave_lines);
     }
 
-    let score = Score {
+    let mut score = Score {
         info: read_info(root),
         groups: declared_groups(root),
         parts,
         ..Score::default()
     };
+    // Once the score is whole: what plays a part may be told by its group's
+    // name.
+    for (at, stated) in changes.into_iter().enumerate() {
+        state_switches(&mut score, at, stated);
+    }
     Ok((score, curves))
 }
 
@@ -219,6 +229,11 @@ fn declared_instrument(part: &Element) -> Option<Instrument> {
     if !sounds.all(|other| other == Some(sound)) {
         return None;
     }
+    instrument_by_sound(sound)
+}
+
+/// The instrument MusicXML's standard name for a sound stands for.
+fn instrument_by_sound(sound: &str) -> Option<Instrument> {
     Instrument::all()
         .iter()
         .find(|row| row.sound_id == Some(sound))
@@ -535,7 +550,7 @@ fn read_part(
     part: &mut Part,
     drums: BTreeMap<String, Option<u8>>,
     from_moment: bool,
-) -> Result<Curves, MusicXmlError> {
+) -> Result<(Curves, BTreeMap<usize, Stated>), MusicXmlError> {
     let mut reader = PartReader::new(&part.source_id);
     reader.drums = drums;
     reader.directions_from_moment = from_moment;
@@ -555,10 +570,104 @@ fn read_part(
     }
     part.staves = reader.staves;
     part.transpose = reader.transpose;
-    Ok(Curves {
+    let curves = Curves {
         ends: reader.ends,
         octave_lines: reader.octave_lines,
-    })
+    };
+    Ok((curves, reader.stated))
+}
+
+/// What a measure states of the instrument that plays the part from it on.
+#[derive(Default)]
+struct Stated {
+    /// A transposition of nothing says concert pitch; `None` says nothing.
+    transpose: Option<Transpose>,
+    instrument: Option<Instrument>,
+    /// The printed short name, empty where none is printed.
+    short: Option<String>,
+}
+
+/// Turns what the measures of the part at `at` state into the changes of
+/// instrument of all its staves. A statement of what is in force already
+/// makes none.
+fn state_switches(score: &mut Score, at: usize, mut stated: BTreeMap<usize, Stated>) {
+    // In the first measure it is the part's own.
+    if let Some(instrument) = stated.remove(&0).and_then(|first| first.instrument) {
+        score.parts[at].instrument = Some(instrument);
+    }
+    if stated.is_empty() {
+        return;
+    }
+    let playing = score.instrument_of(at);
+    let part = &mut score.parts[at];
+    let own_short = part
+        .abbreviation_display
+        .clone()
+        .or_else(|| part.abbreviation.clone());
+    let mut running = InstrumentSwitch {
+        instrument: playing,
+        transpose: part.transpose,
+        short: None,
+    };
+    let count = part.measure_count();
+    let mut switches = Vec::new();
+    let mut named = false;
+    for (measure, stated) in stated.into_iter().take_while(|&(from, _)| from < count) {
+        // A name alone is no change: programs restate it where a system starts.
+        if stated.transpose.is_none() && stated.instrument.is_none() {
+            continue;
+        }
+        let transposed = stated
+            .transpose
+            .filter(|&to| Transpose::between(running.transpose, Some(to)).is_some());
+        let transpose = transposed.or(running.transpose);
+        // Another transposition with no instrument named leaves the part's
+        // name to tell which it is.
+        let instrument = stated
+            .instrument
+            .or_else(|| running.instrument.filter(|_| transposed.is_none()));
+        let back = Transpose::between(part.transpose, transpose).is_none()
+            && instrument.is_none_or(|instrument| playing == Some(instrument));
+        let unchanged = transposed.is_none() && instrument == running.instrument;
+        let short = match stated.short {
+            // A copy of the part's own name would not follow a rename.
+            Some(short) if back && own_short.as_ref() == Some(&short) => None,
+            Some(short) => Some(short),
+            None if unchanged => running.short.clone(),
+            None => None,
+        };
+        // A way back says exactly what the part's own does, or it would count
+        // as one instrument more.
+        let next = InstrumentSwitch {
+            instrument: if back { playing } else { instrument },
+            transpose: if back {
+                part.transpose
+            } else {
+                transpose.filter(|&to| Transpose::between(None, Some(to)).is_some())
+            },
+            short,
+        };
+        if next != running {
+            named |= stated.instrument.is_some();
+            switches.push((measure, next.clone(), back));
+            running = next;
+        }
+    }
+    // A way back has to name the part's instrument, and an export names the
+    // others only for a part that declares one.
+    if named {
+        part.instrument = part.instrument.or(playing);
+    }
+    for (measure, mut switch, back) in switches {
+        if back {
+            switch.instrument = part.instrument;
+        }
+        for staff in &mut part.staves {
+            if let Some(held) = staff.measures.get_mut(measure) {
+                held.attributes.switch = Some(switch.clone());
+            }
+        }
+    }
 }
 
 /// A `<clef>` read at a cursor past the measure's start, waiting for the
@@ -901,9 +1010,10 @@ struct PartReader<'a> {
     id: &'a str,
     /// See [`declared_drums`].
     drums: BTreeMap<String, Option<u8>>,
-    /// The first `<transpose>` the part declares. MusicXML allows it to change
-    /// mid-part; the model says a part has one, so the rest are ignored.
+    /// The first `<transpose>` of the first measure: the part's own.
     transpose: Option<Transpose>,
+    /// By the measure each holds from.
+    stated: BTreeMap<usize, Stated>,
     /// Ticks per quarter note, which a part may redefine at any measure.
     /// MusicXML types this as a decimal, so it is kept as `Beats` rather than
     /// rounded to an integer.
@@ -948,6 +1058,7 @@ impl<'a> PartReader<'a> {
             id,
             drums: BTreeMap::new(),
             transpose: None,
+            stated: BTreeMap::new(),
             divisions: None,
             time: None,
             staff_count: 1,
@@ -1017,9 +1128,35 @@ impl<'a> PartReader<'a> {
                     {
                         system_break = Some(Break::System);
                     }
+                    if let Some(display) = child.child("part-abbreviation-display") {
+                        let short = match display.attribute("print-object") {
+                            Some("no") => None,
+                            _ => read_display(child, "part-abbreviation-display"),
+                        };
+                        let measure = self.numbers.len();
+                        self.stated.entry(measure).or_default().short =
+                            Some(short.unwrap_or_default());
+                    }
                 }
                 "attributes" => self.read_attributes(child, &mut measures, bar.cursor.at)?,
+                "sound" => {
+                    let at = bar.cursor.at + self.read_offset(child);
+                    self.read_instrument_change(child, at);
+                }
                 "direction" => {
+                    if let Some(sound) = child.child("sound") {
+                        // The sound's own offset, else the direction's where
+                        // that one is said to move the sound too.
+                        let moved = |offset: &Element| offset.attribute("sound") == Some("yes");
+                        let offset = if sound.child("offset").is_some() {
+                            self.read_offset(sound)
+                        } else if child.child("offset").is_some_and(moved) {
+                            self.read_offset(child)
+                        } else {
+                            Beats::from_integer(0)
+                        };
+                        self.read_instrument_change(sound, bar.cursor.at + offset);
+                    }
                     let staff = staff_index(child.child_text("staff"));
                     let octave_shifts = read_octave_shifts(child);
                     let offset = self.read_offset(child);
@@ -1241,6 +1378,32 @@ impl<'a> PartReader<'a> {
         self.counter
     }
 
+    /// The measure what is stated at `at` in the bar being read holds from: a
+    /// change of instrument starts at a barline.
+    fn holds_from(&self, at: Beats) -> usize {
+        self.numbers.len() + usize::from(at > Beats::from_integer(0))
+    }
+
+    /// Notes the instrument a `<sound>` changes to, where MusicXML's list of
+    /// sounds names one Otofu knows. In a part that declares several
+    /// instruments it changes one of them, not what plays the part.
+    fn read_instrument_change(&mut self, sound: &Element, at: Beats) {
+        if self.drums.len() > 1 {
+            return;
+        }
+        let mut named = sound.children("instrument-change").map(|change| {
+            change
+                .child_text("instrument-sound")
+                .and_then(instrument_by_sound)
+        });
+        if let Some(Some(instrument)) = named.next()
+            && named.all(|other| other == Some(instrument))
+        {
+            let measure = self.holds_from(at);
+            self.stated.entry(measure).or_default().instrument = Some(instrument);
+        }
+    }
+
     fn read_attributes(
         &mut self,
         element: &Element,
@@ -1288,8 +1451,18 @@ impl<'a> PartReader<'a> {
             }
         }
 
-        if self.transpose.is_none() {
-            self.transpose = read_transpose(element);
+        if self.numbers.is_empty() && self.transpose.is_none() {
+            self.transpose = element.child("transpose").map(read_transpose);
+        }
+        // A change is read from a part's first staff, so a transposition for
+        // another staff alone is left out.
+        let measure = self.holds_from(at);
+        if measure > 0
+            && let Some(transpose) = element
+                .children("transpose")
+                .find(|transpose| matches!(transpose.attribute("number"), None | Some("1")))
+        {
+            self.stated.entry(measure).or_default().transpose = Some(read_transpose(transpose));
         }
         // A `<key>` or `<time>` with a `number` is that staff's own, which is
         // how a signature hidden on some staves only is written; without one
@@ -2722,19 +2895,18 @@ fn read_time(time: &Element) -> Option<TimeSignature> {
 /// `<double/>` — an octave down on top of the rest — is not read: it belongs
 /// to a part written at one octave and played at another, which is a playback
 /// concern rather than a notational one.
-fn read_transpose(attributes: &Element) -> Option<Transpose> {
-    let transpose = attributes.child("transpose")?;
+fn read_transpose(transpose: &Element) -> Transpose {
     let read = |name: &str| {
         transpose
             .child_text(name)
             .and_then(|text| text.parse::<i8>().ok())
             .unwrap_or(0)
     };
-    Some(Transpose {
+    Transpose {
         chromatic: read("chromatic"),
         diatonic: read("diatonic"),
         octave_change: read("octave-change"),
-    })
+    }
 }
 
 fn read_clef(element: &Element) -> Option<Clef> {

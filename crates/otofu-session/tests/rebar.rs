@@ -1879,7 +1879,8 @@ fn closes(score: &Score, at: usize, keys: &mut [Key]) -> bool {
                 || next
                     .left_barline
                     .is_some_and(|line| line != Barline::Regular)
-                || next.attributes.key.as_ref().is_some_and(|next| next != key);
+                || next.attributes.key.as_ref().is_some_and(|next| next != key)
+                || next.attributes.switch.is_some();
         }
     }
     found

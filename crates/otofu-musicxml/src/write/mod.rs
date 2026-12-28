@@ -16,8 +16,8 @@ use std::io::{Cursor, Write};
 use otofu_format::SourceLayout;
 use otofu_model::{
     Accidental, Barline, Beats, Break, Clef, ClefShape, EndingStop, Event, GroupSymbol, Instrument,
-    Key, Measure, MeasureAttributes, NameLanguage, NotePlacement, Part, PartGroup, Score,
-    ScoreInfo, Staff, TimeSignature, TimeSymbol, Transpose, Voice,
+    InstrumentSwitch, Key, Measure, MeasureAttributes, NameLanguage, NotePlacement, Part,
+    PartGroup, Score, ScoreInfo, Staff, TimeSignature, TimeSymbol, Transpose, Voice,
 };
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event as XmlEvent};
@@ -325,7 +325,7 @@ fn score_part(xml: &mut Xml, part: &Part, id: &str) {
         staves,
         spanners: _,
         transpose: _,
-        instrument,
+        instrument: _,
     } = part;
     xml.open("score-part", &[("id", id)]);
     // The schema requires `part-name`; an empty one reads back as no name.
@@ -353,59 +353,13 @@ fn score_part(xml: &mut Xml, part: &Part, id: &str) {
         };
         xml.text(tag, attributes, text.as_deref().unwrap_or_default());
         if let Some(display) = display {
-            xml.open(display_tag, &[]);
-            let mut run = String::new();
-            for character in display.chars() {
-                let accidental = match character {
-                    '\u{266d}' => "flat",
-                    '\u{266f}' => "sharp",
-                    '\u{266e}' => "natural",
-                    '\u{1d12a}' => "double-sharp",
-                    '\u{1d12b}' => "flat-flat",
-                    _ => {
-                        run.push(character);
-                        continue;
-                    }
-                };
-                xml.text("display-text", &[], &std::mem::take(&mut run));
-                xml.text("accidental-text", &[], accidental);
-            }
-            xml.text("display-text", &[], &run);
-            xml.close(display_tag);
+            write_display(xml, display_tag, display);
         }
     }
-    let mut drums = BTreeSet::new();
-    let mut unknown = false;
-    for note in staves
-        .iter()
-        .flat_map(|staff| &staff.measures)
-        .flat_map(|measure| &measure.voices)
-        .flat_map(|voice| &voice.events)
-        .filter_map(|event| match event {
-            Event::Chord(chord) => Some(chord),
-            Event::Rest(_) => None,
-        })
-        .flat_map(|chord| {
-            let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
-            chord.notes.iter().chain(graces)
-        })
-    {
-        match (&note.placement, note::drum_of(&note.placement)) {
-            (_, Some(key)) => {
-                drums.insert(key);
-            }
-            (NotePlacement::Unpitched { .. }, None) => unknown = true,
-            (NotePlacement::Pitched(_), None) => {}
-        }
-    }
-    // A drum part declares its drums instead, one instrument for each.
-    if drums.is_empty()
-        && !unknown
-        && let Some(row) = instrument.map(Instrument::row)
-        && let Some(sound) = row.sound_id
-    {
-        xml.open("score-instrument", &[("id", &format!("{id}-I1"))]);
-        xml.text("instrument-name", &[], row.name(NameLanguage::English));
+    let (drums, unknown) = drums_of(staves);
+    if let Some((name, sound)) = sole_instrument(part) {
+        xml.open("score-instrument", &[("id", &sole_id(id))]);
+        xml.text("instrument-name", &[], name);
         xml.text("instrument-sound", &[], sound);
         xml.close("score-instrument");
     }
@@ -431,6 +385,72 @@ fn score_part(xml: &mut Xml, part: &Part, id: &str) {
     xml.close("score-part");
 }
 
+/// A part's name as printed, where a sign of music is an element of its own.
+fn write_display(xml: &mut Xml, tag: &str, display: &str) {
+    xml.open(tag, &[]);
+    let mut run = String::new();
+    for character in display.chars() {
+        let accidental = match character {
+            '\u{266d}' => "flat",
+            '\u{266f}' => "sharp",
+            '\u{266e}' => "natural",
+            '\u{1d12a}' => "double-sharp",
+            '\u{1d12b}' => "flat-flat",
+            _ => {
+                run.push(character);
+                continue;
+            }
+        };
+        xml.text("display-text", &[], &std::mem::take(&mut run));
+        xml.text("accidental-text", &[], accidental);
+    }
+    xml.text("display-text", &[], &run);
+    xml.close(tag);
+}
+
+/// The drum keys the notes of a part's staves name, and whether any unpitched
+/// note names none.
+fn drums_of(staves: &[Staff]) -> (BTreeSet<u8>, bool) {
+    let mut drums = BTreeSet::new();
+    let mut unknown = false;
+    for note in staves
+        .iter()
+        .flat_map(|staff| &staff.measures)
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord),
+            Event::Rest(_) => None,
+        })
+        .flat_map(|chord| {
+            let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+            chord.notes.iter().chain(graces)
+        })
+    {
+        match (&note.placement, note::drum_of(&note.placement)) {
+            (_, Some(key)) => {
+                drums.insert(key);
+            }
+            (NotePlacement::Unpitched { .. }, None) => unknown = true,
+            (NotePlacement::Pitched(_), None) => {}
+        }
+    }
+    (drums, unknown)
+}
+
+/// The name and sound of the one instrument a part declares, which a change of
+/// instrument refers to. A drum part declares its drums instead.
+fn sole_instrument(part: &Part) -> Option<(&'static str, &'static str)> {
+    let row = part.instrument.map(Instrument::row)?;
+    let sound = row.sound_id?;
+    let (drums, unknown) = drums_of(&part.staves);
+    (drums.is_empty() && !unknown).then(|| (row.name(NameLanguage::English), sound))
+}
+
+fn sole_id(part: &str) -> String {
+    format!("{part}-I1")
+}
+
 /// What one staff's measure holds at a measure index.
 struct Bar<'a> {
     staff: usize,
@@ -441,6 +461,7 @@ struct Bar<'a> {
     key_hidden: bool,
     time_hidden: bool,
     closing_clef: Option<Clef>,
+    switch: Option<&'a InstrumentSwitch>,
     voices: &'a [Voice],
     left_barline: Option<Barline>,
     right_barline: Barline,
@@ -526,6 +547,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
     let metres = metres(staves, count);
     let divisions = divisions(staves, &metres);
     let spans = Spans::of(part, &metres);
+    let declared = sole_instrument(part).is_some();
 
     xml.open("part", &[("id", id)]);
     // What the reader carries from one measure to the next: whether each staff
@@ -561,7 +583,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                     time: stated,
                     key_hidden,
                     time_hidden,
-                    switch: _,
+                    switch,
                 } = attributes;
                 Some(Bar {
                     staff,
@@ -572,6 +594,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                     key_hidden: *key_hidden,
                     time_hidden: *time_hidden,
                     closing_clef: *closing_clef,
+                    switch: switch.as_ref(),
                     voices,
                     left_barline: *left_barline,
                     right_barline: *right_barline,
@@ -591,11 +614,14 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
         let lead = &bars[0];
 
         xml.open("measure", &[("number", &lead.number.to_string())]);
+        let first = index == 0;
+        // The first measure states no change: what plays there is the part's.
+        let switch = lead.switch.filter(|_| !first);
         // A system always starts on the first measure, so it is never broken.
-        if index == 0 && first_part {
+        if first && first_part {
             layout::first_print(xml, layout);
         }
-        if index > 0 {
+        if !first {
             // The reader ignores `no`, which other programs write without
             // meaning it, so a kept system does not come back.
             let attribute = match lead.system_break {
@@ -604,11 +630,25 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                 Some(Break::Never) => Some(("new-system", "no")),
                 None => None,
             };
-            if let Some(attribute) = attribute {
-                xml.empty("print", &[attribute]);
+            match switch.and_then(|switch| switch.short.as_deref()) {
+                Some(short) => {
+                    xml.open("print", attribute.as_slice());
+                    // An emptied name prints nothing, which is not the same as
+                    // leaving the part's own.
+                    if short.is_empty() {
+                        xml.empty("part-abbreviation-display", &[("print-object", "no")]);
+                    } else {
+                        write_display(xml, "part-abbreviation-display", short);
+                    }
+                    xml.close("print");
+                }
+                None => {
+                    if let Some(attribute) = attribute {
+                        xml.empty("print", &[attribute]);
+                    }
+                }
             }
         }
-        let first = index == 0;
         let clefs: Vec<(usize, Clef)> = bars
             .iter()
             .filter_map(|bar| Some((bar.staff, bar.clef?)))
@@ -641,6 +681,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
             || !hidden_changes.is_empty()
             || lead.multiple_rest.is_some()
             || lead.staff_size.is_some()
+            || switch.is_some()
         {
             xml.open("attributes", &[]);
             if first {
@@ -705,8 +746,14 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                     None => xml.empty("staff-details", &attributes),
                 }
             }
-            if first && let Some(transpose) = transpose {
-                write_transpose(xml, transpose);
+            // A change states concert pitch too, or the transposition before
+            // it would go on.
+            let stated = match switch {
+                Some(switch) => Some(switch.transpose.unwrap_or_default()),
+                None => transpose.filter(|_| first),
+            };
+            if let Some(transpose) = stated {
+                write_transpose(xml, &transpose);
             }
             // The reader stamps the count on every staff of the part.
             if let Some(count) = lead.multiple_rest {
@@ -715,6 +762,18 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                 xml.close("measure-style");
             }
             xml.close("attributes");
+        }
+        // It names the part's `score-instrument`, so a part that declares none
+        // cannot say which instrument takes over.
+        if let Some(sound) = switch
+            .filter(|_| declared)
+            .and_then(|switch| switch.instrument?.row().sound_id)
+        {
+            xml.open("sound", &[]);
+            xml.open("instrument-change", &[("id", &sole_id(id))]);
+            xml.text("instrument-sound", &[], sound);
+            xml.close("instrument-change");
+            xml.close("sound");
         }
         // The reader keeps a left barline and an ending's start from the last
         // left `<barline>` of the bar, so both go in one element.
