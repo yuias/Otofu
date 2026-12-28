@@ -620,12 +620,39 @@ Selected bars stand for every note and rest in them, so the same keys and menu
 items act on all of those. Delete leaves each bar a whole-bar rest, which takes
 over the bar's dynamics and words, and the bars stay selected.
 
-Four keys act on the system and page breaks of selected bars, and only on bars.
-Enter starts a system at the first selected bar, or takes that break off, and
-primary+Enter does the same for a page. Up moves the bars from the start of
-their system to the last selected one onto the system before, and Down those
-from the first selected one to the end of their system onto the system after.
-Bars that do not fit on one system are refused, and the status line says so.
+Edit > Select All (primary+A) selects every bar on every staff. A text field
+with the focus keeps the key, and while entering it does nothing.
+
+With bars selected, the page menu's Layout submenu sets where systems and pages
+start; see [page-layout.md](page-layout.md) for how the engraver follows it. In
+a part view the breaks are that part's own, and in the full score they are the
+score's, which no part view follows.
+
+- **System Break** (Enter) and **Page Break** (primary+Enter) start a system or a
+  page at the first selected bar, and are ticked where it does; again takes the
+  break off. The first bar of the score takes none. A page break taken off takes
+  the staff size its page was given in the source with it.
+- **Move to Previous System** (Up) takes the bars from the start of their system
+  to the last selected one, and **Move to Next System** (Down) those from the
+  first selected one to the end of their system.
+- **Keep on One System** makes the selected bars a system of their own, and
+  **Measures per System** makes systems of 1 to 8 bars: of the selected bars, or
+  from a single selected bar to the end of the score. A gathered rest counts as
+  one bar.
+- **Remove Breaks** takes off every break and kept system in the selected bars.
+
+Moving bars back and the two commands that keep bars together may set a line
+closer than Otofu does by itself, down to 0.5 of its natural spacing. Bars that
+still do not fit are refused, with the number of the first one in the status
+line. Music added later that no longer fits divides the system again.
+
+Inserting, deleting and pasting bars leave the breaks where they are; a break on
+a deleted bar goes to the bar after it. A change of metre keeps the breaks and
+releases kept systems. After a layout command the page follows the selected bars
+where none of them is left in view.
+
+While bars are selected, small signs at the right of the systems show the breaks
+of the page and a padlock the kept systems. They are not printed or exported.
 While entering, Enter does nothing and Up and Down walk as above. A button that
 has the focus keeps Enter.
 

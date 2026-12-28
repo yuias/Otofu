@@ -73,8 +73,8 @@ systems are evened out only where the break cut the last one short: the measure
 after the break would still have fitted on it, and it fills less than 0.6 of the
 line. The systems after the last break are left as they fill.
 
-A score can also hold a measure on the system of the one before. Where every
-measure after the first is held so, between two breaks or a break and an end of
+A score can also hold a measure on the system of the one before, as the editors'
+Keep on One System does. Where every measure after the first is held so, between two breaks or a break and an end of
 the score, those measures are one system if they fit at 0.5 of their natural
 spacing (or at the `--least-stretch` floor, where that is lower), and are divided
 as above where they do not. A gathered multi-measure rest counts by its first
