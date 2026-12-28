@@ -518,7 +518,7 @@ impl Session {
 
 /// What `part` plays under `switch`: the instrument, its transposition and the
 /// short name printed. A switch back to the part's own thus equals no switch.
-fn plays<'a>(
+pub(super) fn plays<'a>(
     part: &'a Part,
     switch: Option<&'a InstrumentSwitch>,
 ) -> (Option<Instrument>, Option<Transpose>, Option<&'a str>) {

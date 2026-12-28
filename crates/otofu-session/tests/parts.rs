@@ -8,9 +8,10 @@ use otofu_engrave::{EngraveOptions, Parts};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, ChordKind, Clef, Command, Direction, DirectionKind,
-    Duration, Enclosure, EndingStop, Event, Grace, Harmony, HarmonyNote, Instrument, Key, Lyric,
-    LyricAlign, Measure, NameLanguage, NoteValue, Part, PartGroup, Pitch, Placement, Score,
-    Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature, Transpose, Voice,
+    Duration, Enclosure, EndingStop, Event, Grace, Harmony, HarmonyNote, Instrument,
+    InstrumentSwitch, Key, Lyric, LyricAlign, Measure, NameLanguage, NoteValue, Part, PartGroup,
+    Pitch, Placement, Score, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
+    TimeSignature, Transpose, Voice,
 };
 use otofu_session::parts::{self, InstrumentChange, NewPart, PartRefusal};
 use otofu_session::{BarAt, BarRange, NewDocument, PartEdit, PartsDone, Session, View};
@@ -1780,4 +1781,376 @@ fn edit_print_shows_one_hidden_name_at_a_time() {
     session.undo().expect("a step");
     assert_eq!(bytes(&session), before);
     assert!(!session.can_undo());
+}
+
+/// What a measure states to give its part to `instrument`, in full.
+fn switch(instrument: Instrument) -> InstrumentSwitch {
+    let row = instrument.row();
+    InstrumentSwitch {
+        instrument: Some(instrument),
+        transpose: row.transpose,
+        short: Some(row.short_name(NameLanguage::English).to_owned()),
+    }
+}
+
+/// What a way back states once the part has changed: the part's own, whatever
+/// it comes to be called.
+fn back(instrument: Instrument) -> InstrumentSwitch {
+    InstrumentSwitch {
+        short: None,
+        ..switch(instrument)
+    }
+}
+
+fn chord_name(step: Step) -> Direction {
+    mark(DirectionKind::Harmony(Harmony {
+        root: HarmonyNote { step, alter: 0 },
+        kind: ChordKind::Major,
+        text: None,
+        bass: None,
+        degrees: Vec::new(),
+    }))
+}
+
+/// Six bars of a whole note each in concert D major: a flute that takes
+/// `other` for the third and fourth, where `theirs` are written.
+fn switched_flute(other: Instrument, theirs: [(Step, i8); 2]) -> Score {
+    let own = [(Step::D, 5), (Step::G, 5)];
+    let mut score = melody("Flute", &[own, theirs, own].concat());
+    let held = &mut score.parts[0];
+    held.instrument = Some(Instrument::Flute);
+    held.abbreviation = Some("Fl.".to_owned());
+    let concert = Key::Fifths(2);
+    let written = other.row().transpose.map(|by| by.written_key(&concert));
+    let measures = &mut held.staves[0].measures;
+    measures[0].attributes.key = Some(concert.clone());
+    if let Some(written) = written.filter(|written| *written != concert) {
+        measures[2].attributes.key = Some(written);
+        measures[4].attributes.key = Some(concert);
+    }
+    measures[2].attributes.switch = Some(switch(other));
+    measures[4].attributes.switch = Some(switch(Instrument::Flute));
+    add(&mut score, 0, 1, 0, chord_name(Step::C));
+    add(&mut score, 0, 2, 0, chord_name(Step::C));
+    score.assign_ids();
+    score
+}
+
+/// The sounding pitches of each bar of a part, by what plays it there.
+fn heard(score: &Score, part: usize) -> Vec<Vec<i32>> {
+    let held = &score.parts[part];
+    (0..held.measure_count())
+        .map(|bar| {
+            held.staves
+                .iter()
+                .flat_map(|staff| &staff.measures[bar].voices)
+                .flat_map(|voice| &voice.events)
+                .filter_map(|event| match event {
+                    Event::Chord(chord) => Some(chord),
+                    Event::Rest(_) => None,
+                })
+                .flat_map(|chord| &chord.notes)
+                .filter_map(|note| note.pitch())
+                .map(|pitch| Transpose::sounding(held.transpose_at(bar), pitch))
+                .collect()
+        })
+        .collect()
+}
+
+/// `heard` with the own bars of `switched_flute` moved by `octaves`.
+fn moved(mut heard: Vec<Vec<i32>>, octaves: i8) -> Vec<Vec<i32>> {
+    for bar in [0, 1, 4, 5] {
+        for midi in &mut heard[bar] {
+            *midi += 12 * i32::from(octaves);
+        }
+    }
+    heard
+}
+
+/// What each bar of a staff says of its instrument.
+fn stated(score: &Score, part: usize, staff: usize) -> Vec<Option<InstrumentSwitch>> {
+    score.parts[part].staves[staff]
+        .measures
+        .iter()
+        .map(|measure| measure.attributes.switch.clone())
+        .collect()
+}
+
+/// Everything in the bars the other instrument plays in `switched_flute`.
+fn others(score: &Score) -> String {
+    let measures = &score.parts[0].staves[0].measures;
+    format!("{:?}{:?}", measures[2].voices, measures[3].voices)
+}
+
+fn roots(score: &Score) -> Vec<Step> {
+    score.parts[0].staves[0]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .flat_map(Event::directions)
+        .filter_map(|direction| match &direction.kind {
+            DirectionKind::Harmony(harmony) => Some(harmony.root.step),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The octaves the own bars of `switched_flute` move by for a tuba, as those of
+/// a flute that never changes do.
+fn tuba_octaves() -> i8 {
+    let mut alone = melody("Flute", &[(Step::D, 5), (Step::G, 5)]);
+    changed(&mut alone, 0, Instrument::Tuba)
+        .expect("a tuba")
+        .octaves
+}
+
+#[test]
+fn switched_part_changes_its_own_bars_alone() {
+    let _font = font_or_skip!();
+    let before = switched_flute(Instrument::Piccolo, [(Step::D, 7), (Step::E, 7)]);
+    let mut score = before.clone();
+    let made = changed(&mut score, 0, Instrument::ClarinetBFlat).expect("a clarinet");
+    assert_eq!(made.octaves, 0);
+    assert_eq!(heard(&score, 0), heard(&before, 0));
+    assert_eq!(others(&score), others(&before));
+    let written: Vec<Step> = pitches(&score, 0, 0).iter().map(|p| p.step).collect();
+    use Step::{A, D, E};
+    assert_eq!(written, [E, A, D, E, E, A]);
+    assert_eq!(
+        keys(&score, 0, 0),
+        [Some(4), None, Some(2), None, Some(4), None]
+    );
+    assert_eq!(roots(&score), [D, Step::C]);
+    assert_eq!(score.parts[0].abbreviation.as_deref(), Some("Cl."));
+    let states = stated(&score, 0, 0);
+    assert_eq!(states[2], Some(switch(Instrument::Piccolo)));
+    assert_eq!(states[4], Some(back(Instrument::ClarinetBFlat)));
+    assert_eq!(score.parts[0].stretches().len(), 3);
+
+    // Another clef: the piccolo goes on in what it was read in, which the bar
+    // before it had changed to, and the way back opens in the new one.
+    let mut before = before;
+    let measures = &mut before.parts[0].staves[0].measures;
+    *measures[1].voices[0].events[0].clef_change_mut() = Some(Clef::ALTO);
+    *measures[3].voices[0].events[0].clef_change_mut() = Some(Clef::TREBLE);
+    let octaves = tuba_octaves();
+    assert!(octaves < 0);
+    let mut score = before.clone();
+    let made = changed(&mut score, 0, Instrument::Tuba).expect("a tuba");
+    // The piccolo's notes, far above a tuba, have no say and stay.
+    assert_eq!(made.octaves, octaves);
+    assert_eq!(heard(&score, 0), moved(heard(&before, 0), octaves));
+    assert_eq!(others(&score), others(&before));
+    let measures = &score.parts[0].staves[0].measures;
+    let clefs: Vec<Option<Clef>> = measures.iter().map(|m| m.attributes.clef).collect();
+    let (bass, alto) = (Some(Clef::BASS), Some(Clef::ALTO));
+    assert_eq!(clefs, [bass, None, alto, None, bass, None]);
+    assert_eq!(measures[1].voices[0].events[0].clef_change(), None);
+}
+
+#[test]
+fn switched_part_drops_a_switch_that_says_nothing_new() {
+    let _font = font_or_skip!();
+    let before = switched_flute(Instrument::Piccolo, [(Step::D, 6), (Step::E, 6)]);
+    let mut score = before.clone();
+    let made = changed(&mut score, 0, Instrument::Piccolo).expect("a piccolo");
+    assert!(!score.parts[0].switches(), "{:?}", stated(&score, 0, 0));
+    assert_eq!(heard(&score, 0), moved(heard(&before, 0), made.octaves));
+    assert_eq!(keys(&score, 0, 0), [Some(2), None, None, None, None, None]);
+}
+
+#[test]
+fn switched_part_retransposed_keeps_the_other_stretch() {
+    let before = switched_flute(Instrument::Piccolo, [(Step::D, 6), (Step::E, 6)]);
+    let mut score = before.clone();
+    let new = Instrument::ClarinetBFlat.row().transpose;
+    parts::retranspose(&mut score, 0, new);
+    assert_eq!(heard(&score, 0), heard(&before, 0));
+    assert_eq!(others(&score), others(&before));
+    assert_eq!(
+        stated(&score, 0, 0)[4],
+        Some(InstrumentSwitch {
+            transpose: new,
+            ..back(Instrument::Flute)
+        })
+    );
+    assert_eq!(
+        keys(&score, 0, 0),
+        [Some(4), None, Some(2), None, Some(4), None]
+    );
+}
+
+#[test]
+fn switched_part_to_drums_plays_one_instrument() {
+    let _font = font_or_skip!();
+    let mut score = switched_flute(Instrument::ClarinetBFlat, [(Step::E, 5), (Step::B, 4)]);
+    let measures = &mut score.parts[0].staves[0].measures;
+    for measure in measures.iter_mut() {
+        measure.voices[0].events = vec![rest()];
+    }
+    score.assign_ids();
+    changed(&mut score, 0, Instrument::DrumSet).expect("there is no note");
+    assert!(!score.parts[0].switches(), "{:?}", stated(&score, 0, 0));
+    assert_eq!(keys(&score, 0, 0), [None; 6]);
+}
+
+#[test]
+fn switched_part_gives_a_new_part_the_concert_key() {
+    let added = |score: &Score, instrument| {
+        let mut score = score.clone();
+        let new = NewPart::of(instrument, NameLanguage::English);
+        parts::put_in(&mut score, 1, new, &HashSet::new());
+        score
+    };
+
+    // Concert F, then B flat inside the clarinet's bars.
+    let mut score = switched_flute(Instrument::ClarinetBFlat, [(Step::E, 5), (Step::B, 4)]);
+    let measures = &mut score.parts[0].staves[0].measures;
+    for (bar, fifths) in [(0, -1), (2, 1), (3, 0), (4, -2)] {
+        measures[bar].attributes.key = Some(Key::Fifths(fifths));
+    }
+    let oboe = added(&score, Instrument::Oboe);
+    // The clarinet writing the same concert key otherwise is no change of it.
+    assert_eq!(
+        keys(&oboe, 1, 0),
+        [Some(-1), None, None, Some(-2), None, None]
+    );
+    assert_eq!(parts::key_reference(&oboe), Some((1, 0)));
+    let clarinet = added(&score, Instrument::ClarinetBFlat);
+    assert_eq!(
+        keys(&clarinet, 1, 0),
+        [Some(1), None, None, Some(0), None, None]
+    );
+
+    // Where nobody states a key, a change of instrument still changes what a
+    // bare signature sounds as.
+    for measure in &mut score.parts[0].staves[0].measures {
+        measure.attributes.key = None;
+    }
+    let oboe = added(&score, Instrument::Oboe);
+    assert_eq!(
+        keys(&oboe, 1, 0),
+        [None, None, Some(-2), None, Some(0), None]
+    );
+
+    // Another part's notes are spelled by the score's key, read in each bar by
+    // what plays it: G flat here, and not the F sharp the part writes.
+    let mut score = switched_flute(Instrument::ClarinetBFlat, [(Step::E, 5), (Step::B, 4)]);
+    let measures = &mut score.parts[0].staves[0].measures;
+    for (bar, fifths) in [(0, -6), (2, -4), (4, -6)] {
+        measures[bar].attributes.key = Some(Key::Fifths(fifths));
+    }
+    let mut score = added(&score, Instrument::Oboe);
+    for bar in [0, 2] {
+        score.parts[1].staves[0].measures[bar].attributes.key = Some(Key::Fifths(6));
+    }
+    parts::retranspose(&mut score, 1, Instrument::Horn.row().transpose);
+    assert_eq!(
+        keys(&score, 1, 0),
+        [Some(-5), None, Some(-5), None, None, None]
+    );
+}
+
+#[test]
+fn switched_part_adds_a_staff_with_its_switches() {
+    let _font = font_or_skip!();
+    let before = switched_flute(Instrument::ClarinetBFlat, [(Step::E, 5), (Step::B, 4)]);
+    let mut score = before.clone();
+    changed(&mut score, 0, Instrument::Piano).expect("a piano");
+    assert_eq!(score.parts[0].staves.len(), 2);
+    assert_eq!(stated(&score, 0, 1), stated(&score, 0, 0));
+    assert_eq!(
+        stated(&score, 0, 0)[2],
+        Some(switch(Instrument::ClarinetBFlat))
+    );
+    assert_eq!(stated(&score, 0, 0)[4], Some(back(Instrument::Piano)));
+    assert_eq!(keys(&score, 0, 1), keys(&score, 0, 0));
+    assert_eq!(
+        keys(&score, 0, 1),
+        [Some(2), None, Some(4), None, Some(2), None]
+    );
+    assert_eq!(pitches(&score, 0, 1), []);
+    assert_eq!(heard(&score, 0), heard(&before, 0));
+    assert_eq!(others(&score), others(&before));
+}
+
+#[test]
+fn switched_part_parts_its_lower_staff() {
+    let _font = font_or_skip!();
+    let music = |octave| {
+        let bars = (0..6).map(|_| whole(Step::C, octave)).collect();
+        let clef = if octave > 3 { Clef::TREBLE } else { Clef::BASS };
+        staff(clef, 1, bars)
+    };
+    let mut score = scored(vec![part(Some("Piano"), vec![music(5), music(3)])]);
+    score.parts[0].instrument = Some(Instrument::Piano);
+    score.parts[0].abbreviation = Some("Pno.".to_owned());
+    for staff in &mut score.parts[0].staves {
+        let turns = [
+            (2, Instrument::Celesta),
+            (4, Instrument::Piano),
+            (5, Instrument::Harpsichord),
+        ];
+        for (bar, instrument) in turns {
+            staff.measures[bar].attributes.switch = Some(switch(instrument));
+        }
+    }
+    let before = score.clone();
+    let made = changed(&mut score, 0, Instrument::Flute).expect("a flute");
+    assert_eq!(made.parted.split, [1]);
+
+    let upper = stated(&score, 0, 0);
+    assert_eq!(upper[2], Some(switch(Instrument::Celesta)));
+    assert_eq!(upper[4], Some(back(Instrument::Flute)));
+    assert_eq!(upper[5], Some(switch(Instrument::Harpsichord)));
+
+    let unnamed = |transpose| {
+        Some(InstrumentSwitch {
+            instrument: None,
+            transpose,
+            short: None,
+        })
+    };
+    let celesta = Instrument::Celesta.row().transpose;
+    assert!(celesta.is_some());
+    // The harpsichord sounds as what was before it, so without a name the
+    // change to it says nothing.
+    let lower = stated(&score, 1, 0);
+    assert_eq!(
+        lower,
+        [None, None, unnamed(celesta), None, unnamed(None), None]
+    );
+    let was: Vec<Vec<i32>> = heard(&before, 0).iter().map(|bar| vec![bar[1]]).collect();
+    assert_eq!(heard(&score, 1), was);
+}
+
+#[test]
+fn switched_part_moves_and_undoes_exactly() {
+    let font = font_or_skip!();
+    let octaves = tuba_octaves();
+    let before = switched_flute(Instrument::Piccolo, [(Step::D, 7), (Step::E, 7)]);
+    let mut session = opened(before.clone(), font);
+    let saved = bytes(&session);
+    let part = part_id(&session, 0);
+    let done = edited(
+        &mut session,
+        PartEdit::Change {
+            part,
+            instrument: Instrument::Tuba,
+        },
+    );
+    assert_eq!(done.octaves, octaves);
+    let score = session.score();
+    assert_eq!(heard(score, 0), moved(heard(&before, 0), octaves));
+    assert_eq!(others(score), others(&before));
+    assert_eq!(stated(score, 0, 0)[2], Some(switch(Instrument::Piccolo)));
+    assert_eq!(stated(score, 0, 0)[4], Some(back(Instrument::Tuba)));
+    let changed = bytes(&session);
+
+    session.undo().expect("one step");
+    assert_eq!(bytes(&session), saved);
+    assert!(!session.can_undo());
+    session.redo().expect("and back");
+    assert_eq!(bytes(&session), changed);
 }
