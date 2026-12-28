@@ -14,9 +14,10 @@ use otofu_format::{
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, Clef, Direction, DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata,
-    FermataShape, Fingering, Grace, Hairpin, Harmony, Id, Key, Lyric, LyricAlign, Measure, Note,
-    NoteValue, Ornament, OrnamentKind, Part, Pitch, Placement, Rest, Score, ScoreInfo, SourceBreak,
-    Spanner, SpannerKind, Staff, Step, Syllabic, TimeSignature, Tremolo, Voice,
+    FermataShape, Fingering, Grace, Hairpin, Harmony, Id, Instrument, Key, Lyric, LyricAlign,
+    Measure, Note, NotePlacement, NoteValue, Ornament, OrnamentKind, Part, Pitch, Placement, Rest,
+    Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff, Step, Syllabic, TimeSignature,
+    Tremolo, Voice,
 };
 use otofu_musicxml::{parse_score, parse_score_with_layout, write_score};
 use serde_json::Value;
@@ -520,6 +521,45 @@ fn core_an_exact_spacer_round_trips() {
             .is_some_and(|inside| inside.contains("<duration>1</duration>")),
         "{xml}"
     );
+}
+
+#[test]
+fn an_instrument_survives() {
+    // Every instrument MusicXML has a name for, in a part called otherwise.
+    let parts = Instrument::all()
+        .iter()
+        .filter(|row| row.sound_id.is_some())
+        .enumerate()
+        .map(|(index, row)| Part {
+            name: Some("Solo".to_owned()),
+            instrument: Some(row.instrument),
+            ..whole_note_part(&format!("P{}", index + 1))
+        })
+        .collect();
+    let mut score = Score {
+        parts,
+        ..Score::default()
+    };
+    score.assign_ids();
+    let xml = assert_round_trips("an_instrument_survives", &score);
+    assert_eq!(xml.matches("<instrument-sound>").count(), score.parts.len());
+
+    // A drum part declares its drums and nothing else.
+    let mut drums = score_of(vec![Staff::new(vec![measure_of(
+        1,
+        Some(Clef::PERCUSSION),
+        vec![Event::Chord(Chord {
+            notes: vec![Note::placed(NotePlacement::Unpitched {
+                display: None,
+                sound: Some(38),
+            })],
+            ..note(Step::C, 4, NoteValue::Whole)
+        })],
+    )])]);
+    drums.parts[0].instrument = Some(Instrument::DrumSet);
+    let xml = write_score(&drums, &SourceLayout::default());
+    assert!(xml.contains("<midi-unpitched>"), "{xml}");
+    assert!(!xml.contains("<instrument-sound>"), "{xml}");
 }
 
 /// A measure whose first voice holds `events`; a measure with none has no voice.

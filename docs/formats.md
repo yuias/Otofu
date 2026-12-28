@@ -149,6 +149,13 @@ and keys, as a MIDI import does: some programs write `<alter>` alone. A file
 that states even one is taken as it is, in every part, and so is a file whose
 `<software>` is Otofu, since an export states what the score prints.
 
+A part takes its instrument from `<instrument-sound>` where every
+`<score-instrument>` of the part names the same sound, and that name is exactly
+the one an instrument of Otofu's table has in MusicXML's list of standard
+sounds. A part with several sounds, as a drum part has, one with any other name
+(`wind.reed.clarinet`, which states no key) and one with no sound has none, and
+is played and checked by its name. `<instrument-name>` is not read for this.
+
 ## MusicXML export
 
 `otofu export score.otofu -o score.musicxml` writes MusicXML 4.0
@@ -176,8 +183,11 @@ directories of absolute paths and run
 cargo test -p otofu-musicxml --test round_trip samples_round_trip -- --nocapture
 ```
 
-The one exception is a part whose `source_id` is not a valid, unique XML name.
-It is written as `P<n>` and reads back with that id.
+There are two exceptions. A part whose `source_id` is not a valid, unique XML
+name is written as `P<n>` and reads back with that id. A part with an instrument
+that MusicXML has no way to state here (Percussion, Synthesizer, or any on a
+part with unpitched notes) reads back without it; a Finale score with drums is
+one.
 
 Output is deterministic: writing the same score twice gives the same bytes,
 and no encoding date is written.
@@ -191,6 +201,10 @@ part groups and the score's title, subtitle, composer, arranger, lyricist and
 rights. Each `Duration`, `Key`, `TimeSignature` and the rest is written by an
 exhaustive match, so a variant added to the model fails to compile until the
 writer handles it.
+
+A part that holds an instrument declares it as a `<score-instrument>`, with the
+instrument's English name and its `<instrument-sound>`. A drum part declares
+its drums instead.
 
 Writing follows what the reader reads, so that the round trip holds:
 
@@ -214,10 +228,10 @@ Writing follows what the reader reads, so that the round trip holds:
 
 ### What is left out
 
-- `score-timewise` output, `<sound>` and playback data (tempo, jumps,
-  instruments, MIDI channels) and `<listening>`. The exception is the drum an
-  unpitched note sounds as, written as `<midi-unpitched>` on an instrument of
-  the part.
+- `score-timewise` output, `<sound>` and playback data (tempo, jumps, the
+  sounds chosen for playback, MIDI channels) and `<listening>`. The exception is
+  the drum an unpitched note sounds as, written as `<midi-unpitched>` on an
+  instrument of the part.
 - Engraved positions: `default-x` on notes, stem lengths and beam slopes.
 - The cue-note size. `SourceLayout` has no field for it and the reader does not
   read `<note-size type="cue">`, so the cue size set in the engraving options
@@ -304,6 +318,10 @@ back as, where there is one:
   not sorted by number.
 - **A duplicate source id, or one that is not a valid XML name.** See the round
   trip above.
+- **An instrument with no sound name (Percussion, Synthesizer), and the
+  instrument of a part with unpitched notes** (a Drum Set). Nothing is written
+  for it, so the part reads back with no instrument. Unlike the states above,
+  reading a file can produce these.
 
 ### Validation
 

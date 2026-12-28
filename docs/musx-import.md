@@ -80,6 +80,13 @@ skipped, and the rest of the score is read.
 - **Parts and staves.** One part per instrument. A multi-staff instrument (a
   piano) is one part with several staves. Part names and abbreviations are
   read, and a name Finale hides in the score is kept and not printed.
+- **The instrument of a part**, from the id each staff carries (`instUuid`),
+  whatever the staff is called. It decides what plays the part and the range it
+  is checked against. An id that stands for no instrument of Otofu's table
+  (Blank Staff and Mallets among them) leaves the part without one, and so do
+  staves of one part that carry different ids. 32 of the ids were compared with
+  the staves of Finale 25 files; the other 28 are taken from the list of ids
+  alone and are unverified.
 - **Brackets and braces** between instruments, as part groups. A multi-staff
   instrument's own brace is left to the engraver.
 - **Measures.** Metres (the printed one, where a measure states a display
@@ -254,7 +261,8 @@ Each of these is skipped, and the rest of the score reads normally.
 - **Writing `.musx`.** The format is read only.
 - **`.mus`.** Finale's binary format from before `.musx` is not read.
 - **Linked parts.** Only the score's own data is read.
-- **Playback data:** tempo as a number, instruments and human playback.
+- **Playback data:** tempo as a number, the sounds a file assigns to its
+  staves, and human playback.
 
 ### Later
 
@@ -386,8 +394,9 @@ these sources, and from observation.
 - **Public documentation and MIT or CC0 projects**, read for facts:
   - the EnigmaXML documentation of the Project-Attacca project (MIT);
   - `musxdom`, the object model of the `openmusx` project (MIT), for element
-    names, units, defaults and the rules a field follows, and for the list of
-    percussion note types with their General MIDI keys;
+    names, units, defaults and the rules a field follows, for the list of
+    percussion note types with their General MIDI keys, and for the list of
+    instrument ids (`src/musx/dom/InstrumentUuids.h`);
   - `denigma` by the `openmusx` project and its original by Chris Roode (MIT),
     and the `lua-scripts` library of the Finale Lua project (CC0), which
     publish the container's keystream.

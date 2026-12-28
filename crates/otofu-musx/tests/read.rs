@@ -7,10 +7,10 @@ use otofu_format::{Format, Imported, SourceLayout, SourceMeasureNumbers};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, ChordKind, Clef, Direction, DirectionKind, Duration, Enclosure, EndingStop, Event,
-    Fermata, FermataShape, GlissandoLine, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key,
-    LineEnd, Lyric, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind,
-    Pitch, Placement, Rest, SourceBreak, SpannerKind, StemDirection, Step, Syllabic, TimeSignature,
-    Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio,
+    Fermata, FermataShape, GlissandoLine, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id,
+    Instrument, Key, LineEnd, Lyric, Measure, Note, NotePlacement, NoteValue, NoteheadShape,
+    Ornament, OrnamentKind, Pitch, Placement, Rest, SourceBreak, SpannerKind, StemDirection, Step,
+    Syllabic, TimeSignature, Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio,
 };
 use otofu_musx::{FORMAT, MusxError, read_enigma};
 
@@ -2767,4 +2767,32 @@ fn format_reads_musx_and_writes_nothing() {
     assert!(FORMAT.writes().is_empty());
     let error = FORMAT.read(b"not a zip").unwrap_err();
     assert!(error.to_string().contains(".musx"), "{error}");
+}
+
+#[test]
+fn a_staff_knows_its_instrument() {
+    let score = read("instruments").score;
+    // The id says what the staff is, whatever it is called.
+    let solo = &score.parts[0];
+    assert_eq!(solo.name.as_deref(), Some("Solo"));
+    assert_eq!(solo.instrument, Some(Instrument::ClarinetBFlat));
+    // Both staves of the piano carry the same id.
+    assert_eq!(score.parts[4].staves.len(), 2);
+    assert_eq!(score.parts[4].instrument, Some(Instrument::Piano));
+}
+
+#[test]
+fn a_blank_staff_has_no_instrument() {
+    let score = read("instruments").score;
+    // Blank Staff, an id the table does not have, no id at all, and two
+    // staves of one part that disagree.
+    assert_eq!(
+        score.parts[1..4]
+            .iter()
+            .map(|part| part.instrument)
+            .collect::<Vec<_>>(),
+        [None, None, None]
+    );
+    assert_eq!(score.parts[5].staves.len(), 2);
+    assert_eq!(score.parts[5].instrument, None);
 }

@@ -8,8 +8,8 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
     DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, Fingering,
-    GlissandoLine, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LineEnd, Lyric,
-    LyricAlign, Measure, MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape,
+    GlissandoLine, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Instrument, Key, LineEnd,
+    Lyric, LyricAlign, Measure, MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape,
     Ornament, OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score,
     ScoreInfo, SourceBreak, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature,
     TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
@@ -203,9 +203,26 @@ fn declared_parts(root: &Element) -> Vec<Part> {
             staves: Vec::new(),
             spanners: Vec::new(),
             transpose: None,
-            instrument: None,
+            instrument: declared_instrument(element),
         })
         .collect()
+}
+
+/// The instrument a `score-part` states by MusicXML's name for its sound.
+/// `None` unless every `score-instrument` names the same one: a part with
+/// several sounds, as drum parts have, is no single instrument.
+fn declared_instrument(part: &Element) -> Option<Instrument> {
+    let mut sounds = part
+        .children("score-instrument")
+        .map(|instrument| instrument.child_text("instrument-sound"));
+    let sound = sounds.next()??;
+    if !sounds.all(|other| other == Some(sound)) {
+        return None;
+    }
+    Instrument::all()
+        .iter()
+        .find(|row| row.sound_id == Some(sound))
+        .map(|row| row.instrument)
 }
 
 /// The General MIDI drum key of each instrument the part `id` declares, by the

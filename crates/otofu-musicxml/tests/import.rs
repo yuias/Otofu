@@ -7,11 +7,11 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
     DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, GlissandoLine,
-    GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LineEnd, LyricAlign, Note, NotePlacement,
-    NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement, Rest, RollDirection,
-    Score, SourceBreak, Spanner, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
-    TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio,
-    TupletStyle,
+    GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Instrument, Key, LineEnd, LyricAlign, Note,
+    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement, Rest,
+    RollDirection, Score, SourceBreak, Spanner, SpannerKind, StemDirection, Step,
+    TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber,
+    TupletRatio, TupletStyle,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -5428,4 +5428,38 @@ fn writes_the_sign_of_a_note_tied_to_under_another_name() {
         signs(&score.parts[0]),
         [Some(Accidental::Sharp), Some(Accidental::Flat)]
     );
+}
+
+#[test]
+fn an_instrument_sound_is_read() {
+    let sound = |name: &str| {
+        format!("<score-instrument><instrument-sound>{name}</instrument-sound></score-instrument>")
+    };
+    let unsounded =
+        "<score-instrument><instrument-name>Flute</instrument-name></score-instrument>".to_owned();
+    let flute = sound("wind.flutes.flute");
+    let cases = [
+        (flute.clone(), Some(Instrument::Flute)),
+        (flute.repeat(2), Some(Instrument::Flute)),
+        (sound("drum.group.set").repeat(2), Some(Instrument::DrumSet)),
+        // Several sounds, or one beside none, are no single instrument.
+        (flute.clone() + &sound("wind.reed.oboe"), None),
+        (flute.clone() + &unsounded, None),
+        (unsounded.clone() + &flute, None),
+        // Only the exact name counts, and never the instrument's name.
+        (sound("wind.reed.clarinet"), None),
+        (unsounded, None),
+        (
+            "<score-instrument><instrument-sound/></score-instrument>".to_owned(),
+            None,
+        ),
+        (String::new(), None),
+    ];
+    for (declared, expected) in cases {
+        let score = parse(&format!(
+            "<score-partwise><part-list><score-part id=\"P1\"><part-name>Solo</part-name>\
+             {declared}</score-part></part-list></score-partwise>"
+        ));
+        assert_eq!(score.parts[0].instrument, expected, "{declared}");
+    }
 }

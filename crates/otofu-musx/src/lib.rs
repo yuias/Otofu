@@ -22,6 +22,7 @@ mod container;
 mod drums;
 mod enigma;
 mod entries;
+mod instruments;
 mod layout;
 mod marks;
 mod score;

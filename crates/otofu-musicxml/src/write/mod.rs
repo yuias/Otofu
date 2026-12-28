@@ -15,9 +15,9 @@ use std::io::{Cursor, Write};
 
 use otofu_format::SourceLayout;
 use otofu_model::{
-    Accidental, Barline, Beats, Clef, ClefShape, EndingStop, Event, GroupSymbol, Key, Measure,
-    MeasureAttributes, NotePlacement, Part, PartGroup, Score, ScoreInfo, SourceBreak, Staff,
-    TimeSignature, TimeSymbol, Transpose, Voice,
+    Accidental, Barline, Beats, Clef, ClefShape, EndingStop, Event, GroupSymbol, Instrument, Key,
+    Measure, MeasureAttributes, NameLanguage, NotePlacement, Part, PartGroup, Score, ScoreInfo,
+    SourceBreak, Staff, TimeSignature, TimeSymbol, Transpose, Voice,
 };
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event as XmlEvent};
@@ -325,7 +325,7 @@ fn score_part(xml: &mut Xml, part: &Part, id: &str) {
         staves,
         spanners: _,
         transpose: _,
-        instrument: _,
+        instrument,
     } = part;
     xml.open("score-part", &[("id", id)]);
     // The schema requires `part-name`; an empty one reads back as no name.
@@ -397,6 +397,17 @@ fn score_part(xml: &mut Xml, part: &Part, id: &str) {
             (NotePlacement::Unpitched { .. }, None) => unknown = true,
             (NotePlacement::Pitched(_), None) => {}
         }
+    }
+    // A drum part declares its drums instead, one instrument for each.
+    if drums.is_empty()
+        && !unknown
+        && let Some(row) = instrument.map(Instrument::row)
+        && let Some(sound) = row.sound_id
+    {
+        xml.open("score-instrument", &[("id", &format!("{id}-I1"))]);
+        xml.text("instrument-name", &[], row.name(NameLanguage::English));
+        xml.text("instrument-sound", &[], sound);
+        xml.close("score-instrument");
     }
     // A reader takes a part's only instrument for that of every note, so a
     // drum with no known sound needs a second one beside it.

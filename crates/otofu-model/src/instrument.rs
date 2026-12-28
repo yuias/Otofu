@@ -128,6 +128,8 @@ pub struct Row {
     /// Sounding MIDI keys a player is comfortable with. `None` leaves notes
     /// where they are.
     pub range: Option<(u8, u8)>,
+    /// MusicXML's name for the sound, from its list of standard sounds.
+    pub sound_id: Option<&'static str>,
 }
 
 impl Row {
@@ -218,6 +220,7 @@ const fn row(
     transpose: Option<Transpose>,
     program: Option<u8>,
     range: Option<(u8, u8)>,
+    sound_id: Option<&'static str>,
 ) -> Row {
     let [latin, italian] = short;
     Row {
@@ -229,6 +232,7 @@ const fn row(
         transpose,
         program,
         range,
+        sound_id,
     }
 }
 
@@ -246,6 +250,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             OCTAVE_UP,
             Some(72),
             comfortable("D5", "A7"),
+            Some("wind.flutes.flute.piccolo"),
         ),
         row(
             Flute,
@@ -256,6 +261,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(73),
             comfortable("C4", "G6"),
+            Some("wind.flutes.flute"),
         ),
         row(
             AltoFlute,
@@ -266,6 +272,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             FOURTH_DOWN,
             Some(73),
             comfortable("G3", "C6"),
+            Some("wind.flutes.flute.alto"),
         ),
         row(
             SopranoRecorder,
@@ -280,6 +287,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             OCTAVE_UP,
             Some(74),
             comfortable("C5", "A6"),
+            Some("wind.flutes.recorder.soprano"),
         ),
         row(
             AltoRecorder,
@@ -294,6 +302,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(74),
             comfortable("F4", "D6"),
+            Some("wind.flutes.recorder.alto"),
         ),
         row(
             Oboe,
@@ -304,6 +313,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(68),
             comfortable("Bb3", "D6"),
+            Some("wind.reed.oboe"),
         ),
         row(
             EnglishHorn,
@@ -314,6 +324,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             FIFTH_DOWN,
             Some(69),
             comfortable("E3", "A5"),
+            Some("wind.reed.english-horn"),
         ),
         row(
             ClarinetEFlat,
@@ -324,6 +335,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             IN_E_FLAT_ABOVE,
             Some(71),
             comfortable("G3", "Eb6"),
+            Some("wind.reed.clarinet.eflat"),
         ),
         row(
             ClarinetBFlat,
@@ -334,6 +346,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             IN_B_FLAT,
             Some(71),
             comfortable("D3", "Bb5"),
+            Some("wind.reed.clarinet.bflat"),
         ),
         row(
             ClarinetA,
@@ -344,6 +357,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             IN_A,
             Some(71),
             comfortable("C#3", "A5"),
+            Some("wind.reed.clarinet.a"),
         ),
         row(
             BassClarinet,
@@ -354,6 +368,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             NINTH_DOWN,
             Some(71),
             comfortable("D2", "Bb4"),
+            Some("wind.reed.clarinet.bass"),
         ),
         row(
             Bassoon,
@@ -364,6 +379,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(70),
             comfortable("Bb1", "G4"),
+            Some("wind.reed.bassoon"),
         ),
         row(
             Contrabassoon,
@@ -374,6 +390,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             OCTAVE_DOWN,
             Some(70),
             comfortable("Bb0", "G3"),
+            Some("wind.reed.contrabassoon"),
         ),
         row(
             SopranoSax,
@@ -384,6 +401,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             IN_B_FLAT,
             Some(64),
             comfortable("Ab3", "Eb6"),
+            Some("wind.reed.saxophone.soprano"),
         ),
         row(
             AltoSax,
@@ -394,6 +412,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             SIXTH_DOWN,
             Some(65),
             comfortable("Db3", "Ab5"),
+            Some("wind.reed.saxophone.alto"),
         ),
         row(
             TenorSax,
@@ -404,6 +423,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             NINTH_DOWN,
             Some(66),
             comfortable("Ab2", "Eb5"),
+            Some("wind.reed.saxophone.tenor"),
         ),
         row(
             BaritoneSax,
@@ -418,6 +438,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             THIRTEENTH_DOWN,
             Some(67),
             comfortable("Db2", "Ab4"),
+            Some("wind.reed.saxophone.baritone"),
         ),
         row(
             Horn,
@@ -428,6 +449,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             FIFTH_DOWN,
             Some(60),
             comfortable("Bb2", "F5"),
+            Some("brass.french-horn"),
         ),
         row(
             TrumpetBFlat,
@@ -438,6 +460,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             IN_B_FLAT,
             Some(56),
             comfortable("E3", "Bb5"),
+            Some("brass.trumpet.bflat"),
         ),
         row(
             TrumpetC,
@@ -448,6 +471,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(56),
             comfortable("F#3", "C6"),
+            Some("brass.trumpet.c"),
         ),
         // General MIDI has no cornet, flugelhorn or euphonium: the nearest
         // brass stands in.
@@ -460,6 +484,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             IN_B_FLAT,
             Some(56),
             comfortable("E3", "Bb5"),
+            Some("brass.cornet"),
         ),
         row(
             Flugelhorn,
@@ -470,6 +495,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             IN_B_FLAT,
             Some(56),
             comfortable("E3", "G5"),
+            Some("brass.flugelhorn"),
         ),
         row(
             Trombone,
@@ -480,6 +506,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(57),
             comfortable("E2", "Bb4"),
+            Some("brass.trombone"),
         ),
         row(
             BassTrombone,
@@ -490,6 +517,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(57),
             comfortable("Bb1", "G4"),
+            Some("brass.trombone.bass"),
         ),
         row(
             Euphonium,
@@ -500,6 +528,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(58),
             comfortable("E2", "Bb4"),
+            Some("brass.euphonium"),
         ),
         row(
             Tuba,
@@ -510,6 +539,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(58),
             comfortable("F1", "F4"),
+            Some("brass.tuba"),
         ),
         row(
             Timpani,
@@ -520,6 +550,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(47),
             comfortable("D2", "A3"),
+            Some("drum.timpani"),
         ),
         row(
             Glockenspiel,
@@ -530,6 +561,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             TWO_OCTAVES_UP,
             Some(9),
             comfortable("G5", "C8"),
+            Some("pitched-percussion.glockenspiel"),
         ),
         row(
             Xylophone,
@@ -540,6 +572,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             OCTAVE_UP,
             Some(13),
             comfortable("F4", "C8"),
+            Some("pitched-percussion.xylophone"),
         ),
         row(
             Vibraphone,
@@ -550,6 +583,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(11),
             comfortable("F3", "F6"),
+            Some("pitched-percussion.vibraphone"),
         ),
         row(
             Marimba,
@@ -560,6 +594,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(12),
             comfortable("A2", "C7"),
+            Some("pitched-percussion.marimba"),
         ),
         row(
             TubularBells,
@@ -570,6 +605,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(14),
             comfortable("C4", "F5"),
+            Some("pitched-percussion.tubular-bells"),
         ),
         row(
             Instrument::Percussion,
@@ -577,6 +613,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             ["Percussion", "打楽器", "Percussioni"],
             ["Perc.", "Perc."],
             DRUMS,
+            None,
             None,
             None,
             None,
@@ -590,6 +627,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             None,
             None,
+            Some("drum.group.set"),
         ),
         row(
             Harp,
@@ -600,6 +638,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(46),
             comfortable("C1", "G7"),
+            Some("pluck.harp"),
         ),
         row(
             Piano,
@@ -610,6 +649,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(0),
             comfortable("A0", "C8"),
+            Some("keyboard.piano"),
         ),
         row(
             Celesta,
@@ -620,6 +660,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             OCTAVE_UP,
             Some(8),
             comfortable("C4", "C8"),
+            Some("keyboard.celesta"),
         ),
         row(
             Harpsichord,
@@ -630,6 +671,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(6),
             comfortable("F1", "F6"),
+            Some("keyboard.harpsichord"),
         ),
         row(
             Organ,
@@ -640,6 +682,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(19),
             comfortable("C2", "C7"),
+            Some("keyboard.organ"),
         ),
         row(
             ElectricPiano,
@@ -654,6 +697,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(4),
             comfortable("E1", "E7"),
+            Some("keyboard.piano.electric"),
         ),
         row(
             Synthesizer,
@@ -663,6 +707,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             GRAND,
             None,
             Some(81),
+            None,
             None,
         ),
         row(
@@ -674,6 +719,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             OCTAVE_DOWN,
             Some(24),
             comfortable("E2", "E5"),
+            Some("pluck.guitar"),
         ),
         row(
             ElectricGuitar,
@@ -684,6 +730,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             OCTAVE_DOWN,
             Some(27),
             comfortable("E2", "C6"),
+            Some("pluck.guitar.electric"),
         ),
         row(
             ElectricBass,
@@ -694,6 +741,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             OCTAVE_DOWN,
             Some(33),
             comfortable("E1", "G3"),
+            Some("pluck.bass.electric"),
         ),
         row(
             Ukulele,
@@ -704,6 +752,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(24),
             comfortable("C4", "A5"),
+            Some("pluck.ukulele"),
         ),
         row(
             Mandolin,
@@ -714,6 +763,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(24),
             comfortable("G3", "D6"),
+            Some("pluck.mandolin"),
         ),
         row(
             Voice,
@@ -724,6 +774,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(52),
             comfortable("A3", "F5"),
+            Some("voice.vocals"),
         ),
         row(
             Soprano,
@@ -734,6 +785,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(52),
             comfortable("C4", "A5"),
+            Some("voice.soprano"),
         ),
         row(
             MezzoSoprano,
@@ -744,6 +796,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(52),
             comfortable("A3", "F5"),
+            Some("voice.mezzo-soprano"),
         ),
         row(
             Alto,
@@ -754,6 +807,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(52),
             comfortable("G3", "D5"),
+            Some("voice.alto"),
         ),
         row(
             Tenor,
@@ -764,6 +818,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(52),
             comfortable("C3", "A4"),
+            Some("voice.tenor"),
         ),
         row(
             Baritone,
@@ -774,6 +829,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(52),
             comfortable("A2", "F4"),
+            Some("voice.baritone"),
         ),
         row(
             Bass,
@@ -784,6 +840,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(52),
             comfortable("E2", "E4"),
+            Some("voice.bass"),
         ),
         row(
             Violin,
@@ -794,6 +851,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(40),
             comfortable("G3", "B6"),
+            Some("strings.violin"),
         ),
         row(
             Viola,
@@ -804,6 +862,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(41),
             comfortable("C3", "A5"),
+            Some("strings.viola"),
         ),
         row(
             Cello,
@@ -814,6 +873,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             Some(42),
             comfortable("C2", "D5"),
+            Some("strings.cello"),
         ),
         row(
             DoubleBass,
@@ -824,6 +884,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             OCTAVE_DOWN,
             Some(43),
             comfortable("E1", "G3"),
+            Some("strings.contrabass"),
         ),
         row(
             TrebleStaff,
@@ -834,6 +895,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             None,
             None,
             None,
+            None,
         ),
         row(
             BassStaff,
@@ -841,6 +903,7 @@ static TABLE: [Row; Instrument::BassStaff as usize + 1] = {
             ["Bass staff", "ヘ音譜表", "Rigo in chiave di basso"],
             ["", ""],
             BASS,
+            None,
             None,
             None,
             None,

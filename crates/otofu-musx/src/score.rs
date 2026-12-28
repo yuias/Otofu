@@ -12,6 +12,7 @@ use otofu_model::{
 
 use crate::MusxError;
 use crate::enigma::{Element, Enigma};
+use crate::instruments;
 use crate::text;
 
 /// Where a Finale staff lives in the model.
@@ -311,6 +312,15 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
         part.abbreviation = abbreviated.and_then(|block| text::block_text(enigma, block));
         part.print_name = !hidden;
         part.print_abbreviation = !hidden;
+        // Staves of one part that name different ids say nothing certain.
+        let uuid = members[0].1.text_of("instUuid");
+        part.instrument = uuid
+            .filter(|_| {
+                members
+                    .iter()
+                    .all(|(_, spec)| spec.text_of("instUuid") == uuid)
+            })
+            .and_then(instruments::of);
         for (staff_index, &(cmper, spec)) in members.iter().enumerate() {
             let transposition = Transposition::of(spec);
             if staff_index == 0 {

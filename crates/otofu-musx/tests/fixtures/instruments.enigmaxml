@@ -1,0 +1,106 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <options>
+    <clefOptions>
+      <clefDef index="0">
+        <adjust>-10</adjust>
+        <clefChar>38</clefChar>
+        <clefYDisp>-6</clefYDisp>
+      </clefDef>
+    </clefOptions>
+  </options>
+  <others>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="1">
+      <inst>2</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="2">
+      <inst>3</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="3">
+      <inst>4</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="4">
+      <inst>5</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="5">
+      <inst>6</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="6">
+      <inst>7</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="7">
+      <inst>8</inst>
+    </instUsed>
+    <!-- Two staves of one instrument, and two that name different ids. -->
+    <multiStaffInstGroup cmper="1">
+      <staffNum1>5</staffNum1>
+      <staffNum2>6</staffNum2>
+    </multiStaffInstGroup>
+    <multiStaffInstGroup cmper="2">
+      <staffNum1>7</staffNum1>
+      <staffNum2>8</staffNum2>
+    </multiStaffInstGroup>
+    <measSpec cmper="1">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>final</barline>
+    </measSpec>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <instUuid>a16af0c1-8df8-476d-8d74-0d6e1972846b</instUuid>
+      <fullName>1</fullName>
+      <transposition>
+        <keysig>
+          <interval>1</interval>
+          <adjust>2</adjust>
+        </keysig>
+      </transposition>
+    </staffSpec>
+    <staffSpec cmper="2">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <instUuid>54422b22-4627-4100-abbf-064eedc15fe3</instUuid>
+    </staffSpec>
+    <staffSpec cmper="3">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <instUuid>01234567-89ab-cdef-0123-456789abcdef</instUuid>
+    </staffSpec>
+    <staffSpec cmper="4">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <staffSpec cmper="5">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <instUuid>776a2734-3f38-4cac-8fa2-90e62b368ec1</instUuid>
+    </staffSpec>
+    <staffSpec cmper="6">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <instUuid>776a2734-3f38-4cac-8fa2-90e62b368ec1</instUuid>
+    </staffSpec>
+    <staffSpec cmper="7">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <instUuid>776a2734-3f38-4cac-8fa2-90e62b368ec1</instUuid>
+    </staffSpec>
+    <staffSpec cmper="8">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <instUuid>723972d2-a005-492a-b92c-2cb1a6b3f21d</instUuid>
+    </staffSpec>
+    <textBlock cmper="1">
+      <textID>1</textID>
+    </textBlock>
+  </others>
+  <details/>
+  <entries/>
+  <texts>
+    <blockText number="1">^fontTxt(Times,4096)^size(12)^nfx(0)Solo</blockText>
+  </texts>
+</finale>
