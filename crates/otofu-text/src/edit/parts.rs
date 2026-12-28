@@ -6,9 +6,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use otofu_document::Document;
-use otofu_model::{Clef, ClefShape, DirectionKind, Event, GroupSymbol, Id, PartGroup, Score};
-use otofu_session::parts::{self, NewPart, PartRefusal};
+use otofu_document::{Document, Sound};
+use otofu_model::{
+    Beats, Clef, ClefShape, DirectionKind, Event, GroupSymbol, Id, Instrument, NameLanguage,
+    PartGroup, Score, Staff,
+};
+use otofu_session::parts::{self, NewPart, PartRefusal, Parted, metres, rules};
 use otofu_session::{BarChange, Parts};
 
 use super::lost::{Lost, add_lost};
@@ -24,7 +27,8 @@ use crate::show;
 
 /// Carries out a header, `part` or `group` line. What says only what is so
 /// already changes nothing. `said` holds the groups that lines of this script
-/// have named, which a later one does not replace.
+/// have named, which a later one does not replace. `replaced` gets the parts
+/// that `instrument=` gives something else to play.
 pub(super) fn carry(
     work: &mut Work,
     statement: &Statement,
@@ -32,6 +36,7 @@ pub(super) fn carry(
     said: &mut HashSet<Id>,
     metred: &mut Metred,
     lost: &mut Lost,
+    replaced: &mut HashSet<Id>,
 ) -> Result<(), Finding> {
     match statement {
         Statement::Header { field, value } => {
@@ -43,7 +48,7 @@ pub(super) fn carry(
                 .iter()
                 .position(|held| held == id);
             match (held, part) {
-                (Some(at), Some(spec)) => alter(work, at, spec, line, metred, lost),
+                (Some(at), Some(spec)) => alter(work, at, spec, line, metred, lost, replaced),
                 (Some(at), None) => remove(work, at, line, lost),
                 (None, Some(spec)) => add(work, id, spec, line, metred, lost),
                 (None, None) => Err(unknown(work.score(), id, line)),
@@ -116,6 +121,7 @@ struct Said<'a> {
     clefs: Option<&'a [Clef]>,
     short: Option<&'a str>,
     sounds: Option<Interval>,
+    instrument: Option<Instrument>,
     before: Option<&'a str>,
 }
 
@@ -128,6 +134,7 @@ impl<'a> Said<'a> {
                 PartItem::Clefs(_) => {}
                 PartItem::Short(short) => said.short = Some(short),
                 PartItem::Sounds(interval) => said.sounds = Some(*interval),
+                PartItem::Instrument(instrument) => said.instrument = Some(*instrument),
                 PartItem::Before(id) => said.before = Some(id),
             }
         }
@@ -203,13 +210,28 @@ fn add(
         None => score.parts.len(),
     };
     let faulty = faulty_bars(score);
-    let part = NewPart {
+    // What the instrument gives where the line says nothing.
+    let table = said.instrument.map(|instrument| {
+        NewPart::of(
+            instrument,
+            rules::name_language(score, NameLanguage::English),
+        )
+    });
+    let table = table.unwrap_or_else(|| NewPart {
         instrument: None,
+        source_id: String::new(),
+        name: None,
+        short: None,
+        clefs: vec![Clef::TREBLE],
+        transpose: None,
+    });
+    let part = NewPart {
         source_id: id.to_string(),
-        name: spec.name.as_deref().and_then(filled),
-        short: said.short.and_then(filled),
-        clefs: said.clefs.unwrap_or(&[Clef::TREBLE]).to_vec(),
-        transpose: said.sounds.and_then(build::transpose_of),
+        name: spec.name.as_deref().map_or(table.name, filled),
+        short: said.short.map_or(table.short, filled),
+        clefs: said.clefs.map_or(table.clefs, <[Clef]>::to_vec),
+        transpose: said.sounds.map_or(table.transpose, build::transpose_of),
+        instrument: table.instrument,
     };
     let before = score.clone();
     let put = change_parts(work, line, |score| parts::put_in(score, at, part, &faulty))?;
@@ -312,6 +334,7 @@ fn alter(
     line: usize,
     metred: &mut Metred,
     lost: &mut Lost,
+    replaced: &mut HashSet<Id>,
 ) -> Result<(), Finding> {
     let said = Said::of(spec);
     let score = work.score();
@@ -329,6 +352,40 @@ fn alter(
         }
         None => None,
     };
+    // What it played before the line. A part that plays the instrument named
+    // already is left as it is, with its number and clefs, and at most has the
+    // instrument written down.
+    let had = parts::played(score, at);
+    let instrument = said.instrument.filter(|&new| had != Some(new));
+    let stated = said
+        .instrument
+        .filter(|&new| had == Some(new) && part.instrument.is_none());
+    if let (Some(new), Some(clefs)) = (instrument, said.clefs)
+        && clefs.len() != new.row().clefs.len()
+    {
+        let staves = |count: usize| match count {
+            1 => "1 staff".to_string(),
+            _ => format!("{count} staves"),
+        };
+        let message = format!(
+            "{} has {} and clefs= names {}: leave clefs= out",
+            form::instrument_name(new),
+            staves(new.row().clefs.len()),
+            clefs.len()
+        );
+        return Err(script_error("bad-item", line, message));
+    }
+    let sounded = part.transpose;
+
+    // The instrument first, so that what else the line says wins over it.
+    if let Some(new) = instrument {
+        change_instrument(work, at, new, line, metred, lost)?;
+        if parts::played(work.score(), at) != had {
+            replaced.insert(work.score().parts[at].id);
+        }
+    }
+
+    let part = &work.score().parts[at];
     // Another number of staves, or to or from percussion.
     let mut staves = None;
     let mut clefs = Vec::new();
@@ -356,13 +413,26 @@ fn alter(
     let short = said.short.map(filled);
     let short =
         short.filter(|short| *short != part.abbreviation.clone().filter(|held| !held.is_empty()));
-    // The staves first, since this alone can be refused.
     if let Some(new) = staves {
         change_staves(work, at, new, line, metred, lost)?;
     }
-    if name.is_some() || short.is_some() {
+    if name.is_some() || short.is_some() || stated.is_some() {
+        // A new name that reads as an instrument is left to say it; under any
+        // other the part keeps the one it had.
+        let keeps = name
+            .as_ref()
+            .filter(|_| said.instrument.is_none())
+            .map(|name| {
+                let reads = name
+                    .as_deref()
+                    .is_some_and(|name| Instrument::from_name(name, None).is_some());
+                had.filter(|_| !reads)
+            });
         change_parts(work, line, |score| {
             let part = &mut score.parts[at];
+            if let Some(keeps) = keeps.or(stated.map(Some)) {
+                part.instrument = keeps;
+            }
             // The printed form of a name goes before the name itself.
             if let Some(name) = name {
                 part.name = name;
@@ -402,35 +472,41 @@ fn alter(
         let held = work.score().parts[at].transpose;
         let new = build::transpose_of(interval);
         if held.and_then(Interval::of) != new.and_then(Interval::of) {
-            let events = || {
-                work.score().parts[at]
-                    .staves
-                    .iter()
-                    .flat_map(|staff| &staff.measures)
-                    .flat_map(|measure| &measure.voices)
-                    .flat_map(|voice| &voice.events)
-            };
-            let sung = events().any(|event| matches!(event, Event::Chord(_)));
-            let named = events()
-                .flat_map(Event::directions)
-                .any(|direction| matches!(direction.kind, DirectionKind::Harmony(_)));
             change_parts(work, line, |score| parts::retranspose(score, at, new))?;
-            if sung || named {
-                // Chord names are put over a part to be read with another as
-                // often as with its own notes, so where they went is said.
-                let what = match named {
-                    true => format!(
-                        "its notes, key signatures and chord names are written anew for \
-                         sounds={interval}, so that it sounds as before: the chord names are now \
-                         in its written pitch"
-                    ),
-                    false => format!(
-                        "its notes and key signatures are written anew for sounds={interval}, so \
-                         that it sounds as before"
-                    ),
-                };
-                lost.push(told("respelled", Some(&id), what));
-            }
+        }
+    }
+    // Said once for the line, whether `sounds=` or `instrument=` brought it
+    // about.
+    let part = &work.score().parts[at];
+    let now = part.transpose.and_then(Interval::of);
+    if now != sounded.and_then(Interval::of) {
+        let interval = now.unwrap_or(Interval::UNISON);
+        let events = || {
+            part.staves
+                .iter()
+                .flat_map(|staff| &staff.measures)
+                .flat_map(|measure| &measure.voices)
+                .flat_map(|voice| &voice.events)
+        };
+        let sung = events().any(|event| matches!(event, Event::Chord(_)));
+        let named = events()
+            .flat_map(Event::directions)
+            .any(|direction| matches!(direction.kind, DirectionKind::Harmony(_)));
+        if sung || named {
+            // Chord names are put over a part to be read with another as often
+            // as with its own notes, so where they went is said.
+            let what = match named {
+                true => format!(
+                    "its notes, key signatures and chord names are written anew for \
+                     sounds={interval}, so that it sounds as before: the chord names are now in \
+                     its written pitch"
+                ),
+                false => format!(
+                    "its notes and key signatures are written anew for sounds={interval}, so that \
+                     it sounds as before"
+                ),
+            };
+            lost.push(told("respelled", Some(&id), what));
         }
     }
 
@@ -466,22 +542,104 @@ fn change_staves(
     lost: &mut Lost,
 ) -> Result<(), Finding> {
     let before = work.score().clone();
-    let held = before.parts[at].staves.len();
     let faulty = faulty_bars(&before);
     // A refusal leaves the copy, and so the score, as it was.
     let parted = change_parts(work, line, |score| {
         parts::set_staves(score, at, clefs, &faulty)
     })?
-    .map_err(|refusal| {
-        let why = match refusal {
-            PartRefusal::Drums => {
-                "a part with notes does not change to or from percussion; add a new part"
-            }
-            PartRefusal::LastPart | PartRefusal::Gone => "the staves of this part cannot change",
-        };
-        script_error("bad-item", line, why)
-    })?;
+    .map_err(|refusal| staves_refused(refusal, line))?;
+    tell_parted(work, at, &before, parted, metred, lost);
+    Ok(())
+}
 
+/// Makes the part at `at` one of `instrument`, as the editors do, and says what
+/// went and what moved.
+fn change_instrument(
+    work: &mut Work,
+    at: usize,
+    instrument: Instrument,
+    line: usize,
+    metred: &mut Metred,
+    lost: &mut Lost,
+) -> Result<(), Finding> {
+    let before = work.score().clone();
+    let language = rules::name_language(&before, NameLanguage::English);
+    let made = change_parts(work, line, |score| {
+        parts::change_to(score, at, instrument, language)
+    })?
+    .map_err(|refusal| staves_refused(refusal, line))?;
+    tell_parted(work, at, &before, made.parted, metred, lost);
+    // The clefs the part changed to go with the clef it started in.
+    let after = work.score();
+    let id = &place::part_ids(after)[at];
+    let staves = before.parts[at].staves.iter().zip(&after.parts[at].staves);
+    for (number, (was, is)) in staves.enumerate() {
+        let kept = clef_change_bars(is);
+        for bar in clef_change_bars(was) {
+            if !kept.contains(&bar) {
+                let finding = Finding::hint("lost", "a clef change of the bar");
+                let mut finding = finding.at_bar(&before, bar);
+                finding.part = Some(id.clone());
+                finding.staff = (before.parts[at].staves.len() > 1).then_some(number + 1);
+                lost.push((finding, None));
+            }
+        }
+    }
+    if made.octaves != 0 {
+        let count = made.octaves.unsigned_abs();
+        let what = format!(
+            "its notes are moved {count} {} {}, into the range of {}",
+            if count == 1 { "octave" } else { "octaves" },
+            if made.octaves < 0 { "down" } else { "up" },
+            form::instrument_name(instrument)
+        );
+        let id = &place::part_ids(work.score())[at];
+        lost.push(told("respelled", Some(id), what));
+    }
+    Ok(())
+}
+
+/// The bars, counted from 0, in which the clef of `staff` changes after its
+/// start.
+fn clef_change_bars(staff: &Staff) -> Vec<usize> {
+    let start = Beats::from_integer(0);
+    metres(staff)
+        .iter()
+        .zip(&staff.measures)
+        .enumerate()
+        .filter(|&(bar, (time, measure))| {
+            measure.closing_clef.is_some()
+                || bar > 0 && measure.attributes.clef.is_some()
+                || measure
+                    .clef_changes(time)
+                    .iter()
+                    .any(|&(onset, _)| bar > 0 || onset > start)
+        })
+        .map(|(bar, _)| bar)
+        .collect()
+}
+
+fn staves_refused(refusal: PartRefusal, line: usize) -> Finding {
+    let why = match refusal {
+        PartRefusal::Drums => {
+            "a part with notes does not change to or from percussion; add a new part"
+        }
+        PartRefusal::LastPart | PartRefusal::Gone => "the staves of this part cannot change",
+    };
+    script_error("bad-item", line, why)
+}
+
+/// Says what became of the staves of the part at `at`, which `before` is the
+/// score of, and notes the bars in which those added rest short.
+fn tell_parted(
+    work: &mut Work,
+    at: usize,
+    before: &Score,
+    parted: Parted,
+    metred: &mut Metred,
+    lost: &mut Lost,
+) {
+    let held = before.parts[at].staves.len();
     let after = work.score();
     for staff in after.parts[at].staves.iter().skip(held) {
         metred.short.extend(
@@ -515,8 +673,7 @@ fn change_staves(
     if parted.returned {
         lose("the drawing of its notes on a staff that parted from theirs".to_string());
     }
-    lose_marks(lost, &before, parted.homeless);
-    Ok(())
+    lose_marks(lost, before, parted.homeless);
 }
 
 /// Adds a group, or gives a name to the one there is. It takes the place of the
@@ -615,6 +772,7 @@ fn group(
         _ => None,
     };
     let gone: HashSet<Id> = replaced.iter().map(|group| group.id).collect();
+    let sung = symbol == GroupSymbol::Bracket && build::over_singers(score, first, end);
     let group = PartGroup {
         id: Id::UNASSIGNED,
         first,
@@ -627,7 +785,7 @@ fn group(
         abbreviation: held.as_ref().and_then(|held| held.abbreviation.clone()),
         barline: held
             .as_ref()
-            .map_or(symbol != GroupSymbol::Line, |held| held.barline),
+            .map_or(symbol != GroupSymbol::Line && !sung, |held| held.barline),
     };
     change_parts(work, line, |score| {
         let at = score
@@ -647,19 +805,28 @@ fn group(
     Ok(())
 }
 
-/// What the user chose for a part that the script took away, and that goes
-/// with it: [`otofu_session::follow_parts`] takes it out of the document.
-pub(super) fn follow(document: &Document, before: &Score, after: &Score) -> Vec<Finding> {
+/// What the user chose for a part that the script took away, or gave another
+/// instrument among `replaced`, and that goes with that.
+pub(super) fn follow(
+    document: &Document,
+    before: &Score,
+    after: &Score,
+    replaced: &HashSet<Id>,
+) -> Vec<Finding> {
     let has = |id: Id| after.parts.iter().any(|part| part.id == id);
     let mut notes = Vec::new();
     for (part, name) in before.parts.iter().zip(place::part_ids(before)) {
-        if has(part.id) {
-            continue;
-        }
         let mut lose = |what: &str| {
             let (finding, _) = told("lost", Some(&name), what);
             add_lost(&mut notes, finding);
         };
+        if has(part.id) {
+            let chosen = |sound: &Sound| sound.part == part.id && sound.program.is_some();
+            if replaced.contains(&part.id) && document.sounds.iter().any(chosen) {
+                lose("the sound chosen for it");
+            }
+            continue;
+        }
         if document.sounds.iter().any(|sound| sound.part == part.id) {
             lose("the instrument and volume chosen for it");
         }

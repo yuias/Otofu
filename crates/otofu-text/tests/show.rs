@@ -2,11 +2,13 @@
 
 use otofu_model::{
     Barline, Beats, Chord, ChordKind, Clef, Direction, DirectionKind, Duration, Event, Grace,
-    Hairpin, Harmony, HarmonyNote, Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue,
-    Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, Syllabic, TimeSignature,
-    Transpose, TupletRatio, Voice,
+    Hairpin, Harmony, HarmonyNote, Instrument, Lyric, LyricAlign, Measure, Note, NotePlacement,
+    NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, Syllabic,
+    TimeSignature, Transpose, TupletRatio, Voice,
 };
-use otofu_text::show;
+use otofu_session::parts::played;
+use otofu_text::form::{PartItem, instruments};
+use otofu_text::{from_text, show};
 
 fn chord(step: Step, alter: i8, octave: i8, value: NoteValue) -> Chord {
     Chord::single(Pitch::new(step, alter, octave), Duration::new(value))
@@ -520,4 +522,94 @@ fn show_writes_technique_words_and_positions_with_their_note() {
         lines[1].contains("pizz.") && lines[1].contains("VII"),
         "{lines:?}"
     );
+}
+
+/// The score of the script `show` writes, which shows the same when asked.
+fn shown_and_built(score: &Score) -> (String, Score) {
+    let text = show(score, 0..score.measure_count(), &[]);
+    let built = from_text(&text).unwrap_or_else(|findings| panic!("{findings:?}\n{text}"));
+    assert_eq!(show(&built, 0..built.measure_count(), &[]), text);
+    (text, built)
+}
+
+/// The instrument, sound of the notes and names of each part.
+fn played_by(score: &Score) -> Vec<String> {
+    (0..score.parts.len())
+        .map(|at| {
+            let part = &score.parts[at];
+            format!(
+                "{:?} {:?} {:?} {:?}",
+                played(score, at),
+                part.transpose,
+                part.name,
+                part.abbreviation
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn instrument_item_round_trips() {
+    // A part called Melody, one in concert pitch of an instrument that
+    // transposes, one without any name, and a choir's bass, which its name alone
+    // would make the string bass.
+    let mut held = from_text(
+        "part M \"Melody\" short=\"\"\npart C \"Solo\" short=\"S.\"\npart N\n\
+         part B \"Bass\" clefs=bass\nbar 1\nM: C5/1\nC: C5/1\nN: C5/1\nB: C3/1\n",
+    )
+    .expect("sound");
+    for (part, instrument) in [
+        (0, Instrument::Flute),
+        (1, Instrument::ClarinetBFlat),
+        (2, Instrument::Violin),
+        (3, Instrument::Bass),
+    ] {
+        held.parts[part].instrument = Some(instrument);
+    }
+    let (text, built) = shown_and_built(&held);
+    for line in [
+        "part M \"Melody\" clefs=treble short=\"\" instrument=\"Flute\"",
+        "part C \"Solo\" clefs=treble short=\"S.\" sounds=+P1 instrument=\"Clarinet in Bb\"",
+        "part N \"\" clefs=treble short=\"\" instrument=\"Violin\"",
+        "part B \"Bass\" clefs=bass short=\"\" instrument=\"Bass\"",
+    ] {
+        assert!(text.contains(&format!("{line}\n")), "{line}\n{text}");
+    }
+    assert_eq!(played_by(&built), played_by(&held));
+
+    // Each instrument is read back from what `show` writes of it.
+    for instrument in instruments() {
+        let written = PartItem::Instrument(instrument).to_string();
+        let built = from_text(&format!("part P \"Melody\" {written}\nbar 1\n")).expect(&written);
+        assert_eq!(built.parts[0].instrument, Some(instrument), "{written}");
+        let (text, again) = shown_and_built(&built);
+        assert!(text.contains(&written), "{written}\n{text}");
+        assert_eq!(played_by(&again), played_by(&built), "{written}");
+    }
+}
+
+#[test]
+fn instrument_item_is_left_out_where_the_name_says_it() {
+    let built = from_text(
+        "part F instrument=Flute\npart C instrument=\"Clarinet in Bb\"\n\
+         part P instrument=Piano\npart V \"Violin II\" instrument=Violin\n\
+         part D instrument=\"Drum Set\"\nbar 1\n",
+    )
+    .expect("sound");
+    let (text, again) = shown_and_built(&built);
+    assert!(!text.contains("instrument="), "{text}");
+    assert_eq!(played_by(&again), played_by(&built));
+}
+
+#[test]
+fn a_bracket_over_singers_has_no_bar_lines_through() {
+    let choir = "part S instrument=Soprano\npart A instrument=Alto\n\
+                 part V instrument=Violin\npart C instrument=Cello\n\
+                 group bracket S-A\ngroup bracket V-C\nbar 1\n";
+    let built = from_text(choir).expect("sound");
+    let through: Vec<bool> = built.groups.iter().map(|group| group.barline).collect();
+    assert_eq!(through, [false, true]);
+    let (_, again) = shown_and_built(&built);
+    assert_eq!(again.groups.len(), 2);
+    assert!(!again.groups[0].barline);
 }

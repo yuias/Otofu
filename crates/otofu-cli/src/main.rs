@@ -83,6 +83,9 @@ enum Command {
     Edit(text::EditArgs),
     /// Print how to write a score as text, check it, change it and look at it.
     Guide,
+    /// Print the instruments that a part line of the text form can name, with
+    /// their clefs and transpositions.
+    Instruments,
 }
 
 #[derive(Debug, Args)]
@@ -502,6 +505,7 @@ fn main() -> Result<()> {
         Command::Show(args) => text::show(args),
         Command::Edit(args) => text::edit(args),
         Command::Guide => text::guide(),
+        Command::Instruments => text::instruments(),
     }
 }
 

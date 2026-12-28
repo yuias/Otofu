@@ -10,10 +10,11 @@ use otofu_model::score::host_rank;
 use otofu_model::{
     Arpeggio, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionAlign, DirectionKind,
     Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, Fingering, Grace, GroupSymbol,
-    Hairpin, Harmony, Id, Key, Lyric, LyricAlign, Measure, MeasureAttributes, Note, Ornament, Part,
-    PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, Syllabic,
-    TimeSignature, Transpose, Tremolo, TupletRatio, Voice,
+    Hairpin, Harmony, Id, Instrument, Key, Lyric, LyricAlign, Measure, MeasureAttributes,
+    NameLanguage, Note, Ornament, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo,
+    Spanner, SpannerKind, Staff, Syllabic, TimeSignature, Transpose, Tremolo, TupletRatio, Voice,
 };
+use otofu_session::parts::{NewPart, rules};
 
 use crate::drums::{self, Tone};
 use crate::finding::Finding;
@@ -513,6 +514,7 @@ struct PartDraft {
     short: Option<String>,
     clefs: Vec<Clef>,
     transpose: Option<Transpose>,
+    instrument: Option<Instrument>,
     /// Its line was not all read, so its staves are not known.
     broken: bool,
 }
@@ -698,6 +700,39 @@ fn script_error(code: &'static str, line: usize, message: impl Into<String>) -> 
     finding
 }
 
+/// Whether a bracket over the parts `first..end` is one over singers, which has
+/// no bar lines through it. No line of the form says so.
+pub(crate) fn over_singers(score: &Score, first: usize, end: usize) -> bool {
+    rules::brackets(score)
+        .iter()
+        .any(|drawn| !drawn.barline && (drawn.first, drawn.end) == (first, end))
+}
+
+/// Gives each part of an instrument the names its line does not say, in the
+/// language of the names that other lines do say. An empty name is none.
+fn name_parts(parts: &mut [PartDraft]) {
+    let named = Score {
+        parts: parts
+            .iter()
+            .map(|part| Part {
+                name: part.name.clone(),
+                ..Part::default()
+            })
+            .collect(),
+        ..Score::default()
+    };
+    let language = rules::name_language(&named, NameLanguage::English);
+    for part in parts {
+        if let Some(instrument) = part.instrument {
+            let table = NewPart::of(instrument, language);
+            part.name = part.name.take().or(table.name);
+            part.short = part.short.take().or(table.short);
+        }
+        part.name.take_if(|name| name.is_empty());
+        part.short.take_if(|short| short.is_empty());
+    }
+}
+
 /// Sorts the statements of `script` into parts and bars.
 fn draft<'a>(
     script: &'a Script,
@@ -753,20 +788,24 @@ fn draft<'a>(
                     ));
                     continue;
                 };
+                // What the line leaves out is filled in once every part is
+                // known: the names follow the language of the others.
                 let mut draft = PartDraft {
                     id: id.clone(),
                     name: part.name.clone(),
                     short: None,
-                    clefs: vec![Clef::TREBLE],
+                    clefs: Vec::new(),
                     transpose: None,
+                    instrument: None,
                     broken: broken_lines.contains(&number),
                 };
+                let mut sounds = None;
                 for item in &part.items {
                     match item {
-                        PartItem::Clefs(clefs) if !clefs.is_empty() => draft.clefs.clone_from(clefs),
-                        PartItem::Clefs(_) => {}
+                        PartItem::Clefs(clefs) => draft.clefs.clone_from(clefs),
                         PartItem::Short(short) => draft.short = Some(short.clone()),
-                        PartItem::Sounds(interval) => draft.transpose = transpose_of(*interval),
+                        PartItem::Sounds(interval) => sounds = Some(transpose_of(*interval)),
+                        PartItem::Instrument(instrument) => draft.instrument = Some(*instrument),
                         PartItem::Before(_) => findings.push(script_error(
                             "bad-item",
                             number,
@@ -774,6 +813,11 @@ fn draft<'a>(
                         )),
                     }
                 }
+                let row = draft.instrument.map(Instrument::row);
+                if draft.clefs.is_empty() {
+                    draft.clefs = row.map_or(&[Clef::TREBLE][..], |row| row.clefs).to_vec();
+                }
+                draft.transpose = sounds.unwrap_or_else(|| row.and_then(|row| row.transpose));
                 drafts.parts.push(draft);
             }
             Statement::Group {
@@ -915,6 +959,7 @@ fn draft<'a>(
         }
     }
 
+    name_parts(&mut drafts.parts);
     let known: Vec<&str> = drafts.parts.iter().map(|part| part.id.as_str()).collect();
     for (symbol, range, name, line) in groups {
         // Ids may hold dashes themselves.
@@ -1081,6 +1126,7 @@ impl Assembly<'_> {
                 name: part.name.clone(),
                 abbreviation: part.short.clone(),
                 transpose: part.transpose,
+                instrument: part.instrument,
                 staves: part.clefs.iter().map(|_| Staff::new(Vec::new())).collect(),
                 ..Part::default()
             })
@@ -1804,6 +1850,14 @@ impl Assembly<'_> {
             part.spanners = spanners;
         }
         score.assign_ids();
+
+        for at in 0..score.groups.len() {
+            let group = &score.groups[at];
+            if group.symbol == GroupSymbol::Bracket && over_singers(&score, group.first, group.end)
+            {
+                score.groups[at].barline = false;
+            }
+        }
 
         score.read_signs(|note, needed| note.accidental = needed);
         for (&(bar, at), line) in &self.written {

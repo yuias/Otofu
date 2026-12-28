@@ -7,8 +7,9 @@ use std::fmt;
 
 use otofu_model::score::{SIGN_WORDS, is_dynamic_name};
 use otofu_model::{
-    Articulation, Barline, Beats, BreathShape, CaesuraShape, Clef, ClefShape, GroupSymbol,
-    NoteValue, OrnamentKind, Pitch, Step, TimeSignature, TimeSymbol, Transpose, TupletRatio,
+    Articulation, Barline, Beats, BreathShape, CaesuraShape, Clef, ClefShape, Family, GroupSymbol,
+    Instrument, NameLanguage, NoteValue, OrnamentKind, Pitch, Step, TimeSignature, TimeSymbol,
+    Transpose, TupletRatio,
 };
 
 use crate::drums;
@@ -167,7 +168,89 @@ pub enum PartItem {
     Short(String),
     /// How the part sounds against what is written.
     Sounds(Interval),
+    Instrument(Instrument),
     Before(String),
+}
+
+/// An instrument's name as the form writes it, which needs no sign that a
+/// keyboard lacks.
+pub fn instrument_name(instrument: Instrument) -> String {
+    instrument
+        .row()
+        .name(NameLanguage::English)
+        .replace('♭', "b")
+}
+
+/// A name as it is compared with those of the instruments.
+fn folded(name: &str) -> String {
+    name.replace('♭', "b")
+        .chars()
+        .filter(|held| held.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// The instruments `instrument=` takes: all but the plain staves, which are
+/// what `clefs=` says.
+pub fn instruments() -> impl Iterator<Item = Instrument> {
+    Instrument::all()
+        .iter()
+        .filter(|row| row.family != Family::Staves)
+        .map(|row| row.instrument)
+}
+
+/// The instrument `name` is: its English name, spaces, signs and capitals
+/// aside, or that without the key where one instrument alone is so called, as
+/// "Horn". `Err` holds the ones it may have meant.
+pub fn instrument_named(name: &str) -> Result<Instrument, Vec<Instrument>> {
+    let wanted = folded(name);
+    if let Some(found) = instruments().find(|&held| folded(&instrument_name(held)) == wanted) {
+        return Ok(found);
+    }
+    let keyless: Vec<Instrument> = instruments()
+        .filter(|&held| {
+            instrument_name(held)
+                .split_once(" in ")
+                .is_some_and(|(base, _)| folded(base) == wanted)
+        })
+        .collect();
+    if let [only] = keyless[..] {
+        return Ok(only);
+    }
+    // What the name of a part would be read as comes first: "Alto Sax", or a
+    // name of another language. A "Trumpet" is taken for the B flat one.
+    let b_flat = Instrument::ClarinetBFlat.row().transpose;
+    let mut near: Vec<Instrument> = Instrument::from_name(name, b_flat).into_iter().collect();
+    let holds = |held: &Instrument| {
+        let own = folded(&instrument_name(*held));
+        !wanted.is_empty() && (own.contains(&wanted) || wanted.contains(&own))
+    };
+    let read = near.first().copied();
+    near.extend(instruments().filter(|held| Some(*held) != read && holds(held)));
+    if near.is_empty() {
+        near = instruments().collect();
+        near.sort_by_key(|&held| edits(&wanted, &folded(&instrument_name(held))));
+        near.truncate(3);
+    }
+    near.truncate(4);
+    Err(near)
+}
+
+/// How many letters have to be changed, put in or taken out to make `one` into
+/// `other`.
+fn edits(one: &str, other: &str) -> usize {
+    let other: Vec<char> = other.chars().collect();
+    let mut row: Vec<usize> = (0..=other.len()).collect();
+    for (at, letter) in one.chars().enumerate() {
+        let mut corner = row[0];
+        row[0] = at + 1;
+        for (place, &held) in other.iter().enumerate() {
+            let changed = corner + usize::from(held != letter);
+            corner = row[place + 1];
+            row[place + 1] = changed.min(corner + 1).min(row[place] + 1);
+        }
+    }
+    row[other.len()]
 }
 
 /// The clefs the form has names for.
@@ -217,6 +300,13 @@ pub struct Interval {
 }
 
 impl Interval {
+    /// What `sounds=` says of a part that sounds as written.
+    pub const UNISON: Self = Self {
+        down: false,
+        quality: 'P',
+        number: 1,
+    };
+
     /// `None` for a unison, and for an interval that is doubly augmented or
     /// diminished.
     pub fn of(transpose: Transpose) -> Option<Self> {
@@ -772,6 +862,9 @@ impl fmt::Display for PartItem {
             }
             Self::Short(short) => write!(out, "short={}", quoted(short)),
             Self::Sounds(interval) => write!(out, "sounds={interval}"),
+            Self::Instrument(instrument) => {
+                write!(out, "instrument={}", quoted(&instrument_name(*instrument)))
+            }
             Self::Before(id) => write!(out, "before={id}"),
         }
     }
@@ -2224,6 +2317,48 @@ impl Reader {
                 };
                 self.fault("bad-item", format!("no spaces around =: {key}={written}"));
             }
+            // As with a name, the words that belong to it are one fault.
+            if key == "instrument" && given && !string {
+                let mut name = value.clone().unwrap_or_default();
+                let mut more = false;
+                loop {
+                    let before = cursor.rest;
+                    let word = cursor.word();
+                    if word.is_empty() || word.contains('=') {
+                        cursor.rest = before;
+                        break;
+                    }
+                    name = format!("{name} {word}");
+                    more = true;
+                }
+                if more {
+                    let message = format!(
+                        "write the instrument in quotes: instrument={}",
+                        quoted(&name)
+                    );
+                    self.fault("bad-item", message);
+                    continue;
+                }
+            }
+            if let ("instrument", Some(value)) = (key, value.as_deref()) {
+                match instrument_named(value) {
+                    Ok(instrument) => part.items.push(PartItem::Instrument(instrument)),
+                    Err(near) => {
+                        let near: Vec<String> = near
+                            .into_iter()
+                            .map(|held| quoted(&instrument_name(held)))
+                            .collect();
+                        let message = format!(
+                            "there is no instrument {}; the nearest: {}; \
+                             `otofu instruments` lists them all",
+                            quoted(value),
+                            near.join(", ")
+                        );
+                        self.fault("bad-item", message);
+                    }
+                }
+                continue;
+            }
             let item = match (key, value.as_deref()) {
                 ("clefs", Some(value)) => value
                     .split(',')
@@ -2284,8 +2419,9 @@ impl Reader {
                             said
                         }
                         _ => format!(
-                            "a part line takes a name in quotes, clefs=, short=, sounds= and \
-                             before=, or none alone, which takes the part out; not \"{key}\""
+                            "a part line takes a name in quotes, clefs=, short=, sounds=, \
+                             instrument= and before=, or none alone, which takes the part out; \
+                             not \"{key}\""
                         ),
                     };
                     self.fault("bad-item", message);

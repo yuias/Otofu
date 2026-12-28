@@ -85,7 +85,7 @@ with those bars; it also takes `--page 2`, `--part P1` and `--paper letter`.
 | Line | Form |
 | --- | --- |
 | Header | `title` `subtitle` `composer` `arranger` `lyricist` `copyright`, then `"text"`; a quote inside is written twice |
-| Part, before the bars | `part ID "Name" clefs=treble,bass short="Pno." sounds=-M2`. One clef a staff: `treble` `bass` `alto` `tenor` `percussion` `treble-8` `treble+8` `bass-8` `bass+8`. The ID is yours: letters, digits, `_`, `-` |
+| Part, before the bars | `part ID "Name" clefs=treble,bass short="Pno." sounds=-M2`. One clef a staff: `treble` `bass` `alto` `tenor` `percussion` `treble-8` `treble+8` `bass-8` `bass+8`. The ID is yours: letters, digits, `_`, `-`. `instrument="Oboe"` fills in what is left out (`otofu instruments` lists them all) |
 | Group | `group bracket Vn-Vc "Strings"`; also `brace`, `line` |
 | Bar | `bar 1 key=G time=3/4`. Bars count from 1, or 0 for a pickup |
 | Voice | `P1:` for a part of one staff, `P1.1:` `P1.2:` for its staves; a second voice is `P1v2:`, `P1.2v2:` |
@@ -98,7 +98,8 @@ in 6/8, beat 4 is the fourth eighth.
 
 **Transposing parts**: `key=` is the concert key; the notes are written as the player reads them.
 `sounds=` runs from written to sounding: `-M2` B flat clarinet or trumpet, `-m3` A clarinet, `-M6`
-alto sax, `-M9` tenor sax, `-P5` horn in F, `-P8` double bass. Chord names over such a part are in
+alto sax, `-M9` tenor sax, `-P5` horn in F, `-P8` double bass. `instrument=` sets `sounds=` for you
+(`"Clarinet in Bb"` is `-M2`). Chord names over such a part are in
 its written pitch too, so put concert ones on the piano.
 
 ### Items on the bar line
@@ -199,11 +200,12 @@ Verbs, titles, `part` and `group` lines take no `bar` line.
 | `transpose all -M2 with-key` | the whole piece a tone down, key signatures too |
 | `transpose 5-8 P1 +M3` | notes and chord names of those bars and staves (none named: all); the key stays |
 | `title "New"`, `composer none` | sets a title line, or takes it off |
-| `part Vc "Cello" clefs=bass short="Vc."` | a new id adds a part at the end; `before=Va` puts it above Va |
+| `part Vc instrument="Cello"` | a new id adds a part at the end; `before=Va` puts it above Va |
 | `part Vc before=Va` | moves Vc above Va, its music with it; `before=none` puts it last |
 | `part P1 "Vocals" short="Vo."` | renames; `short=` is the name beside later systems |
-| `part Va clefs=alto` | the clef the part starts in; notes keep their pitch |
+| `part Va clefs=alto` | the clefs it starts in, one a staff; notes keep their pitch. More clefs than it has add staves of rests. With fewer, a staff with music becomes a part below |
 | `part Cl sounds=-M2` | writes notes, chord names and keys anew to sound the same; `sounds=+P1` is concert pitch |
+| `part Fl instrument="Tuba"` | makes it a tuba: clef, `sounds=` and names follow, and it sounds the same, moved by octaves if out of range. Send it alone: a name, `clefs=`, `short=` or `sounds=` on the line stays as written |
 | `part P1 none` | takes the part out |
 | `group bracket Vn-Vc "Strings"` | adds a group, or names the one there |
 
@@ -245,8 +247,8 @@ P.2: C3/1
 The minuet for clarinet and cello:
 
 ```edit
-part Cl "Clarinet in Bb" short="Cl." sounds=-M2
-part Vc "Cello" clefs=bass short="Vc."
+part Cl instrument="Clarinet in Bb"
+part Vc instrument="Cello"
 group bracket Cl-Vc
 copy 1-4 P1.1 to 1 Cl
 copy 1-4 P1.2 to 1 Vc
@@ -257,7 +259,6 @@ Vc: G3/2 A3/4
 
 - A score keeps one part at least, so add before you take out. A new last part stands outside a
   group: send the group line again.
-- A part cannot be given another number of staves: add a new one, copy, take out the old.
 - After a pickup, copy from bar 0. Chords are copied as they are: write anew the bars where one note
   must do, as bar 1 here.
 
@@ -294,7 +295,7 @@ Put the first error right first, as others may follow from it, and send the whol
 | `refused` | the score cannot take the change, as the message says; send fewer bars to find which |
 | `filled` | hint: rests were put into a pickup or a short last bar that is one no more |
 | `lost` | hint: this went with the edit; tell the person. `--dry-run` shows it first |
-| `respelled` | hint: the part was written anew for its `sounds=` |
+| `respelled` | hint: the part was written anew for its `sounds=` or `instrument=` |
 | `structure` `tuplet-open` | a fault of a file: `otofu fix FILE --in-place`. A tuplet it leaves: send its line as `show` prints it, or written right |
 | `tie-gap` `word-open` `range` | hint: a tie to a note that is not next, a word not finished, a note the instrument lacks |
 | `empty-part` `overlap` | hint: a part with no notes; marks on top of each other (`lint --overlaps`) |
@@ -304,9 +305,9 @@ Put the first error right first, as others may follow from it, and send the whol
 A transposing part, a bracket, a second voice, and new metre and key:
 
 ```otofu
-part Cl "Clarinet in Bb" clefs=treble short="Cl." sounds=-M2
-part Va "Viola" clefs=alto short="Va."
-part Vc "Cello" clefs=bass short="Vc."
+part Cl instrument="Clarinet in Bb"
+part Va instrument="Viola"
+part Vc instrument="Cello"
 group bracket Cl-Vc
 bar 1 key=G time=2/4 tempo="Allegro" rehearsal="A"
 Cl: grace{B4/16 C#5} D5/4!f!accent 3{E5/8 F#5 G5}

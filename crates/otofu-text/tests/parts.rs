@@ -2,7 +2,10 @@
 
 use otofu_document::{Document, Sound};
 use otofu_font::SmuflFont;
-use otofu_model::{Clef, Duration, Event, GroupSymbol, Id, NoteValue, Score, Spanner, SpannerKind};
+use otofu_model::{
+    Clef, Duration, Event, GroupSymbol, Id, Instrument, NoteValue, Score, Spanner, SpannerKind,
+    Transpose,
+};
 use otofu_session::Parts;
 use otofu_text::{Finding, Outcome, edit_text, from_text, show};
 
@@ -719,4 +722,203 @@ fn clefs_change_the_number_of_staves() {
     assert!(shown(&outcome.document).contains("part D clefs=bass\n"));
     let findings = refused(&resting, "part P clefs=percussion\n");
     assert!(findings[0].message.contains("percussion"));
+}
+
+/// The clefs, transposition, instrument, name and short name of a part.
+type Dressed<'a> = (
+    Vec<Clef>,
+    Option<Transpose>,
+    Option<Instrument>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
+fn dressed(score: &Score, part: usize) -> Dressed<'_> {
+    let part = &score.parts[part];
+    let clefs = part
+        .staves
+        .iter()
+        .map(|staff| staff.measures[0].attributes.clef.unwrap_or(Clef::TREBLE))
+        .collect();
+    (
+        clefs,
+        part.transpose,
+        part.instrument,
+        part.name.as_deref(),
+        part.abbreviation.as_deref(),
+    )
+}
+
+#[test]
+fn instrument_item_fills_what_the_line_leaves_out() {
+    font_or_skip!();
+    let clarinet = Instrument::ClarinetBFlat;
+    let b_flat = clarinet.row().transpose;
+    // In a new score, and in one that exists.
+    let new = built("part C instrument=\"Clarinet in Bb\"\nbar 1\n");
+    let added = edited(
+        &built("part P\nbar 1\n"),
+        "part C instrument=ClarinetInBb\n",
+    )
+    .document;
+    for (score, at) in [(&new.score, 0), (&added.score, 1)] {
+        assert_eq!(
+            dressed(score, at),
+            (
+                vec![Clef::TREBLE],
+                b_flat,
+                Some(clarinet),
+                Some("Clarinet in B♭"),
+                Some("Cl.")
+            )
+        );
+    }
+
+    // What the line says wins, also where it says nothing is there.
+    let said = built(
+        "part P \"Melody\" clefs=bass short=\"\" sounds=+P1 instrument=\"clarinet in B♭\"\n\
+         part H instrument=horn short=\"Cor\"\nbar 1\n",
+    );
+    assert_eq!(
+        dressed(&said.score, 0),
+        (vec![Clef::BASS], None, Some(clarinet), Some("Melody"), None)
+    );
+    assert_eq!(dressed(&said.score, 1).3, Some("Horn in F"));
+    assert_eq!(dressed(&said.score, 1).4, Some("Cor"));
+    let piano = edited(&said, "part K instrument=Piano before=P\n").document;
+    assert_eq!(dressed(&piano.score, 0).0, [Clef::TREBLE, Clef::BASS]);
+
+    // The names follow the language of those the score has.
+    let japanese = built("part F \"フルート\"\npart C instrument=Cello\nbar 1\n");
+    assert_eq!(dressed(&japanese.score, 1).3, Some("チェロ"));
+    let added = edited(&japanese, "part V instrument=Violin\n").document;
+    assert_eq!(dressed(&added.score, 2).3, Some("ヴァイオリン"));
+}
+
+#[test]
+fn instrument_item_changes_a_part() {
+    font_or_skip!();
+    let flute = built("part F instrument=Flute\nbar 1\nF: C5/2 G5\n");
+
+    // Down into the range of a tuba, under its name and clef.
+    let outcome = edited(&flute, "part F instrument=Tuba\n");
+    let score = &outcome.document.score;
+    assert_eq!(
+        dressed(score, 0),
+        (
+            vec![Clef::BASS],
+            None,
+            Some(Instrument::Tuba),
+            Some("Tuba"),
+            Some("Tba.")
+        )
+    );
+    assert!(shown(&outcome.document).contains("F: C3/2 G3\n"));
+    assert_eq!(
+        notes(&outcome),
+        ["hint respelled: F: its notes are moved 2 octaves down, into the range of Tuba"]
+    );
+
+    // A transposing one sounds the same, written anew.
+    let outcome = edited(&flute, "part F instrument=\"Clarinet in Bb\"\n");
+    assert!(
+        shown(&outcome.document).contains("F: D5/2 A5\n"),
+        "{}",
+        shown(&outcome.document)
+    );
+    assert_eq!(
+        notes(&outcome),
+        [
+            "hint respelled: F: its notes and key signatures are written anew for sounds=-M2, so \
+          that it sounds as before"
+        ]
+    );
+
+    // What else the line says wins, and then nothing is said to be written anew.
+    let line = "part F \"Solo\" clefs=alto short=\"S.\" sounds=+P1 instrument=\"Clarinet in Bb\"\n";
+    let outcome = edited(&flute, line);
+    assert_eq!(
+        dressed(&outcome.document.score, 0),
+        (
+            vec![Clef::ALTO],
+            None,
+            Some(Instrument::ClarinetBFlat),
+            Some("Solo"),
+            Some("S.")
+        )
+    );
+    assert!(shown(&outcome.document).contains("F: C5/2 G5\n"));
+    assert!(notes(&outcome).is_empty(), "{:?}", notes(&outcome));
+
+    // The instrument it has already is no change.
+    let same = edited(&outcome.document, line);
+    assert_eq!(same.document.to_file(), outcome.document.to_file());
+
+    // A piano's lower staff becomes a part of its own, and an empty one goes.
+    let piano = built("part P instrument=Piano\nbar 1\nP.1: C5/1\nP.2: C3/1\n");
+    let outcome = edited(&piano, "part P instrument=Flute\n");
+    assert_eq!(outcome.document.score.parts.len(), 2);
+    assert_eq!(
+        notes(&outcome),
+        ["hint lost: P: its staff P.2, which is now a part of its own, P1"]
+    );
+    let findings = refused(&piano, "part P clefs=treble,bass instrument=Flute\n");
+    assert_eq!(findings[0].code, "bad-item");
+    assert_eq!(
+        findings[0].message,
+        "Flute has 1 staff and clefs= names 2: leave clefs= out"
+    );
+    let findings = refused(&piano, "part P instrument=\"Drum Set\"\n");
+    assert!(findings[0].message.contains("percussion"));
+
+    // The sound chosen for it was for what it played; the volume stays.
+    let mut chosen = flute.clone();
+    let id = chosen.score.parts[0].id;
+    chosen.sounds = vec![Sound {
+        program: Some(40),
+        gain_db: -3.0,
+        ..Sound::new(id)
+    }];
+    let outcome = edited(&chosen, "part F instrument=Oboe\n");
+    assert_eq!(outcome.document.sounds[0].program, None);
+    assert_eq!(outcome.document.sounds[0].gain_db, -3.0);
+    assert_eq!(notes(&outcome), ["hint lost: F: the sound chosen for it"]);
+    // A rename and a change that leaves it what it played keep it.
+    for script in ["part F \"Melody\"\n", "part F instrument=Flute\n"] {
+        let outcome = edited(&chosen, script);
+        assert_eq!(outcome.document.sounds, chosen.sounds, "{script}");
+    }
+
+    // A part that plays it already keeps its number, and the clefs it changes
+    // to; the instrument is only written down.
+    let second =
+        built("part V \"Violin II\" short=\"Vn. II\"\nbar 1\nV: C5/1\nbar 2\nV: clef=alto C4/1\n");
+    let outcome = edited(&second, "part V instrument=Violin\n");
+    let part = &outcome.document.score.parts[0];
+    assert_eq!(part.instrument, Some(Instrument::Violin));
+    assert_eq!(shown(&outcome.document), shown(&second));
+    assert!(notes(&outcome).is_empty(), "{:?}", notes(&outcome));
+
+    // A change to an instrument of another clef takes the later clefs, and
+    // says so.
+    let cello = built("part C instrument=Cello\nbar 1\nC: C3/1\nbar 2\nC: clef=tenor C4/1\n");
+    let outcome = edited(&cello, "part C instrument=Viola\n");
+    assert!(!shown(&outcome.document).contains("clef=tenor"));
+    assert_eq!(
+        notes(&outcome),
+        ["hint lost: bar 2 C: a clef change of the bar"]
+    );
+
+    // A name that reads as an instrument is left to say it; under any other the
+    // part keeps the one it had.
+    let named = built("part F \"Flute\"\nbar 1\nF: C5/1\n");
+    let melody = edited(&named, "part F \"Melody\"\n").document;
+    assert_eq!(melody.score.parts[0].instrument, Some(Instrument::Flute));
+    let oboe = edited(&melody, "part F \"Oboe\"\n").document;
+    assert_eq!(oboe.score.parts[0].instrument, None);
+    assert_eq!(oboe.score.instrument_of(0), Some(Instrument::Oboe));
+    // So does the line `show` wrote, where the name alone is changed in it.
+    let line = "part F \"Bells\" clefs=treble short=\"\" instrument=\"Flute\"\n";
+    let bells = edited(&melody, line).document;
+    assert_eq!(bells.score.parts[0].instrument, Some(Instrument::Flute));
 }

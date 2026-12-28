@@ -8,7 +8,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{ArgGroup, Args};
 use otofu_document::{Document, Origin, VERSION};
 use otofu_model::Score;
-use otofu_text::form::Statement;
+use otofu_text::form::{self, Interval, PartItem, Statement};
 use otofu_text::{Finding, place};
 
 use crate::{
@@ -313,6 +313,28 @@ fn replace(target: &Path, bytes: &[u8], check: impl FnOnce() -> Result<()>) -> R
 
 pub fn guide() -> Result<()> {
     print_whole(GUIDE)
+}
+
+/// Every name `instrument=` takes, under its family, with what it gives a new
+/// part beside the names printed.
+pub fn instruments() -> Result<()> {
+    let mut list = String::new();
+    let mut family = None;
+    for instrument in form::instruments() {
+        let row = instrument.row();
+        if family != Some(row.family) {
+            family = Some(row.family);
+            list.push_str(&format!("{:?}\n", row.family));
+        }
+        let name = PartItem::Instrument(instrument).to_string();
+        let clefs = PartItem::Clefs(row.clefs.to_vec());
+        list.push_str(&format!("  {name:32} {clefs}"));
+        if let Some(interval) = row.transpose.and_then(Interval::of) {
+            list.push_str(&format!(" {}", PartItem::Sounds(interval)));
+        }
+        list.push('\n');
+    }
+    print_whole(&list)
 }
 
 /// The score the script at `path` describes, `-` for standard input. Its

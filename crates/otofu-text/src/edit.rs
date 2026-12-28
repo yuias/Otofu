@@ -216,6 +216,8 @@ struct Run {
     /// The measures of the bars that were sent, on every staff, by which a
     /// bar is found again after the verbs that follow.
     sent: HashSet<Id>,
+    /// The parts that `instrument=` gave something else to play.
+    replaced: HashSet<Id>,
 }
 
 /// Carries out the bar lines of `lines` and what stands under them, which
@@ -483,6 +485,7 @@ fn carry_out(
                 &mut groups,
                 &mut run.metred,
                 &mut run.lost,
+                &mut run.replaced,
             ),
         };
         // What follows a line that did nothing would speak of other bars or
@@ -546,8 +549,14 @@ fn carry_out(
     let mut notes = lost;
     let same = !touched || changed.is_empty() && score == original;
     if !same {
-        notes.extend(parts::follow(&document, &original, &score));
+        notes.extend(parts::follow(&document, &original, &score, &run.replaced));
         document.score = score;
+        // A sound chosen for a part was for what it played. The volume stays.
+        for sound in &mut document.sounds {
+            if run.replaced.contains(&sound.part) {
+                sound.program = None;
+            }
+        }
         otofu_session::follow_parts(&mut document, &original);
     }
     let within = |runs: &[Range<usize>], at: usize| runs.iter().any(|run| run.contains(&(at - 1)));

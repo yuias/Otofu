@@ -168,3 +168,31 @@ fn new_says_the_cause_first() {
     let error = String::from_utf8(new_from_stdin(script, file).stderr).expect("text");
     assert!(error.starts_with("error part-unknown: line 4: "), "{error}");
 }
+
+#[test]
+fn every_listed_instrument_can_be_written() {
+    let listed = otofu(&["instruments"]);
+    assert!(listed.status.success());
+    let listed = String::from_utf8(listed.stdout).expect("text");
+    let items: Vec<&str> = listed
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("instrument="))
+        .filter_map(|line| line.strip_prefix('"')?.split_once('"'))
+        .map(|(name, _)| name)
+        .collect();
+    assert!(items.contains(&"Clarinet in Bb"), "{listed}");
+    let mut script: String = items
+        .iter()
+        .enumerate()
+        .map(|(at, name)| format!("part P{at} instrument=\"{name}\"\n"))
+        .collect();
+    script.push_str("bar 1\n");
+    let path = scratch("listed.otofu");
+    let output = new_from_stdin(&script, path.to_str().expect("a printable path"));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    std::fs::remove_file(path).ok();
+}

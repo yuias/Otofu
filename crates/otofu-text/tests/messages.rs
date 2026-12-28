@@ -299,8 +299,8 @@ fn a_wrong_part_line_says_what_is_wrong_with_it() {
         says(
             &format!("part P2 {word}\nbar 1\nP1: C4/1"),
             &format!(
-                "a part line takes a name in quotes, clefs=, short=, sounds= and before=, or none \
-                 alone, which takes the part out; not \"{word}\""
+                "a part line takes a name in quotes, clefs=, short=, sounds=, instrument= and \
+                 before=, or none alone, which takes the part out; not \"{word}\""
             ),
         );
     }
@@ -413,4 +413,38 @@ fn a_rarer_slip_is_named() {
         "there is no mark !wobble; marks are dynamics as !f, !staccato !accent !fermata !trill and \
          others, !cresc ... !cresc-end, and words as !text\"...\" or !tech\"...\"",
     );
+}
+
+#[test]
+fn instrument_item_unknown_names_the_choices() {
+    for (written, near) in [
+        ("instrument=Flut", "\"Flute\", \"Alto Flute\""),
+        (
+            "instrument=Clarinet",
+            "\"Clarinet in Bb\", \"Clarinet in Eb\", \"Clarinet in A\", \"Bass Clarinet\"",
+        ),
+        ("instrument=\"Alto Sax\"", "\"Alto Saxophone\""),
+        ("instrument=Violon", "\"Violin\""),
+        ("instrument=Trumpet", "\"Trumpet in Bb\", \"Trumpet in C\""),
+    ] {
+        let said = said(&format!("part P {written}\nbar 1\n"));
+        let value = written.trim_start_matches("instrument=").trim_matches('"');
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with(&format!(
+                "error bad-item: line 1: there is no instrument \"{value}\"; the nearest: {near}"
+            )) && said[0].ends_with("; `otofu instruments` lists them all"),
+            "{said:?}"
+        );
+    }
+    // Words that belong to the name are one fault, with what to write.
+    for name in ["Alto Saxophone", "Clarinet in Bb"] {
+        let said = said(&format!("part P instrument={name}\nbar 1\n"));
+        assert_eq!(
+            said,
+            [format!(
+                "error bad-item: line 1: write the instrument in quotes: instrument=\"{name}\""
+            )]
+        );
+    }
 }

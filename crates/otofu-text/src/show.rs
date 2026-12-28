@@ -7,11 +7,12 @@ use std::ops::Range;
 use otofu_model::score::{is_dynamic_name, is_for_the_score, is_position, is_tempo_words};
 use otofu_model::{
     Arpeggio, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionKind, Duration, Event,
-    FermataShape, GroupSymbol, Id, Key, Measure, Note, NoteValue, NoteheadShape, Part, Placement,
-    Score, SpannerKind, Staff, Syllabic, TimeSignature, TupletNumber, TupletRatio, Voice,
+    Family, FermataShape, GroupSymbol, Id, Instrument, Key, Measure, Note, NoteValue,
+    NoteheadShape, Part, Placement, Score, SpannerKind, Staff, Syllabic, TimeSignature,
+    TupletNumber, TupletRatio, Voice,
 };
-use otofu_session::parts::metres;
 pub(crate) use otofu_session::parts::{first_clef, key_reference};
+use otofu_session::parts::{metres, played};
 
 use crate::check::same_sound;
 use crate::drums;
@@ -38,6 +39,7 @@ pub fn script(score: &Score, bars: Range<usize>, parts: &[Id]) -> form::Script {
         }
     });
 
+    let told = told(&score);
     let shown: Vec<usize> = (0..score.parts.len())
         .filter(|&part| parts.is_empty() || parts.contains(&score.parts[part].id))
         .collect();
@@ -54,6 +56,7 @@ pub fn script(score: &Score, bars: Range<usize>, parts: &[Id]) -> form::Script {
         score: &score,
         ids,
         shown,
+        told,
         unneeded,
         analyses,
         names,
@@ -71,6 +74,30 @@ pub fn script(score: &Score, bars: Range<usize>, parts: &[Id]) -> form::Script {
             })
             .collect(),
     }
+}
+
+/// By part, the instrument that `instrument=` has to say: the one the part holds
+/// where what the script says of it otherwise reads as something else.
+fn told(score: &Score) -> Vec<Option<Instrument>> {
+    if score.parts.iter().all(|part| part.instrument.is_none()) {
+        return vec![None; score.parts.len()];
+    }
+    let mut unsaid = score.clone();
+    for part in &mut unsaid.parts {
+        part.instrument = None;
+        // The form has no printed forms, so no script reads them back.
+        part.name_display = None;
+    }
+    score
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(at, part)| {
+            part.instrument.filter(|&held| {
+                held.row().family != Family::Staves && played(&unsaid, at) != Some(held)
+            })
+        })
+        .collect()
 }
 
 /// What the form cannot say, by bar, part, staff and voice. A part of
@@ -109,6 +136,7 @@ pub(crate) fn bar_line(score: &Score, index: usize) -> BarLine {
         score,
         ids: place::part_ids(score),
         shown: Vec::new(),
+        told: Vec::new(),
         unneeded: HashSet::new(),
         // A bar line asks for the metres alone.
         analyses: score
@@ -987,6 +1015,8 @@ struct Writer<'a> {
     ids: Vec<String>,
     /// Indices of the parts to write.
     shown: Vec<usize>,
+    /// See [`told`].
+    told: Vec<Option<Instrument>>,
     /// Notes whose printed sign nothing asks for.
     unneeded: HashSet<Id>,
     analyses: Vec<Analysis>,
@@ -1041,21 +1071,33 @@ impl Writer<'_> {
             if clefs.iter().any(|&clef| form::clef_name(clef).is_none()) {
                 unsaid.push("a clef of another kind");
             }
+            let told = self.told.get(index).copied().flatten();
             let mut items = vec![form::PartItem::Clefs(clefs)];
-            if let Some(short) = part.abbreviation.as_ref().filter(|short| !short.is_empty()) {
-                items.push(form::PartItem::Short(short.clone()));
+            let short = part.abbreviation.clone().filter(|short| !short.is_empty());
+            // `instrument=` fills in what a line leaves out, so a line with it
+            // says too what the part lacks.
+            if let Some(short) = short.or_else(|| told.map(|_| String::new())) {
+                items.push(form::PartItem::Short(short));
             }
+            let mut interval = None;
             if let Some(transpose) = part.transpose {
-                match form::Interval::of(transpose) {
-                    Some(interval) => items.push(form::PartItem::Sounds(interval)),
-                    None if transpose != Default::default() => unsaid.push("a transposition"),
-                    None => {}
+                interval = form::Interval::of(transpose);
+                if interval.is_none() && transpose != Default::default() {
+                    unsaid.push("a transposition");
                 }
             }
+            let transposes = told.is_some_and(|held| held.row().transpose.is_some());
+            let interval = interval.or_else(|| transposes.then_some(form::Interval::UNISON));
+            items.extend(interval.map(form::PartItem::Sounds));
+            items.extend(told.map(form::PartItem::Instrument));
             self.lines.push(Statement::Part {
                 id: self.ids[index].clone(),
                 part: Some(form::PartSpec {
-                    name: part.name.clone().filter(|name| !name.is_empty()),
+                    name: part
+                        .name
+                        .clone()
+                        .filter(|name| !name.is_empty())
+                        .or_else(|| told.map(|_| String::new())),
                     items,
                 }),
             });
