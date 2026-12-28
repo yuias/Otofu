@@ -8,7 +8,7 @@ use eframe::egui::{
     text_edit::TextEditState,
     vec2,
 };
-use otofu_model::{Family, Instrument, instrument::name_words};
+use otofu_model::{Family, Instrument};
 
 use crate::{
     dialogs::new_score::interface_names,
@@ -18,64 +18,10 @@ use crate::{
 
 /// The heading a family stands under, in the language of the interface.
 fn family_name(family: Family) -> &'static str {
-    let names = match family {
-        Family::Woodwinds => ["Woodwinds", "木管楽器"],
-        Family::Saxophones => ["Saxophones", "サックス"],
-        Family::Brass => ["Brass", "金管楽器"],
-        Family::Percussion => ["Percussion", "打楽器"],
-        Family::Keyboards => ["Keyboards", "鍵盤楽器"],
-        Family::Plucked => ["Plucked Strings", "撥弦楽器"],
-        Family::Voices => ["Voices", "声楽"],
-        Family::Strings => ["Strings", "弦楽器"],
-        Family::Staves => ["Staves", "譜表"],
-    };
-    names[match Locale::current() {
+    family.names()[match Locale::current() {
         Locale::En => 0,
         Locale::Ja => 1,
     }]
-}
-
-/// Words as a search compares them: hiragana as katakana, and a flat sign as
-/// the "b" typed for it.
-fn searched(text: &str) -> String {
-    name_words(&text.replace('♭', "b"))
-        .join(" ")
-        .chars()
-        .map(|c| match c {
-            '\u{3041}'..='\u{3096}' => char::from_u32(c as u32 + 0x60).unwrap_or(c),
-            _ => c,
-        })
-        .collect()
-}
-
-/// The one of `found`, what searching `text` gives, to have chosen before the
-/// user picks: that with the shortest name starting with the text, so that
-/// "bass" is no bass clarinet. Where no name starts so, the one the text is
-/// read as, else the first found. `None` for a text with no letters.
-fn best_match(text: &str, found: &[Instrument]) -> Option<Instrument> {
-    let query = searched(text);
-    if query.is_empty() {
-        return None;
-    }
-    let shortest = found
-        .iter()
-        .filter_map(|&instrument| {
-            // Full names only: "Cel." would make "cel" the celesta.
-            let length = instrument
-                .row()
-                .names
-                .iter()
-                .map(|name| searched(name))
-                .filter(|name| name.starts_with(&query))
-                .map(|name| name.chars().count())
-                .min()?;
-            Some((length, instrument))
-        })
-        .min_by_key(|&(length, _)| length)
-        .map(|(_, instrument)| instrument);
-    shortest
-        .or_else(|| Instrument::from_name(text, None).filter(|read| found.contains(read)))
-        .or_else(|| found.first().copied())
 }
 
 pub struct InstrumentList {
@@ -198,7 +144,7 @@ impl InstrumentList {
 
         let found = Instrument::search(&self.search);
         if response.changed() {
-            self.marked = best_match(&self.search, &found).or(self.current);
+            self.marked = Instrument::best_match(&self.search, interface_names()).or(self.current);
             self.reveal = true;
         }
         if steps != 0 && !found.is_empty() {
@@ -264,32 +210,5 @@ impl InstrumentList {
             ui.ctx().request_repaint();
         }
         chosen
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_shortest_name_is_marked() {
-        use Instrument::*;
-        for (text, expected) in [
-            ("bass", Some(Bass)),
-            ("cel", Some(Cello)),
-            ("ちぇろ", Some(Cello)),
-            ("FL", Some(Flute)),
-            ("vc", Some(Cello)),
-            // No name starts so: the reader says which is meant.
-            ("クラリネット", Some(ClarinetBFlat)),
-            ("xyz", None),
-            (" ", None),
-        ] {
-            assert_eq!(
-                best_match(text, &Instrument::search(text)),
-                expected,
-                "{text}"
-            );
-        }
     }
 }
