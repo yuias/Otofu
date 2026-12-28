@@ -155,6 +155,10 @@ fn repeat_marks_every_staff_and_undoes() {
         time: TimeSignature::new(4, 4),
         takes_pickup: false,
         pickup: None,
+        system_break: false,
+        page_break: false,
+        takes_break: true,
+        clears_breaks: false,
     };
     assert_eq!(session.bar_marks(&range(1, 2)), Some(off));
 
@@ -175,6 +179,10 @@ fn repeat_marks_every_staff_and_undoes() {
         time: TimeSignature::new(4, 4),
         takes_pickup: false,
         pickup: None,
+        system_break: false,
+        page_break: false,
+        takes_break: true,
+        clears_breaks: false,
     };
     assert_eq!(session.bar_marks(&range(1, 2)), Some(on));
 

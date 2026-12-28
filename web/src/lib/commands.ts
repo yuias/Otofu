@@ -344,7 +344,13 @@ export type BarChange =
   | { Time: { beats: number; unit: number } }
   /// Makes the first bar as short as this value with its dots, or with null a
   /// full bar again.
-  | { Pickup: [NoteValue, number] | null };
+  | { Pickup: [NoteValue, number] | null }
+  /// Starts a system at the first held bar, or takes that break off.
+  | 'SystemBreak'
+  /// The same for a page.
+  | 'PageBreak'
+  /// Takes every break off the held bars.
+  | 'ClearBreaks';
 
 /// A metre as the engine holds it: `groups` has one entry for each addend of
 /// an additive one.
@@ -370,6 +376,14 @@ export type BarMarks = {
   /// What the first bar is as long as where it is shorter than its metre; null
   /// also where one value with its dots cannot write that.
   pickup: [NoteValue, number] | null;
+  /// Whether the first bar starts a system by a break, not by a page's.
+  system_break: boolean;
+  /// Whether the first bar starts a page.
+  page_break: boolean;
+  /// Whether the first bar can hold a break: not the first of the score.
+  takes_break: boolean;
+  /// Whether `ClearBreaks` would change anything.
+  clears_breaks: boolean;
 };
 
 /// What a command on bars sends, and the range to select once it is applied:

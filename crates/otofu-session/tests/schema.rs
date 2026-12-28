@@ -766,6 +766,9 @@ fn a_bar_change_crosses() {
             r#"{"Pickup":["Quarter",1]}"#,
         ),
         (BarChange::Pickup(None), r#"{"Pickup":null}"#),
+        (BarChange::SystemBreak, r#""SystemBreak""#),
+        (BarChange::PageBreak, r#""PageBreak""#),
+        (BarChange::ClearBreaks, r#""ClearBreaks""#),
     ] {
         assert_eq!(serde_json::to_string(&change).expect("writable"), written);
         assert_eq!(
@@ -789,6 +792,10 @@ fn bar_marks_cross() {
         time: TimeSignature::new(3, 4),
         takes_pickup: true,
         pickup: Some((NoteValue::Quarter, 0)),
+        system_break: true,
+        page_break: false,
+        takes_break: true,
+        clears_breaks: true,
     };
     let json = serde_json::to_string(&marks).expect("writable");
     assert_eq!(
@@ -799,7 +806,9 @@ fn bar_marks_cross() {
             r#""clef":{"shape":"G","line":2,"octave_change":0},"takes_clef":true,"#,
             r#""key":{"Fifths":-3},"#,
             r#""time":{"Measured":{"groups":[3],"beat_type":4,"symbol":"Numeric"}},"#,
-            r#""takes_pickup":true,"pickup":["Quarter",0]}"#
+            r#""takes_pickup":true,"pickup":["Quarter",0],"#,
+            r#""system_break":true,"page_break":false,"#,
+            r#""takes_break":true,"clears_breaks":true}"#
         )
     );
     assert_eq!(
@@ -818,6 +827,10 @@ fn bar_marks_cross() {
         time: TimeSignature::new(4, 4),
         takes_pickup: false,
         pickup: None,
+        system_break: false,
+        page_break: false,
+        takes_break: false,
+        clears_breaks: false,
     };
     assert_eq!(
         serde_json::to_string(&plain).expect("writable"),
@@ -826,7 +839,9 @@ fn bar_marks_cross() {
             r#""first_ending":false,"second_ending":false,"times":null,"#,
             r#""clef":null,"takes_clef":false,"key":null,"#,
             r#""time":{"Measured":{"groups":[4],"beat_type":4,"symbol":"Numeric"}},"#,
-            r#""takes_pickup":false,"pickup":null}"#
+            r#""takes_pickup":false,"pickup":null,"#,
+            r#""system_break":false,"page_break":false,"#,
+            r#""takes_break":false,"clears_breaks":false}"#
         )
     );
 }
