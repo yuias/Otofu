@@ -2290,11 +2290,11 @@ impl Editor {
         }
         let Some(at) = self.typing.take() else { return };
         let session = self.doc.session();
-        if session.wording(at.source.id, at.source.nth, at.role) == Some(at.text.as_str()) {
+        let commands = session.rewording(at.source.id, at.source.nth, at.role, &at.text);
+        if commands.as_ref().is_some_and(Vec::is_empty) {
             self.refresh_status();
             return;
         }
-        let commands = session.rewording(at.source.id, at.source.nth, at.role, &at.text);
         let Some(changed) = self.carry_out(commands) else {
             return;
         };
@@ -2359,8 +2359,8 @@ impl Editor {
         Some(done)
     }
 
-    /// Renames a part by what one of its two fields reads now, the short one
-    /// with `short`; the other stays as the score has it.
+    /// Enters what one of a part's two fields reads, the short one with
+    /// `short`; the other stays as the score has it.
     pub fn rename_part(
         &mut self,
         part: Id,
@@ -2374,6 +2374,10 @@ impl Editor {
         let rows = self.doc.session().part_rows();
         let row = rows.into_iter().find(|row| row.id == part)?;
         let (mut name, mut abbreviation) = (row.name, row.short);
+        let held = if short { &abbreviation } else { &name };
+        if text == held.as_deref().unwrap_or_default() {
+            return self.edit_parts(&PartEdit::Print { part, short }, names);
+        }
         match short {
             true => abbreviation = Some(text.to_owned()),
             false => name = Some(text.to_owned()),

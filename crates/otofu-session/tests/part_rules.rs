@@ -68,7 +68,7 @@ fn exact(score: &Score) -> String {
 /// inverse takes back.
 fn edit(score: &mut Score, change: impl FnOnce(&mut Score, NameLanguage)) {
     let followed = rules::follows(score);
-    let language = rules::name_language(score, English);
+    let language = rules::name_language(score, None, English);
     let mut after = score.clone();
     change(&mut after, language);
     rules::dressed(&mut after, &followed, language);
@@ -630,7 +630,7 @@ fn rule_shows_a_hidden_single_name() {
 fn rule_follows_the_scores_language() {
     let held = |names: &[&str], setting| {
         let held: Vec<_> = names.iter().map(|name| (*name, Flute)).collect();
-        rules::name_language(&written(&held), setting)
+        rules::name_language(&written(&held), None, setting)
     };
     assert_eq!(held(&["フルート", "Melody"], English), Japanese);
     assert_eq!(held(&["Violino II"], Japanese), Italian);
@@ -645,7 +645,7 @@ fn rule_follows_the_scores_language() {
     // Short names tell nothing.
     let mut score = written(&[("Contrabass", DoubleBass), ("Violin", Violin)]);
     score.parts[0].abbreviation = Some("Cb.".to_owned());
-    assert_eq!(rules::name_language(&score, Japanese), English);
+    assert_eq!(rules::name_language(&score, None, Japanese), English);
 
     let mut score = one(Flute, Japanese);
     add(&mut score, Flute);
@@ -656,7 +656,7 @@ fn rule_follows_the_scores_language() {
     // A nameless part takes the setting's.
     let mut score = Score::blank(&Blank::of(Piano));
     let followed = rules::follows(&score);
-    let language = rules::name_language(&score, Italian);
+    let language = rules::name_language(&score, None, Italian);
     append(&mut score, new_part(Flute, language));
     rules::dressed(&mut score, &followed, language);
     assert_eq!(names(&score), ["Pianoforte", "Flauto"]);

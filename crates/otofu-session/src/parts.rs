@@ -118,6 +118,12 @@ pub enum PartEdit {
         name: Option<String>,
         short: Option<String>,
     },
+    /// One of the part's two fields was entered reading what it did, `short`
+    /// for the short name: it is printed where the source hid it.
+    Print {
+        part: Id,
+        short: bool,
+    },
 }
 
 /// What a [`PartEdit`] came to.
@@ -187,7 +193,13 @@ impl Session {
             at.ok_or(PartRefusal::Gone)
         };
         let followed = rules::follows(before);
-        let language = rules::name_language(before, names);
+        let instrument = match *edit {
+            PartEdit::Add { instrument, .. } | PartEdit::Change { instrument, .. } => {
+                Some(instrument)
+            }
+            _ => None,
+        };
+        let language = rules::name_language(before, instrument, names);
         let mut after = before.clone();
         let (mut octaves, mut parted, mut replaced) = (0, false, None);
         let selected = match *edit {
@@ -223,6 +235,7 @@ impl Session {
                 ref name,
                 ref short,
             } => return self.rename_part(part, name.as_deref(), short.as_deref()),
+            PartEdit::Print { part, short } => return self.print_name(part, short),
         };
         rules::dressed(&mut after, &followed, language);
         let command = between(before, &after);
@@ -277,16 +290,44 @@ impl Session {
             return Ok(None);
         }
         label.instrument = played(&self.score, at);
+        Ok(Some(self.label_part(id, label)))
+    }
+
+    fn print_name(&mut self, id: Id, short: bool) -> Result<Option<PartsDone>, PartRefusal> {
+        let part = self.score.parts.iter().find(|part| part.id == id);
+        let label = printed(part.ok_or(PartRefusal::Gone)?, short);
+        Ok(label.map(|label| self.label_part(id, label)))
+    }
+
+    fn label_part(&mut self, id: Id, label: PartLabel) -> PartsDone {
         let changed = self
             .apply(vec![Command::SetPartLabel { part: id, label }])
             .expect("the part is there");
-        Ok(Some(PartsDone {
+        PartsDone {
             changed,
             part: Some(id),
             octaves: 0,
             parted: false,
-        }))
+        }
     }
+}
+
+/// The label of `part` with one of its names printed, `short` for the short
+/// one. `None` where that is printed already, or there is none.
+pub(crate) fn printed(part: &Part, short: bool) -> Option<PartLabel> {
+    let mut label = PartLabel::of(part);
+    let print = match short {
+        true => &mut label.print_abbreviation,
+        false => &mut label.print_name,
+    };
+    let named = field_text(part, short)
+        .as_deref()
+        .is_some_and(|text| !text.is_empty());
+    if *print || !named {
+        return None;
+    }
+    *print = true;
+    Some(label)
 }
 
 /// What the field of one of a part's names reads: the form that is printed
@@ -975,9 +1016,7 @@ pub fn change_to(
     let part = &mut score.parts[at];
     for (index, (staff, &clef)) in part.staves.iter_mut().zip(row.clefs).enumerate() {
         let opening = first_clefs.get(index);
-        let before = old
-            .and_then(|old| old.row().clefs.get(index))
-            .or(opening);
+        let before = old.and_then(|old| old.row().clefs.get(index)).or(opening);
         // Where both instruments start in one clef, the clefs stay as written:
         // unless the part opens in another, which the new instrument is not
         // known to read. Only a C clef on a bass instrument is, such as the
@@ -997,6 +1036,12 @@ pub fn change_to(
         part.abbreviation = (!choice).then(|| row.short_name(names).to_owned());
         part.name_display = None;
         part.abbreviation_display = None;
+        // A name that has just been put in is printed, whatever the source
+        // said of the one before.
+        if !choice {
+            part.print_name = true;
+            part.print_abbreviation = true;
+        }
     }
     part.instrument = (!choice).then_some(instrument);
     Ok(InstrumentChange { octaves, parted })

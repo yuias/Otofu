@@ -1637,14 +1637,19 @@ impl Session {
     ///
     /// Empty text clears a credit or a name, which stops it being drawn at all.
     ///
-    /// A part's name, set to what [`Session::wording`] answers, takes no
-    /// command. Set to anything else it is printed as typed, and the part keeps
-    /// the instrument that its names said, see [`Score::instrument_of`].
+    /// Text set to what [`Session::wording`] answers takes no command, but for
+    /// a part's name that the source hides, which is printed. A part's name set
+    /// to anything else is printed as typed, and the part keeps the instrument
+    /// that its names said, see [`Score::instrument_of`].
     /// Blank words or rehearsal mark take the direction off, since kept they
     /// would be a mark nobody can see or click. A rehearsal mark goes as
     /// [`Session::erasure`] takes it off.
     pub fn rewording(&self, id: Id, nth: u16, role: MarkRole, text: &str) -> Option<Vec<Command>> {
         let blank = |text: &str| (!text.is_empty()).then(|| text.to_owned());
+        // A part's name has more to say about this, below.
+        if role != MarkRole::PartName && self.wording(id, nth, role) == Some(text) {
+            return Some(Vec::new());
+        }
         let command = match self.written(id, nth, role)? {
             Written::Credit(_) => {
                 let mut info = self.score.info.clone();
@@ -1653,11 +1658,17 @@ impl Session {
             }
             Written::Label(_) => match self.score.locate(id)? {
                 Located::Part { part: at } => {
-                    // The printed form stays for the same text.
-                    if text == self.wording(id, nth, role).unwrap_or_default() {
-                        return Some(Vec::new());
-                    }
                     let part = self.score.parts.get(at)?;
+                    // The printed form stays for the same text, which sets
+                    // nothing but a name that the source hides.
+                    if text == self.wording(id, nth, role).unwrap_or_default() {
+                        let label = parts::printed(part, nth == Part::ABBREVIATION);
+                        let printed = label.map(|label| Command::SetPartLabel {
+                            part: part.id,
+                            label,
+                        });
+                        return Some(printed.into_iter().collect());
+                    }
                     let mut label = PartLabel::of(part);
                     label.instrument = parts::played(&self.score, at);
                     parts::relabel(&mut label, nth == Part::ABBREVIATION, text);

@@ -38,23 +38,48 @@ pub fn instrument_of(score: &Score, at: usize) -> Option<Instrument> {
     })
 }
 
-/// The language to name a part of `score` in: the one of its names that are
-/// exactly the table's, else `setting`, which also decides between several.
-/// Short names tell nothing: most are the same in two languages or more.
-pub fn name_language(score: &Score, setting: NameLanguage) -> NameLanguage {
-    let mut shared = NameLanguage::ALL.to_vec();
-    for name in score.parts.iter().filter_map(|part| part.name.as_deref()) {
-        let held: Vec<NameLanguage> = Instrument::all()
-            .iter()
-            .flat_map(|row| row.instrument.exact_names(name, false))
-            .map(|(language, _)| language)
-            .collect();
-        if !held.is_empty() {
-            shared.retain(|language| held.contains(language));
+/// The language to name a part of `score` that plays `instrument` in: that of
+/// the names of its instrument's parts, then that of all names, then `setting`.
+/// Only names that are exactly the table's tell a language, and each narrows
+/// what the one before leaves open. Short names tell nothing: most are the same
+/// in two languages or more.
+pub fn name_language(
+    score: &Score,
+    instrument: Option<Instrument>,
+    setting: NameLanguage,
+) -> NameLanguage {
+    // The languages all of `names` that are the table's are of.
+    fn shared<'a>(names: impl Iterator<Item = &'a str>) -> Vec<NameLanguage> {
+        let mut shared = NameLanguage::ALL.to_vec();
+        for name in names {
+            let held: Vec<NameLanguage> = Instrument::all()
+                .iter()
+                .flat_map(|row| row.instrument.exact_names(name, false))
+                .map(|(language, _)| language)
+                .collect();
+            if !held.is_empty() {
+                shared.retain(|language| held.contains(language));
+            }
+        }
+        shared
+    }
+    let beside = score
+        .parts
+        .iter()
+        .enumerate()
+        .filter(|&(at, _)| instrument.is_some() && instrument_of(score, at) == instrument);
+    let mut open = NameLanguage::ALL.to_vec();
+    for names in [
+        shared(beside.filter_map(|(_, part)| part.name.as_deref())),
+        shared(score.parts.iter().filter_map(|part| part.name.as_deref())),
+    ] {
+        // Names that share no language with what is open tell nothing.
+        if open.iter().any(|language| names.contains(language)) {
+            open.retain(|language| names.contains(language));
         }
     }
-    match shared.first() {
-        Some(&first) if !shared.contains(&setting) => first,
+    match open.first() {
+        Some(&first) if !open.contains(&setting) => first,
         _ => setting,
     }
 }

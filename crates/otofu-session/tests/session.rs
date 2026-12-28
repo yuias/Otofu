@@ -8332,7 +8332,6 @@ fn renaming_to_the_same_text_makes_no_step() {
     let mut score = two_parts();
     score.parts[0].name = Some("Clarinet in Bb".to_string());
     score.parts[0].name_display = Some("Clarinet in B\u{266d}".to_string());
-    score.parts[0].print_name = false;
     let part = score.parts[0].id;
     let session = opened(score, font);
     for (nth, text) in [

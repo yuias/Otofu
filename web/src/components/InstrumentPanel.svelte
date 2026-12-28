@@ -140,6 +140,14 @@
     grip.focus();
   }
 
+  // A name entered as it reads is entered all the same, which prints one the
+  // file hides. The field reports no change then: Enter, or leaving a field
+  // that was typed in, says it.
+  function enterSame(field: HTMLInputElement, part: number, short: boolean) {
+    delete field.dataset.typed;
+    if (field.value === field.dataset.shown) onrename(part, short, field.value);
+  }
+
   function key(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
@@ -149,7 +157,10 @@
     }
     // Nothing typed into a name is applied by leaving it this way.
     const field = event.target as HTMLInputElement;
-    if (field.dataset.shown !== undefined) field.value = field.dataset.shown;
+    if (field.dataset.shown !== undefined) {
+      field.value = field.dataset.shown;
+      delete field.dataset.typed;
+    }
     if (adding) {
       adding = false;
       addButton.focus();
@@ -232,7 +243,19 @@
             aria-label={short ? m.parts_short({ part: named }) : m.parts_name({ part: named })}
             spellcheck="false"
             autocomplete="off"
-            onchange={(event) => onrename(row.id, short, event.currentTarget.value)}
+            oninput={(event) => (event.currentTarget.dataset.typed = '')}
+            onchange={(event) => {
+              delete event.currentTarget.dataset.typed;
+              onrename(row.id, short, event.currentTarget.value);
+            }}
+            onkeydown={(event) => {
+              if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+              if (!event.repeat) enterSame(event.currentTarget, row.id, short);
+            }}
+            onblur={(event) => {
+              const field = event.currentTarget;
+              if (field.dataset.typed !== undefined) enterSame(field, row.id, short);
+            }}
           />
         {/each}
         <Popover.Root

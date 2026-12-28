@@ -214,7 +214,7 @@ fn add(
     let table = said.instrument.map(|instrument| {
         NewPart::of(
             instrument,
-            rules::name_language(score, NameLanguage::English),
+            rules::name_language(score, Some(instrument), NameLanguage::English),
         )
     });
     let table = table.unwrap_or_else(|| NewPart {
@@ -563,7 +563,7 @@ fn change_instrument(
     lost: &mut Lost,
 ) -> Result<(), Finding> {
     let before = work.score().clone();
-    let language = rules::name_language(&before, NameLanguage::English);
+    let language = rules::name_language(&before, Some(instrument), NameLanguage::English);
     let made = change_parts(work, line, |score| {
         parts::change_to(score, at, instrument, language)
     })?

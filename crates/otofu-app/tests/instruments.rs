@@ -394,6 +394,83 @@ fn panel_makes_a_quartet_from_a_piano() {
 }
 
 #[test]
+fn panel_entering_a_name_prints_one_the_file_hides() {
+    let mut held = score(&[Instrument::Soprano, Instrument::Piano]);
+    held.parts[0].abbreviation = Some("S.".to_owned());
+    held.parts[0].print_name = false;
+    held.parts[0].print_abbreviation = false;
+    let soprano = held.parts[0].id;
+    let Some(mut harness) = window(Some(held), Theme::Light, WINDOW) else {
+        return;
+    };
+    perform(&mut harness, Action::Instruments);
+    let printed = |harness: &Harness<'_, App>| {
+        let part = &harness.state().editor.doc().session().score().parts[0];
+        (part.print_name, part.print_abbreviation)
+    };
+    let name = row_of(Msg::PartsName, "Soprano");
+    let short = row_of(Msg::PartsShort, "Soprano");
+
+    // A field that was only visited enters nothing.
+    click(&mut harness, Role::TextInput, &name);
+    click(&mut harness, Role::TextInput, &short);
+    click(
+        &mut harness,
+        Role::TextInput,
+        &row_of(Msg::PartsName, "Piano"),
+    );
+    assert_eq!(printed(&harness), (false, false));
+    assert!(!harness.state().editor.doc().unsaved());
+
+    // The same name typed again, and left.
+    click(&mut harness, Role::TextInput, &name);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    type_text(&mut harness, "Soprano");
+    click(
+        &mut harness,
+        Role::TextInput,
+        &row_of(Msg::PartsName, "Piano"),
+    );
+    assert_eq!(printed(&harness), (true, false), "each name by itself");
+
+    // Enter enters what the field reads.
+    click(&mut harness, Role::TextInput, &short);
+    press(&mut harness, Key::Enter);
+    assert_eq!(printed(&harness), (true, true));
+
+    // On the page, a hidden name is drawn where it heads its own part.
+    perform(&mut harness, Action::Undo);
+    perform(&mut harness, Action::Undo);
+    assert_eq!(printed(&harness), (false, false));
+    perform(&mut harness, Action::Instruments);
+    perform(&mut harness, Action::ShowView(View::Part(soprano)));
+    let at = harness
+        .state()
+        .editor
+        .page()
+        .unwrap()
+        .items
+        .iter()
+        .find_map(|item| match &item.draw {
+            DrawItem::Text(run) if run.content == "Soprano" => Some(run.origin),
+            _ => None,
+        })
+        .expect("the heading");
+    let at = on_page(&harness, Point::new(at.x + 0.6, at.y - 0.4));
+    harness.run_steps(10);
+    harness.event(Event::PointerMoved(at));
+    harness.run();
+    for pressed in [true, false, true, false] {
+        pointer(&mut harness, at, pressed);
+    }
+    harness.run();
+    assert!(harness.state().editor.typing().is_some());
+    press(&mut harness, Key::Enter);
+    assert_eq!(printed(&harness), (true, false));
+}
+
+#[test]
 fn panel_search_adds_with_enter_and_stays() {
     let Some(mut harness) = panel(&[Instrument::Flute]) else {
         return;

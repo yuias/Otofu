@@ -1775,13 +1775,15 @@
     const at = typing;
     typing = null;
     if (!engine || !at) return;
-    if (at.text === engine.wording(at.id, at.nth, at.role)) {
+    const answer = engine.rewording(at.id, at.nth, at.role, at.text);
+    if (!answer) return;
+    const commands = JSON.parse(answer);
+    // Nothing to set: the text is what was there.
+    if (commands.length === 0) {
       describe();
       return;
     }
-    const commands = engine.rewording(at.id, at.nth, at.role, at.text);
-    if (!commands) return;
-    edit(JSON.parse(commands));
+    edit(commands);
     // Emptying a credit or a name takes it off the page, so what was selected
     // may no longer be drawn. Nothing is held afterwards either way: the
     // gesture was about the text, not about the ink.
@@ -2784,14 +2786,18 @@
     if (said.length > 0) status = said.join(' \u00b7 ');
   }
 
-  /// Renames a part by what one of its two fields reads now, `short` for the
-  /// short one; the other stays as the score has it.
+  /// Enters what one of a part's two fields reads, `short` for the short one;
+  /// the other stays as the score has it.
   function renamePart(part: number, short: boolean, text: string) {
     // Before the row is read: a name being typed on the page would be put back
     // by what the row said before it.
     commit();
     const row = partRows.find((each) => each.id === part);
     if (!row) return;
+    if (text === ((short ? row.short : row.name) ?? '')) {
+      editParts({ Print: { part, short } });
+      return;
+    }
     const typed = text || null;
     editParts({
       Rename: { part, name: short ? row.name : typed, short: short ? typed : row.short },

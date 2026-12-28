@@ -1968,6 +1968,14 @@ mod tests {
             }
         );
 
+        assert_eq!(
+            read(r#"{"Print":{"part":5,"short":true}}"#),
+            PartEdit::Print {
+                part: id(5),
+                short: true
+            }
+        );
+
         let answer = |done: Result<Option<PartsDone>, PartRefusal>| written(done).ok();
         let done = PartsDone {
             changed: Changed {

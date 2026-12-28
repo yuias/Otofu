@@ -341,6 +341,10 @@ fn a_change_of_the_parts_and_its_answer_cross_as_serde_writes_them() {
             },
             r#"{"Rename":{"part":0,"name":"Solo","short":null}}"#,
         ),
+        (
+            PartEdit::Print { part, short: true },
+            r#"{"Print":{"part":0,"short":true}}"#,
+        ),
     ] {
         assert_eq!(serde_json::to_string(&edit).expect("writable"), json);
         assert_eq!(

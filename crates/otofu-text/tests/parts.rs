@@ -922,3 +922,26 @@ fn instrument_item_changes_a_part() {
     let bells = edited(&melody, line).document;
     assert_eq!(bells.score.parts[0].instrument, Some(Instrument::Flute));
 }
+
+#[test]
+fn a_new_name_takes_the_language_of_its_instruments_names_first() {
+    if font().is_none() {
+        eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+        return;
+    }
+    // The names share no language, the cello's own is Italian.
+    let held = "part E \"English Horn\" instrument=\"English Horn\"\n\
+                part V \"Violoncello\" instrument=Cello\n\
+                bar 1\nE: C5/1\nV: C3/1\n";
+    let added = edited(&built(held), "part W instrument=Cello\n");
+    let name = |score: &Score, at: usize| score.parts[at].name.clone();
+    assert_eq!(
+        name(&added.document.score, 2).as_deref(),
+        Some("Violoncello")
+    );
+    let written = held.replace("bar 1", "part W instrument=Cello\nbar 1");
+    assert_eq!(
+        name(&built(&written).score, 2).as_deref(),
+        Some("Violoncello")
+    );
+}

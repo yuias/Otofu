@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use otofu_document::{Document, Sound};
+use otofu_engrave::layout::MarkRole;
 use otofu_engrave::{EngraveOptions, Parts};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
@@ -1167,6 +1168,11 @@ fn change_keeps_a_name_of_ones_own() {
     changed(&mut score, 0, Instrument::Viola).expect("a viola");
     assert_eq!(score.parts[0].name.as_deref(), Some("Melody"));
 
+    // One that is hidden and stays is not printed by this.
+    score.parts[0].print_name = false;
+    changed(&mut score, 0, Instrument::Violin).expect("a violin");
+    assert!(!score.parts[0].print_name);
+
     // "Bass" with nothing to sing is the string bass.
     let mut score = melody("Bass", &[(Step::C, 3)]);
     changed(&mut score, 0, Instrument::Tuba).expect("a tuba");
@@ -1193,6 +1199,7 @@ fn change_replaces_a_plural_name() {
         let mut score = melody(name, &[(Step::C, 5)]);
         score.parts[0].name_display = Some(format!("{name}\n"));
         score.parts[0].print_name = false;
+        score.parts[0].print_abbreviation = false;
         changed(&mut score, 0, Instrument::Oboe).expect("an oboe");
         let held = &score.parts[0];
         assert_eq!(
@@ -1201,7 +1208,7 @@ fn change_replaces_a_plural_name() {
             "{name}"
         );
         assert_eq!(held.name_display, None);
-        assert!(!held.print_name);
+        assert!(held.print_name && held.print_abbreviation);
     }
     let mut score = melody("Flute", &[(Step::C, 5)]);
     parts::change_to(&mut score, 0, Instrument::Violin, NameLanguage::Japanese).expect("a violin");
@@ -1644,4 +1651,133 @@ fn edit_names_of_a_new_score_are_followed() {
         assert_eq!(names(session.score()), expected);
         font = session.into_font();
     }
+}
+
+#[test]
+fn edit_new_name_takes_the_language_of_its_instruments_names_first() {
+    let _font = font_or_skip!();
+    let names_after = |held: &[&str], edit: fn(&Session) -> PartEdit, setting| {
+        let assets = otofu_font::assets_dir().expect("skipped without fonts");
+        let font = SmuflFont::load_bravura(&assets).expect("assets are there");
+        let mut session = opened(band(held), font);
+        let edit = edit(&session);
+        session.edit_parts(&edit, setting).expect("taken");
+        let held: Vec<String> = names(session.score())
+            .iter()
+            .map(|&n| n.to_owned())
+            .collect();
+        held
+    };
+    let cello = |_: &Session| add_of(Instrument::Cello);
+    // The score's names share no language, the cello's own is Italian.
+    let mixed = ["English Horn", "Violoncello"];
+    assert_eq!(
+        names_after(&mixed, cello, NameLanguage::English),
+        ["English Horn", "Violoncello 1", "Violoncello 2"]
+    );
+    // Where its instrument's names tell nothing, those of the score do.
+    assert_eq!(
+        names_after(&["Corno inglese", "Solo"], cello, NameLanguage::English),
+        ["Corno inglese", "Violoncello", "Solo"]
+    );
+    // Where those do not either, the setting does.
+    assert_eq!(
+        names_after(
+            &mixed,
+            |_| add_of(Instrument::Flute),
+            NameLanguage::Japanese
+        ),
+        ["フルート", "English Horn", "Violoncello"]
+    );
+    // A part changed to the instrument is named as one added.
+    let change = |session: &Session| PartEdit::Change {
+        part: part_id(session, 0),
+        instrument: Instrument::Cello,
+    };
+    assert_eq!(
+        names_after(
+            &["English Horn", "Violoncello"],
+            change,
+            NameLanguage::English
+        ),
+        ["Violoncello 1", "Violoncello 2"]
+    );
+}
+
+#[test]
+fn edit_entering_a_name_prints_one_the_source_hides() {
+    let font = font_or_skip!();
+    let mut score = band(&["Soprano", "Piano"]);
+    let held = &mut score.parts[0];
+    held.abbreviation = Some("S.".to_owned());
+    held.name_display = Some("Soprano".to_owned());
+    held.print_name = false;
+    held.print_abbreviation = false;
+    let soprano = held.id;
+    let mut session = opened(score, font);
+    let printed = |session: &Session| {
+        let part = &session.score().parts[0];
+        (part.print_name, part.print_abbreviation)
+    };
+    // On the page: the same text is no command for a name that is printed.
+    for (nth, text, wanted) in [
+        (Part::NAME, "Soprano", (true, false)),
+        (Part::ABBREVIATION, "S.", (true, true)),
+    ] {
+        let again = |session: &Session| {
+            session
+                .rewording(soprano, nth, MarkRole::PartName, text)
+                .expect("a name is text")
+        };
+        let commands = again(&session);
+        session.apply(commands).expect("accepted");
+        assert_eq!(printed(&session), wanted);
+        assert_eq!(again(&session), []);
+    }
+    // The printed form stays.
+    assert_eq!(
+        session.score().parts[0].name_display.as_deref(),
+        Some("Soprano")
+    );
+}
+
+#[test]
+fn edit_print_shows_one_hidden_name_at_a_time() {
+    let font = font_or_skip!();
+    let mut score = band(&["Soprano", "Piano"]);
+    let held = &mut score.parts[0];
+    held.abbreviation = Some("S.".to_owned());
+    held.print_name = false;
+    held.print_abbreviation = false;
+    let soprano = held.id;
+    let piano = score.parts[1].id;
+    let mut session = opened(score, font);
+    let before = bytes(&session);
+    let print = |short| PartEdit::Print {
+        part: soprano,
+        short,
+    };
+    let printed = |session: &Session| {
+        let part = &session.score().parts[0];
+        (part.print_name, part.print_abbreviation)
+    };
+    let done = edited(&mut session, print(true));
+    assert!(!done.changed.parts);
+    assert_eq!(printed(&session), (false, true));
+    edited(&mut session, print(false));
+    assert_eq!(printed(&session), (true, true));
+    // Printed already, or nothing to print: no step.
+    for edit in [
+        print(false),
+        PartEdit::Print {
+            part: piano,
+            short: true,
+        },
+    ] {
+        assert_eq!(session.edit_parts(&edit, NameLanguage::English), Ok(None));
+    }
+    session.undo().expect("a step");
+    session.undo().expect("a step");
+    assert_eq!(bytes(&session), before);
+    assert!(!session.can_undo());
 }

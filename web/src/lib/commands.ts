@@ -485,7 +485,8 @@ export type PartEdit =
   | { Remove: { part: number } }
   | { Move: { part: number; to: number } }
   | { Change: { part: number; instrument: Instrument } }
-  | { Rename: { part: number; name: string | null; short: string | null } };
+  | { Rename: { part: number; name: string | null; short: string | null } }
+  | { Print: { part: number; short: boolean } };
 
 /// What a `PartEdit` came to: the part to select, the octaves a changed part's
 /// notes moved by, and whether curves between parted staves were taken away.

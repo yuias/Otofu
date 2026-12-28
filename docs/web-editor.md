@@ -120,7 +120,7 @@ selected on the page.
 | remove it | the × at the end of its row | the part goes, without a question. What stands over the whole score, such as tempo and rehearsal marks, repeat signs and endings, stays on the top staff. The button is off on the only part |
 | move it | drag the grip, press Move up or Move down, or press ↑ or ↓ with the grip focused | the part moves with its music, sound and settings, and what stands over the whole score stays at the top. A line shows where a dragged part will go, and nothing changes until it is dropped |
 | change its instrument | open the list in the row, which has the same search, and click one | see [Changing the instrument](#changing-the-instrument) |
-| rename it | type in the row's name or short name, then press Enter or leave the field | the printed name changes and the instrument stays, as with a double-click on the name on the page. An emptied field takes the name off |
+| rename it | type in the row's name or short name, then press Enter or leave the field | the printed name changes and the instrument stays, as with a double-click on the name on the page. A name that a file hides is printed once it is entered, also as it reads; the name and the short name each on their own. An emptied field takes the name off |
 
 Each of these is one step to undo. Undo brings a removed part back with its page
 settings and the sound chosen for it in the desktop app.
@@ -240,8 +240,9 @@ from octaves:
   a C clef and the new instrument starts in the bass clef, as for a cello part
   that opens in the tenor clef and goes to a bassoon.
 - **Name.** A name that is empty or that reads as the old instrument ("Flutes"
-  too) is replaced, with the short name. Any other name stays, with its short
-  name.
+  too) is replaced, with the short name, and both are printed even where a file
+  hid them. Any other name stays, with its short name, printed or hidden as it
+  was.
 - **Sound.** A sound chosen for the part in the desktop app is dropped, and its
   volume stays. Undo brings the sound back.
 
@@ -276,10 +277,12 @@ is the language of the names put into a score. The lists of instruments and
 ensembles stay in the language of the interface.
 
 Adding or changing a part in a score that already has names from Otofu's list
-follows them. A name that languages share, such as "Oboe", counts for each. The
-setting's language is used where it fits all those names, else another language
-that does. Where none fits them all, or no name is from the list, the setting is
-used. Short names tell nothing, and the file does not record a language.
+follows them: first the names of the other parts of its instrument, so that a
+second cello beside "Violoncello" is a "Violoncello" too, then all the names of
+the score, then the setting. A name that languages share, such as "Oboe", counts
+for each, and leaves the choice between them to what comes after. Where the
+names of one step share no language, that step is passed over. Short names tell
+nothing, and the file does not record a language.
 
 A name that is not printed counts too: parts added to a score of one piano named
 "Piano" get English names, whatever the setting is. The desktop app makes the
@@ -980,7 +983,9 @@ editable text at the point; measure numbers, dynamics and metronome marks are
 not editable text. A double-click on a metronome mark opens the Tempo Mark
 dialog instead, and one on a dynamic the Text dialog.
 
-- Enter or clicking elsewhere commits; Escape cancels.
+- Enter or clicking elsewhere commits; Escape cancels. Text committed as it was
+  changes nothing, but a part's name that a file hides, which only the heading
+  of the part on its own shows, is then printed beside the staves too.
 - Emptying a title or a name removes it. Staff text or a rehearsal mark left
   empty, or with only spaces, is taken off, a rehearsal mark as Delete takes
   it off.

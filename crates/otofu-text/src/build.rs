@@ -716,14 +716,15 @@ fn name_parts(parts: &mut [PartDraft]) {
             .iter()
             .map(|part| Part {
                 name: part.name.clone(),
+                instrument: part.instrument,
                 ..Part::default()
             })
             .collect(),
         ..Score::default()
     };
-    let language = rules::name_language(&named, NameLanguage::English);
     for part in parts {
         if let Some(instrument) = part.instrument {
+            let language = rules::name_language(&named, Some(instrument), NameLanguage::English);
             let table = NewPart::of(instrument, language);
             part.name = part.name.take().or(table.name);
             part.short = part.short.take().or(table.short);

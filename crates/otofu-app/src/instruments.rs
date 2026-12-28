@@ -50,6 +50,9 @@ struct Draft {
     part: PartId,
     short: bool,
     text: String,
+    /// Whether anything was typed: a field that was only visited enters
+    /// nothing.
+    typed: bool,
     /// The session's revision the text started from: an Undo while the field
     /// is open must not be written over by what it held before.
     revision: u64,
@@ -127,7 +130,7 @@ impl Panel {
         let Some(draft) = self.draft.take() else {
             return;
         };
-        if draft.revision == editor.doc().session().revision() {
+        if draft.typed && draft.revision == editor.doc().session().revision() {
             editor.rename_part(draft.part, draft.short, &draft.text, names);
         }
     }
@@ -523,15 +526,16 @@ impl Panel {
             .as_mut()
             .filter(|draft| draft.part == row.id && draft.short == short);
         let typing = mine.is_some();
-        let mut text = match mine {
+        let (mut text, mut typed) = match mine {
             Some(draft) => {
                 if draft.revision != revision {
                     draft.text = value.to_owned();
+                    draft.typed = false;
                     draft.revision = revision;
                 }
-                draft.text.clone()
+                (draft.text.clone(), draft.typed)
             }
-            None => value.to_owned(),
+            None => (value.to_owned(), false),
         };
         let name = if short {
             Msg::PartsShort
@@ -550,21 +554,27 @@ impl Panel {
             width,
         );
         let focused = response.has_focus();
+        typed |= response.changed();
         if focused {
             let next = Draft {
                 part: row.id,
                 short,
                 text,
+                typed,
                 revision,
             };
             if let Some(left) = self.draft.replace(next)
                 && (left.part, left.short) != (row.id, short)
+                && left.typed
             {
                 asked.push(Asked::Rename(left.part, left.short, left.text));
             }
         } else if typing {
             self.draft = None;
-            asked.push(Asked::Rename(row.id, short, text));
+            // Enter enters what the field reads, typed or not.
+            if typed || ui.input(|input| input.key_pressed(Key::Enter)) {
+                asked.push(Asked::Rename(row.id, short, text));
+            }
         }
         focused
     }
