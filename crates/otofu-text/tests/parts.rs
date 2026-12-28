@@ -2,7 +2,7 @@
 
 use otofu_document::{Document, Sound};
 use otofu_font::SmuflFont;
-use otofu_model::{Clef, Duration, Event, GroupSymbol, Id, NoteValue, Score};
+use otofu_model::{Clef, Duration, Event, GroupSymbol, Id, NoteValue, Score, Spanner, SpannerKind};
 use otofu_session::Parts;
 use otofu_text::{Finding, Outcome, edit_text, from_text, show};
 
@@ -588,12 +588,6 @@ fn what_a_part_line_cannot_do_is_refused() {
     for (document, script, code, said_of_it) in [
         (&one, "part P none\n", "refused", "one part at least"),
         (&one, "part X none\n", "part-unknown", "no part X"),
-        (
-            &before,
-            "part P clefs=treble\n",
-            "bad-item",
-            "copy 1-1 P.1 to 1 NEW",
-        ),
     ] {
         let findings = refused(document, script);
         assert_eq!(findings[0].code, code, "{}", said(&findings));
@@ -632,4 +626,97 @@ fn a_new_transposition_says_that_chord_names_follow() {
         "Cl: its notes and key signatures are written anew for sounds=-M2, so that it sounds as \
          before"
     ));
+}
+
+#[test]
+fn clefs_change_the_number_of_staves() {
+    font_or_skip!();
+    // One staff more rests, in a pickup as long as the rest of it.
+    let before = built(SONG);
+    let outcome = edited(&before, "part V clefs=treble,bass\n");
+    let score = &outcome.document.score;
+    assert_eq!(score.parts[0].staves.len(), 2);
+    assert_eq!(score.parts.len(), 2);
+    assert!(notes(&outcome).is_empty(), "{:?}", notes(&outcome));
+    assert!(shown(&outcome.document).contains("part V \"Voice\" clefs=treble,bass"));
+
+    // One fewer: what is on the lower staff goes into a part below it, and the
+    // line's other items are the upper one's.
+    let outcome = edited(&before, "part P clefs=treble sounds=-M2\n");
+    let score = &outcome.document.score;
+    assert_eq!(score.parts.len(), 3);
+    assert_eq!(score.parts[1].staves.len(), 1);
+    assert_eq!(score.parts[2].transpose, None);
+    assert_eq!(score.parts[1].name.as_deref(), Some("Piano"));
+    let text = shown(&outcome.document);
+    assert!(text.contains("part P1 clefs=bass\n"), "{text}");
+    assert!(text.contains("P1: G2/2.\n"), "{text}");
+    assert!(
+        notes(&outcome).contains(
+            &"hint lost: P: its staff P.2, which is now a part of its own, P1".to_string()
+        ),
+        "{:?}",
+        notes(&outcome)
+    );
+
+    // A lower staff of rests alone goes, and `before=` moves the upper one
+    // only.
+    let empty = built("part P clefs=treble,bass\npart F\nbar 1\nP.1: C5/1\n");
+    let outcome = edited(&empty, "part P clefs=treble before=none\n");
+    let score = &outcome.document.score;
+    assert_eq!(score.parts.len(), 2);
+    assert_eq!(score.parts[1].source_id, "P");
+    assert_eq!(
+        notes(&outcome),
+        ["hint lost: P: its staff P.2, which held only rests"]
+    );
+    let parted = built("part P clefs=treble,bass\npart F\nbar 1\nP.1: C5/1\nP.2: C3/1\n");
+    let outcome = edited(&parted, "part P clefs=treble before=none\n");
+    let ids: Vec<&str> = outcome
+        .document
+        .score
+        .parts
+        .iter()
+        .map(|part| part.source_id.as_str())
+        .collect();
+    assert_eq!(ids, ["P1", "F", "P"]);
+
+    // A curve between the staves and a note drawn on the other one, which are
+    // said to go.
+    let mut crossed = built("part P clefs=treble,bass\nbar 1\nP.1: C5/2 C4!staff=2\nP.2: C3/1\n");
+    let chord = |score: &Score, staff: usize| {
+        score.parts[0].staves[staff].measures[0].voices[0].events[0].id()
+    };
+    let slur = Spanner::new(
+        SpannerKind::Slur,
+        chord(&crossed.score, 0),
+        chord(&crossed.score, 1),
+    );
+    crossed.score.parts[0].spanners.push(slur);
+    crossed.score.assign_ids();
+    let outcome = edited(&crossed, "part P clefs=treble\n");
+    assert!(
+        outcome
+            .document
+            .score
+            .parts
+            .iter()
+            .all(|part| part.spanners.is_empty())
+    );
+    assert_eq!(
+        notes(&outcome)[1..],
+        [
+            "hint lost: P: the ties and slurs between the staves that parted",
+            "hint lost: P: the drawing of its notes on a staff that parted from theirs",
+        ]
+    );
+
+    // To drums and back while there are no notes, and not with them.
+    let resting = built("part P\npart D\nbar 1\nP: C5/1\n");
+    let outcome = edited(&resting, "part D clefs=percussion\n");
+    assert!(shown(&outcome.document).contains("part D clefs=percussion\n"));
+    let outcome = edited(&outcome.document, "part D clefs=bass\n");
+    assert!(shown(&outcome.document).contains("part D clefs=bass\n"));
+    let findings = refused(&resting, "part P clefs=percussion\n");
+    assert!(findings[0].message.contains("percussion"));
 }

@@ -11,9 +11,9 @@ use std::collections::{HashMap, HashSet};
 
 use otofu_model::score::{host_rank, is_for_the_score, is_sign_words, is_tempo_words};
 use otofu_model::{
-    Accidental, Barline, Beats, Clef, ClefShape, Command, Direction, DirectionKind, Duration,
-    Event, Id, Instrument, Key, Measure, MeasureAttributes, NotePlacement, Part, PartGroup, Rest,
-    Score, Staff, TimeSignature, Transpose, Voice,
+    Accidental, Barline, BeamAction, Beats, Clef, ClefShape, Command, Direction, DirectionKind,
+    Duration, Event, Id, Instrument, Key, Measure, MeasureAttributes, NameLanguage, NotePlacement,
+    Part, PartGroup, Rest, Score, Staff, StemDirection, TimeSignature, Transpose, Voice,
 };
 
 /// A part and staff, counted from 0.
@@ -58,6 +58,33 @@ pub enum PartRefusal {
     Gone,
 }
 
+/// What giving a part another number of staves came to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Parted {
+    /// The staves, counted from 0 as they were, that are now parts of their
+    /// own, which stand below the part in this order.
+    pub split: Vec<usize>,
+    /// The staves that held nothing but rests and are gone.
+    pub dropped: Vec<usize>,
+    /// The curves taken away, their ends being on staves that parted.
+    pub curves: usize,
+    /// Whether notes drawn on another staff are drawn on their own again,
+    /// that staff not being one of their part any more.
+    pub returned: bool,
+    /// The bars, counted from 0, in which the added staves rest for less than
+    /// the metre, as the others do.
+    pub short: Vec<usize>,
+    pub homeless: Homeless,
+}
+
+/// What a change of instrument came to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InstrumentChange {
+    /// The octaves the notes moved by to lie within the new instrument.
+    pub octaves: i8,
+    pub parted: Parted,
+}
+
 /// Puts a part of rests in at the place `at`, which may be past the last. Every
 /// thing in it has an id when this answers.
 ///
@@ -71,10 +98,7 @@ pub fn put_in(score: &mut Score, at: usize, part: NewPart, faulty: &HashSet<usiz
     });
     let source_id = match part.source_id.is_empty() {
         false => part.source_id,
-        true => (1..)
-            .map(|number| format!("P{number}"))
-            .find(|free| score.parts.iter().all(|held| held.source_id != *free))
-            .expect("there are more numbers than parts"),
+        true => free_source_id(score),
     };
     let held = Part {
         id: score.unminted().next().expect("ids do not run out"),
@@ -89,13 +113,7 @@ pub fn put_in(score: &mut Score, at: usize, part: NewPart, faulty: &HashSet<usiz
         ..Part::default()
     };
     for group in &mut score.groups {
-        // Only one that has parts on both sides takes the new part in.
-        if at <= group.first {
-            group.first += 1;
-            group.end += 1;
-        } else if at < group.end {
-            group.end += 1;
-        }
+        widen(group, at);
     }
     let heads = !held.staves.is_empty() && top.is_some_and(|top| at <= top);
     score.parts.insert(at, held);
@@ -169,12 +187,7 @@ pub fn move_to(score: &mut Score, from: usize, to: usize) -> Homeless {
         if !without(group, from) {
             return false;
         }
-        if to <= group.first {
-            group.first += 1;
-            group.end += 1;
-        } else if to < group.end {
-            group.end += 1;
-        }
+        widen(group, to);
         true
     });
     let part = score.parts.remove(from);
@@ -200,6 +213,487 @@ pub fn move_to(score: &mut Score, from: usize, to: usize) -> Homeless {
     homeless
 }
 
+/// Gives the part at `at` a staff for each of `clefs`, from the top. Staves
+/// added rest. Of those taken away, each that holds more than rests becomes a
+/// part below, without instrument or name; where its music and that of a staff
+/// it parts from went on on each other, rests fill the bar instead. A staff
+/// goes to or from percussion,
+/// taking the new clef, only in a part without notes; else nothing is changed.
+/// A pitched clef that stays pitched is not written here.
+///
+/// `faulty` is as in [`put_in`].
+pub fn set_staves(
+    score: &mut Score,
+    at: usize,
+    clefs: &[Clef],
+    faulty: &HashSet<usize>,
+) -> Result<Parted, PartRefusal> {
+    let part = score.parts.get(at).ok_or(PartRefusal::Gone)?;
+    let held = part.staves.len();
+    let drums: Vec<(usize, Clef)> = part
+        .staves
+        .iter()
+        .zip(clefs)
+        .enumerate()
+        .filter(|(_, (staff, clef))| percussion(first_clef(staff)) != percussion(**clef))
+        .map(|(staff, (_, &clef))| (staff, clef))
+        .collect();
+    if !drums.is_empty() && events(part).any(|event| matches!(event, Event::Chord(_))) {
+        return Err(PartRefusal::Drums);
+    }
+    let top = top_part(score);
+    let transpose = part.transpose;
+    let mut parted = Parted::default();
+
+    for (staff, clef) in drums {
+        // Read while this staff is still the other kind, so that the key is
+        // not asked of it.
+        let keys = (!percussion(clef))
+            .then(|| top.map(|top| resting(score, top, &[clef], transpose, faulty).0))
+            .flatten();
+        let staff = &mut score.parts[at].staves[staff];
+        start_in(staff, clef, true);
+        for (bar, measure) in staff.measures.iter_mut().enumerate() {
+            let rested = keys
+                .as_ref()
+                .and_then(|staves| staves[0].measures.get(bar))
+                .map(|rested| &rested.attributes);
+            measure.attributes.key = rested.and_then(|rested| rested.key.clone());
+            measure.attributes.key_hidden = rested.is_some_and(|rested| rested.key_hidden);
+        }
+    }
+
+    if clefs.len() > held {
+        let Some(top) = top else {
+            // No part has a staff to rest alongside.
+            let added = clefs[held..].iter().map(|_| Staff::new(Vec::new()));
+            score.parts[at].staves.extend(added);
+            score.assign_ids();
+            return Ok(parted);
+        };
+        let (mut added, short) = resting(score, top, &clefs[held..], transpose, faulty);
+        // The part's own key may be written otherwise than the score's, and
+        // its staff may be of its own size.
+        if let Some(own) = score.parts[at].staves.first() {
+            let pitched = !percussion(first_clef(own));
+            for (staff, &clef) in added.iter_mut().zip(&clefs[held..]) {
+                for (measure, own) in staff.measures.iter_mut().zip(&own.measures) {
+                    measure.staff_size = own.staff_size;
+                    if pitched && !percussion(clef) {
+                        measure.attributes.key.clone_from(&own.attributes.key);
+                        measure.attributes.key_hidden = own.attributes.key_hidden;
+                    }
+                }
+            }
+        }
+        parted.short = short;
+        score.parts[at].staves.extend(added);
+    } else if clefs.len() < held {
+        let kept = clefs.len();
+        // What an empty staff says over the score is said on the one that
+        // stays, where it does not already.
+        for staff in kept..held {
+            let chords = staff_events(&score.parts[at].staves[staff])
+                .any(|event| matches!(event, Event::Chord(_)));
+            if !chords && kept > 0 {
+                let homeless = rehome(score, (at, staff), (at, 0), &[(at, 0)], false);
+                parted.homeless.extend(homeless);
+            }
+        }
+        (parted.split, parted.dropped) = (kept..held).partition(|&staff| {
+            staff_events(&score.parts[at].staves[staff])
+                .any(|event| matches!(event, Event::Chord(_)) || !event.directions().is_empty())
+        });
+        part_off(score, at, kept, &mut parted);
+    }
+    score.assign_ids();
+    Ok(parted)
+}
+
+/// Takes the staves from `kept` on out of the part at `at`: those in
+/// `parted.split` into parts below it, the others away.
+fn part_off(score: &mut Score, at: usize, kept: usize, parted: &mut Parted) {
+    let part = &score.parts[at];
+    let count = part.staves.len();
+    // Which part a staff goes to: 0 for the one that stays, none for a staff
+    // that goes.
+    let goes_to: Vec<Option<usize>> = (0..count)
+        .map(|staff| {
+            if staff < kept {
+                return Some(0);
+            }
+            let at = parted.split.iter().position(|&split| split == staff)?;
+            Some(at + 1)
+        })
+        .collect();
+    let homes: HashMap<Id, usize> = part
+        .staves
+        .iter()
+        .enumerate()
+        .flat_map(|(at, staff)| {
+            staff_events(staff)
+                .flat_map(Event::ids)
+                .map(move |id| (id, at))
+        })
+        .collect();
+    let ids: HashSet<Id> = homes.keys().copied().collect();
+    let goes = |id: Id| homes.get(&id).and_then(|&staff| goes_to[staff]);
+    let mut spanners = vec![Vec::new(); parted.split.len() + 1];
+    for &spanner in &part.spanners {
+        match (goes(spanner.from), goes(spanner.to)) {
+            (Some(from), Some(to)) if from == to => spanners[from].push(spanner),
+            _ => parted.curves += 1,
+        }
+    }
+    // The staff something `shift` staves from `home` is drawn on.
+    let drawn = |home: usize, shift: i8| {
+        home.checked_add_signed(shift.into())
+            .filter(|&to| to < count)
+    };
+    let shift = |from: usize, to: usize| (to as i32 - from as i32) as i8;
+    // By the part a staff goes to, the bars in which its music goes on on a
+    // staff of another, so that the barline does not lack it where they part: a
+    // chord drawn across, or a voice that takes over after unprinted rests.
+    let mut carried_over = HashSet::new();
+    for (home, staff) in part.staves.iter().enumerate() {
+        let Some(own) = goes_to[home] else {
+            continue;
+        };
+        for (bar, measure) in staff.measures.iter().enumerate() {
+            let chords = || {
+                measure
+                    .voices
+                    .iter()
+                    .flat_map(|voice| &voice.events)
+                    .filter_map(|event| match event {
+                        Event::Chord(chord) => Some(chord),
+                        Event::Rest(_) => None,
+                    })
+            };
+            for chord in chords() {
+                let on = drawn(home, chord.staff_shift).and_then(|on| goes_to[on]);
+                if let Some(other) = on.filter(|&other| other != own) {
+                    carried_over.extend([(own, bar), (other, bar)]);
+                }
+            }
+            let unprinted = measure.voices.iter().any(|voice| {
+                let sounds = |event: &Event| matches!(event, Event::Chord(_));
+                let hidden = |event: &Event| matches!(event, Event::Rest(rest) if !rest.visible);
+                voice.events.iter().any(sounds) && voice.events.iter().any(hidden)
+            });
+            if unprinted {
+                let others = goes_to.iter().flatten().filter(|&&other| other != own);
+                carried_over.extend(others.map(|&other| (other, bar)));
+            }
+        }
+    }
+    // Each such bar is as long as the longest music in it, as rests that come
+    // in are.
+    let lengths: Vec<Beats> = if carried_over.is_empty() {
+        Vec::new()
+    } else {
+        let staves: Vec<(&Staff, Vec<TimeSignature>)> = score
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .map(|staff| (staff, metres(staff)))
+            .collect();
+        (0..score.measure_count())
+            .map(|bar| {
+                staves
+                    .iter()
+                    .filter_map(|(staff, times)| {
+                        let time = times.get(bar)?;
+                        let (_, length) = longest(staff.measures.get(bar)?, time)?;
+                        Some(length.min(time.measure_length()))
+                    })
+                    .max()
+                    .unwrap_or_default()
+            })
+            .collect()
+    };
+    let strays = |staff: &Staff, home: usize| {
+        staff_events(staff).any(|event| {
+            let Event::Chord(chord) = event else {
+                return false;
+            };
+            let on = drawn(home, chord.staff_shift).unwrap_or(home);
+            let graces = chord
+                .graces
+                .iter()
+                .map(|grace| drawn(on, grace.staff_shift).unwrap_or(on));
+            std::iter::once(on)
+                .chain(graces)
+                .any(|on| goes_to[on] != goes_to[home])
+        })
+    };
+    parted.returned = part
+        .staves
+        .iter()
+        .enumerate()
+        .any(|(home, staff)| goes_to[home].is_some() && strays(staff, home));
+
+    let change = |score: &mut Score| {
+        let part = &mut score.parts[at];
+        for (home, staff) in part.staves.iter_mut().enumerate() {
+            let stays = |on: usize| goes_to[on] == goes_to[home];
+            for voice in staff.measures.iter_mut().flat_map(|bar| &mut bar.voices) {
+                // Where the beam that is open starts, and whether a chord
+                // under it has come home.
+                let (mut start, mut came) = (0, false);
+                for index in 0..voice.events.len() {
+                    let Event::Chord(chord) = &mut voice.events[index] else {
+                        continue;
+                    };
+                    let was = drawn(home, chord.staff_shift).unwrap_or(home);
+                    let now = if stays(was) { was } else { home };
+                    chord.staff_shift = shift(home, now);
+                    came |= now != was;
+                    for grace in &mut chord.graces {
+                        let led = drawn(was, grace.staff_shift).unwrap_or(was);
+                        let led = if stays(led) { led } else { home };
+                        grace.staff_shift = shift(now, led);
+                    }
+                    let goes_on = matches!(
+                        chord.beams.first(),
+                        Some(BeamAction::Begin | BeamAction::Continue)
+                    );
+                    if goes_on {
+                        continue;
+                    }
+                    // Stems set for a beam between two staves do not suit one.
+                    if came {
+                        for event in &mut voice.events[start..=index] {
+                            if let Event::Chord(chord) = event {
+                                chord.stem = StemDirection::Automatic;
+                            }
+                        }
+                    }
+                    (start, came) = (index + 1, false);
+                }
+            }
+            let times = metres(staff);
+            let bars = staff.measures.iter_mut().zip(times).zip(&lengths);
+            for (bar, ((measure, time), &length)) in bars.enumerate() {
+                if !goes_to[home].is_some_and(|own| carried_over.contains(&(own, bar))) {
+                    continue;
+                }
+                // Once one voice shows where the bar ends, the rests of the
+                // others would only run into it.
+                let mut ended = measure
+                    .voices
+                    .iter()
+                    .any(|voice| voice.length(&time) >= length);
+                for voice in &mut measure.voices {
+                    let held = voice.length(&time);
+                    let sounds = voice
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, Event::Chord(_)));
+                    if !sounds || held >= length {
+                        continue;
+                    }
+                    let fill = if ended { Rest::spacer } else { Rest::new };
+                    let rests = time.rests(held, length - held);
+                    voice
+                        .events
+                        .extend(rests.into_iter().map(|rest| Event::Rest(fill(rest))));
+                    ended = true;
+                }
+            }
+        }
+
+        let further = part.staves.split_off(kept);
+        let transpose = part.transpose;
+        let mut spanners = spanners.into_iter();
+        part.spanners = spanners.next().unwrap_or_default();
+        let split = further
+            .into_iter()
+            .zip(kept..)
+            .filter(|(_, staff)| goes_to[*staff].is_some());
+        for (number, ((mut staff, _), spanners)) in split.zip(spanners).enumerate() {
+            // A lower staff's voices are numbered after those above it, which
+            // a part of its own has none of.
+            let mut numbers: Vec<u8> = staff
+                .measures
+                .iter()
+                .flat_map(|measure| &measure.voices)
+                .map(|voice| voice.number)
+                .collect();
+            numbers.sort_unstable();
+            numbers.dedup();
+            if numbers.first().is_some_and(|&first| first > 1) {
+                for voice in staff.measures.iter_mut().flat_map(|bar| &mut bar.voices) {
+                    let rank = numbers.binary_search(&voice.number).unwrap_or_default();
+                    voice.number = rank as u8 + 1;
+                }
+            }
+            let place = at + 1 + number;
+            let own = Part {
+                id: score.unminted().next().expect("ids do not run out"),
+                source_id: free_source_id(score),
+                transpose,
+                staves: vec![staff],
+                spanners,
+                ..Part::default()
+            };
+            for group in &mut score.groups {
+                widen(group, place);
+            }
+            score.parts.insert(place, own);
+            if kept > 0 {
+                hand_bar_lines(score, (at, 0), (place, 0));
+            }
+        }
+    };
+    // A note that goes home, or that a curve no longer ties, is read anew.
+    if parted.returned || parted.curves > 0 {
+        signed_anew(score, &ids, change);
+    } else {
+        change(score);
+    }
+}
+
+/// What the part at `at` plays, for a change to another: its instrument as
+/// [`Score::instrument_of`] has it, but a "Bass" with no words to sing is read
+/// as the voice and is the string bass, as it sounds under that name.
+pub fn played(score: &Score, at: usize) -> Option<Instrument> {
+    let part = score.parts.get(at)?;
+    match score.instrument_of(at) {
+        Some(Instrument::Bass)
+            if part.instrument.is_none() && part.transpose.is_none() && !sung(part) =>
+        {
+            Some(Instrument::DoubleBass)
+        }
+        found => found,
+    }
+}
+
+fn sung(part: &Part) -> bool {
+    events(part).any(|event| matches!(event, Event::Chord(chord) if !chord.lyrics.is_empty()))
+}
+
+/// Moves every note of the part at `at` by the same number of octaves, from
+/// four down to four up, to where the fewest of those it plays sound outside
+/// `range`: of several such, by the fewest octaves, and down rather than up.
+/// Answers the octaves.
+pub fn fit(score: &mut Score, at: usize, range: (u8, u8)) -> i8 {
+    let part = &score.parts[at];
+    let range = i32::from(range.0)..=i32::from(range.1);
+    let heard: Vec<i32> = events(part)
+        .filter_map(|event| match event {
+            // A cue of another player's music is not played.
+            Event::Chord(chord) if !chord.cue || chord.cue_sounds => Some(chord),
+            _ => None,
+        })
+        .flat_map(|chord| {
+            let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+            graces.chain(&chord.notes)
+        })
+        .filter_map(|note| Some(part.sounding(note.pitch()?)))
+        .collect();
+    let octaves = (-4i8..=4)
+        .min_by_key(|&octaves| {
+            let outside = heard
+                .iter()
+                .filter(|&&midi| !range.contains(&(midi + 12 * i32::from(octaves))))
+                .count();
+            (outside, octaves.unsigned_abs(), octaves)
+        })
+        .unwrap_or_default();
+    if octaves == 0 {
+        return 0;
+    }
+    let chords = score.parts[at]
+        .staves
+        .iter_mut()
+        .flat_map(|staff| &mut staff.measures)
+        .flat_map(|measure| &mut measure.voices)
+        .flat_map(|voice| &mut voice.events)
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord),
+            Event::Rest(_) => None,
+        });
+    for chord in chords {
+        let graces = chord.graces.iter_mut().flat_map(|grace| &mut grace.notes);
+        for note in graces.chain(&mut chord.notes) {
+            if let NotePlacement::Pitched(pitch) = &mut note.placement {
+                pitch.octave = pitch.octave.saturating_add(octaves);
+            }
+        }
+    }
+    octaves
+}
+
+/// Makes the part at `at` one of `instrument`: its staves, transposition and
+/// key, clef and name follow, and it sounds as before, moved by whole octaves
+/// where the new instrument could not play it. A name of one's own stays, and
+/// those put in are of the language `names`. A part that holds the instrument
+/// already is left as it is.
+///
+/// A sound chosen for the part is the document's, and is for the caller to
+/// drop.
+pub fn change_to(
+    score: &mut Score,
+    at: usize,
+    instrument: Instrument,
+    names: NameLanguage,
+) -> Result<InstrumentChange, PartRefusal> {
+    let part = score.parts.get(at).ok_or(PartRefusal::Gone)?;
+    if part.instrument == Some(instrument) {
+        return Ok(InstrumentChange::default());
+    }
+    let row = instrument.row();
+    // Both are asked of the part as it was.
+    let old = played(score, at);
+    let name = score.part_name(at);
+    let renamed = name.is_empty()
+        || old.is_some_and(|old| {
+            let read = Instrument::from_name(&name, part.transpose);
+            // As in `played`, for a name that was stored as the string bass.
+            read == Some(old)
+                || old == Instrument::DoubleBass
+                    && read == Some(Instrument::Bass)
+                    && part.transpose.is_none()
+                    && !sung(part)
+        });
+    let first_clefs: Vec<Clef> = part.staves.iter().map(first_clef).collect();
+
+    let parted = set_staves(score, at, row.clefs, &HashSet::new())?;
+    if Transpose::between(score.parts[at].transpose, row.transpose).is_some() {
+        retranspose(score, at, row.transpose);
+    } else {
+        score.parts[at].transpose = row.transpose;
+    }
+    let octaves = match row.range {
+        // Notes are not moved for the instrument the part plays already.
+        Some(range) if old != Some(instrument) => fit(score, at, range),
+        _ => 0,
+    };
+
+    let part = &mut score.parts[at];
+    for (index, (staff, &clef)) in part.staves.iter_mut().zip(row.clefs).enumerate() {
+        let before = old
+            .and_then(|old| old.row().clefs.get(index))
+            .or_else(|| first_clefs.get(index));
+        // One the old instrument starts in too is left as it is written, such as
+        // a cello part that opens in the tenor clef.
+        if before != Some(&clef) {
+            start_in(staff, clef, before.is_some());
+        }
+    }
+    // A plain staff is a choice of a staff, not an instrument to name.
+    let choice = matches!(instrument, Instrument::TrebleStaff | Instrument::BassStaff);
+    if renamed {
+        part.name = (!choice).then(|| row.name(names).to_owned());
+        part.abbreviation = (!choice).then(|| row.short_name(names).to_owned());
+        part.name_display = None;
+        part.abbreviation_display = None;
+    }
+    part.instrument = (!choice).then_some(instrument);
+    Ok(InstrumentChange { octaves, parted })
+}
+
 /// The command that makes `before` into `after`. Parts are compared by id and
 /// content, the ids inside them included.
 pub fn between(before: &Score, after: &Score) -> Command {
@@ -219,6 +713,117 @@ pub fn between(before: &Score, after: &Score) -> Command {
         parts,
         groups: after.groups.clone(),
     }
+}
+
+fn staff_events(staff: &Staff) -> impl Iterator<Item = &Event> {
+    staff
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+}
+
+fn events(part: &Part) -> impl Iterator<Item = &Event> {
+    part.staves.iter().flat_map(staff_events)
+}
+
+/// The first of `P1`, `P2` and so on that no part has.
+fn free_source_id(score: &Score) -> String {
+    (1..)
+        .map(|number| format!("P{number}"))
+        .find(|free| score.parts.iter().all(|held| held.source_id != *free))
+        .expect("there are more numbers than parts")
+}
+
+/// Moves or stretches `group` for a part coming in at `at`. Only a group with
+/// parts on both sides takes it in.
+fn widen(group: &mut PartGroup, at: usize) {
+    if at <= group.first {
+        group.first += 1;
+        group.end += 1;
+    } else if at < group.end {
+        group.end += 1;
+    }
+}
+
+/// The clef each event of a staff is read through.
+fn clefs_read(staff: &Staff) -> Vec<Clef> {
+    let times = metres(staff);
+    let mut running = Clef::TREBLE;
+    let mut read = Vec::new();
+    for (measure, time) in staff.measures.iter().zip(&times) {
+        let start = measure.attributes.clef.unwrap_or(running);
+        let changes = measure.clef_changes(time);
+        for voice in &measure.voices {
+            for onset in onsets(&voice.events, time) {
+                let change = changes.iter().rev().find(|&&(at, _)| at <= onset);
+                read.push(change.map_or(start, |&(_, clef)| clef));
+            }
+        }
+        running = changes.last().map_or(start, |&(_, clef)| clef);
+    }
+    read
+}
+
+/// Writes `clef` at the start of a staff, and where `alone` says so takes out
+/// every change after it.
+fn start_in(staff: &mut Staff, clef: Clef, alone: bool) {
+    let read = clefs_read(staff);
+    for (index, measure) in staff.measures.iter_mut().enumerate() {
+        if alone {
+            measure.attributes.clef = None;
+            measure.closing_clef = None;
+        }
+        if index == 0 {
+            measure.attributes.clef = Some(clef);
+        }
+        for voice in &mut measure.voices {
+            for (place, event) in voice.events.iter_mut().enumerate() {
+                if alone || index == 0 && place == 0 {
+                    *event.clef_change_mut() = None;
+                }
+            }
+        }
+    }
+    let now = clefs_read(staff);
+    let events = staff
+        .measures
+        .iter_mut()
+        .flat_map(|measure| &mut measure.voices)
+        .flat_map(|voice| &mut voice.events);
+    for (event, (was, is)) in events.zip(read.into_iter().zip(now)) {
+        // A rest's height is given as a pitch, which another clef would put
+        // somewhere else on the staff.
+        if let Event::Rest(rest) = event
+            && was != is
+        {
+            rest.position = None;
+        }
+    }
+}
+
+/// Makes `change`, then gives each note among `ids` the sign it needs where it
+/// stands. A reminder stays one.
+fn signed_anew(score: &mut Score, ids: &HashSet<Id>, change: impl FnOnce(&mut Score)) {
+    let mut courtesy = HashSet::new();
+    score.read_signs(|note, needed| {
+        if ids.contains(&note.id) && needed.is_none() && note.accidental.is_some() {
+            courtesy.insert(note.id);
+        }
+    });
+    change(score);
+    score.read_signs(|note, needed| {
+        if !ids.contains(&note.id) {
+            return;
+        }
+        let kept = note
+            .pitch()
+            .filter(|pitch| courtesy.contains(&note.id) && pitch.alter_quarters % 2 == 0)
+            .and_then(|pitch| Accidental::from_alter(pitch.alter_quarters / 2));
+        // Brackets mark a reminder, which a sign that is needed is not.
+        note.accidental_parentheses &= needed.is_none() && kept.is_some();
+        note.accidental = needed.or(kept);
+    });
 }
 
 /// The part whose first staff is the top of the score.
@@ -683,21 +1288,11 @@ fn concert_keys(score: &Score, but: usize) -> Vec<Option<Key>> {
 /// Puts the part at `at` in the transposition `new` and writes its notes, chord
 /// names and keys so that it sounds as it did.
 pub fn retranspose(score: &mut Score, at: usize, new: Option<Transpose>) {
-    let ids: HashSet<Id> = score.parts[at]
-        .staves
-        .iter()
-        .flat_map(|staff| &staff.measures)
-        .flat_map(|measure| &measure.voices)
-        .flat_map(|voice| &voice.events)
-        .flat_map(Event::ids)
-        .collect();
-    let mut courtesy = HashSet::new();
-    score.read_signs(|note, needed| {
-        if ids.contains(&note.id) && needed.is_none() && note.accidental.is_some() {
-            courtesy.insert(note.id);
-        }
-    });
+    let ids: HashSet<Id> = events(&score.parts[at]).flat_map(Event::ids).collect();
+    signed_anew(score, &ids, |score| respell(score, at, new));
+}
 
+fn respell(score: &mut Score, at: usize, new: Option<Transpose>) {
     let others = concert_keys(score, at);
     let part = &mut score.parts[at];
     let old = part.transpose;
@@ -756,17 +1351,4 @@ pub fn retranspose(score: &mut Score, at: usize, new: Option<Transpose>) {
             }
         }
     }
-
-    score.read_signs(|note, needed| {
-        if !ids.contains(&note.id) {
-            return;
-        }
-        let kept = note
-            .pitch()
-            .filter(|pitch| courtesy.contains(&note.id) && pitch.alter_quarters % 2 == 0)
-            .and_then(|pitch| Accidental::from_alter(pitch.alter_quarters / 2));
-        // Brackets mark a reminder, which a sign that is needed is not.
-        note.accidental_parentheses &= needed.is_none() && kept.is_some();
-        note.accidental = needed.or(kept);
-    });
 }

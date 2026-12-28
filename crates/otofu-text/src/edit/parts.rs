@@ -43,7 +43,7 @@ pub(super) fn carry(
                 .iter()
                 .position(|held| held == id);
             match (held, part) {
-                (Some(at), Some(spec)) => alter(work, at, spec, line, lost),
+                (Some(at), Some(spec)) => alter(work, at, spec, line, metred, lost),
                 (Some(at), None) => remove(work, at, line, lost),
                 (None, Some(spec)) => add(work, id, spec, line, metred, lost),
                 (None, None) => Err(unknown(work.score(), id, line)),
@@ -202,11 +202,7 @@ fn add(
         Some(before) => place_of(score, before, line)?,
         None => score.parts.len(),
     };
-    let faulty: HashSet<usize> = check(score)
-        .into_iter()
-        .filter(|finding| finding.code == "bar-short")
-        .filter_map(|finding| Some(finding.position? - 1))
-        .collect();
+    let faulty = faulty_bars(score);
     let part = NewPart {
         instrument: None,
         source_id: id.to_string(),
@@ -227,6 +223,16 @@ fn add(
         );
     }
     Ok(())
+}
+
+/// The bars, counted from 0, whose shortness is a mistake, which rests that
+/// come in do not take over.
+fn faulty_bars(score: &Score) -> HashSet<usize> {
+    check(score)
+        .into_iter()
+        .filter(|finding| finding.code == "bar-short")
+        .filter_map(|finding| Some(finding.position? - 1))
+        .collect()
 }
 
 /// The place that `before=` names: that of the part, and past the last for
@@ -304,6 +310,7 @@ fn alter(
     at: usize,
     spec: &PartSpec,
     line: usize,
+    metred: &mut Metred,
     lost: &mut Lost,
 ) -> Result<(), Finding> {
     let said = Said::of(spec);
@@ -311,46 +318,36 @@ fn alter(
     let ids = place::part_ids(score);
     let id = ids[at].clone();
     let part = &score.parts[at];
-    let refused = |message: String| Err(script_error("bad-item", line, message));
 
     // Everything is looked at before anything is changed.
-    // The place it has afterwards, where `before=` asks for another.
-    let to = match said.before {
+    // What it stands before afterwards, `None` for the end, where `before=`
+    // asks for another place. Kept by id: parting a staff puts parts in.
+    let target = match said.before {
         Some(before) => {
             let next = place_of(score, before, line)?;
-            Some(next - usize::from(next > at)).filter(|&to| to != at)
+            (next - usize::from(next > at) != at).then(|| score.parts.get(next).map(|part| part.id))
         }
         None => None,
     };
+    // Another number of staves, or to or from percussion.
+    let mut staves = None;
     let mut clefs = Vec::new();
     if let Some(new) = said.clefs {
-        if new.len() != part.staves.len() {
-            let bars = place::bar_refs(score);
-            let (first, last) = match (bars.first(), bars.last()) {
-                (Some(first), Some(last)) => (first.to_string(), last.to_string()),
-                _ => ("1".to_string(), "1".to_string()),
-            };
-            let staff = if part.staves.len() > 1 { ".1" } else { "" };
-            return refused(format!(
-                "changing the number of staves of a part is not supported yet: add a new part \
-                 with the staves wanted, copy the bars over, as `copy {first}-{last} {id}{staff} \
-                 to {first} NEW`, and take {id} out with `part {id} none`"
-            ));
-        }
+        let mut drums = false;
         for (staff, (held, &clef)) in part.staves.iter().zip(new).enumerate() {
             let held = show::first_clef(held);
-            // As `show` writes it, which has treble for a clef without a name.
-            if form::clef_name(held).unwrap_or("treble")
-                == form::clef_name(clef).unwrap_or("treble")
-            {
-                continue;
-            }
             if percussion(held) != percussion(clef) {
-                return refused(
-                    "a staff does not change to or from percussion; add a new part".to_string(),
-                );
+                drums = true;
             }
-            clefs.push((staff, clef));
+            // As `show` writes it, which has treble for a clef without a name.
+            else if form::clef_name(held).unwrap_or("treble")
+                != form::clef_name(clef).unwrap_or("treble")
+            {
+                clefs.push((staff, clef));
+            }
+        }
+        if drums || new.len() != part.staves.len() {
+            staves = Some(new);
         }
     }
 
@@ -359,6 +356,10 @@ fn alter(
     let short = said.short.map(filled);
     let short =
         short.filter(|short| *short != part.abbreviation.clone().filter(|held| !held.is_empty()));
+    // The staves first, since this alone can be refused.
+    if let Some(new) = staves {
+        change_staves(work, at, new, line, metred, lost)?;
+    }
     if name.is_some() || short.is_some() {
         change_parts(work, line, |score| {
             let part = &mut score.parts[at];
@@ -434,8 +435,14 @@ fn alter(
     }
 
     // Last, since all the above finds the part at the place it has.
-    if let Some(to) = to {
+    if let Some(target) = target {
         let before = work.score().clone();
+        let next = before
+            .parts
+            .iter()
+            .position(|part| Some(part.id) == target)
+            .unwrap_or(before.parts.len());
+        let to = next - usize::from(next > at);
         let homeless = change_parts(work, line, |score| parts::move_to(score, at, to))?;
         for group in &before.groups {
             let stays = |held: &PartGroup| held.id == group.id;
@@ -445,6 +452,70 @@ fn alter(
         }
         lose_marks(lost, &before, homeless);
     }
+    Ok(())
+}
+
+/// Gives the part at `at` a staff for each of `clefs`, or takes it to or from
+/// percussion, and says what went.
+fn change_staves(
+    work: &mut Work,
+    at: usize,
+    clefs: &[Clef],
+    line: usize,
+    metred: &mut Metred,
+    lost: &mut Lost,
+) -> Result<(), Finding> {
+    let before = work.score().clone();
+    let held = before.parts[at].staves.len();
+    let faulty = faulty_bars(&before);
+    // A refusal leaves the copy, and so the score, as it was.
+    let parted = change_parts(work, line, |score| {
+        parts::set_staves(score, at, clefs, &faulty)
+    })?
+    .map_err(|refusal| {
+        let why = match refusal {
+            PartRefusal::Drums => {
+                "a part with notes does not change to or from percussion; add a new part"
+            }
+            PartRefusal::LastPart | PartRefusal::Gone => "the staves of this part cannot change",
+        };
+        script_error("bad-item", line, why)
+    })?;
+
+    let after = work.score();
+    for staff in after.parts[at].staves.iter().skip(held) {
+        metred.short.extend(
+            parted
+                .short
+                .iter()
+                .filter_map(|&bar| staff.measures.get(bar))
+                .map(|measure| measure.id),
+        );
+    }
+    let ids = place::part_ids(after);
+    let id = &ids[at];
+    let mut lose = |what: String| lost.push(told("lost", Some(id), what));
+    let numbered = |staff: &usize| format!("{id}.{}", staff + 1);
+    // The new parts stand right below, in the order of their staves.
+    for (staff, new) in parted.split.iter().zip(&ids[at + 1..]) {
+        lose(format!(
+            "its staff {}, which is now a part of its own, {new}",
+            numbered(staff)
+        ));
+    }
+    for staff in &parted.dropped {
+        lose(format!(
+            "its staff {}, which held only rests",
+            numbered(staff)
+        ));
+    }
+    if parted.curves > 0 {
+        lose("the ties and slurs between the staves that parted".to_string());
+    }
+    if parted.returned {
+        lose("the drawing of its notes on a staff that parted from theirs".to_string());
+    }
+    lose_marks(lost, &before, parted.homeless);
     Ok(())
 }
 

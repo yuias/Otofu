@@ -1575,24 +1575,7 @@ impl Session {
                     }
                     let part = self.score.parts.get(at)?;
                     let mut label = PartLabel::of(part);
-                    // A "Bass" with no words to sing is read as the voice, but
-                    // is the string bass, as it sounds under that name.
-                    let sung = || {
-                        part.staves
-                            .iter()
-                            .flat_map(|staff| &staff.measures)
-                            .flat_map(|measure| &measure.voices)
-                            .flat_map(|voice| &voice.events)
-                            .any(|event| matches!(event, Event::Chord(chord) if !chord.lyrics.is_empty()))
-                    };
-                    label.instrument = match self.score.instrument_of(at) {
-                        Some(Instrument::Bass)
-                            if part.instrument.is_none() && part.transpose.is_none() && !sung() =>
-                        {
-                            Some(Instrument::DoubleBass)
-                        }
-                        named => named,
-                    };
+                    label.instrument = parts::played(&self.score, at);
                     match nth {
                         Part::ABBREVIATION => {
                             label.abbreviation = blank(text);

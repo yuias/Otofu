@@ -1,4 +1,4 @@
-//! Putting in, taking out and moving a part.
+//! Putting in, taking out, moving and changing a part.
 
 use std::collections::HashSet;
 
@@ -6,12 +6,13 @@ use otofu_document::Document;
 use otofu_engrave::EngraveOptions;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Barline, Beats, Chord, Clef, Command, Direction, DirectionKind, Duration, Enclosure,
-    EndingStop, Event, Instrument, Measure, NoteValue, Part, PartGroup, Pitch, Placement, Score,
-    Staff, Step, TimeSignature, Voice,
+    Accidental, Barline, Beats, Chord, ChordKind, Clef, Command, Direction, DirectionKind,
+    Duration, Enclosure, EndingStop, Event, Grace, Harmony, HarmonyNote, Instrument, Key, Lyric,
+    LyricAlign, Measure, NameLanguage, NoteValue, Part, PartGroup, Pitch, Placement, Score,
+    Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature, Voice,
 };
 use otofu_session::Session;
-use otofu_session::parts::{self, NewPart, PartRefusal};
+use otofu_session::parts::{self, InstrumentChange, NewPart, PartRefusal};
 
 macro_rules! font_or_skip {
     () => {
@@ -504,4 +505,655 @@ fn part_change_is_one_command_and_inverts() {
     assert!(!session.can_undo());
     session.redo().expect("and back");
     assert_eq!(saved(&session), done);
+}
+
+fn whole(step: Step, octave: i8) -> Event {
+    Event::Chord(Chord::single(
+        Pitch::new(step, 0, octave),
+        Duration::new(NoteValue::Whole),
+    ))
+}
+
+fn rest() -> Event {
+    Event::Rest(otofu_model::Rest::new(Duration::Measure))
+}
+
+/// A staff of one event a bar under `clef`, in voice `voice`.
+fn staff(clef: Clef, voice: u8, bars: Vec<Event>) -> Staff {
+    let measures = bars
+        .into_iter()
+        .zip(1..)
+        .map(|(event, number)| {
+            let mut measure = Measure::new(number);
+            if number == 1 {
+                measure.attributes.clef = Some(clef);
+                measure.attributes.time = Some(TimeSignature::new(4, 4));
+            }
+            let mut held = Voice::new(voice);
+            held.events.push(event);
+            measure.voices.push(held);
+            measure
+        })
+        .collect();
+    Staff::new(measures)
+}
+
+fn scored(parts: Vec<Part>) -> Score {
+    let mut score = Score {
+        parts,
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+fn part(name: Option<&str>, staves: Vec<Staff>) -> Part {
+    Part {
+        source_id: "P1".to_owned(),
+        name: name.map(str::to_owned),
+        staves,
+        ..Part::default()
+    }
+}
+
+/// One part of one treble staff, a whole note a bar.
+fn melody(name: &str, notes: &[(Step, i8)]) -> Score {
+    let bars = notes
+        .iter()
+        .map(|&(step, octave)| whole(step, octave))
+        .collect();
+    scored(vec![part(Some(name), vec![staff(Clef::TREBLE, 1, bars)])])
+}
+
+fn chord_at(score: &mut Score, part: usize, staff: usize, bar: usize) -> &mut Chord {
+    match &mut score.parts[part].staves[staff].measures[bar].voices[0].events[0] {
+        Event::Chord(chord) => chord,
+        Event::Rest(_) => panic!("a rest in bar {bar}"),
+    }
+}
+
+fn pitches(score: &Score, part: usize, staff: usize) -> Vec<Pitch> {
+    score.parts[part].staves[staff]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord),
+            Event::Rest(_) => None,
+        })
+        .flat_map(|chord| &chord.notes)
+        .filter_map(|note| note.pitch())
+        .collect()
+}
+
+fn sounding(score: &Score, part: usize) -> Vec<i32> {
+    (0..score.parts[part].staves.len())
+        .flat_map(|staff| pitches(score, part, staff))
+        .map(|pitch| score.parts[part].sounding(pitch))
+        .collect()
+}
+
+fn keys(score: &Score, part: usize, staff: usize) -> Vec<Option<i8>> {
+    score.parts[part].staves[staff]
+        .measures
+        .iter()
+        .map(|measure| measure.attributes.key.as_ref().and_then(Key::fifths))
+        .collect()
+}
+
+/// Changes the instrument on a copy, carries that out in a session as one
+/// command, and sees that one Undo takes all of it back.
+fn changed(
+    score: &mut Score,
+    at: usize,
+    instrument: Instrument,
+) -> Result<InstrumentChange, PartRefusal> {
+    let before = score.clone();
+    let mut after = before.clone();
+    let made = parts::change_to(&mut after, at, instrument, NameLanguage::English);
+    if made.is_err() {
+        assert_eq!(exact(&after), exact(&before), "a refusal changed something");
+        return made;
+    }
+    let font = otofu_font::assets_dir().map(|assets| SmuflFont::load_bravura(&assets));
+    let font = font.expect("the caller has skipped without fonts");
+    let mut session = opened(before.clone(), font.expect("assets are there"));
+    carried(&mut session, |score| {
+        parts::change_to(score, at, instrument, NameLanguage::English)
+    })
+    .expect("as before");
+    let problems = otofu_document::lint(session.score());
+    assert!(problems.is_empty(), "{problems:?}");
+    *score = session.score().clone();
+    assert_eq!(exact(score), exact(&after));
+    session.undo().expect("one step");
+    assert_eq!(exact(session.score()), exact(&before));
+    made
+}
+
+#[test]
+fn change_moves_by_the_fewest_octaves() {
+    let _font = font_or_skip!();
+    let mut score = melody("Flute", &[(Step::C, 5), (Step::F, 6)]);
+    let made = changed(&mut score, 0, Instrument::Tuba).expect("notes may go to a tuba");
+    assert_eq!(made.octaves, -2);
+    assert_eq!(sounding(&score, 0), [48, 65]);
+    assert_eq!(parts::first_clef(&score.parts[0].staves[0]), Clef::BASS);
+    assert_eq!(score.parts[0].name.as_deref(), Some("Tuba"));
+
+    // One note too low and one too high for a range of one note: down, and
+    // grace notes count as any other.
+    let range = (72, 72);
+    let mut score = melody("Flute", &[(Step::C, 4), (Step::C, 6)]);
+    assert_eq!(parts::fit(&mut score.clone(), 0, range), -1);
+    let mut grace = Grace::single(Pitch::new(Step::C, 0, 4), NoteValue::Eighth);
+    grace.slash = true;
+    chord_at(&mut score, 0, 0, 0).graces.push(grace.clone());
+    assert_eq!(parts::fit(&mut score, 0, range), 1);
+    assert_eq!(sounding(&score, 0), [72, 96]);
+    let graces = &chord_at(&mut score, 0, 0, 0).graces;
+    assert_eq!(graces[0].notes[0].pitch(), Some(Pitch::new(Step::C, 0, 5)));
+
+    // A cue that does not sound moves with the rest and has no say.
+    let mut score = melody("Flute", &[(Step::C, 4), (Step::C, 6), (Step::C, 6)]);
+    for bar in 1..3 {
+        chord_at(&mut score, 0, 0, bar).cue = true;
+    }
+    assert_eq!(parts::fit(&mut score, 0, range), 1);
+    assert_eq!(sounding(&score, 0), [72, 96, 96]);
+}
+
+#[test]
+fn change_within_the_range_moves_nothing() {
+    let _font = font_or_skip!();
+    let mut score = melody("Flute", &[(Step::C, 5), (Step::D, 5)]);
+    let was = pitches(&score, 0, 0);
+    let made = changed(&mut score, 0, Instrument::Oboe).expect("an oboe");
+    assert_eq!(made, InstrumentChange::default());
+    assert_eq!(pitches(&score, 0, 0), was);
+    assert_eq!(score.parts[0].instrument, Some(Instrument::Oboe));
+
+    // A part that plays the instrument already keeps its notes where they are,
+    // even out of its range.
+    let mut score = melody("Flute", &[(Step::C, 2)]);
+    let made = changed(&mut score, 0, Instrument::Flute).expect("the same");
+    assert_eq!(made.octaves, 0);
+    assert_eq!(score.parts[0].instrument, Some(Instrument::Flute));
+    // And where it holds it, nothing at all is done.
+    let was = exact(&score);
+    changed(&mut score, 0, Instrument::Flute).expect("the same");
+    assert_eq!(exact(&score), was);
+    assert_eq!(
+        parts::change_to(&mut score, 1, Instrument::Oboe, NameLanguage::English),
+        Err(PartRefusal::Gone)
+    );
+}
+
+#[test]
+fn change_to_a_transposing_instrument_sounds_the_same() {
+    let _font = font_or_skip!();
+    let mut score = melody("Flute", &[(Step::C, 5), (Step::F, 5)]);
+    let top = &mut score.parts[0].staves[0].measures;
+    top[0].attributes.key = Some(Key::Fifths(0));
+    top[1].attributes.key = Some(Key::Fifths(-1));
+    add(
+        &mut score,
+        0,
+        0,
+        0,
+        mark(DirectionKind::Harmony(Harmony {
+            root: HarmonyNote {
+                step: Step::C,
+                alter: 0,
+            },
+            kind: ChordKind::Major,
+            text: None,
+            bass: None,
+            degrees: Vec::new(),
+        })),
+    );
+    // A reminder of the natural.
+    let note = &mut chord_at(&mut score, 0, 0, 0).notes[0];
+    note.accidental = Some(Accidental::Natural);
+    note.accidental_parentheses = true;
+    let was = sounding(&score, 0);
+
+    let made = changed(&mut score, 0, Instrument::ClarinetBFlat).expect("a clarinet");
+    assert_eq!(made.octaves, 0);
+    assert_eq!(sounding(&score, 0), was);
+    assert_eq!(
+        pitches(&score, 0, 0),
+        [Pitch::new(Step::D, 0, 5), Pitch::new(Step::G, 0, 5)]
+    );
+    assert_eq!(keys(&score, 0, 0), [Some(2), Some(1)]);
+    let note = &chord_at(&mut score, 0, 0, 0).notes[0];
+    assert_eq!(
+        (note.accidental, note.accidental_parentheses),
+        (Some(Accidental::Natural), true)
+    );
+    let Some(DirectionKind::Harmony(harmony)) = score.parts[0].staves[0].measures[0].voices[0]
+        .events[0]
+        .directions()
+        .first()
+        .map(|direction| &direction.kind)
+    else {
+        panic!("the chord name is gone");
+    };
+    assert_eq!((harmony.root.step, harmony.root.alter), (Step::D, 0));
+
+    // And back to concert pitch.
+    changed(&mut score, 0, Instrument::Flute).expect("a flute");
+    assert_eq!(sounding(&score, 0), was);
+    assert_eq!(keys(&score, 0, 0), [Some(0), Some(-1)]);
+    assert_eq!(score.parts[0].transpose, None);
+}
+
+#[test]
+fn change_drops_old_clef_changes_only_for_another_clef() {
+    let _font = font_or_skip!();
+    let bars = vec![whole(Step::C, 3), rest(), whole(Step::E, 4), rest()];
+    let mut before = scored(vec![part(Some("Cello"), vec![staff(Clef::BASS, 1, bars)])]);
+    let measures = &mut before.parts[0].staves[0].measures;
+    measures[2].attributes.clef = Some(Clef {
+        line: 4,
+        ..Clef::ALTO
+    });
+    let mut rested = otofu_model::Rest::new(Duration::Measure);
+    rested.position = Some((Step::D, 3));
+    rested.clef_change = Some(Clef::TREBLE);
+    measures[3].voices[0].events = vec![Event::Rest(rested)];
+    before.assign_ids();
+    let clefs = |score: &Score| -> Vec<(Option<Clef>, Option<Clef>)> {
+        score.parts[0].staves[0]
+            .measures
+            .iter()
+            .map(|measure| {
+                let event = &measure.voices[0].events[0];
+                (measure.attributes.clef, event.clef_change())
+            })
+            .collect()
+    };
+    let positioned = |score: &Score| {
+        let event = &score.parts[0].staves[0].measures[3].voices[0].events[0];
+        matches!(event, Event::Rest(rest) if rest.position.is_some())
+    };
+
+    let mut score = before.clone();
+    changed(&mut score, 0, Instrument::Bassoon).expect("a bassoon");
+    assert_eq!(clefs(&score), clefs(&before));
+    assert!(positioned(&score));
+
+    // Nor is an opening in another clef than the instrument's own.
+    let mut score = before.clone();
+    score.parts[0].staves[0].measures[0].attributes.clef = Some(Clef::ALTO);
+    let opened = clefs(&score);
+    changed(&mut score, 0, Instrument::Bassoon).expect("a bassoon");
+    assert_eq!(clefs(&score), opened);
+
+    let mut score = before.clone();
+    changed(&mut score, 0, Instrument::Viola).expect("a viola");
+    assert_eq!(
+        clefs(&score),
+        [
+            (Some(Clef::ALTO), None),
+            (None, None),
+            (None, None),
+            (None, None)
+        ]
+    );
+    // The height was a pitch read in the treble clef, which is gone.
+    assert!(!positioned(&score));
+}
+
+#[test]
+fn change_to_two_staves_keeps_the_music_on_top() {
+    let _font = font_or_skip!();
+    // A pickup, in a part whose key and staff size are its own.
+    let mut before = band(&["Flute", "Oboe"]);
+    for held in &mut before.parts {
+        held.staves[0].measures[0].voices[0].events.truncate(1);
+    }
+    let measures = &mut before.parts[0].staves[0].measures;
+    measures[0].attributes.key = Some(Key::Fifths(2));
+    measures[0].staff_size = Some(8000);
+    before.parts[0].staves[0].measures[2].attributes.key = Some(Key::Fifths(-3));
+    before.assign_ids();
+    let top = pitches(&before, 0, 0);
+
+    let mut score = before.clone();
+    let made = changed(&mut score, 0, Instrument::Piano).expect("a piano");
+    assert_eq!(made.parted.short, [0]);
+    assert!(made.parted.split.is_empty() && made.parted.curves == 0);
+    let piano = &score.parts[0];
+    assert_eq!(piano.staves.len(), 2);
+    assert_eq!(pitches(&score, 0, 0), top);
+    assert_eq!(pitches(&score, 0, 1), []);
+    assert_eq!(parts::first_clef(&piano.staves[1]), Clef::BASS);
+    assert_eq!(keys(&score, 0, 1), keys(&score, 0, 0));
+    assert_eq!(piano.staves[1].measures[0].staff_size, Some(8000));
+    assert_eq!(
+        piano.staves[1].measures[0].voices[0].events[0].duration(),
+        Duration::new(NoteValue::Quarter)
+    );
+    assert_eq!(piano.name.as_deref(), Some("Piano"));
+    assert_eq!(piano.abbreviation.as_deref(), Some("Pno."));
+    assert_eq!(exact_part(&score, 1), exact_part(&before, 1));
+}
+
+fn exact_part(score: &Score, part: usize) -> String {
+    format!("{:?}", score.parts[part])
+}
+
+/// A piano with no name, the music of its lower staff in voice 5.
+fn grand(upper: Vec<Event>, lower: Vec<Event>) -> Score {
+    scored(vec![part(
+        None,
+        vec![staff(Clef::TREBLE, 1, upper), staff(Clef::BASS, 5, lower)],
+    )])
+}
+
+#[test]
+fn change_to_one_staff_parts_the_lower() {
+    let _font = font_or_skip!();
+    let mut before = grand(
+        vec![whole(Step::C, 5), whole(Step::D, 5)],
+        vec![whole(Step::C, 3), whole(Step::G, 2)],
+    );
+    before.parts[0].staves[0].measures[0].right_barline = Barline::Double;
+    before.parts[0].staves[0].measures[1].attributes.time = Some(TimeSignature::new(4, 4));
+    before.parts[0].staves[1].measures[1].voices[0].events[0]
+        .directions_mut()
+        .push(mark(DirectionKind::PedalDown { line: true }));
+    before.groups = vec![PartGroup {
+        first: 0,
+        end: 1,
+        symbol: otofu_model::GroupSymbol::None,
+        name: Some("Keys".to_owned()),
+        ..PartGroup::default()
+    }];
+    before.assign_ids();
+
+    let mut score = before.clone();
+    let made = changed(&mut score, 0, Instrument::Flute).expect("a flute");
+    assert_eq!(made.parted.split, [1]);
+    assert!(made.parted.dropped.is_empty());
+    assert_eq!(score.parts.len(), 2);
+    let [flute, lower] = &score.parts[..] else {
+        panic!("two parts");
+    };
+    assert_eq!(flute.name.as_deref(), Some("Flute"));
+    assert_eq!(flute.staves.len(), 1);
+    assert_eq!((lower.name.as_deref(), lower.instrument), (None, None));
+    assert_eq!(lower.source_id, "P2");
+    assert_eq!(pitches(&score, 1, 0), pitches(&before, 0, 1));
+    assert_eq!(parts::first_clef(&lower.staves[0]), Clef::BASS);
+    assert_eq!(lower.staves[0].measures[0].voices[0].number, 1);
+    // What only the upper staff wrote on the bar lines comes along.
+    assert_eq!(lower.staves[0].measures[0].right_barline, Barline::Double);
+    assert!(lower.staves[0].measures[1].attributes.time.is_some());
+    let pedal = lower.staves[0].measures[1].voices[0].events[0].directions();
+    assert_eq!(pedal.len(), 1);
+    // The group of the one part stays over it.
+    assert_eq!((score.groups[0].first, score.groups[0].end), (0, 1));
+
+    // A transposing instrument writes the upper staff anew, not the lower.
+    let mut score = before.clone();
+    changed(&mut score, 0, Instrument::ClarinetBFlat).expect("a clarinet");
+    assert_eq!(pitches(&score, 1, 0), pitches(&before, 0, 1));
+    assert_eq!(score.parts[1].transpose, None);
+    assert_eq!(keys(&score, 0, 0)[0], Some(2));
+
+    // An organ's pedals become a part under the two hands.
+    let mut organ = grand(vec![whole(Step::C, 5)], vec![whole(Step::C, 3)]);
+    organ.parts[0]
+        .staves
+        .push(staff(Clef::BASS, 9, vec![whole(Step::C, 2)]));
+    organ.assign_ids();
+    let made = changed(&mut organ, 0, Instrument::Piano).expect("a piano");
+    assert_eq!(made.parted.split, [2]);
+    assert_eq!(organ.parts[0].staves.len(), 2);
+    assert_eq!(pitches(&organ, 1, 0), [Pitch::new(Step::C, 0, 2)]);
+}
+
+#[test]
+fn change_to_one_staff_rests_where_the_music_crossed() {
+    let _font = font_or_skip!();
+    // A figure of six quavers begun by the left hand and ended by the right.
+    let quaver = || note(NoteValue::Eighth);
+    let mut hidden = otofu_model::Rest::new(Duration::new(NoteValue::Quarter));
+    hidden.visible = false;
+    let mut spacer = otofu_model::Rest::new(Duration::new(NoteValue::Eighth));
+    spacer.visible = false;
+    let mut before = grand(vec![quaver()], vec![quaver()]);
+    let measures = &mut before.parts[0].staves;
+    measures[0].measures[0].attributes.time = Some(TimeSignature::new(3, 4));
+    measures[1].measures[0].attributes.time = Some(TimeSignature::new(3, 4));
+    measures[0].measures[0].voices[0].events = vec![
+        Event::Rest(hidden),
+        Event::Rest(spacer),
+        quaver(),
+        quaver(),
+        quaver(),
+    ];
+    measures[1].measures[0].voices[0].events = vec![quaver(), quaver(), quaver()];
+    // The same beside a voice that fills the bar on the lower staff.
+    let mut held = Voice::new(6);
+    held.events = vec![note(NoteValue::Half), note(NoteValue::Quarter)];
+    let mut two = before.clone();
+    two.parts[0].staves[1].measures[0].voices.push(held);
+    two.assign_ids();
+    before.assign_ids();
+
+    let mut score = before.clone();
+    changed(&mut score, 0, Instrument::Flute).expect("a flute");
+    let time = TimeSignature::new(3, 4);
+    for held in &score.parts {
+        let voice = &held.staves[0].measures[0].voices[0];
+        assert_eq!(voice.length(&time), Beats::new(3, 4), "{:?}", held.name);
+    }
+    let filled = |score: &Score| -> bool {
+        let lower = &score.parts[1].staves[0].measures[0].voices[0].events;
+        match lower.last() {
+            Some(Event::Rest(rest)) => rest.visible,
+            other => panic!("not filled: {other:?}"),
+        }
+    };
+    assert!(filled(&score));
+    // The other voice shows where the bar ends.
+    changed(&mut two, 0, Instrument::Flute).expect("a flute");
+    assert!(!filled(&two));
+    assert_eq!(
+        two.parts[1].staves[0].measures[0].voices[0].length(&time),
+        Beats::new(3, 4)
+    );
+}
+
+#[test]
+fn change_to_one_staff_drops_an_empty_lower() {
+    let _font = font_or_skip!();
+    let mut before = grand(
+        vec![whole(Step::C, 5), whole(Step::C, 3)],
+        vec![rest(), rest()],
+    );
+    // A note of the right hand drawn down there, and a tempo written there.
+    chord_at(&mut before, 0, 0, 1).staff_shift = 1;
+    before.parts[0].staves[1].measures[0].voices[0].events[0]
+        .directions_mut()
+        .push(words("Adagio", true, false));
+    before.assign_ids();
+
+    let mut score = before.clone();
+    let made = changed(&mut score, 0, Instrument::Oboe).expect("an oboe");
+    assert_eq!(made.parted.dropped, [1]);
+    assert!(made.parted.split.is_empty() && made.parted.returned);
+    assert_eq!(score.parts.len(), 1);
+    assert_eq!(score.parts[0].staves.len(), 1);
+    assert_eq!(chord_at(&mut score, 0, 0, 1).staff_shift, 0);
+    assert_eq!(said(&score, 0)[0], ["Adagio"]);
+}
+
+#[test]
+fn change_parts_curves_between_staves() {
+    let _font = font_or_skip!();
+    let mut before = grand(
+        vec![whole(Step::C, 5), whole(Step::D, 5), whole(Step::F, 4)],
+        vec![whole(Step::C, 3), whole(Step::D, 3), whole(Step::E, 3)],
+    );
+    let id = |score: &mut Score, staff, bar| chord_at(score, 0, staff, bar).id;
+    let [a, b, c, d, e] = [
+        id(&mut before, 0, 0),
+        id(&mut before, 0, 1),
+        id(&mut before, 1, 1),
+        id(&mut before, 1, 2),
+        id(&mut before, 1, 0),
+    ];
+    let slur = |from, to| Spanner::new(SpannerKind::Slur, from, to);
+    before.parts[0].spanners = vec![slur(a, b), slur(b, c), slur(c, d), slur(e, a)];
+    // A note of each hand drawn on the other's staff, the stem turned to it.
+    chord_at(&mut before, 0, 0, 2).staff_shift = 1;
+    chord_at(&mut before, 0, 0, 2).stem = StemDirection::Up;
+    chord_at(&mut before, 0, 1, 2).staff_shift = -1;
+    chord_at(&mut before, 0, 0, 1).stem = StemDirection::Down;
+    before.assign_ids();
+
+    let mut score = before.clone();
+    let made = changed(&mut score, 0, Instrument::Violin).expect("a violin");
+    assert_eq!(made.parted.curves, 2);
+    assert!(made.parted.returned);
+    let ends = |part: usize| -> Vec<_> {
+        score.parts[part]
+            .spanners
+            .iter()
+            .map(|spanner| (spanner.from, spanner.to))
+            .collect()
+    };
+    assert_eq!(ends(0), [(a, b)]);
+    assert_eq!(ends(1), [(c, d)]);
+    assert_eq!(chord_at(&mut score, 0, 0, 2).staff_shift, 0);
+    assert_eq!(chord_at(&mut score, 1, 0, 2).staff_shift, 0);
+    assert_eq!(chord_at(&mut score, 0, 0, 2).stem, StemDirection::Automatic);
+    // A note that was at home keeps its stem.
+    assert_eq!(chord_at(&mut score, 0, 0, 1).stem, StemDirection::Down);
+}
+
+#[test]
+fn change_to_drums_with_notes_is_refused() {
+    let _font = font_or_skip!();
+    let mut score = melody("Flute", &[(Step::C, 5)]);
+    assert_eq!(
+        changed(&mut score, 0, Instrument::DrumSet),
+        Err(PartRefusal::Drums)
+    );
+    let mut drums = melody("Drums", &[(Step::C, 5)]);
+    drums.parts[0].staves[0].measures[0].attributes.clef = Some(Clef::PERCUSSION);
+    chord_at(&mut drums, 0, 0, 0).notes[0].placement = otofu_model::NotePlacement::Unpitched {
+        display: None,
+        sound: None,
+    };
+    assert_eq!(
+        changed(&mut drums, 0, Instrument::Flute),
+        Err(PartRefusal::Drums)
+    );
+    // From one kind of drums to the other nothing is refused.
+    changed(&mut drums, 0, Instrument::Percussion).expect("drums still");
+    assert_eq!(drums.parts[0].name.as_deref(), Some("Percussion"));
+}
+
+#[test]
+fn change_to_drums_without_notes_and_back() {
+    let _font = font_or_skip!();
+    let resting = |name| {
+        part(
+            Some(name),
+            vec![staff(Clef::TREBLE, 1, vec![rest(), rest()])],
+        )
+    };
+    let mut before = scored(vec![resting("Oboe"), resting("Flute")]);
+    for held in &mut before.parts {
+        held.staves[0].measures[0].attributes.key = Some(Key::Fifths(2));
+        held.staves[0].measures[1].attributes.key = Some(Key::Fifths(-1));
+    }
+    before.assign_ids();
+
+    let mut score = before.clone();
+    changed(&mut score, 1, Instrument::DrumSet).expect("no notes yet");
+    let drums = &score.parts[1];
+    assert_eq!(parts::first_clef(&drums.staves[0]), Clef::PERCUSSION);
+    assert_eq!(keys(&score, 1, 0), [None, None]);
+    assert_eq!(drums.name.as_deref(), Some("Drum Set"));
+    assert_eq!(drums.transpose, None);
+
+    changed(&mut score, 1, Instrument::ClarinetBFlat).expect("no notes yet");
+    let clarinet = &score.parts[1];
+    assert_eq!(parts::first_clef(&clarinet.staves[0]), Clef::TREBLE);
+    assert_eq!(keys(&score, 1, 0), [Some(4), Some(1)]);
+    assert!(clarinet.transpose.is_some());
+}
+
+#[test]
+fn change_keeps_a_name_of_ones_own() {
+    let _font = font_or_skip!();
+    let mut score = melody("Melody", &[(Step::C, 5)]);
+    score.parts[0].abbreviation = Some("Mel.".to_owned());
+    score.parts[0].name_display = Some("Mel\nody".to_owned());
+    changed(&mut score, 0, Instrument::Violin).expect("a violin");
+    let held = &score.parts[0];
+    assert_eq!(
+        (held.name.as_deref(), held.abbreviation.as_deref()),
+        (Some("Melody"), Some("Mel."))
+    );
+    assert_eq!(held.name_display.as_deref(), Some("Mel\nody"));
+    assert_eq!(held.instrument, Some(Instrument::Violin));
+    // A name that is not the instrument's stays too.
+    changed(&mut score, 0, Instrument::Viola).expect("a viola");
+    assert_eq!(score.parts[0].name.as_deref(), Some("Melody"));
+
+    // "Bass" with nothing to sing is the string bass.
+    let mut score = melody("Bass", &[(Step::C, 3)]);
+    changed(&mut score, 0, Instrument::Tuba).expect("a tuba");
+    assert_eq!(score.parts[0].name.as_deref(), Some("Tuba"));
+    // With words it is the voice, whose name goes the same way.
+    let mut score = melody("Bass", &[(Step::C, 3)]);
+    chord_at(&mut score, 0, 0, 0).lyrics.push(Lyric {
+        number: 1,
+        text: "la".to_owned(),
+        syllabic: Syllabic::Single,
+        extend: false,
+        align: LyricAlign::Center,
+    });
+    let was = sounding(&score, 0);
+    changed(&mut score, 0, Instrument::Cello).expect("a cello");
+    assert_eq!(score.parts[0].name.as_deref(), Some("Cello"));
+    assert_eq!(sounding(&score, 0), was);
+}
+
+#[test]
+fn change_replaces_a_plural_name() {
+    let _font = font_or_skip!();
+    for name in ["Flutes", "Flute 1", "フルート"] {
+        let mut score = melody(name, &[(Step::C, 5)]);
+        score.parts[0].name_display = Some(format!("{name}\n"));
+        score.parts[0].print_name = false;
+        changed(&mut score, 0, Instrument::Oboe).expect("an oboe");
+        let held = &score.parts[0];
+        assert_eq!(
+            (held.name.as_deref(), held.abbreviation.as_deref()),
+            (Some("Oboe"), Some("Ob.")),
+            "{name}"
+        );
+        assert_eq!(held.name_display, None);
+        assert!(!held.print_name);
+    }
+    let mut score = melody("Flute", &[(Step::C, 5)]);
+    parts::change_to(&mut score, 0, Instrument::Violin, NameLanguage::Japanese).expect("a violin");
+    assert_eq!(score.parts[0].name.as_deref(), Some("ヴァイオリン"));
+    assert_eq!(score.parts[0].abbreviation.as_deref(), Some("Vln."));
+
+    // A plain staff has no instrument and no name.
+    changed(&mut score, 0, Instrument::BassStaff).expect("a staff");
+    let held = &score.parts[0];
+    assert_eq!((&held.name, &held.abbreviation), (&None, &None));
+    assert_eq!(held.instrument, None);
+    assert_eq!(parts::first_clef(&held.staves[0]), Clef::BASS);
 }
