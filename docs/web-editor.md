@@ -641,10 +641,10 @@ score's, which no part view follows.
   one bar.
 - **Remove Breaks** takes off every break and kept system in the selected bars.
 
-Moving bars back and the two commands that keep bars together may set a line
-closer than Otofu does by itself, down to 0.5 of its natural spacing. Bars that
-still do not fit are refused, with the number of the first one in the status
-line. Music added later that no longer fits divides the system again.
+Moving bars and the two commands that keep bars together may set a line closer
+than Otofu does by itself, down to 0.5 of its natural spacing. Bars that still
+do not fit are refused, with the number of the first one in the status line;
+only Move to Next System then divides them instead. Music added later that no longer fits divides the system again.
 
 Inserting, deleting and pasting bars leave the breaks where they are; a break on
 a deleted bar goes to the bar after it. A change of metre keeps the breaks and

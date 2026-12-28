@@ -336,15 +336,21 @@ impl Session {
     /// Engraves a copy of the score with `commands` applied, and refuses where
     /// one of `groups` does not come out as a system of exactly its bars.
     fn trial(&self, commands: &[Command], groups: &[Range<usize>]) -> Result<(), BarRefusal> {
-        if commands.is_empty() || !self.drawn {
+        if !self.drawn {
             return Ok(());
         }
-        let mut score = self.score.clone();
-        score
-            .apply_all(commands.to_vec())
-            .expect("breaks go on the score's own bars");
-        let starts = starts_of(&self.engrave(&score));
-        let len = score.measure_count();
+        // With nothing to write, what is drawn tells: bars held together long
+        // ago may no longer fit.
+        let starts = if commands.is_empty() {
+            self.system_starts()
+        } else {
+            let mut score = self.score.clone();
+            score
+                .apply_all(commands.to_vec())
+                .expect("breaks go on the score's own bars");
+            starts_of(&self.engrave(&score))
+        };
+        let len = self.score.measure_count();
         let whole = |group: &Range<usize>| {
             let nth = starts.iter().position(|&at| at == group.start);
             nth.is_some_and(|nth| starts.get(nth + 1).copied().unwrap_or(len) == group.end)

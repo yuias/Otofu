@@ -1481,3 +1481,49 @@ fn all_bars_cover_every_staff_of_the_view() {
     );
     assert_eq!(empty.all_bars(), None);
 }
+
+#[test]
+fn the_sources_page_count_goes_with_the_last_page_break() {
+    let setting = Setting::Unbroken;
+    let mut session = opened(setting, font_or_skip!(), |score| {
+        for bar in [3, 6] {
+            setting.mark_all(score, bar, Break::Page);
+        }
+    });
+    let mut options = session.options().clone();
+    options.page.source_pages = Some(3);
+    session.set_options(options).expect("another setting");
+    let pages = |session: &Session| session.options().page.source_pages;
+
+    // One of two taken off leaves the count, which Undo then need not restore.
+    assert!(step(&mut session, range(0, 3, 3), BarChange::PageBreak));
+    assert_eq!(pages(&session), Some(3));
+    assert!(step(&mut session, range(0, 0, 11), BarChange::ClearBreaks));
+    assert_eq!(pages(&session), None);
+    session.undo().expect("the step just made");
+    assert_eq!(pages(&session), Some(3));
+    session.redo().expect("the step just undone");
+    assert_eq!(pages(&session), None);
+    // A page break of the user's own does not bring it back.
+    assert!(step(&mut session, range(0, 5, 5), BarChange::PageBreak));
+    assert_eq!(pages(&session), None);
+}
+
+#[test]
+fn a_held_system_that_no_longer_fits_is_refused_and_not_passed_over() {
+    let setting = Setting::Unbroken;
+    let mut session = opened(setting, font_or_skip!(), |_| {});
+    let one = range(0, 0, 0);
+    once(&mut session, one, BarChange::PerSystem(6));
+    assert_eq!(lines(&session), [0, 6]);
+    assert!(!step(&mut session, one, BarChange::PerSystem(6)));
+
+    let mut options = session.options().clone();
+    options.staff.space_mm *= 4.0;
+    session.set_options(options).expect("another setting");
+    assert!(lines(&session).len() > 2, "premise: the systems divide");
+    assert_eq!(
+        session.change_bars(&one, BarChange::PerSystem(6)),
+        Err(BarRefusal::NoRoom { number: 1 })
+    );
+}

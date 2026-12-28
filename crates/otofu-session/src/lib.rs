@@ -572,6 +572,8 @@ struct Aside {
     filter: Option<Parts>,
     /// The programs chosen for parts, where the edit dropped them.
     programs: Vec<(Id, Option<u8>)>,
+    /// The source's page count, where the edit gave it up.
+    source_pages: Option<Option<u16>>,
 }
 
 /// A score, its settings, and everything derived from them.
@@ -5145,6 +5147,12 @@ impl Session {
         {
             aside.programs.push((sound.part, sound.program.take()));
         }
+        // With its last page break gone the score no longer has the source's
+        // pages. Kept, their count would squeeze the music at the next break.
+        let pages = &mut self.options.page.source_pages;
+        if pages.is_some() && otofu_engrave::source_pages(&self.score).is_none() {
+            aside.source_pages = Some(pages.take());
+        }
         self.undo.push(Record::Score {
             commands: inverses,
             aside,
@@ -5163,6 +5171,9 @@ impl Session {
     fn swap_aside(&mut self, aside: &mut Aside) {
         if let Some(filter) = &mut aside.filter {
             std::mem::swap(filter, &mut self.options.parts);
+        }
+        if let Some(pages) = &mut aside.source_pages {
+            std::mem::swap(pages, &mut self.options.page.source_pages);
         }
         for (part, program) in &mut aside.programs {
             match self.sounds.iter_mut().find(|sound| sound.part == *part) {
