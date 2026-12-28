@@ -5,7 +5,10 @@ use std::path::Path;
 
 use otofu_document::{Document, DocumentError, Opened, Origin, VERSION};
 use otofu_engrave::{EngraveOptions, HideEmptyStaves, Parts, SystemBreaks};
-use otofu_model::{Beats, Break, Chord, DirectionKind, Enclosure, Event, Instrument, Score};
+use otofu_model::{
+    Beats, Break, Chord, DirectionKind, Enclosure, Event, Instrument, InstrumentSwitch, Score,
+    Transpose,
+};
 use serde_json::{Value, json};
 
 /// A real score, read from the importer's own fixture rather than built by
@@ -170,6 +173,77 @@ fn an_instrument_is_kept_and_an_older_file_has_none() {
     assert_eq!(
         read.document.score.parts[0].instrument,
         Some(Instrument::Flute)
+    );
+}
+
+#[test]
+fn switch_is_kept_and_an_older_file_has_none() {
+    // A score with no change of instrument is written as version 19 wrote it.
+    let json = saved_as_version(19);
+    assert!(!json.contains("\"switch\""));
+    let older = Document::open(&json).expect("a version 19 document");
+    assert_eq!(older.origin, Origin::Older { version: 19 });
+    assert!(
+        older
+            .document
+            .score
+            .parts
+            .iter()
+            .all(|part| !part.switches())
+    );
+    assert_eq!(older.document.to_json(), saved_as_version(VERSION));
+
+    // A score with a second bar, for the first states no change.
+    let mut score = otofu_musicxml::parse_score(include_str!(
+        "../../otofu-musicxml/tests/fixtures/rehearsal.musicxml"
+    ))
+    .expect("the fixture should be readable");
+    score.assign_ids();
+    let mut document = Document::new(score, EngraveOptions::default());
+
+    let plain = document.score.clone();
+    let switch = InstrumentSwitch {
+        instrument: Some(Instrument::Piccolo),
+        transpose: Some(Transpose {
+            octave_change: 1,
+            ..Transpose::default()
+        }),
+        short: Some("Picc.".to_owned()),
+    };
+    for staff in &mut document.score.parts[0].staves {
+        staff.measures[1].attributes.switch = Some(switch.clone());
+    }
+    assert_ne!(document.score, plain, "a switch is part of the music");
+
+    let read = Document::open(&document.to_json()).expect("a current document");
+    assert_eq!(read.origin, Origin::Current);
+    assert_eq!(read.document.score.parts[0].switch_at(1), Some(&switch));
+    assert_eq!(read.document.score, document.score);
+}
+
+#[test]
+fn switch_with_an_unknown_instrument_keeps_its_transposition() {
+    let opened = open_newer("rehearsal", |value| {
+        value["score"]["parts"][0]["staves"][0]["measures"][1]["attributes"]["switch"] = json!({
+            "instrument": "Theremin",
+            "transpose": { "chromatic": -2, "diatonic": -1 },
+            "short": "Th.",
+        });
+    })
+    .expect("a newer document opens");
+
+    let part = &opened.document.score.parts[0];
+    assert_eq!(
+        part.switch_at(1),
+        Some(&InstrumentSwitch {
+            instrument: None,
+            transpose: Some(Transpose {
+                chromatic: -2,
+                diatonic: -1,
+                octave_change: 0,
+            }),
+            short: Some("Th.".to_owned()),
+        })
     );
 }
 

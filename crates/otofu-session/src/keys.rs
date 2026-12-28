@@ -14,7 +14,7 @@ use otofu_engrave::staffpos;
 use otofu_model::{
     Accidental, Beats, Chord, ClefShape, Command, Duration, EditError, Event, EventAt, Grace, Id,
     Key, Located, Measure, Note, NotePlacement, NoteValue, Part, Pitch, Rest, Score, Spanner,
-    SpannerKind, Step, TimeSignature, Voice,
+    SpannerKind, Step, TimeSignature, Transpose, Voice,
     percussion::{DRUM_KEYS, drum},
 };
 use serde::{Deserialize, Serialize};
@@ -1072,14 +1072,15 @@ fn displace(graces: &mut [Grace], by: i8) {
     }
 }
 
-/// What a key is written as in `part` under `signature`: the note of the
-/// signature that sounds it, else a white key's natural, else one of a black
-/// key's two names. `None` where the written note is out of range.
-fn keyed_pitch(part: &Part, signature: &Key, key: u8) -> Option<Pitch> {
+/// What a key is written as in a bar that transposes `transpose`, under
+/// `signature`: the note of the signature that sounds it, else a white key's
+/// natural, else one of a black key's two names. `None` where the written note
+/// is out of range.
+fn keyed_pitch(transpose: Option<Transpose>, signature: &Key, key: u8) -> Option<Pitch> {
     const NATURALS: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
     // A transposition moves every pitch alike, so any one says by how much.
     let middle = Pitch::new(Step::C, 0, 4);
-    let written = i32::from(key) - (part.sounding(middle) - middle.midi_number());
+    let written = i32::from(key) - (Transpose::sounding(transpose, middle) - middle.midi_number());
     if !(0..=127).contains(&written) {
         return None;
     }
@@ -1309,8 +1310,11 @@ impl Session {
         if clef.shape == ClefShape::Percussion {
             return keyed_drum(part, key);
         }
-        let signature = self.in_force(caret.part, caret.staff, caret.measure)?.key;
-        keyed_pitch(part, &signature, key).map(Note::new)
+        let force = self.in_force(caret.part, caret.staff, caret.measure)?;
+        let transpose = force
+            .switch
+            .map_or(part.transpose, |switch| switch.transpose);
+        keyed_pitch(transpose, &force.key, key).map(Note::new)
     }
 
     /// Adds `note` to every piece of a chord, tying the new notes as the

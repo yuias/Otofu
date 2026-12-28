@@ -947,17 +947,26 @@ fn sung(part: &Part) -> bool {
 pub fn fit(score: &mut Score, at: usize, range: (u8, u8)) -> i8 {
     let part = &score.parts[at];
     let range = i32::from(range.0)..=i32::from(range.1);
-    let heard: Vec<i32> = events(part)
-        .filter_map(|event| match event {
+    let transposes = part.transposes();
+    let heard: Vec<i32> = part
+        .staves
+        .iter()
+        .flat_map(|staff| staff.measures.iter().zip(&transposes))
+        .flat_map(|(measure, &transpose)| {
+            let events = measure.voices.iter().flat_map(|voice| &voice.events);
+            events.map(move |event| (event, transpose))
+        })
+        .filter_map(|(event, transpose)| match event {
             // A cue of another player's music is not played.
-            Event::Chord(chord) if !chord.cue || chord.cue_sounds => Some(chord),
+            Event::Chord(chord) if !chord.cue || chord.cue_sounds => Some((chord, transpose)),
             _ => None,
         })
-        .flat_map(|chord| {
+        .flat_map(|(chord, transpose)| {
             let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
-            graces.chain(&chord.notes)
+            let notes = graces.chain(&chord.notes);
+            notes.map(move |note| (note, transpose))
         })
-        .filter_map(|note| Some(part.sounding(note.pitch()?)))
+        .filter_map(|(note, transpose)| Some(Transpose::sounding(transpose, note.pitch()?)))
         .collect();
     let octaves = (-4i8..=4)
         .min_by_key(|&octaves| {
@@ -1414,6 +1423,7 @@ fn resting(
                     time: from.attributes.time.clone(),
                     key_hidden: held.is_some_and(|(_, held)| held.key_hidden),
                     time_hidden: from.attributes.time_hidden,
+                    switch: None,
                 },
                 voices: vec![voice],
                 left_barline: from.left_barline,

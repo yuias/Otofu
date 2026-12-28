@@ -1421,7 +1421,10 @@ fn paste_between_transposing_parts_keeps_the_sound() {
             for (then, now) in then.into_iter().zip(now) {
                 match (then.pitch(), now.pitch()) {
                     (Some(then), Some(now)) => {
-                        assert_eq!(target.sounding(now), source.sounding(then));
+                        assert_eq!(
+                            Transpose::sounding(target.transpose, now),
+                            Transpose::sounding(source.transpose, then)
+                        );
                         // Octave-only: the spelling stays and the octave moves.
                         if part == 2 {
                             assert_eq!(

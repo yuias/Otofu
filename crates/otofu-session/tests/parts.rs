@@ -10,7 +10,7 @@ use otofu_model::{
     Accidental, Barline, Beats, Chord, ChordKind, Clef, Command, Direction, DirectionKind,
     Duration, Enclosure, EndingStop, Event, Grace, Harmony, HarmonyNote, Instrument, Key, Lyric,
     LyricAlign, Measure, NameLanguage, NoteValue, Part, PartGroup, Pitch, Placement, Score,
-    Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature, Voice,
+    Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature, Transpose, Voice,
 };
 use otofu_session::parts::{self, InstrumentChange, NewPart, PartRefusal};
 use otofu_session::{BarAt, BarRange, NewDocument, PartEdit, PartsDone, Session, View};
@@ -591,7 +591,7 @@ fn pitches(score: &Score, part: usize, staff: usize) -> Vec<Pitch> {
 fn sounding(score: &Score, part: usize) -> Vec<i32> {
     (0..score.parts[part].staves.len())
         .flat_map(|staff| pitches(score, part, staff))
-        .map(|pitch| score.parts[part].sounding(pitch))
+        .map(|pitch| Transpose::sounding(score.parts[part].transpose, pitch))
         .collect()
 }
 

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use otofu_model::{
     Articulation, Beats, Chord, Clef, ClefShape, Event, Id, Located, Measure, Note, NotePlacement,
-    NoteheadShape, Part, Score, SpannerKind, Step, TimeSignature, percussion::DRUM_KEYS,
+    NoteheadShape, Part, Score, SpannerKind, Step, TimeSignature, Transpose, percussion::DRUM_KEYS,
 };
 
 use crate::dynamics::Dynamics;
@@ -265,11 +265,13 @@ pub(crate) fn played_notes(
     let mut sounding = Vec::new();
     for (part_index, part) in score.parts.iter().enumerate() {
         let slurs = slurs_of(part, &dynamics.starts);
+        let transposes = part.transposes();
         // A drum key off the table is looked up by the part's name, which is
         // too slow to repeat for every note of a drum part.
         let mut drums = Drums::new();
-        let mut key_of =
-            |note: &Note, clef: Clef| note_key(score, part_index, note, clef, &mut drums);
+        let mut key_of = |note: &Note, clef: Clef, transpose: Option<Transpose>| {
+            note_key(score, part_index, note, clef, transpose, &mut drums)
+        };
 
         for (staff_index, staff) in part.staves.iter().enumerate() {
             let fallback = TimeSignature::new(4, 4);
@@ -321,9 +323,10 @@ pub(crate) fn played_notes(
                                     grace,
                                 )
                             };
+                            let transpose = transposes[measure_index];
                             for (nth, grace) in chord.graces.iter().enumerate() {
                                 for note in &grace.notes {
-                                    if let Some(key) = key_of(note, clef) {
+                                    if let Some(key) = key_of(note, clef, transpose) {
                                         notes[measure_index].push(Written {
                                             id: note.id,
                                             key,
@@ -337,7 +340,7 @@ pub(crate) fn played_notes(
                             }
                             let accented = velocity(false).saturating_add(marks.accent).min(127);
                             for note in &chord.notes {
-                                if let Some(key) = key_of(note, clef) {
+                                if let Some(key) = key_of(note, clef, transpose) {
                                     notes[measure_index].push(Written {
                                         id: note.id,
                                         key,
@@ -421,13 +424,14 @@ pub(crate) fn played_notes(
 /// and its head.
 type Drums = HashMap<(Option<(Step, i8)>, NoteheadShape), u8>;
 
-/// What a note of `part` sounds as, with `clef` in force at it. A note that
-/// sounds outside the MIDI range has none.
+/// What a note of `part` sounds as, with `clef` in force at it and `transpose`
+/// in its bar. A note that sounds outside the MIDI range has none.
 fn note_key(
     score: &Score,
     part_index: usize,
     note: &Note,
     clef: Clef,
+    transpose: Option<Transpose>,
     drums: &mut Drums,
 ) -> Option<Key> {
     let mut drum = |position: Option<(Step, i8)>| {
@@ -452,7 +456,7 @@ fn note_key(
                     .map(|octave| (Step::from_diatonic_index(diatonic), octave)),
             )
         }
-        NotePlacement::Pitched(pitch) => u8::try_from(score.parts[part_index].sounding(pitch))
+        NotePlacement::Pitched(pitch) => u8::try_from(Transpose::sounding(transpose, pitch))
             .ok()
             .filter(|key| *key <= 127)
             .map(Key::Pitch),
@@ -537,7 +541,8 @@ pub fn sound_of(score: &Score, id: Id) -> Option<(usize, Key)> {
         None => chord.notes.get(nth)?,
     };
     let clef = clef_at(entering, &changes, onset);
-    let key = note_key(score, at.part, note, clef, &mut Drums::new())?;
+    let transpose = score.parts[at.part].transpose_at(at.measure);
+    let key = note_key(score, at.part, note, clef, transpose, &mut Drums::new())?;
     Some((at.part, key))
 }
 

@@ -5026,6 +5026,7 @@ fn silent_run(score: &Score, staves: &[StaffKey], index: usize, forced: &[bool])
                         time,
                         key_hidden: _,
                         time_hidden: _,
+                        switch: _,
                     } = &measure.attributes;
                     clef.is_none()
                         && key.is_none()

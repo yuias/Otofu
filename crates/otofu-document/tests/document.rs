@@ -6,8 +6,9 @@ use otofu_document::{
 };
 use otofu_engrave::{EngraveOptions, HideEmptyStaves, Parts};
 use otofu_model::{
-    Beats, Break, Direction, DirectionAlign, DirectionKind, Event, Grace, Id, Located, NoteValue,
-    PartGroup, Pitch, Score, SpannerKind, Step,
+    Beats, Blank, Break, Clef, Direction, DirectionAlign, DirectionKind, Event, Grace, Id,
+    Instrument, InstrumentSwitch, Located, NoteValue, PartGroup, Pitch, Score, SpannerKind, Step,
+    TimeSignature,
 };
 
 /// A real score, read from the importer's own fixture rather than built by
@@ -1360,4 +1361,82 @@ fn page_breaks_in_a_file_of_otofus_own_are_no_page_count() {
         "the breaks are there"
     );
     assert_eq!(read.options.page.source_pages, None);
+}
+
+/// Four empty bars of a part of two staves.
+fn two_staves() -> Score {
+    Score::blank(&Blank {
+        clefs: vec![Clef::TREBLE, Clef::BASS],
+        time: TimeSignature::new(4, 4),
+        measures: 4,
+        ..Blank::default()
+    })
+}
+
+fn switch_to(instrument: Instrument) -> Option<InstrumentSwitch> {
+    Some(InstrumentSwitch {
+        instrument: Some(instrument),
+        ..InstrumentSwitch::default()
+    })
+}
+
+/// Where a repair was made, and what was done.
+fn made(done: &[otofu_document::Repair]) -> Vec<(Located, &Done)> {
+    done.iter()
+        .map(|repair| (repair.at, &repair.done))
+        .collect()
+}
+
+fn bar_at(staff: usize, measure: usize) -> Located {
+    Located::Measure {
+        part: 0,
+        staff,
+        measure,
+    }
+}
+
+#[test]
+fn switch_on_the_first_bar_is_repaired() {
+    let mut score = two_staves();
+    for staff in &mut score.parts[0].staves {
+        staff.measures[0].attributes.switch = switch_to(Instrument::Celesta);
+    }
+
+    let done = repair(&mut score);
+
+    assert_eq!(
+        made(&done),
+        [
+            (bar_at(0, 0), &Done::Unswitched),
+            (bar_at(1, 0), &Done::Unswitched),
+        ]
+    );
+    assert!(!score.parts[0].switches());
+    assert!(repair(&mut score).is_empty());
+}
+
+#[test]
+fn switch_of_the_first_staff_is_every_staffs() {
+    let mut score = two_staves();
+    let staves = &mut score.parts[0].staves;
+    staves[0].measures[1].attributes.switch = switch_to(Instrument::Celesta);
+    staves[1].measures[2].attributes.switch = switch_to(Instrument::Harp);
+
+    let done = repair(&mut score);
+
+    assert_eq!(
+        made(&done),
+        [
+            (bar_at(1, 1), &Done::Switched),
+            (bar_at(1, 2), &Done::Switched),
+        ]
+    );
+    for staff in &score.parts[0].staves {
+        let stated: Vec<_> = staff
+            .measures
+            .iter()
+            .map(|measure| measure.attributes.switch.clone())
+            .collect();
+        assert_eq!(stated, [None, switch_to(Instrument::Celesta), None, None]);
+    }
 }

@@ -561,6 +561,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                     time: stated,
                     key_hidden,
                     time_hidden,
+                    switch: _,
                 } = attributes;
                 Some(Bar {
                     staff,

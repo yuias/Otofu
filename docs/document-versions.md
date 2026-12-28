@@ -205,6 +205,28 @@ Version 19 adds the lines `Dashed` and `Dotted` to a glissando, which had
 `Straight` and `Wavy`. The step from 18 does nothing. An older build leaves such
 a glissando out, with the warning a newer file gives.
 
+## Changes of instrument
+
+Version 20 adds `switch` to a measure's `attributes`: what plays the part from
+that bar on, `{ "instrument": "Piccolo", "transpose": { "chromatic": 0,
+"diatonic": 0, "octave_change": 1 }, "short": "Picc." }`. It is written only on a
+bar that states one, and the step from 19 does nothing, since a part without one
+keeps its instrument and transposition throughout.
+
+- **Every staff of a part states the same**, and the first bar states none: what
+  plays there is the part's own `instrument` and `transpose`. The first staff is
+  the one read. `otofu fix` takes a switch off the first bar and gives the other
+  staves what the first states.
+- **`transpose` is what the bars under the switch transpose by.** Without it
+  they are at concert pitch, whatever held before.
+- **`instrument` may be absent**, and the part's name then tells. An instrument
+  this build does not know is dropped with the warning a newer file gives, and
+  the transposition stays.
+- **`short` may be absent**, leaving the part's own short name.
+
+A build that knows only version 19 reads the bars under a switch as the part's
+own, so they can sound wrong there, and does not write the switch when it saves.
+
 ## Changing the format
 
 This applies to any change to the JSON a document is written as (`Document::to_json`; `Document::to_file` writes the same fields compact and compressed): a field or

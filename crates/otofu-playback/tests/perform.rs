@@ -1,7 +1,7 @@
 use otofu_model::{
-    Articulation, Barline, Beats, Chord, Clef, Duration, EndingStop, Event, Grace, Id, Measure,
-    NotePlacement, NoteValue, NoteheadShape, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff,
-    Step, TimeSignature, Transpose, TupletRatio, Voice,
+    Articulation, Barline, Beats, Chord, Clef, Duration, EndingStop, Event, Grace, Id,
+    InstrumentSwitch, Measure, NotePlacement, NoteValue, NoteheadShape, Part, Pitch, Rest, Score,
+    Spanner, SpannerKind, Staff, Step, TimeSignature, Transpose, TupletRatio, Voice,
 };
 use otofu_playback::{Key, Moment, PPQ, Performance, Tempo, Tick, perform, played_order, sound_of};
 
@@ -1003,6 +1003,36 @@ fn sound_of_a_transposed_note() {
     // Below 0 and above 127 nothing sounds, as in `perform`.
     assert_eq!(sound_of(&score, id(1)), None);
     assert_eq!(sound_of(&score, id(2)), None);
+}
+
+#[test]
+fn a_switch_sounds_by_its_own_transposition() {
+    let b_flat = Transpose {
+        chromatic: -2,
+        diatonic: -1,
+        octave_change: 0,
+    };
+    let bars = (0..4)
+        .map(|_| bar(vec![vec![note(Step::C, 5, whole())]]))
+        .collect();
+    let mut clarinet = part("Clarinet in B flat", bars);
+    clarinet.transpose = Some(b_flat);
+    // To an instrument at concert pitch, which is not the transposition before,
+    // and back.
+    let measures = &mut clarinet.staves[0].measures;
+    measures[1].attributes.switch = Some(InstrumentSwitch::default());
+    measures[3].attributes.switch = Some(InstrumentSwitch {
+        transpose: Some(b_flat),
+        ..InstrumentSwitch::default()
+    });
+    let score = score(vec![clarinet]);
+
+    let wanted = [70, 72, 72, 70].map(Key::Pitch);
+    assert_eq!(keys(&play(&score)), wanted);
+    for (measure, key) in wanted.into_iter().enumerate() {
+        let id = id_at(&score, 0, measure, 0, 0);
+        assert_eq!(sound_of(&score, id), Some((0, key)), "bar {measure}");
+    }
 }
 
 #[test]

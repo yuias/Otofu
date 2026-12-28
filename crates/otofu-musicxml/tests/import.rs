@@ -2520,8 +2520,14 @@ fn reads_what_a_transposing_part_sounds() {
     // for, never applied on the way in.
     let written = pitched(&chord(&clarinet.staves[0].measures[0].voices[0].events[0]).notes[0]);
     assert_eq!(written, Pitch::new(Step::C, 0, 4));
-    assert_eq!(clarinet.sounding(written), written.midi_number() - 2);
-    assert_eq!(cello.sounding(written), written.midi_number());
+    assert_eq!(
+        Transpose::sounding(clarinet.transpose, written),
+        written.midi_number() - 2
+    );
+    assert_eq!(
+        Transpose::sounding(cello.transpose, written),
+        written.midi_number()
+    );
 }
 
 #[test]

@@ -9,8 +9,8 @@ use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{Accidental, Beats, Grace, Note, NotePlacement, NoteValue, NoteheadShape};
 use otofu_model::{
-    Blank, Chord, Clef, Command, Duration, Event, Id, Key, Measure, Part, Pitch, Rest, Score,
-    SpannerKind, Staff, Step, TimeSignature, Transpose, TupletRatio, Voice,
+    Blank, Chord, Clef, Command, Duration, Event, Id, InstrumentSwitch, Key, Measure, Part, Pitch,
+    Rest, Score, SpannerKind, Staff, Step, TimeSignature, Transpose, TupletRatio, Voice,
 };
 use otofu_session::{
     BarAt, BarRange, Caret, Entry, EntryMode, GraceRefusal, Graced, KeyEntry, KeyEvent, KeyedEntry,
@@ -1189,9 +1189,52 @@ fn pressing_in_a_transposing_part_writes_what_sounds_the_key() {
             .map(|pitch| pitch.expect("a note"))
             .collect();
         assert_eq!(Some(written[0]), middle_c);
-        let sounded: Vec<i32> = written.iter().map(|&pitch| part.sounding(pitch)).collect();
+        let sounded: Vec<i32> = written
+            .iter()
+            .map(|&pitch| Transpose::sounding(part.transpose, pitch))
+            .collect();
         assert_eq!(sounded, (60..72).collect::<Vec<i32>>(), "{transpose:?}");
     }
+}
+
+#[test]
+fn a_key_after_a_switch_is_written_for_it() {
+    let font = font_or_skip!();
+    let clarinet = Transpose {
+        chromatic: -2,
+        diatonic: -1,
+        octave_change: 0,
+    };
+    let mut score = keyed_score(0, Some(clarinet));
+    let measures = &mut score.parts[0].staves[0].measures;
+    // To an instrument at concert pitch from the second bar, and from the last
+    // to one that sounds an octave lower.
+    measures[1].attributes.switch = Some(InstrumentSwitch::default());
+    measures[3].attributes.switch = Some(InstrumentSwitch {
+        transpose: Some(Transpose {
+            octave_change: -1,
+            ..Transpose::default()
+        }),
+        ..InstrumentSwitch::default()
+    });
+    let mut session = opened(score, font);
+    let mut keys = started(&session);
+    let whole = with(NoteValue::Whole, EntryMode::Overwrite);
+
+    for _ in 0..4 {
+        entered(tap(&mut session, &mut keys, 60, whole));
+    }
+
+    let written: Vec<Option<Pitch>> = (0..4).flat_map(|bar| pitches(&session, 0, bar)).collect();
+    assert_eq!(
+        written,
+        [
+            natural(Step::D, 4),
+            natural(Step::C, 4),
+            natural(Step::C, 4),
+            natural(Step::C, 5),
+        ]
+    );
 }
 
 #[test]

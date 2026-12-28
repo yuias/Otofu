@@ -7,7 +7,7 @@ use std::ops::Range as Span;
 use otofu_model::{
     Accidental, Barline, Beats, Clef, ClefShape, DirectionKind, Duration, Event, Hairpin, Id, Key,
     Lyric, Measure, NotePlacement, NoteheadShape, Pitch, Placement, Score, Spanner, SpannerKind,
-    Staff, Syllabic, TimeSignature, TupletRatio, Voice,
+    Staff, Syllabic, TimeSignature, Transpose, TupletRatio, Voice,
 };
 
 use crate::finding::{Finding, Outside};
@@ -1125,7 +1125,7 @@ fn ranges(score: &Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Finding
                             if !note.visible || note.head != NoteheadShape::Normal {
                                 continue;
                             }
-                            let midi = held.sounding(written);
+                            let midi = Transpose::sounding(held.transpose, written);
                             let stated = transposed || clef.octave_change != 0;
                             let (Some(below), Some(at)) =
                                 (range.misses(midi, stated), notes.get(&note.id))

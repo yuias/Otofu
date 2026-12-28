@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use crate::duration::{Beats, Duration, NoteValue, NoteheadShape, TupletRatio};
 use crate::instrument::Instrument;
@@ -1962,6 +1963,25 @@ pub struct MeasureAttributes {
     /// The metre is not drawn in this measure; it still sets the bar's length.
     #[serde(default)]
     pub time_hidden: bool,
+    /// What plays the part from this measure on, where that is not what played
+    /// before. Every staff of the part states the same. The first measure states
+    /// none: what plays there is the part's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch: Option<InstrumentSwitch>,
+}
+
+/// A change of the instrument playing a part, stated by a measure.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstrumentSwitch {
+    /// `None`: not known. The part's name tells, read with `transpose`.
+    #[serde(default)]
+    pub instrument: Option<Instrument>,
+    /// From written to sounding; `None` at concert pitch, not "as before".
+    #[serde(default)]
+    pub transpose: Option<Transpose>,
+    /// Beside the systems that start under it; `None`: the part's own short name.
+    #[serde(default)]
+    pub short: Option<String>,
 }
 
 /// What the layout is told about the start of a measure, by the file the score
@@ -2184,6 +2204,20 @@ pub struct Transpose {
 }
 
 impl Transpose {
+    /// What `written` sounds at in a bar that transposes `by`.
+    ///
+    /// Answers a MIDI number rather than a spelled pitch: a sounding pitch has
+    /// no spelling of its own, and inventing one would be the model deciding
+    /// how a reader of the concert score should write it.
+    pub fn sounding(by: Option<Self>, written: Pitch) -> i32 {
+        match by {
+            Some(by) => {
+                written.midi_number() + i32::from(by.chromatic) + 12 * i32::from(by.octave_change)
+            }
+            None => written.midi_number(),
+        }
+    }
+
     /// What a written note has to move by to keep its sound when it goes from
     /// a part transposing by `from` to one transposing by `to`: a flute line
     /// given to a B flat clarinet moves up a tone. `None` where nothing moves.
@@ -2326,20 +2360,59 @@ impl Part {
     pub const NAME: u16 = 0;
     pub const ABBREVIATION: u16 = 1;
 
-    /// What `pitch`, written in this part, sounds at.
-    ///
-    /// Answers a MIDI number rather than a spelled pitch: a sounding pitch has
-    /// no spelling of its own, and inventing one would be the model deciding
-    /// how a reader of the concert score should write it.
-    pub fn sounding(&self, pitch: Pitch) -> i32 {
-        match self.transpose {
-            Some(transpose) => {
-                pitch.midi_number()
-                    + transpose.chromatic as i32
-                    + 12 * transpose.octave_change as i32
-            }
-            None => pitch.midi_number(),
+    /// The switches, with the measure that states each. Every staff states the
+    /// same, so the first is read.
+    fn stated_switches(&self) -> impl Iterator<Item = (usize, &InstrumentSwitch)> {
+        self.staves
+            .first()
+            .into_iter()
+            .flat_map(|staff| &staff.measures)
+            .enumerate()
+            .filter_map(|(at, measure)| Some((at, measure.attributes.switch.as_ref()?)))
+    }
+
+    /// The switch in force in a measure, `None` where the part plays its own.
+    /// A measure past the end is as the last.
+    pub fn switch_at(&self, measure: usize) -> Option<&InstrumentSwitch> {
+        self.stated_switches()
+            .take_while(|&(at, _)| at <= measure)
+            .last()
+            .map(|(_, switch)| switch)
+    }
+
+    /// From written to sounding in a measure.
+    pub fn transpose_at(&self, measure: usize) -> Option<Transpose> {
+        self.switch_at(measure)
+            .map_or(self.transpose, |switch| switch.transpose)
+    }
+
+    /// [`Part::transpose_at`] for each measure, so that a loop over notes does
+    /// not walk the part again for every one.
+    pub fn transposes(&self) -> Vec<Option<Transpose>> {
+        let mut all = Vec::with_capacity(self.measure_count());
+        for (measures, switch) in self.stretches() {
+            let transpose = switch.map_or(self.transpose, |switch| switch.transpose);
+            all.resize(measures.end, transpose);
         }
+        all
+    }
+
+    /// The runs of measures under one switch, in order, the first the part's own.
+    pub fn stretches(&self) -> Vec<(Range<usize>, Option<&InstrumentSwitch>)> {
+        let end = self.measure_count();
+        let mut stretches = vec![(0..end, None)];
+        for (at, switch) in self.stated_switches() {
+            if let Some((before, _)) = stretches.last_mut() {
+                before.end = at;
+            }
+            stretches.push((at..end, Some(switch)));
+        }
+        stretches
+    }
+
+    /// Whether another instrument takes the part anywhere.
+    pub fn switches(&self) -> bool {
+        self.stated_switches().next().is_some()
     }
 
     /// Every id the part and what it holds answer to, in the order it is
@@ -3295,14 +3368,29 @@ impl Score {
     /// says, else a piano for a nameless part of two staves.
     pub fn instrument_of(&self, part: usize) -> Option<Instrument> {
         let held = self.parts.get(part)?;
-        if held.instrument.is_some() {
-            return held.instrument;
+        held.instrument
+            .or_else(|| self.instrument_by_name(part, held.transpose))
+    }
+
+    /// What plays a measure of the part at `part`: that of the switch in force,
+    /// else [`Score::instrument_of`].
+    pub fn instrument_at(&self, part: usize, measure: usize) -> Option<Instrument> {
+        match self.parts.get(part)?.switch_at(measure) {
+            Some(switch) => switch
+                .instrument
+                .or_else(|| self.instrument_by_name(part, switch.transpose)),
+            None => self.instrument_of(part),
         }
+    }
+
+    /// What the name of the part at `part` tells, where no instrument is stated.
+    fn instrument_by_name(&self, part: usize, transpose: Option<Transpose>) -> Option<Instrument> {
+        let held = self.parts.get(part)?;
         let name = self.part_name(part);
         if name.is_empty() {
             return (held.staves.len() == 2).then_some(Instrument::Piano);
         }
-        Instrument::from_name(&name, held.transpose)
+        Instrument::from_name(&name, transpose)
     }
 
     /// This score with only the part `part`, for writing that part on its own,
@@ -3538,6 +3626,111 @@ impl Score {
 mod tests {
     use super::*;
     use crate::pitch::Step;
+
+    const CLARINET: Transpose = Transpose {
+        chromatic: -2,
+        diatonic: -1,
+        octave_change: 0,
+    };
+
+    /// A clarinet of six bars that takes a flute, at concert pitch, for bars 3
+    /// and 4.
+    fn clarinet_taking_a_flute() -> Part {
+        let mut measures: Vec<Measure> = (1..=6).map(Measure::new).collect();
+        measures[2].attributes.switch = Some(flute());
+        measures[4].attributes.switch = Some(clarinet_again());
+        Part {
+            staves: vec![Staff::new(measures)],
+            transpose: Some(CLARINET),
+            instrument: Some(Instrument::ClarinetBFlat),
+            ..Part::default()
+        }
+    }
+
+    fn flute() -> InstrumentSwitch {
+        InstrumentSwitch {
+            instrument: Some(Instrument::Flute),
+            ..InstrumentSwitch::default()
+        }
+    }
+
+    fn clarinet_again() -> InstrumentSwitch {
+        InstrumentSwitch {
+            instrument: Some(Instrument::ClarinetBFlat),
+            transpose: Some(CLARINET),
+            short: Some("Cl.".to_owned()),
+        }
+    }
+
+    #[test]
+    fn switch_holds_to_the_next() {
+        let part = clarinet_taking_a_flute();
+        assert!(part.switches());
+        let score = Score {
+            parts: vec![part],
+            ..Score::default()
+        };
+        let part = &score.parts[0];
+        for (measure, switch, transpose, instrument) in [
+            (0, None, Some(CLARINET), Instrument::ClarinetBFlat),
+            (1, None, Some(CLARINET), Instrument::ClarinetBFlat),
+            (2, Some(flute()), None, Instrument::Flute),
+            (3, Some(flute()), None, Instrument::Flute),
+            (
+                4,
+                Some(clarinet_again()),
+                Some(CLARINET),
+                Instrument::ClarinetBFlat,
+            ),
+        ] {
+            assert_eq!(part.switch_at(measure), switch.as_ref(), "{measure}");
+            assert_eq!(part.transpose_at(measure), transpose, "{measure}");
+            assert_eq!(score.instrument_at(0, measure), Some(instrument));
+        }
+        assert_eq!(
+            part.transposes(),
+            [
+                Some(CLARINET),
+                Some(CLARINET),
+                None,
+                None,
+                Some(CLARINET),
+                Some(CLARINET)
+            ]
+        );
+    }
+
+    #[test]
+    fn switch_past_the_end_is_the_last() {
+        let mut part = clarinet_taking_a_flute();
+        assert_eq!(part.switch_at(99), Some(&clarinet_again()));
+        assert_eq!(part.transpose_at(99), Some(CLARINET));
+        // A lower staff a file left longer than the first is read as the first
+        // ends.
+        part.staves
+            .push(Staff::new((1..=8).map(Measure::new).collect()));
+        assert_eq!(part.transposes().len(), 8);
+        assert_eq!(part.transposes()[7], Some(CLARINET));
+    }
+
+    #[test]
+    fn switch_stretches_start_with_the_parts_own() {
+        let part = clarinet_taking_a_flute();
+        assert_eq!(
+            part.stretches(),
+            [
+                (0..2, None),
+                (2..4, Some(&flute())),
+                (4..6, Some(&clarinet_again())),
+            ]
+        );
+        let plain = Part {
+            staves: vec![Staff::new((1..=2).map(Measure::new).collect())],
+            ..Part::default()
+        };
+        assert_eq!(plain.stretches(), [(0..2, None)]);
+        assert!(!plain.switches());
+    }
 
     #[test]
     fn a_measure_that_hides_a_signature_is_another_measure() {
@@ -4740,7 +4933,10 @@ mod tests {
         let written = Pitch::new(Step::F, 1, 4);
         let moved = written.transposed(by, &Key::C_MAJOR);
         assert_eq!(moved, Pitch::new(Step::G, 1, 4));
-        assert_eq!(clarinet_part.sounding(moved), flute.sounding(written));
+        assert_eq!(
+            Transpose::sounding(clarinet_part.transpose, moved),
+            Transpose::sounding(flute.transpose, written)
+        );
         // And back again.
         assert_eq!(
             Transpose::between(Some(clarinet), None),
@@ -4790,7 +4986,10 @@ mod tests {
             transpose: Some(guitar),
             ..Part::default()
         };
-        assert_eq!(part.sounding(moved), Part::default().sounding(written));
+        assert_eq!(
+            Transpose::sounding(part.transpose, moved),
+            Transpose::sounding(None, written)
+        );
     }
 
     #[test]

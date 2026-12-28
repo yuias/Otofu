@@ -3,7 +3,8 @@
 //! Deliberately small. Repairing arbitrary damage has no end to it, and a
 //! guess dressed up as a fix is worse than a refusal — so this only does what
 //! can be done without inventing music: it gives ids to things that have none,
-//! stops two things sharing one, and drops a curve that has nowhere to hang.
+//! stops two things sharing one, drops a curve that has nowhere to hang, and
+//! makes the staves of a part agree on its changes of instrument.
 //!
 //! It fixes structure, not music. A tie whose end resolves to a note the writer
 //! did not mean is perfectly well formed, and nothing here can see it.
@@ -38,6 +39,12 @@ pub enum Done {
     /// It already sounded nothing; this is what it takes to keep the bar the
     /// length it was, which dropping the event outright would not.
     Silenced,
+    /// A change of instrument on the first measure was removed, what plays
+    /// there being the part's own.
+    Unswitched,
+    /// A measure was given the change of instrument the part's first staff
+    /// states there, or lost one that staff does not state.
+    Switched,
 }
 
 impl std::fmt::Display for Repair {
@@ -53,6 +60,14 @@ impl std::fmt::Display for Repair {
             )?,
             Done::Dropped => write!(out, "removed, having nowhere to hang")?,
             Done::Silenced => write!(out, "held no notes, so it became a rest of its length")?,
+            Done::Unswitched => write!(
+                out,
+                "lost its change of instrument, the first measure playing the part's own"
+            )?,
+            Done::Switched => write!(
+                out,
+                "made to agree with the part's first staff on a change of instrument"
+            )?,
         }
         write!(out, "\n  at {}", pointer(&self.at))
     }
@@ -72,6 +87,7 @@ pub fn repair(score: &mut Score) -> Vec<Repair> {
     // not end on, and that is a curve for the next pass to drop.
     silence_empty_chords(score, &mut done);
     drop_loose_curves(score, &mut done);
+    agree_on_switches(score, &mut done);
 
     let left = lint(score);
     assert!(
@@ -171,6 +187,44 @@ fn drop_loose_curves(score: &mut Score, done: &mut Vec<Repair>) {
             at: Located::Spanner { part, spanner },
             done: Done::Dropped,
         });
+    }
+}
+
+/// Takes a change of instrument off the first measure and gives every staff of
+/// a part what the first states, which is the one that is read.
+fn agree_on_switches(score: &mut Score, done: &mut Vec<Repair>) {
+    for (part, held) in score.parts.iter_mut().enumerate() {
+        let mut stated: Vec<_> = held.staves.first().map_or_else(Vec::new, |first| {
+            first
+                .measures
+                .iter()
+                .map(|measure| measure.attributes.switch.clone())
+                .collect()
+        });
+        if let Some(opening) = stated.first_mut() {
+            *opening = None;
+        }
+        for (staff, held) in held.staves.iter_mut().enumerate() {
+            for (measure, held) in held.measures.iter_mut().enumerate() {
+                let wanted = stated.get(measure).and_then(Option::as_ref);
+                if held.attributes.switch.as_ref() == wanted {
+                    continue;
+                }
+                held.attributes.switch = wanted.cloned();
+                done.push(Repair {
+                    at: Located::Measure {
+                        part,
+                        staff,
+                        measure,
+                    },
+                    done: if measure == 0 {
+                        Done::Unswitched
+                    } else {
+                        Done::Switched
+                    },
+                });
+            }
+        }
     }
 }
 

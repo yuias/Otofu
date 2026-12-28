@@ -34,10 +34,11 @@ use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, BeamAction, Beats, Blank, BreathShape, CaesuraShape, Chord,
     Clef, ClefShape, Command, Direction, DirectionKind, Duration, EditError, Event, EventAt,
-    Fermata, Fingering, Grace, Id, Instrument, Key, Located, Measure, MeasureAttributes,
-    NameLanguage, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part,
-    PartLabel, Pitch, Rest, RollDirection, Score, ScoreInfo, SpannerKind, StemDirection, Step,
-    TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, VoiceRef, read_bar_through,
+    Fermata, Fingering, Grace, Id, Instrument, InstrumentSwitch, Key, Located, Measure,
+    MeasureAttributes, NameLanguage, Note, NotePlacement, NoteValue, NoteheadShape, Ornament,
+    OrnamentKind, Part, PartLabel, Pitch, Rest, RollDirection, Score, ScoreInfo, SpannerKind,
+    StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, VoiceRef,
+    read_bar_through,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -5062,6 +5063,7 @@ impl Session {
             clef: Clef::TREBLE,
             key: Key::C_MAJOR,
             time: TimeSignature::new(4, 4),
+            switch: None,
         };
         for written in staff.measures.iter().take(measure) {
             force.state(&written.attributes);
@@ -5560,12 +5562,14 @@ struct VoicePlan {
     removes: Vec<Command>,
 }
 
-/// The clef, key and metre a measure is read under, gathered in one walk
-/// because every caller wanting one has to make the same one.
+/// The clef, key, metre and instrument a measure is read under, gathered in one
+/// walk because every caller wanting one has to make the same one.
 struct InForce {
     clef: Clef,
     key: Key,
     time: TimeSignature,
+    /// `None` where the part plays its own.
+    switch: Option<InstrumentSwitch>,
 }
 
 impl InForce {
@@ -5579,6 +5583,9 @@ impl InForce {
         }
         if let Some(time) = &attributes.time {
             self.time = time.clone();
+        }
+        if let Some(switch) = &attributes.switch {
+            self.switch = Some(switch.clone());
         }
     }
 }
