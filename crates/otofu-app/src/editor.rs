@@ -2493,7 +2493,7 @@ impl Editor {
     /// The lines that choosing would do something about for the selection,
     /// each with whether it would be taken off.
     pub fn line_rows(&self) -> Vec<(LineKind, bool)> {
-        const KINDS: [LineKind; 7] = [
+        const KINDS: [LineKind; 9] = [
             LineKind::OctaveUp,
             LineKind::OctaveDown,
             LineKind::TwoOctavesUp,
@@ -2501,6 +2501,8 @@ impl Editor {
             LineKind::Trill,
             LineKind::Pedal,
             LineKind::PedalLine,
+            LineKind::Glissando,
+            LineKind::GlissandoWavy,
         ];
         let sources = self.sources();
         if let Some((asked, rows)) = &*self.line_rows.borrow()

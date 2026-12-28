@@ -199,6 +199,12 @@ meant), the breaks and the page staff sizes are removed, since nothing drew
 them. Settings of parts become `Part`, under which a part with no breaks of its
 own is drawn as before.
 
+## Dashed glissandi
+
+Version 19 adds the lines `Dashed` and `Dotted` to a glissando, which had
+`Straight` and `Wavy`. The step from 18 does nothing. An older build leaves such
+a glissando out, with the warning a newer file gives.
+
 ## Changing the format
 
 This applies to any change to the JSON a document is written as (`Document::to_json`; `Document::to_file` writes the same fields compact and compressed): a field or

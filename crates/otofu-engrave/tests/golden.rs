@@ -6468,6 +6468,107 @@ fn a_glissando_into_the_next_bar_crosses_the_barline() {
     );
 }
 
+#[test]
+fn a_glissando_over_a_system_break_is_drawn_half_way_on_each() {
+    let font = font_or_skip!();
+    let mut score = glissando_score();
+    for staff in &mut score.parts[0].staves {
+        staff.measures[1].system_break = Some(Break::System);
+    }
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let systems = &layout.pages[0].systems;
+    assert_eq!(systems.len(), 2);
+
+    // C5 down to E4 is five steps, two and a half spaces: half of it on each.
+    let id = score.parts[0].spanners[1].id;
+    let line = |system: usize| {
+        let marks = glissando_marks(&systems[system].staves[0], id);
+        assert_eq!(marks.len(), 1, "system {system}");
+        match &marks[0].kind {
+            MarkKind::Line(line) => (line.from, line.to),
+            _ => panic!("a straight glissando is a line"),
+        }
+    };
+    let start = notehead_position(
+        &systems[0].staves[0],
+        chord_at(&score, 0, 0, 0, 1).notes[0].id,
+    );
+    let end = notehead_position(
+        &systems[1].staves[0],
+        chord_at(&score, 0, 1, 0, 0).notes[0].id,
+    );
+    let (from, to) = line(0);
+    assert!((from.y - start.y).abs() < 1e-3 && (to.y - start.y - 1.25).abs() < 1e-3);
+    assert!(to.x > from.x);
+    let (from, to) = line(1);
+    // Right behind the clef there is no room for as much of a slant.
+    let run = to.x - from.x;
+    assert!((to.y - end.y).abs() < 1e-3 && (end.y - from.y - run.min(1.25)).abs() < 1e-3);
+    assert!(from.x < to.x && to.x < end.x);
+    let clef = systems[1].staves[0]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.marks)
+        .find(|mark| mark.role() == MarkRole::Clef)
+        .expect("the system prints its clef");
+    let metrics = Metrics::new(&font, &NominalText);
+    assert!(from.x > otofu_engrave::hit::bounds(clef, &metrics).right);
+}
+
+#[test]
+fn a_glissando_between_staves_and_a_broken_line_are_drawn() {
+    let font = font_or_skip!();
+    let mut score = glissando_score();
+    let lower = score.parts[0].staves[0].clone();
+    score.parts[0].staves.push(lower);
+    score.parts[0].spanners.clear();
+    let mut ids = Vec::new();
+    for measure in &mut score.parts[0].staves[1].measures {
+        measure.id = Id::UNASSIGNED;
+        for event in measure
+            .voices
+            .iter_mut()
+            .flat_map(|voice| &mut voice.events)
+        {
+            if let Event::Chord(chord) = event {
+                chord.id = Id::UNASSIGNED;
+                chord.notes[0].id = Id::UNASSIGNED;
+            }
+        }
+    }
+    score.parts[0].staves[1].id = Id::UNASSIGNED;
+    for (line, to) in [
+        (GlissandoLine::Straight, (1, 0, 0, 1)),
+        (GlissandoLine::Dashed, (0, 0, 0, 1)),
+        (GlissandoLine::Dotted, (0, 0, 0, 1)),
+    ] {
+        span(
+            &mut score,
+            SpannerKind::Glissando { line },
+            (0, 0, 0, 0),
+            to,
+        );
+        ids.push(score.parts[0].spanners.last().expect("just added").id);
+    }
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staves = &layout.pages[0].systems[0].staves;
+
+    let across = glissando_marks(&staves[0], ids[0]);
+    let end = notehead_position(&staves[1], chord_at(&score, 1, 0, 0, 1).notes[0].id);
+    let [MarkKind::Line(line)] = across
+        .iter()
+        .map(|mark| mark.kind.clone())
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one line between the staves, got {across:?}");
+    };
+    assert!((line.to.y - end.y).abs() < 1e-3);
+
+    let dashes = glissando_marks(&staves[0], ids[1]).len();
+    let dots = glissando_marks(&staves[0], ids[2]).len();
+    assert!(dashes > 3 && dots > dashes, "{dashes} dashes, {dots} dots");
+}
+
 /// Three bars of four quarters: a segno with no side, a coda placed above, and
 /// in the third bar a dynamic on the first beat and words on the third.
 fn segno_coda_score() -> Score {

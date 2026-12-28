@@ -401,8 +401,13 @@ fn lines(editor: &Editor, hairpins: bool) -> Option<Entry> {
         (LineKind::PedalLine, Msg::LinePedalLine),
     ]);
 
+    let glissandi = rows(&[
+        (LineKind::Glissando, Msg::LineGlissando),
+        (LineKind::GlissandoWavy, Msg::LineGlissandoWavy),
+    ]);
+
     let mut entries = Vec::new();
-    for group in [hairpins, octaves, trill, pedals] {
+    for group in [hairpins, octaves, trill, pedals, glissandi] {
         if group.is_empty() {
             continue;
         }

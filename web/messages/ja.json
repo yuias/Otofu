@@ -221,6 +221,8 @@
   "line_trill": "波線付きトリル",
   "line_pedal": "ペダル記号",
   "line_pedal_line": "ペダル線",
+  "line_glissando": "グリッサンド",
+  "line_glissando_wavy": "グリッサンド (波線)",
   "ctx_text_signs": "文字と記号",
   "ctx_text": "文字…",
   "ctx_tempo": "テンポ記号…",

@@ -221,6 +221,8 @@
   "line_trill": "Trill with Line",
   "line_pedal": "Pedal Signs",
   "line_pedal_line": "Pedal Line",
+  "line_glissando": "Glissando",
+  "line_glissando_wavy": "Wavy Glissando",
   "ctx_text_signs": "Text and Signs",
   "ctx_text": "Text…",
   "ctx_tempo": "Tempo Mark…",

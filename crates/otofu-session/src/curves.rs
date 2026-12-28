@@ -5,8 +5,8 @@ use crate::change::needed;
 use crate::keys::{notes_of, sign_context};
 use crate::lines::has_octave_lines;
 use otofu_drawlist::PathCommand;
-use otofu_engrave::Layout;
 use otofu_engrave::layout::{MarkKind, Source};
+use otofu_engrave::{Layout, staffpos};
 use otofu_model::{
     Chord, Command, Event, EventAt, Id, Note, Placement, Score, Spanner, SpannerKind,
 };
@@ -297,6 +297,45 @@ impl Session {
             missing
         };
         (!commands.is_empty()).then_some(commands)
+    }
+
+    /// The notes glissandi over the held ones join: each held note of a chord
+    /// to the note the next chord of the voice has as far from the top. Of
+    /// chords held together only those before the last lead on; one held alone
+    /// leads to whatever comes next.
+    pub(super) fn glissando_notes(&self, ids: &[Id]) -> Vec<(Id, Id)> {
+        let from_top = |chord: &Chord| {
+            let mut notes: Vec<&Note> = chord.notes.iter().collect();
+            notes.sort_by_key(|note| std::cmp::Reverse(staffpos::diatonic(note)));
+            notes.into_iter().map(|note| note.id).collect::<Vec<_>>()
+        };
+        let mut pairs = Vec::new();
+        for chords in self.held_voices(ids) {
+            let leading = match &chords[..] {
+                [only] => std::slice::from_ref(only),
+                [leading @ .., _] => leading,
+                [] => continue,
+            };
+            for (index, held) in leading.iter().enumerate() {
+                let next = following(&self.score, held.at);
+                if chords
+                    .get(index + 1)
+                    .is_some_and(|then| next != Some(then.at))
+                {
+                    continue;
+                }
+                let Some(chord) = next.and_then(|at| chord_at(&self.score, at)) else {
+                    continue;
+                };
+                let (here, there) = (from_top(held.chord), from_top(chord));
+                pairs.extend(
+                    here.into_iter()
+                        .zip(there)
+                        .filter(|(from, _)| held.notes.iter().any(|note| note.id == *from)),
+                );
+            }
+        }
+        pairs
     }
 
     /// Turns the held slurs and ties to the side opposite the first one's, all

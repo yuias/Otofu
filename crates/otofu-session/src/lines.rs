@@ -11,9 +11,9 @@ use otofu_engrave::metrics::Metrics;
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::STAFF_LINES;
 use otofu_model::{
-    Beats, Chord, Command, Direction, DirectionKind, Event, EventAt, Id, Located, Note,
-    NotePlacement, Ornament, OrnamentKind, Part, Pitch, Placement, Score, Spanner, SpannerKind,
-    Staff, TimeSignature,
+    Beats, Chord, Command, Direction, DirectionKind, Event, EventAt, GlissandoLine, Id, Located,
+    Note, NotePlacement, Ornament, OrnamentKind, Part, Pitch, Placement, Score, Spanner,
+    SpannerKind, Staff, TimeSignature,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -36,6 +36,9 @@ pub enum LineKind {
     /// Pedal signs.
     Pedal,
     PedalLine,
+    /// A straight line from note to note.
+    Glissando,
+    GlissandoWavy,
 }
 
 /// An end of a line: the earlier or the later.
@@ -132,11 +135,12 @@ enum Family {
     Pedal {
         line: bool,
     },
+    Glissando(GlissandoLine),
 }
 
 impl LineKind {
     /// What the page menu offers, which is all it can tick.
-    const OFFERED: [Self; 7] = [
+    const OFFERED: [Self; 9] = [
         Self::OctaveUp,
         Self::OctaveDown,
         Self::TwoOctavesUp,
@@ -144,6 +148,8 @@ impl LineKind {
         Self::Trill,
         Self::Pedal,
         Self::PedalLine,
+        Self::Glissando,
+        Self::GlissandoWavy,
     ];
 
     fn family(self) -> Family {
@@ -155,6 +161,8 @@ impl LineKind {
             Self::Trill => Family::Trill,
             Self::Pedal => Family::Pedal { line: false },
             Self::PedalLine => Family::Pedal { line: true },
+            Self::Glissando => Family::Glissando(GlissandoLine::Straight),
+            Self::GlissandoWavy => Family::Glissando(GlissandoLine::Wavy),
         }
     }
 }
@@ -722,6 +730,20 @@ struct TrillAim {
     /// The line to draw, and those of the voice it overlaps.
     line: Spanner,
     overlapped: Vec<Spanner>,
+}
+
+/// Two notes for a glissando, and the one already between them.
+struct GlissandoAim {
+    there: Option<Spanner>,
+    from: Id,
+    to: Id,
+}
+
+impl GlissandoAim {
+    fn is(&self, line: GlissandoLine) -> bool {
+        self.there
+            .is_some_and(|there| there.kind == SpannerKind::Glissando { line })
+    }
 }
 
 /// The pedals [`Session::line_toggle`] acts on in one part.
@@ -1684,8 +1706,59 @@ impl Session {
             Family::Octave(octaves) => self.octave_toggle(held, octaves),
             Family::Trill => self.trill_toggle(held),
             Family::Pedal { line } => self.pedal_toggle(held, line)?,
+            Family::Glissando(line) => self.glissando_toggle(held, line),
         };
         (!commands.is_empty()).then_some(commands)
+    }
+
+    /// The glissandi a line command is about: the held ones, or one from each
+    /// held note to the note the next chord has in its place, by those already
+    /// there.
+    fn glissando_aims(&self, held: &[Source]) -> Vec<GlissandoAim> {
+        let there = || {
+            self.lines()
+                .filter(|line| matches!(line.kind, SpannerKind::Glissando { .. }))
+        };
+        match self.line_picks(held) {
+            Picks::Lines { ids, .. } => there()
+                .filter(|line| ids.contains(&line.id))
+                .map(|&line| GlissandoAim {
+                    there: Some(line),
+                    from: line.from,
+                    to: line.to,
+                })
+                .collect(),
+            Picks::Notes(ids) => self
+                .glissando_notes(&ids)
+                .into_iter()
+                .map(|(from, to)| GlissandoAim {
+                    there: there()
+                        .find(|line| line.from == from && line.to == to)
+                        .copied(),
+                    from,
+                    to,
+                })
+                .collect(),
+        }
+    }
+
+    /// Draws the glissandi as `line`, or takes them off where all are.
+    fn glissando_toggle(&self, held: &[Source], line: GlissandoLine) -> Vec<Command> {
+        let aims = self.glissando_aims(held);
+        let take_off = aims.iter().all(|aim| aim.is(line));
+        let mut commands = Vec::new();
+        for aim in aims.iter().filter(|aim| take_off || !aim.is(line)) {
+            let mut spanner = Spanner::new(SpannerKind::Glissando { line }, aim.from, aim.to);
+            if let Some(there) = aim.there {
+                commands.push(Command::RemoveSpanner { id: there.id });
+                // One turned into another kind stays selected.
+                spanner.id = there.id;
+            }
+            if !take_off {
+                commands.push(Command::AddSpanner { spanner });
+            }
+        }
+        commands
     }
 
     /// The kinds [`Session::line_toggle`] would take off: what the menu ticks.
@@ -1702,6 +1775,7 @@ impl Session {
                 .collect(),
             Picks::Notes(ids) => self.pedal_aims(&ids).iter().map(PedalAim::line).collect(),
         };
+        let glissandi = self.glissando_aims(held);
         LineKind::OFFERED
             .into_iter()
             .filter(|kind| match kind.family() {
@@ -1713,6 +1787,9 @@ impl Session {
                 }
                 Family::Pedal { line } => {
                     !pedals.is_empty() && pedals.iter().all(|&held| held == Some(line))
+                }
+                Family::Glissando(line) => {
+                    !glissandi.is_empty() && glissandi.iter().all(|aim| aim.is(line))
                 }
             })
             .collect()

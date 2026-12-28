@@ -2306,7 +2306,7 @@ fn lines_held_alone_offer_the_other_kinds() {
     assert_eq!(editor.perform(PEDAL_LINE), Effect::Redraw);
     assert!(editor.picks().is_empty(), "got {:?}", editor.picks());
 
-    // A glissando has no kind to turn into.
+    // A glissando turns wavy and stays held.
     let changed = editor
         .doc_mut()
         .session_mut()
@@ -2322,7 +2322,18 @@ fn lines_held_alone_offer_the_other_kinds() {
         .expect("two notes take a glissando");
     editor.settle(&changed);
     click_ink(&mut editor, MarkRole::Glissando);
-    assert_eq!(rows(&editor), [Msg::CtxDelete, Msg::MenuFileInfo]);
+    let glissandi = |ticked: LineKind| {
+        Some(
+            [LineKind::Glissando, LineKind::GlissandoWavy]
+                .map(|kind| Some((Action::Line(kind), kind == ticked)))
+                .to_vec(),
+        )
+    };
+    assert_eq!(lines_menu(&editor), glissandi(LineKind::Glissando));
+    let line = editor.picks()[0].source;
+    editor.perform(Action::Line(LineKind::GlissandoWavy));
+    assert_eq!(editor.picks()[0].source, line);
+    assert_eq!(lines_menu(&editor), glissandi(LineKind::GlissandoWavy));
 }
 
 #[test]

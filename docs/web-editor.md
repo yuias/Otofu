@@ -406,10 +406,12 @@ choosing another of the four turns the line. Trill with Line puts `tr` and a
 wavy line over the selected notes of each voice, and takes both off again. Pedal
 Signs and Pedal Line put a pedal under the lowest staff of each selected part,
 from the first selected note or rest to the end of the last, and each turns a
-pedal already there into its own form. A new line replaces those of its kind
-that it overlaps. Rests alone take a hairpin or a pedal but no other line, and
-grace notes alone take none. With only an octave line or a pedal selected, Lines
-turns it into another of its kind or takes it off.
+pedal already there into its own form. Glissando and Wavy Glissando draw a line
+from each selected note to the note in its place, counted from the top, in the
+next chord of the voice, and none where a rest comes next; each turns the other
+into its own form. A new line replaces those of its kind that it overlaps. Rests alone take a hairpin or a pedal but no other line, and
+grace notes alone take none. With only an octave line, a pedal or a glissando
+selected, Lines turns it into another of its kind or takes it off.
 
 Delete takes off a selected octave line, trill line, glissando or pedal too; a
 pedal goes whole from any part of it. Taking off an octave line moves no note on

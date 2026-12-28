@@ -4115,8 +4115,7 @@ fn read_slurs(element: &Element, at: Place) -> Vec<SpannerEnd> {
 /// A glissando joins two noteheads, so its ends are read per note, as a
 /// tie's are, not per chord like a slur's. `<slide>` is the same line with a
 /// different default: MusicXML draws a glissando wavy and a slide straight
-/// unless `line-type` says otherwise, and a dashed or dotted line is drawn
-/// solid. `continue` carries no geometry, so only starts and stops are kept.
+/// unless `line-type` says otherwise. `continue` carries no geometry, so only starts and stops are kept.
 fn read_glissandi(element: &Element, at: Place) -> Vec<SpannerEnd> {
     let mut ends = Vec::new();
     for notations in element.children("notations") {
@@ -4133,7 +4132,9 @@ fn read_glissandi(element: &Element, at: Place) -> Vec<SpannerEnd> {
             };
             let line = match mark.attribute("line-type") {
                 Some("wavy") => GlissandoLine::Wavy,
-                Some("solid" | "dashed" | "dotted") => GlissandoLine::Straight,
+                Some("solid") => GlissandoLine::Straight,
+                Some("dashed") => GlissandoLine::Dashed,
+                Some("dotted") => GlissandoLine::Dotted,
                 _ => default_line,
             };
             ends.push(SpannerEnd {

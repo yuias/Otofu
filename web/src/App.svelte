@@ -816,6 +816,10 @@
       ['Pedal', m.line_pedal()],
       ['PedalLine', m.line_pedal_line()],
     ],
+    [
+      ['Glissando', m.line_glissando()],
+      ['GlissandoWavy', m.line_glissando_wavy()],
+    ],
   ]);
   /// The lines that choosing would do something about for the selection, each
   /// with whether it would be taken off. Read only inside the open page menu,

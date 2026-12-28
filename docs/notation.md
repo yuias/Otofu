@@ -50,7 +50,8 @@ What the engraver draws today.
 - Octave lines
 - Fingering, bowing marks
 - Breath marks and caesuras
-- Glissandos and slides
+- Glissandos and slides, straight, wavy, dashed or dotted, also between two staves
+  of a part and over a system break
 - Segno and coda signs, metronome marks, boxed and circled rehearsal marks, line brackets
 - Chord names, with the suffix set smaller than the root
 

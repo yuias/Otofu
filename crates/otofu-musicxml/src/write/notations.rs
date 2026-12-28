@@ -262,6 +262,8 @@ fn note_marks(xml: &mut Xml, ends: &[End]) {
                         match line {
                             GlissandoLine::Straight => "solid",
                             GlissandoLine::Wavy => "wavy",
+                            GlissandoLine::Dashed => "dashed",
+                            GlissandoLine::Dotted => "dotted",
                         },
                     ));
                 }

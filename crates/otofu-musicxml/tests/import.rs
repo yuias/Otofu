@@ -4892,6 +4892,29 @@ fn segno_and_coda_are_read_as_directions() {
 }
 
 #[test]
+fn a_glissando_keeps_its_line_through_a_round_trip() {
+    let source = include_str!("fixtures/glissando.musicxml");
+    for (written, line) in [
+        ("solid", GlissandoLine::Straight),
+        ("wavy", GlissandoLine::Wavy),
+        ("dashed", GlissandoLine::Dashed),
+        ("dotted", GlissandoLine::Dotted),
+    ] {
+        let named = format!(r#"line-type="{written}""#);
+        let xml = source.replace(r#"line-type="wavy""#, &named);
+        assert!(xml.contains(&named));
+        let score = parse(&xml);
+        let kinds = |score: &Score| -> Vec<SpannerKind> {
+            let spanners = &score.parts[0].spanners;
+            spanners.iter().map(|spanner| spanner.kind).collect()
+        };
+        assert!(kinds(&score).contains(&SpannerKind::Glissando { line }));
+        let back = parse(&otofu_musicxml::write_score(&score, &Default::default()));
+        assert_eq!(kinds(&back), kinds(&score), "{written}");
+    }
+}
+
+#[test]
 fn glissandi_and_slides_pair_their_notes() {
     let score = parse(include_str!("fixtures/glissando.musicxml"));
     let part = &score.parts[0];

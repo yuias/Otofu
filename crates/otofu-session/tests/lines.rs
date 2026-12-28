@@ -601,6 +601,76 @@ fn octave_line_is_erased() {
 }
 
 #[test]
+fn glissando_runs_from_note_to_note_and_turns_wavy() {
+    let font = font_or_skip!();
+    let two = |low: Step, high: Step| {
+        Event::Chord(chord(NoteValue::Quarter, &[(low, 0, 4), (high, 0, 4)]))
+    };
+    let score = scored(vec![vec![
+        two(Step::C, Step::E),
+        two(Step::D, Step::F),
+        Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))),
+        two(Step::E, Step::G),
+    ]]);
+    let ids = |event: usize| chord_of(&score, 0, 0, 0, event).notes.iter().map(|n| n.id);
+    let (first, second): (Vec<Id>, Vec<Id>) = (ids(0).collect(), ids(1).collect());
+    let fourth: Vec<Id> = ids(3).collect();
+    let before = score.clone();
+    let mut session = opened(score.clone(), font);
+    let drawn = |session: &Session| -> Vec<(SpannerKind, Id, Id)> {
+        let spanners = &session.score().parts[0].spanners;
+        spanners
+            .iter()
+            .map(|line| (line.kind, line.from, line.to))
+            .collect()
+    };
+    let straight = SpannerKind::Glissando {
+        line: GlissandoLine::Straight,
+    };
+    let wavy = SpannerKind::Glissando {
+        line: GlissandoLine::Wavy,
+    };
+
+    // One note leads to the one in its place in the next chord.
+    toggle(&mut session, &held([first[0]]), LineKind::Glissando);
+    assert_eq!(drawn(&session), [(straight, first[0], second[0])]);
+
+    // Both chords: the missing one is drawn, and then both go.
+    let all = held(first.iter().chain(&second).copied());
+    toggle(&mut session, &all, LineKind::Glissando);
+    assert_eq!(drawn(&session).len(), 2);
+    assert_eq!(session.line_marks(&all), [LineKind::Glissando]);
+    toggle(&mut session, &all, LineKind::GlissandoWavy);
+    assert!(drawn(&session).iter().all(|line| line.0 == wavy));
+
+    // One held by itself turns, and keeps its id.
+    let line = session.score().parts[0].spanners[0].id;
+    toggle(&mut session, &held([line]), LineKind::Glissando);
+    let kinds = |session: &Session| {
+        let spanners = &session.score().parts[0].spanners;
+        spanners
+            .iter()
+            .find(|held| held.id == line)
+            .map(|held| held.kind)
+    };
+    assert_eq!(kinds(&session), Some(straight));
+    toggle(&mut session, &held([line]), LineKind::Glissando);
+    assert_eq!(kinds(&session), None);
+    for _ in 0..5 {
+        session.undo().expect("a step to undo");
+    }
+    assert_eq!(session.score(), &before);
+
+    // No chord comes next: a rest, or the end.
+    for note in [second[0], fourth[0]] {
+        assert_eq!(
+            session.line_toggle(&held([note]), LineKind::Glissando),
+            None
+        );
+    }
+}
+
+#[test]
 fn trill_line_and_glissando_are_erased() {
     let font = font_or_skip!();
     let mut score = scored(vec![quarters([Step::C, Step::D, Step::E, Step::F])]);

@@ -262,7 +262,9 @@ export type LineKind =
   | 'TwoOctavesDown'
   | 'Trill'
   | 'Pedal'
-  | 'PedalLine';
+  | 'PedalLine'
+  | 'Glissando'
+  | 'GlissandoWavy';
 
 /// Where a dragged end of a line would stop, as far as the page reads it: the
 /// whole answer goes back to `Otofu.lineMove`.

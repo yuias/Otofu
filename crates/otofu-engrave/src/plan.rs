@@ -855,6 +855,17 @@ const TIE_STUB: f32 = 1.5;
 /// a glissando line: the reference engraver's connect distance, measured from
 /// its exports.
 const GLISSANDO_GAP: f32 = 0.33;
+/// Shortest glissando that spacing keeps clear between two noteheads, so that
+/// it is seen between notes set at the minimum distance. Not measured.
+const GLISSANDO_MIN_LENGTH: f32 = 1.5;
+/// How far a glissando from the system before comes in at least: what fits
+/// between a clef and the first note.
+const GLISSANDO_LEAD_IN: f32 = 0.9;
+/// The strokes of a dashed glissando and the room between them, and the room
+/// between the dots of a dotted one. Not measured.
+const GLISSANDO_DASH: f32 = 0.6;
+const GLISSANDO_DASH_GAP: f32 = 0.4;
+const GLISSANDO_DOT_GAP: f32 = 0.3;
 /// Height and length of one wave of a wavy glissando, which holds a whole
 /// number of them. Not measured: the reference engraver sets it as a line of
 /// font characters, so this only stands in for that glyph's shape.
@@ -4923,12 +4934,17 @@ fn plan_measures(
     let forced = forced_breaks(score, options);
     // Built once per pass: every measure asks it, and scanning every spanner
     // per measure grows with the square of an orchestral score's length.
-    let tie_stops: FxHashSet<Id> = score
+    let joined: FxHashMap<Id, f32> = score
         .parts
         .iter()
         .flat_map(|part| &part.spanners)
-        .filter(|spanner| spanner.kind == SpannerKind::Tie)
-        .map(|spanner| spanner.to)
+        .filter_map(|spanner| match spanner.kind {
+            SpannerKind::Tie => Some((spanner.to, 2.0 * TIE_GAP + TIE_MIN_LENGTH)),
+            SpannerKind::Glissando { .. } => {
+                Some((spanner.to, 2.0 * GLISSANDO_GAP + GLISSANDO_MIN_LENGTH))
+            }
+            _ => None,
+        })
         .collect();
     let mut plans = Vec::with_capacity(count);
     let mut index = 0;
@@ -4939,7 +4955,7 @@ fn plan_measures(
             1
         };
         plans.push(plan_measure(
-            score, staves, attributes, octaves, &tie_stops, index, span, metrics, options,
+            score, staves, attributes, octaves, &joined, index, span, metrics, options,
         ));
         index += span;
     }
@@ -5379,7 +5395,7 @@ fn plan_measure(
     staves: &[StaffKey],
     attributes: &[Vec<StaffAttributes>],
     octaves: &FxHashMap<Id, i8>,
-    tie_stops: &FxHashSet<Id>,
+    joined: &FxHashMap<Id, f32>,
     index: usize,
     span: usize,
     metrics: &Metrics,
@@ -5510,17 +5526,17 @@ fn plan_measure(
                 }
                 lead += tremolo_pair_lead(voice, event_index);
                 ink_lead += tremolo_pair_lead(voice, event_index);
-                // The tie runs between the two heads, each end trimmed by
-                // `TIE_GAP`; at the plain column gap that leaves nothing to
+                // A tie or a glissando runs between the two heads, each end
+                // trimmed by its gap; at the plain column gap that leaves nothing to
                 // draw. The measure's first column has no previous body to
                 // clear (a tie into it starts across the barline), so the
                 // wider gap costs nothing there.
                 let gap = match event {
-                    Event::Chord(chord)
-                        if chord.notes.iter().any(|note| tie_stops.contains(&note.id)) =>
-                    {
-                        COLUMN_GAP.max(2.0 * TIE_GAP + TIE_MIN_LENGTH)
-                    }
+                    Event::Chord(chord) => chord
+                        .notes
+                        .iter()
+                        .filter_map(|note| joined.get(&note.id).copied())
+                        .fold(COLUMN_GAP, f32::max),
                     _ => COLUMN_GAP,
                 };
                 if let Event::Chord(chord) = event
@@ -8992,9 +9008,10 @@ fn emit_system(
         &slurs,
         &grace_slurs,
         left,
+        music_left,
         right,
     );
-    let mut cross_curves = cross_staff_curve_ids(&ties, &slurs);
+    let mut cross_curves = cross_staff_curve_ids(&ties, &slurs, &glissandi);
     cross_curves.extend(grace_slurs);
     let cross = CrossStaff {
         curves: cross_curves,
@@ -10764,6 +10781,8 @@ struct Ends {
     /// line so it still opens at the chord that sounds first, not the one
     /// the source named `from`.
     trill_reversed: FxHashMap<Id, bool>,
+    /// How many spaces down the staff each glissando ends from where it starts.
+    glissando_falls: FxHashMap<Id, f32>,
 }
 
 /// One curve touching one thing: which curve, what it draws, the side the
@@ -10780,6 +10799,17 @@ impl Ends {
                 at.entry(spanner.to).or_default().push(mark(false));
             }
         }
+        let glissando_falls = score
+            .parts
+            .iter()
+            .flat_map(|part| &part.spanners)
+            .filter(|spanner| matches!(spanner.kind, SpannerKind::Glissando { .. }))
+            .filter_map(|spanner| {
+                let line = |id| Some(staffpos::diatonic(score.note(id)?));
+                let fall = (line(spanner.from)? - line(spanner.to)?) as f32 * 0.5;
+                Some((spanner.id, fall))
+            })
+            .collect();
         let octave_reversed = octave_spans
             .iter()
             .map(|span| (span.spanner, span.reversed))
@@ -10797,6 +10827,7 @@ impl Ends {
             octave_reversed,
             trill_above,
             trill_reversed,
+            glissando_falls,
         }
     }
 
@@ -10814,11 +10845,14 @@ impl Ends {
             .map(|(spanner, _, placement, starts)| (*spanner, *placement, *starts))
     }
 
-    /// Every glissando touching `id`: its spanner id, how its line is drawn
-    /// and whether `id` is its start. Separate from [`Ends::touching`]
+    /// Every glissando touching `id`: its spanner id, how its line is drawn,
+    /// how far it falls and whether `id` is its start. Separate from [`Ends::touching`]
     /// because a glissando's kind carries its line, so a caller cannot know
     /// which one to filter by.
-    fn touching_glissando(&self, id: Id) -> impl Iterator<Item = (Id, GlissandoLine, bool)> + '_ {
+    fn touching_glissando(
+        &self,
+        id: Id,
+    ) -> impl Iterator<Item = (Id, GlissandoLine, f32, bool)> + '_ {
         self.at
             .get(&id)
             .map(Vec::as_slice)
@@ -10828,7 +10862,8 @@ impl Ends {
                 let SpannerKind::Glissando { line } = of else {
                     return None;
                 };
-                Some((*spanner, *line, *starts))
+                let fall = self.glissando_falls.get(spanner).copied().unwrap_or(0.0);
+                Some((*spanner, *line, fall, *starts))
             })
     }
 
@@ -12598,7 +12633,7 @@ fn emit_chord(
     }
 
     for (index, note) in chord.notes.iter().enumerate() {
-        for (spanner, line, starts) in curves.ends.touching_glissando(note.id) {
+        for (spanner, line, fall, starts) in curves.ends.touching_glissando(note.id) {
             curves.spans.glissandi.push(GlissandoAnchor {
                 spanner,
                 staff: curves.staff,
@@ -12607,6 +12642,7 @@ fn emit_chord(
                 y: reading.y(note),
                 accidental_left: note_accidental_left[index],
                 line,
+                fall,
                 starts,
             });
         }
@@ -13447,8 +13483,7 @@ struct TieAnchor {
 struct GlissandoAnchor {
     /// Both ends name the glissando, so joining them is a lookup.
     spanner: Id,
-    /// Which staff of the system the end is drawn on. A glissando is drawn
-    /// only where both ends are on one staff.
+    /// Which staff of the system the end is drawn on.
     staff: usize,
     /// Left and right edges of the notehead.
     left: f32,
@@ -13458,6 +13493,9 @@ struct GlissandoAnchor {
     /// when it arrives.
     accidental_left: Option<f32>,
     line: GlissandoLine,
+    /// How far down the staff the line goes from its start to its end, by the
+    /// pitches alone: what one system knows of a line that ends on another.
+    fall: f32,
     starts: bool,
 }
 
@@ -15052,40 +15090,75 @@ fn emit_ties(
 }
 
 /// Joins the collected glissando ends into lines from one notehead to the
-/// next, each drawn on the staff both ends stand on.
+/// next. One between two staves is drawn on the staff it leaves, as a tie is.
 ///
-/// A glissando with an end on another system or another staff is not drawn:
-/// a line reaching across a system break or between staves has no shape to
-/// take from its notes.
-fn emit_glissandi(curves: &mut [Vec<Mark>], metrics: &Metrics, anchors: &[GlissandoAnchor]) {
-    for start in anchors.iter().filter(|anchor| anchor.starts) {
-        let Some(end) = anchors
+/// Over a system break each system draws half of the way: the first line goes
+/// on to the system's right edge and the second comes in from
+/// `music_left`, at the height halfway between the notes.
+fn emit_glissandi(
+    curves: &mut [Vec<Mark>],
+    metrics: &Metrics,
+    anchors: &[GlissandoAnchor],
+    left: f32,
+    music_left: f32,
+    right: f32,
+) {
+    for anchor in anchors {
+        let partner = anchors
             .iter()
-            .find(|anchor| !anchor.starts && anchor.spanner == start.spanner)
-        else {
-            continue;
+            .find(|other| other.starts != anchor.starts && other.spanner == anchor.spanner);
+        let leaving = Point::new(anchor.right + GLISSANDO_GAP, anchor.y);
+        let arriving = |end: &GlissandoAnchor| {
+            let edge = end.accidental_left.unwrap_or(end.left);
+            Point::new(edge - GLISSANDO_GAP, end.y)
         };
-        if end.staff != start.staff {
-            continue;
-        }
-        let from = Point::new(start.right + GLISSANDO_GAP, start.y);
-        let to = Point::new(
-            end.accidental_left.unwrap_or(end.left) - GLISSANDO_GAP,
-            end.y,
-        );
+        // Half the way, but no steeper than it is long.
+        let half = |run: f32| (anchor.fall * 0.5).clamp(-run.max(0.0), run.max(0.0));
+        let (from, to) = match (anchor.starts, partner) {
+            (true, Some(end)) => (leaving, arriving(end)),
+            // Drawn from its start.
+            (false, Some(_)) => continue,
+            (true, None) => {
+                let to = Point::new(right, anchor.y + half(right - leaving.x));
+                (leaving, to)
+            }
+            (false, None) => {
+                let to = arriving(anchor);
+                // The first note of a system can stand right behind the clef.
+                let x = music_left.min(to.x - GLISSANDO_LEAD_IN).max(left);
+                (Point::new(x, anchor.y - half(to.x - x)), to)
+            }
+        };
         // Two notes of one chord, or a line named backwards, leave no room.
         if to.x <= from.x {
             continue;
         }
         let length = (to.x - from.x).hypot(to.y - from.y);
-        let mut marks = Marks::of(&mut curves[start.staff], Source::new(start.spanner));
-        match start.line {
-            GlissandoLine::Straight => marks.push(LineMark {
-                role: MarkRole::Glissando,
-                from,
-                to,
-                thickness: metrics.glissando_line,
-            }),
+        let thickness = metrics.glissando_line;
+        let mut marks = Marks::of(&mut curves[anchor.staff], Source::new(anchor.spanner));
+        let mut strokes = |dash: f32, gap: f32| {
+            let at = |along: f32| {
+                let along = along.min(length) / length;
+                Point::new(
+                    from.x + (to.x - from.x) * along,
+                    from.y + (to.y - from.y) * along,
+                )
+            };
+            let mut cursor = 0.0;
+            while cursor < length {
+                marks.push(LineMark {
+                    role: MarkRole::Glissando,
+                    from: at(cursor),
+                    to: at(cursor + dash),
+                    thickness,
+                });
+                cursor += dash + gap;
+            }
+        };
+        match anchor.line {
+            GlissandoLine::Straight => strokes(length, 1.0),
+            GlissandoLine::Dashed => strokes(GLISSANDO_DASH, GLISSANDO_DASH_GAP),
+            GlissandoLine::Dotted => strokes(thickness, GLISSANDO_DOT_GAP),
             GlissandoLine::Wavy => {
                 // A whole number of waves, so both ends of the line stand on
                 // the notes' own height rather than at some point of a wave.
@@ -15111,7 +15184,7 @@ fn emit_glissandi(curves: &mut [Vec<Mark>], metrics: &Metrics, anchors: &[Glissa
                 marks.push(PathMark {
                     role: MarkRole::Glissando,
                     path,
-                    stroke: Some(metrics.glissando_line),
+                    stroke: Some(thickness),
                 });
             }
         }
@@ -15220,10 +15293,12 @@ fn place_directions(
                     right,
                     |mark| {
                         mark.role() != MarkRole::Barline
-                            && !(matches!(mark.role(), MarkRole::Tie | MarkRole::Slur)
-                                && mark
-                                    .source
-                                    .is_some_and(|source| cross.curves.contains(&source.id)))
+                            && !(matches!(
+                                mark.role(),
+                                MarkRole::Tie | MarkRole::Slur | MarkRole::Glissando
+                            ) && mark
+                                .source
+                                .is_some_and(|source| cross.curves.contains(&source.id)))
                     },
                 )
             })
@@ -16220,18 +16295,28 @@ fn cross_staff_beam_obstacles<'a>(
         .collect()
 }
 
-/// The spanners of the ties and slurs whose two ends sit on different staves.
+/// The spanners of the ties, slurs and glissandi whose two ends sit on different staves.
 ///
 /// Such a curve is drawn on the staff it leaves and reaches across the gap to
 /// the other on purpose, so it says nothing about how much room the gap needs.
 /// A tie or slur with one end only (a stub into the next system) is not one.
-fn cross_staff_curve_ids(ties: &[Vec<TieAnchor>], slurs: &[Vec<SlurAnchor>]) -> FxHashSet<Id> {
+fn cross_staff_curve_ids(
+    ties: &[Vec<TieAnchor>],
+    slurs: &[Vec<SlurAnchor>],
+    glissandi: &[Vec<GlissandoAnchor>],
+) -> FxHashSet<Id> {
     let ends = ties
         .iter()
         .flatten()
         .map(|anchor| (anchor.spanner, anchor.staff))
         .chain(
             slurs
+                .iter()
+                .flatten()
+                .map(|anchor| (anchor.spanner, anchor.staff)),
+        )
+        .chain(
+            glissandi
                 .iter()
                 .flatten()
                 .map(|anchor| (anchor.spanner, anchor.staff)),
@@ -16517,7 +16602,7 @@ struct CrossStaff {
 fn spans_the_gap(mark: &Mark, metrics: &Metrics, cross: &CrossStaff, beam_group: &[&Mark]) -> bool {
     match mark.role() {
         MarkRole::Barline => true,
-        MarkRole::Tie | MarkRole::Slur => mark
+        MarkRole::Tie | MarkRole::Slur | MarkRole::Glissando => mark
             .source
             .is_some_and(|source| cross.curves.contains(&source.id)),
         MarkRole::Tuplet => mark
@@ -20045,6 +20130,7 @@ fn curve_marks(
     slurs: &[Vec<SlurAnchor>],
     crossing: &FxHashSet<Id>,
     left: f32,
+    music_left: f32,
     right: f32,
 ) -> Vec<Vec<Mark>> {
     let mut curves: Vec<Vec<Mark>> = vec![Vec::new(); system.staves.len()];
@@ -20060,7 +20146,14 @@ fn curve_marks(
         // Pairing does not depend on it: both ends name their curve.
         let part_ties = ties[slot..end].concat();
         emit_ties(&mut curves, metrics, &part_ties, left, right);
-        emit_glissandi(&mut curves, metrics, &glissandi[slot..end].concat());
+        emit_glissandi(
+            &mut curves,
+            metrics,
+            &glissandi[slot..end].concat(),
+            left,
+            music_left,
+            right,
+        );
 
         let part_slurs = slurs[slot..end].concat();
         emit_slurs(
@@ -29697,7 +29790,7 @@ mod tests {
             &staves,
             &attributes,
             &octaves,
-            &FxHashSet::default(),
+            &FxHashMap::default(),
             0,
             1,
             &metrics,

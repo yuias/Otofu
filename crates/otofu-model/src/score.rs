@@ -583,6 +583,8 @@ pub enum Placement {
 pub enum GlissandoLine {
     Straight,
     Wavy,
+    Dashed,
+    Dotted,
 }
 
 /// What kind of curve a [`Spanner`] draws.
