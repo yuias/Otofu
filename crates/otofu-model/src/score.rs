@@ -925,12 +925,21 @@ pub struct Direction {
 
 /// Words that tell the players of one staff how to play, without their full
 /// stops. Printed like an alteration of the tempo, but never one.
-const TECHNIQUE_WORDS: [&str; 16] = [
+const TECHNIQUE_WORDS: [&str; 25] = [
     "arco",
+    "cantabile",
     "div",
     "divisi",
+    "dolce",
+    "espr",
+    "espress",
+    "espressivo",
     "legato",
+    "legg",
+    "leggiero",
     "legno",
+    "marc",
+    "marcato",
     "pizz",
     "pizzicato",
     "pont",
@@ -3540,11 +3549,13 @@ mod tests {
             "con sord.",
             "sempre legato",
             "pizz./arco",
+            "dolce",
+            "molto espress.",
         ] {
             assert!(!alteration(technique), "{technique}");
         }
         // Whole words only; what is not known stays as it was.
-        for other in ["rit.", "a tempo", "Archaic", "simply", "dolce", "rubato"] {
+        for other in ["rit.", "a tempo", "Archaic", "simply", "rubato"] {
             assert!(alteration(other), "{other}");
         }
 
