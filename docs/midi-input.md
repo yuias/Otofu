@@ -59,7 +59,7 @@ mode, to put a pitch right.
   the start of the earliest thing selected, else at the first bar of the page.
 - A click that enters a note moves the caret after it, as `0` does with its
   rest.
-- An arrow key without Alt selects as usual and moves the caret to the start of
+- An arrow key that moves the selection does so as usual and moves the caret to the start of
   what it selects; on a grace note, to the start of the note it leads to. With
   nothing selected it starts from the caret. Right at the end of the music puts
   the caret after the last note.

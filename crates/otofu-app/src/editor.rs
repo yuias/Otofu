@@ -856,6 +856,7 @@ impl Editor {
             self.entering.then_some(!self.picks.is_empty()),
             // A grace click neither inserts nor overwrites.
             (!self.gracing).then_some(self.mode),
+            self.bars().is_some(),
             mac,
         )
     }
@@ -2844,22 +2845,23 @@ impl Editor {
                 self.navigate(Toward::PreviousMeasure);
                 None
             }
-            // While entering, Up and Down stay the caret's, though a
-            // right-click can have selected bars.
-            Action::Up | Action::Down if self.bars().is_some() && !self.entering => {
-                let change = match action {
-                    Action::Up => BarChange::Previous,
-                    _ => BarChange::Next,
-                };
-                return self.perform(Action::Bars(change));
-            }
-            Action::Up => {
+            Action::NavUp => {
                 self.navigate(Toward::Up);
                 None
             }
-            Action::Down => {
+            Action::NavDown => {
                 self.navigate(Toward::Down);
                 None
+            }
+            // Entry moves no bars, though a right-click can have selected some.
+            Action::Up | Action::Down => {
+                let up = action == Action::Up;
+                return self.perform(match (self.bars().is_some() && !self.entering, up) {
+                    (true, true) => Action::Bars(BarChange::Previous),
+                    (true, false) => Action::Bars(BarChange::Next),
+                    (false, true) => Action::PitchUp,
+                    (false, false) => Action::PitchDown,
+                });
             }
             Action::PitchUp | Action::PitchDown | Action::OctaveUp | Action::OctaveDown => {
                 let steps = match action {

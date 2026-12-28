@@ -324,13 +324,11 @@ document colours.
   together: either replaces the other, Shift or not. The engine answers the bar
   (`bar_at`), what a range holds (`bars_held`) and the boxes to draw
   (`bars_in`), the last two again after every edit.
-- The arrow keys move, without a modifier. Left and Right move the selection to
-  the previous or next note or rest of the voice, stopping on every grace note
-  before the note it leads to. With Ctrl (Cmd on macOS) they move by a bar, onto
-  its first note or rest, Left in the first bar going to that bar's own. Up and
-  Down walk a chord, a grace chord included, then cross to the staff above or
-  below. With bars selected, Up and Down move bars between systems instead (see
-  [Editing the selection](#editing-the-selection)).
+- Left and Right move the selection to the previous or next note or rest of the
+  voice, stopping on every grace note before the note it leads to. With Ctrl
+  (Cmd on macOS) they move by a bar, onto its first note or rest, Left in the
+  first bar going to that bar's own, and Up and Down walk a chord, a grace
+  chord included, then cross to the staff above or below.
 - The selection is view state, kept in the front end as a list. Undo and redo
   drop from it what they removed. While entering, if nothing of it is left, the
   last entry that still stands is selected instead.
@@ -340,8 +338,10 @@ document colours.
 With something selected, keys change the pitch of notes, set accidentals,
 durations, dots, stems, and swap a note and a rest. The bindings, and the reason
 for each, are in `web/shortcuts.json`; the menus, tooltips and status line read
-the same table. Alt+Up and Alt+Down (Option on macOS) move the selected notes by
-a step, and with Shift as well by an octave.
+the same table. As in Finale, Up and Down change the pitch of the selected notes
+by a step, and with Shift by an octave. Selected bars are moved between systems
+by the plain arrows, so their notes take Alt+Up and Alt+Down (Option on macOS)
+for a step.
 A digit sets a duration by what it divides a whole note into (`1`, `2`, `4`,
 `8`, then `6` for a sixteenth and `3` for a thirty-second); the numpad follows
 Finale's layout. It goes to the selected chords and grace notes, and, where
@@ -654,8 +654,8 @@ page follows the selected bars where none of them is left in view.
 
 While bars are selected, small signs at the right of the systems show the breaks
 of the page and a padlock the kept systems. They are not printed or exported.
-While entering, Enter does nothing and Up and Down walk as above. A button that
-has the focus keeps Enter.
+While entering, Enter does nothing and Up and Down change the pitch. A button
+that has the focus keeps Enter.
 
 With bars selected, the first group of the page menu is Cut, Copy and Paste
 (primary+X, C and V), and the second inserts as many empty bars as are
@@ -919,8 +919,7 @@ there the current note also sounds.
 It is selecting with a few keys changed. The selected note or rest is the
 **current** one, with a caret at its start; a note that a barline cut into tied
 pieces is current as a whole, every piece selected. Clicks, menus, `=`, `-`,
-`N`, Up and Down with and without Alt, slurs, marks and `R` work as while
-selecting.
+`N`, Up and Down, slurs, marks and `R` work as while selecting.
 
 `M` starts on the first note of the selected bars; else on the first note entered
 since note entry was last switched on and since the mode last started, where

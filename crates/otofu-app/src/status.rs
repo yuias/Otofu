@@ -153,8 +153,15 @@ pub fn describe(picks: &[Pick]) -> String {
 /// else (a barline) offers none.
 /// While entering, `entering` says whether anything is picked, and the keys
 /// are those of entry, and `mode` is the one a click enters in, so that the
-/// Alt hint can name the other.
-pub fn hints(held: &Held, entering: Option<bool>, mode: Option<EntryMode>, mac: bool) -> Vec<Hint> {
+/// Alt hint can name the other. With `bars` selected the plain arrows move those,
+/// and the pitch takes Alt.
+pub fn hints(
+    held: &Held,
+    entering: Option<bool>,
+    mode: Option<EntryMode>,
+    bars: bool,
+    mac: bool,
+) -> Vec<Hint> {
     let keys = |actions: &[Action]| -> Vec<String> {
         actions.iter().flat_map(|action| action.keys(mac)).collect()
     };
@@ -204,7 +211,14 @@ pub fn hints(held: &Held, entering: Option<bool>, mode: Option<EntryMode>, mac: 
         });
         return hints;
     }
-    let pitch = hint(&[Action::PitchUp, Action::PitchDown], Msg::HintPitch);
+    let pitch = hint(
+        if bars {
+            &[Action::PitchUp, Action::PitchDown]
+        } else {
+            &[Action::Up, Action::Down]
+        },
+        Msg::HintPitch,
+    );
     let accidental = hint(
         &[Action::Sharp, Action::Flat, Action::Natural],
         Msg::HintAccidental,

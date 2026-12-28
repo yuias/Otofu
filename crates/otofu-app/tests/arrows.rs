@@ -1,6 +1,6 @@
-//! The arrow and Enter keys, through the window's own input path: without a
-//! modifier they move, the selection for notes and the bars for bars, and with
-//! Alt they change the pitch.
+//! The arrow and Enter keys, through the window's own input path: Up and Down
+//! change the pitch of notes and move bars, whose notes take Alt for it, and
+//! with the primary key they walk the selection.
 
 use eframe::egui::{self, Event, Key, Modifiers, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
@@ -22,11 +22,6 @@ use otofu_session::{BarRange, NewDocument, Toward};
 const NONE: Modifiers = Modifiers::NONE;
 const SHIFT: Modifiers = Modifiers::SHIFT;
 const ALT: Modifiers = Modifiers::ALT;
-const ALT_SHIFT: Modifiers = Modifiers {
-    alt: true,
-    shift: true,
-    ..Modifiers::NONE
-};
 /// Command on a Mac, Ctrl elsewhere, as egui reports it.
 const PRIMARY: Modifiers = if cfg!(target_os = "macos") {
     Modifiers {
@@ -41,13 +36,6 @@ const PRIMARY: Modifiers = if cfg!(target_os = "macos") {
         ..Modifiers::NONE
     }
 };
-/// What moved the selection and the pitch before, and now does nothing.
-const OLD: [(Key, Modifiers); 4] = [
-    (Key::ArrowUp, PRIMARY),
-    (Key::ArrowDown, PRIMARY),
-    (Key::ArrowUp, SHIFT),
-    (Key::ArrowDown, SHIFT),
-];
 const ENTERS: [(Key, Modifiers); 2] = [(Key::Enter, NONE), (Key::Enter, PRIMARY)];
 
 /// A window over a new piano of `measures` bars.
@@ -238,7 +226,7 @@ fn entered(harness: &Harness<'_, App>) -> (Id, Id, Id) {
     (upper[0], upper[1], lower[0])
 }
 
-/// Up and Down walk from the lower staff's note through the chord and back.
+/// With the primary key Up and Down walk from the lower staff's note through the chord and back.
 fn walks(harness: &mut Harness<'_, App>) {
     let (low, high, bass) = entered(harness);
     assert_eq!(picked(harness), [bass], "the last note entered");
@@ -249,22 +237,25 @@ fn walks(harness: &mut Harness<'_, App>) {
         (Key::ArrowDown, low),
         (Key::ArrowDown, bass),
     ] {
-        strike(harness, key, NONE);
+        strike(harness, key, PRIMARY);
         assert_eq!(picked(harness), [reached], "{key:?}");
     }
     assert_eq!(revision(harness), before, "moving edits nothing");
 }
 
-/// Alt changes the selected note by a step, and with Shift by an octave.
+/// Up and Down change the selected note by a step, with Alt too, and with Shift
+/// by an octave.
 fn changes_pitch(harness: &mut Harness<'_, App>) {
     let ids = picked(harness);
     let was = pitches(harness, &ids);
     assert_eq!(was, [(Step::D, 3)]);
     for (key, modifiers, becomes) in [
+        (Key::ArrowUp, NONE, (Step::E, 3)),
+        (Key::ArrowDown, NONE, (Step::D, 3)),
         (Key::ArrowUp, ALT, (Step::E, 3)),
         (Key::ArrowDown, ALT, (Step::D, 3)),
-        (Key::ArrowUp, ALT_SHIFT, (Step::D, 4)),
-        (Key::ArrowDown, ALT_SHIFT, (Step::D, 3)),
+        (Key::ArrowUp, SHIFT, (Step::D, 4)),
+        (Key::ArrowDown, SHIFT, (Step::D, 3)),
     ] {
         strike(harness, key, modifiers);
         assert_eq!(
@@ -277,23 +268,17 @@ fn changes_pitch(harness: &mut Harness<'_, App>) {
 }
 
 #[test]
-fn selected_notes_walk_with_the_arrows_and_take_pitch_with_alt() {
+fn selected_notes_take_pitch_with_the_arrows_and_walk_with_the_primary_key() {
     let Some(mut harness) = window(4) else { return };
     notes(&mut harness);
     walks(&mut harness);
     changes_pitch(&mut harness);
     nothing(&mut harness, &ENTERS);
-    nothing(&mut harness, &OLD);
     assert!(!harness.state().editor.entering());
 
     // The status bar names the pitch keys.
-    let alt = if cfg!(target_os = "macos") {
-        "⌥"
-    } else {
-        "Alt"
-    };
     let hints = harness.state().editor.hints(cfg!(target_os = "macos"));
-    assert_eq!(hints[0].keys, [alt, "↑", alt, "↓"]);
+    assert_eq!(hints[0].keys, ["↑", "↓"]);
 }
 
 #[test]
@@ -308,22 +293,22 @@ fn entry_keeps_the_arrows_and_takes_no_break() {
 
     let ids = picked(&harness);
     let was = pitches(&harness, &ids);
-    strike(&mut harness, Key::ArrowUp, ALT);
+    strike(&mut harness, Key::ArrowUp, NONE);
     assert_ne!(pitches(&harness, &ids), was);
-    strike(&mut harness, Key::ArrowDown, ALT);
+    strike(&mut harness, Key::ArrowDown, NONE);
     assert_eq!(pitches(&harness, &ids), was);
 
     let session = harness.state().editor.doc().session();
     let above = session.adjacent(ids[0], Toward::Up).expect("a staff above");
     let before = revision(&harness);
-    strike(&mut harness, Key::ArrowUp, NONE);
+    strike(&mut harness, Key::ArrowUp, PRIMARY);
     assert_eq!(picked(&harness), [above]);
     assert_eq!(revision(&harness), before);
     nothing(&mut harness, &ENTERS);
-    nothing(&mut harness, &OLD);
     assert!(harness.state().editor.entering());
 
-    // A right-click selects bars while entering, which changes neither.
+    // A right-click selects bars while entering, here empty ones, which the
+    // arrows do not move.
     let line = at(&harness, 0, 2, 0.8, 3.0);
     editor(&mut harness).context(line);
     harness.run();
@@ -331,7 +316,7 @@ fn entry_keeps_the_arrows_and_takes_no_break() {
     nothing(&mut harness, &ENTERS);
     strike(&mut harness, Key::ArrowDown, NONE);
     strike(&mut harness, Key::ArrowUp, NONE);
-    assert_eq!(revision(&harness), before, "the arrows stay the caret's");
+    assert_eq!(revision(&harness), before, "no bars are moved");
 }
 
 #[test]
@@ -352,22 +337,23 @@ fn a_rest_walks_the_staves_and_takes_no_pitch() {
     }
     assert_eq!(picked(&harness), [lower]);
     let before = revision(&harness);
-    strike(&mut harness, Key::ArrowUp, NONE);
+    strike(&mut harness, Key::ArrowUp, PRIMARY);
     assert_eq!(picked(&harness), [upper]);
-    strike(&mut harness, Key::ArrowDown, NONE);
+    strike(&mut harness, Key::ArrowDown, PRIMARY);
     assert_eq!(picked(&harness), [lower]);
     assert_eq!(revision(&harness), before);
     nothing(
         &mut harness,
         &[
+            (Key::ArrowUp, NONE),
+            (Key::ArrowDown, NONE),
             (Key::ArrowUp, ALT),
             (Key::ArrowDown, ALT),
-            (Key::ArrowUp, ALT_SHIFT),
-            (Key::ArrowDown, ALT_SHIFT),
+            (Key::ArrowUp, SHIFT),
+            (Key::ArrowDown, SHIFT),
         ],
     );
     nothing(&mut harness, &ENTERS);
-    nothing(&mut harness, &OLD);
 }
 
 #[test]
@@ -409,8 +395,6 @@ fn selected_bars_move_between_systems_take_breaks_and_pitch_with_alt() {
         assert_eq!(picked(&harness), [next]);
 
         select_bar(&mut harness, 2, every);
-        nothing(&mut harness, &OLD);
-
         // Enter starts a system at the first selected bar, and again takes it
         // off; with the primary key, a page.
         let range = held_bars(&harness);
@@ -425,7 +409,7 @@ fn selected_bars_move_between_systems_take_breaks_and_pitch_with_alt() {
         undo(&mut harness);
         assert_eq!(lines(&harness).0, systems);
 
-        // Alt changes the pitch of the bars' notes.
+        // Alt changes the pitch of the bars' notes, and Shift by an octave.
         select_bar(&mut harness, 2, every);
         perform(&mut harness, Action::Rest);
         let ids = harness.state().editor.held().notes;
@@ -435,8 +419,8 @@ fn selected_bars_move_between_systems_take_breaks_and_pitch_with_alt() {
         for (key, modifiers, steps) in [
             (Key::ArrowUp, ALT, 1),
             (Key::ArrowDown, ALT, -1),
-            (Key::ArrowUp, ALT_SHIFT, 7),
-            (Key::ArrowDown, ALT_SHIFT, -7),
+            (Key::ArrowUp, SHIFT, 7),
+            (Key::ArrowDown, SHIFT, -7),
         ] {
             let number = |(step, octave): (Step, i8)| 7 * i32::from(octave) + step as i32;
             let before = pitches(&harness, &ids);
@@ -464,12 +448,13 @@ fn nothing_selected_leaves_every_key_without_effect() {
             (Key::ArrowDown, NONE),
             (Key::ArrowUp, ALT),
             (Key::ArrowDown, ALT),
-            (Key::ArrowUp, ALT_SHIFT),
-            (Key::ArrowDown, ALT_SHIFT),
+            (Key::ArrowUp, SHIFT),
+            (Key::ArrowDown, SHIFT),
+            (Key::ArrowUp, PRIMARY),
+            (Key::ArrowDown, PRIMARY),
         ],
     );
     nothing(&mut harness, &ENTERS);
-    nothing(&mut harness, &OLD);
     assert!(picked(&harness).is_empty());
     assert!(!harness.state().editor.doc().session().can_undo());
 }
@@ -505,15 +490,17 @@ fn a_focused_text_field_keeps_up_alt_up_and_enter() {
         (Key::Enter, NONE),
     ];
 
-    // A syllable being typed under a note. Only Alt+Up would change the note:
-    // the field moves the selection itself, and Enter does nothing to notes.
+    // A syllable being typed under a note, which Up and Alt+Up would change;
+    // Enter does nothing to notes.
     let (low, _, _) = entered(&harness);
-    strike(&mut harness, Key::ArrowUp, NONE);
+    strike(&mut harness, Key::ArrowUp, PRIMARY);
     assert_eq!(picked(&harness), [low]);
     strike(&mut harness, Key::V, NONE);
     assert!(harness.ctx.text_edit_focused(), "the field is open");
     let was = pitches(&harness, &[low]);
     strike(&mut harness, Key::ArrowUp, ALT);
+    assert_eq!(pitches(&harness, &[low]), was);
+    strike(&mut harness, Key::ArrowUp, NONE);
     assert_eq!(pitches(&harness, &[low]), was);
     strike(&mut harness, Key::Escape, NONE);
 

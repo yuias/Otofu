@@ -58,9 +58,9 @@ app on other systems have no playback and show no control for it.
 - A note sounds for half a second when it is entered, clicked or moved, with
   the instrument of its part. Entering sounds the note put in, from a
   [MIDI keyboard](midi-input.md) as from a click. A click on a
-  notehead sounds that note alone and a click on a stem its chord. Alt+Up and
-  Alt+Down (Option on macOS), with Shift or not, and the end of a drag sound
-  the notes moved, at their new pitch. At most ten notes sound at once; more
+  notehead sounds that note alone and a click on a stem its chord. Up and
+  Down, with Shift or not, and the end of a drag sound the notes moved, at
+  their new pitch. At most ten notes sound at once; more
   stay silent. A rest, a slur and every
   other mark, a block of bars, a marquee, Shift+click, a paste, an undo or
   redo, and a cue note that is silent in Play make no sound, and nothing

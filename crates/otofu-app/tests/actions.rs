@@ -347,12 +347,11 @@ fn primary_is_command_on_macos_and_ctrl_elsewhere() {
 }
 
 #[test]
-fn arrows_move_alt_changes_pitch_and_enter_breaks() {
+fn arrows_follow_finale_and_enter_breaks() {
     let alt = Modifiers {
         alt: true,
         ..Modifiers::NONE
     };
-    let alt_shift = Modifiers { shift: true, ..alt };
     let system = Action::Bars(BarChange::SystemBreak);
     let page = Action::Bars(BarChange::PageBreak);
     for (mac, primary) in [(false, CTRL), (true, CMD)] {
@@ -362,8 +361,10 @@ fn arrows_move_alt_changes_pitch_and_enter_breaks() {
             (Key::ArrowDown, Modifiers::NONE, Action::Down),
             (Key::ArrowUp, alt, Action::PitchUp),
             (Key::ArrowDown, alt, Action::PitchDown),
-            (Key::ArrowUp, alt_shift, Action::OctaveUp),
-            (Key::ArrowDown, alt_shift, Action::OctaveDown),
+            (Key::ArrowUp, SHIFT, Action::OctaveUp),
+            (Key::ArrowDown, SHIFT, Action::OctaveDown),
+            (Key::ArrowUp, primary, Action::NavUp),
+            (Key::ArrowDown, primary, Action::NavDown),
             (Key::Enter, Modifiers::NONE, system),
             (Key::Enter, primary, page),
             (Key::ArrowLeft, primary, Action::PreviousMeasure),
@@ -375,14 +376,7 @@ fn arrows_move_alt_changes_pitch_and_enter_breaks() {
                 "{key:?} with {modifiers:?}"
             );
         }
-        for (key, modifiers) in [
-            (Key::ArrowUp, primary),
-            (Key::ArrowDown, primary),
-            (Key::ArrowUp, SHIFT),
-            (Key::ArrowDown, SHIFT),
-            (Key::Enter, SHIFT),
-            (Key::Enter, alt),
-        ] {
+        for (key, modifiers) in [(Key::Enter, SHIFT), (Key::Enter, alt)] {
             assert!(
                 keyed(key, modifiers).is_empty(),
                 "{key:?} with {modifiers:?}"
@@ -403,7 +397,6 @@ fn arrows_move_alt_changes_pitch_and_enter_breaks() {
     assert_eq!(page.keys(false), ["Ctrl", "Enter"]);
     assert_eq!(Action::PitchUp.keys(true), ["⌥", "↑"]);
     assert_eq!(Action::PitchDown.keys(false), ["Alt", "↓"]);
-    assert_eq!(Action::from_name("navUp"), None);
 }
 
 #[test]

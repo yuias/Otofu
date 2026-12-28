@@ -21,12 +21,12 @@ pub enum Action {
     Redo,
     Save,
     FileInfo,
-    /// Walks up the chord and to the staff above, or moves the selected bars
-    /// to the system before.
+    /// Raises the held notes by a step, or moves the selected bars to the
+    /// system before.
     Up,
     /// The same downwards, the bars going to the system after.
     Down,
-    /// Raises the held notes by a step.
+    /// Raises the held notes by a step, those of selected bars too.
     PitchUp,
     PitchDown,
     OctaveUp,
@@ -35,6 +35,9 @@ pub enum Action {
     Previous,
     NextMeasure,
     PreviousMeasure,
+    /// Walks up the chord and to the staff above.
+    NavUp,
+    NavDown,
     Sharp,
     Flat,
     Natural,
@@ -183,6 +186,8 @@ impl Action {
             "previous" => Action::Previous,
             "nextMeasure" => Action::NextMeasure,
             "previousMeasure" => Action::PreviousMeasure,
+            "navUp" => Action::NavUp,
+            "navDown" => Action::NavDown,
             "systemBreak" => Action::Bars(BarChange::SystemBreak),
             "pageBreak" => Action::Bars(BarChange::PageBreak),
             "sharp" => Action::Sharp,

@@ -13,24 +13,26 @@
     "bindings": [{ "code": "KeyK", "primary": true }]
   },
   "up": {
-    "why": "Moving takes no modifier: up and down walk a chord and cross to the staff above or below, and move selected bars to the system before or after.",
+    "why": "As in Finale: up and down change the pitch of selected notes by a step, with Shift by an octave, and move selected measures to the system before or after.",
     "bindings": [{ "code": "ArrowUp" }]
   },
   "down": { "bindings": [{ "code": "ArrowDown" }] },
+  "octaveUp": { "bindings": [{ "code": "ArrowUp", "shift": true }] },
+  "octaveDown": { "bindings": [{ "code": "ArrowDown", "shift": true }] },
   "pitchUp": {
-    "why": "The plain arrows move, so changing the pitch takes Alt: by a step, and with Shift as well by an octave.",
+    "why": "Changes the pitch by a step whatever is selected. Selected measures need it, since the plain arrows move those.",
     "bindings": [{ "code": "ArrowUp", "alt": true }]
   },
   "pitchDown": { "bindings": [{ "code": "ArrowDown", "alt": true }] },
-  "octaveUp": { "bindings": [{ "code": "ArrowUp", "alt": true, "shift": true }] },
-  "octaveDown": { "bindings": [{ "code": "ArrowDown", "alt": true, "shift": true }] },
   "next": {
-    "why": "Finale-style entry navigation: left and right step to the next or previous entry, and with the primary key to the next or previous measure.",
+    "why": "Finale-style entry navigation: left and right step to the next or previous entry, Ctrl to the next or previous measure, and Ctrl+up/down walks a chord and crosses to the staff above or below.",
     "bindings": [{ "code": "ArrowRight" }]
   },
   "previous": { "bindings": [{ "code": "ArrowLeft" }] },
   "nextMeasure": { "bindings": [{ "code": "ArrowRight", "primary": true }] },
   "previousMeasure": { "bindings": [{ "code": "ArrowLeft", "primary": true }] },
+  "navUp": { "bindings": [{ "code": "ArrowUp", "primary": true }] },
+  "navDown": { "bindings": [{ "code": "ArrowDown", "primary": true }] },
   "systemBreak": {
     "why": "As Enter starts a line of text, it starts a system at the first selected bar. It acts only on selected bars.",
     "bindings": [{ "code": "Enter" }, { "code": "NumpadEnter" }]

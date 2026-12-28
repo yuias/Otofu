@@ -21,6 +21,8 @@ export type Action =
   | 'previous'
   | 'nextMeasure'
   | 'previousMeasure'
+  | 'navUp'
+  | 'navDown'
   | 'systemBreak'
   | 'pageBreak'
   | 'sharp'

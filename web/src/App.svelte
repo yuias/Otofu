@@ -903,7 +903,9 @@
     const dot = { keys: keysFor('dot'), label: m.hint_dot() };
     // `nav` is offered wherever a note, a chord or a rest stands selected:
     // every kind `Session::adjacent` answers for.
-    const pitch = { keys: [...keysFor('pitchUp'), ...keysFor('pitchDown')], label: m.hint_pitch() };
+    // The plain arrows move selected bars.
+    const pitchKeys: Action[] = heldBars ? ['pitchUp', 'pitchDown'] : ['up', 'down'];
+    const pitch = { keys: pitchKeys.flatMap(keysFor), label: m.hint_pitch() };
     const accidental = {
       keys: (['sharp', 'flat', 'natural'] as Action[]).flatMap(keysFor),
       label: m.hint_accidental(),
@@ -2743,8 +2745,8 @@
     previous: 'Previous',
     nextMeasure: 'NextMeasure',
     previousMeasure: 'PreviousMeasure',
-    up: 'Up',
-    down: 'Down',
+    navUp: 'Up',
+    navDown: 'Down',
   };
 
   /// Moves the selection to the entry next to its last pick, the way
@@ -3127,6 +3129,8 @@
     const vertical =
       action === 'up' ||
       action === 'down' ||
+      action === 'navUp' ||
+      action === 'navDown' ||
       action === 'pitchUp' ||
       action === 'pitchDown' ||
       action === 'octaveUp' ||
@@ -3269,14 +3273,10 @@
       layOut(action === 'systemBreak' ? 'SystemBreak' : 'PageBreak');
       return;
     }
-    if (action === 'up' || action === 'down') {
-      if (heldBars && !entering) {
-        event.preventDefault();
-        layOut(action === 'up' ? 'Previous' : 'Next');
-        return;
-      }
-      // With nothing to walk from, the arrows are left to scroll the page.
-      if (!entering && picks.length === 0) return;
+    if ((action === 'up' || action === 'down') && heldBars && !entering) {
+      event.preventDefault();
+      layOut(action === 'up' ? 'Previous' : 'Next');
+      return;
     }
     const toward = TOWARD[action];
     if (toward) {
@@ -3339,9 +3339,9 @@
     }
 
     if (notes.length === 0) return;
-    if (action === 'pitchUp' || action === 'pitchDown') {
+    if (action === 'up' || action === 'down' || action === 'pitchUp' || action === 'pitchDown') {
       event.preventDefault();
-      move(action === 'pitchUp' ? 1 : -1);
+      move(action === 'up' || action === 'pitchUp' ? 1 : -1);
       return;
     }
     if (action === 'octaveUp' || action === 'octaveDown') {
