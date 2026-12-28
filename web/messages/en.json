@@ -510,6 +510,7 @@
   "time_ok": "OK",
   "time_cancel": "Cancel",
   "tuplet_title": "Tuplet",
+  "time_abbreviate": "Abbreviate to C or ¢",
   "tuplet_actual": "Number of notes",
   "tuplet_normal": "In the space of",
   "text_title": "Text",

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Dialog, Select } from 'bits-ui';
   import { m } from '../paraglide/messages.js';
-  import type { BarChange, TimeSignature } from '../lib/commands';
+  import type { BarChange, TimeSignature, TimeSymbol } from '../lib/commands';
   import { focusPage } from '../lib/focus';
   import Icon from './Icon.svelte';
   import Keys from './Keys.svelte';
@@ -22,22 +22,33 @@
 
   let beats = $state(4);
   let unit = $state('4');
+  /// Kept while the metre is one that no sign stands for.
+  let abbreviate = $state(false);
+
+  const count = $derived(
+    Number.isFinite(beats) ? Math.min(32, Math.max(1, Math.round(beats))) : 1,
+  );
+  const sign: TimeSymbol = $derived(
+    count === 4 && unit === '4' ? 'Common' : count === 2 && unit === '2' ? 'Cut' : 'Numeric',
+  );
 
   // Read again every time the dialog opens, so an edit cancelled once never
   // lingers into the next opening.
   $effect(() => {
     if (!open || !time) return;
     // Free time has no numbers to start from.
-    const measured = time === 'Free' ? { groups: [4], beat_type: 4 } : time.Measured;
+    const measured = time === 'Free' ? { groups: [4], beat_type: 4, symbol: 'Numeric' } : time.Measured;
     beats = measured.groups.reduce((sum, group) => sum + group, 0);
     unit = `${measured.beat_type}`;
+    abbreviate = measured.symbol !== 'Numeric';
   });
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
-    const clamped = Number.isFinite(beats) ? Math.min(32, Math.max(1, Math.round(beats))) : 1;
     open = false;
-    onapply({ Time: { beats: clamped, unit: Number(unit) } });
+    onapply({
+      Time: { beats: count, unit: Number(unit), symbol: abbreviate ? sign : 'Numeric' },
+    });
   }
 </script>
 
@@ -77,6 +88,14 @@
               </Select.Content>
             </Select.Portal>
           </Select.Root>
+          <label class="abbreviate" class:off={sign === 'Numeric'}>
+            <input
+              type="checkbox"
+              disabled={sign === 'Numeric'}
+              bind:checked={() => abbreviate && sign !== 'Numeric', (on) => (abbreviate = on)}
+            />
+            {m.time_abbreviate()}
+          </label>
         </div>
 
         <div class="actions">
@@ -110,6 +129,19 @@
     padding: var(--space-5) 14px;
     border-radius: var(--radius-xl);
     background: var(--well);
+  }
+
+  .abbreviate {
+    display: flex;
+    grid-column: 1 / -1;
+    align-items: center;
+    gap: var(--space-3);
+    cursor: pointer;
+  }
+
+  .abbreviate.off {
+    color: var(--muted);
+    cursor: default;
   }
 
   .over {

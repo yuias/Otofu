@@ -341,7 +341,7 @@ export type BarChange =
   /// writes it.
   | { Key: number }
   /// The music is divided into bars of this metre; `unit` is a power of two.
-  | { Time: { beats: number; unit: number } }
+  | { Time: { beats: number; unit: number; symbol: TimeSymbol } }
   /// Makes the first bar as short as this value with its dots, or with null a
   /// full bar again.
   | { Pickup: [NoteValue, number] | null }
@@ -365,7 +365,12 @@ export type BarChange =
 
 /// A metre as the engine holds it: `groups` has one entry for each addend of
 /// an additive one.
-export type TimeSignature = 'Free' | { Measured: { groups: number[]; beat_type: number } };
+export type TimeSignature =
+  | 'Free'
+  | { Measured: { groups: number[]; beat_type: number; symbol: TimeSymbol } };
+
+/// How a metre is drawn: as numbers, as C or as the struck C.
+export type TimeSymbol = 'Numeric' | 'Common' | 'Cut';
 
 /// What the page menu ticks for the held bars, as `Otofu.bar_marks` answers.
 /// `barline` can also be one the menu does not offer, and `times` is null

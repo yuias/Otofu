@@ -822,9 +822,10 @@ pub fn radio(ui: &mut Ui, chosen: bool, label: &str) -> egui::Response {
 /// A square choice with its label, 16 points across.
 pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) {
     let p = palette_of(ui);
+    let text = ink(ui, p.text);
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), regular(13.0), p.text);
+        .layout_no_wrap(label.to_owned(), regular(13.0), text);
     let (rect, response) =
         ui.allocate_exact_size(vec2(22.0 + galley.size().x, 20.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *checked, label));
@@ -844,7 +845,7 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) {
     painter.galley(
         pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0),
         galley,
-        p.text,
+        text,
     );
     if response.clicked() {
         *checked = !*checked;

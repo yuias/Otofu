@@ -3035,7 +3035,11 @@ fn unmoved_by_a_metre_change() {
     // The line ends where the half note starts, which 3/4 cuts.
     let mut session = under(score, &[(third, third)], font_or_skip!());
     let before = heads(&session);
-    let change = BarChange::Time { beats: 3, unit: 4 };
+    let change = BarChange::Time {
+        beats: 3,
+        unit: 4,
+        symbol: None,
+    };
     let edit = session.change_bars(&bar(0), change);
     apply_bars(&mut session, edit);
     assert_unmoved(&session, &before);

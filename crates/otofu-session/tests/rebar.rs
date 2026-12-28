@@ -146,7 +146,11 @@ fn range(first: usize, last: usize) -> BarRange {
 }
 
 fn metre(beats: u8, unit: u8) -> BarChange {
-    BarChange::Time { beats, unit }
+    BarChange::Time {
+        beats,
+        unit,
+        symbol: None,
+    }
 }
 
 fn json(session: &Session) -> String {
@@ -1138,6 +1142,38 @@ fn divide_leaves_common_time_as_it_is_drawn() {
             .all(|bar| bar.attributes.time.is_none())
     );
     assert_eq!(bars(&session, 0)[0].attributes.time, Some(common));
+}
+
+#[test]
+fn a_metre_is_drawn_as_asked_without_beaming_anew() {
+    let font = font_or_skip!();
+    let common = TimeSignature::new(4, 4).with_symbol(TimeSymbol::Common);
+    let drawn = |symbol| BarChange::Time {
+        beats: 4,
+        unit: 4,
+        symbol: Some(symbol),
+    };
+    let mut beamed = c(value(EIGHTH));
+    chord_of(&mut beamed).beams = vec![BeamAction::Begin];
+    let mut ended = c(value(EIGHTH));
+    chord_of(&mut ended).beams = vec![BeamAction::End];
+    let mut first = bar(1, vec![beamed, ended, c(dotted(HALF))]);
+    first.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut session = open(
+        score(vec![vec![first, bar(2, vec![c(value(WHOLE))])]]),
+        font,
+    );
+    let voices = bars(&session, 0)[0].voices.clone();
+
+    change(&mut session, 0, 0, drawn(TimeSymbol::Common));
+    assert_eq!(bars(&session, 0)[0].attributes.time, Some(common));
+    assert_eq!(bars(&session, 0)[0].voices, voices);
+    // One bar later as numbers again, over the C before it.
+    change(&mut session, 1, 1, drawn(TimeSymbol::Numeric));
+    assert_eq!(
+        bars(&session, 0)[1].attributes.time,
+        Some(TimeSignature::new(4, 4))
+    );
 }
 
 #[test]

@@ -782,7 +782,11 @@ fn dividing_bars_anew_drops_never_and_carries_the_breaks() {
         // The bar after is not divided, and keeps its own.
         (&[(7, Never)], &[(4, Never)]),
     ];
-    let metre = BarChange::Time { beats: 8, unit: 4 };
+    let metre = BarChange::Time {
+        beats: 8,
+        unit: 4,
+        symbol: None,
+    };
     for setting in FIELDS {
         for (marks, left) in cases {
             let mut session = marked(setting, font_or_skip!(), marks);

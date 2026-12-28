@@ -510,6 +510,7 @@
   "time_ok": "OK",
   "time_cancel": "キャンセル",
   "tuplet_title": "連符",
+  "time_abbreviate": "C・¢ で表記",
   "tuplet_actual": "音符の数",
   "tuplet_normal": "何個分の長さ",
   "text_title": "文字",

@@ -177,6 +177,7 @@ pub(super) fn carry(
             let change = BarChange::Time {
                 beats: *beats,
                 unit: *unit,
+                symbol: None,
             };
             let edit = work.session().change_bars(&range, change).map_err(|why| {
                 // The bar at fault where the refusal tells, not the first named.

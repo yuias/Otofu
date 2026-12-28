@@ -13,7 +13,7 @@ use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, Beats, Chord, Clef, Command, Duration, Event, Id,
     Instrument, Key, Measure, NotePlacement, NoteValue, OrnamentKind, Part, Pitch, RollDirection,
-    Score, Staff, Step, TimeSignature, Voice,
+    Score, Staff, Step, TimeSignature, TimeSymbol, Voice,
 };
 use otofu_session::{
     BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, BreakKind, BreakSign, CaretLine,
@@ -777,8 +777,12 @@ fn a_bar_change_crosses() {
         ),
         (BarChange::Key(-3), r#"{"Key":-3}"#),
         (
-            BarChange::Time { beats: 6, unit: 8 },
-            r#"{"Time":{"beats":6,"unit":8}}"#,
+            BarChange::Time {
+                beats: 2,
+                unit: 2,
+                symbol: Some(TimeSymbol::Cut),
+            },
+            r#"{"Time":{"beats":2,"unit":2,"symbol":"Cut"}}"#,
         ),
         (
             BarChange::Pickup(Some((NoteValue::Quarter, 1))),

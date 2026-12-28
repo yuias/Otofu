@@ -239,6 +239,17 @@ pub enum TimeSymbol {
     Cut,
 }
 
+impl TimeSymbol {
+    /// The sign that stands for `beats` over `unit`, where there is one.
+    pub fn standing_for(beats: u8, unit: u8) -> Option<Self> {
+        match (beats, unit) {
+            (4, 4) => Some(Self::Common),
+            (2, 2) => Some(Self::Cut),
+            _ => None,
+        }
+    }
+}
+
 /// A metre.
 ///
 /// The numerator is kept as the groups it is written in, so `3+2/8` says what

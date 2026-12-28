@@ -1237,6 +1237,34 @@ fn time_signature_starts_from_the_metre_in_force() {
         assert_eq!(stated(&harness)[0], Some(time));
     }
 
+    // Common time opens ticked, and unticked it is written as numbers. A metre
+    // no sign stands for shows none, and the tick is back with cut time.
+    let ticked =
+        |harness: &Harness<'_, App>| is_on(harness, Role::CheckBox, tr(Msg::TimeAbbreviate));
+    open_with_metre(
+        &mut harness,
+        TimeSignature::new(4, 4).with_symbol(TimeSymbol::Common),
+    );
+    hold_bars(&mut harness, 0, 0);
+    open(&mut harness, Action::TimeSignature);
+    assert!(ticked(&harness));
+    choose_unit(&mut harness, "2");
+    assert!(!ticked(&harness));
+    type_into(&mut harness, tr(Msg::NewBeats), "2");
+    assert!(ticked(&harness));
+    harness.get_by_label(tr(Msg::TimeOk)).click();
+    harness.run();
+    assert_eq!(
+        stated(&harness)[0],
+        Some(TimeSignature::new(2, 2).with_symbol(TimeSymbol::Cut))
+    );
+    open(&mut harness, Action::TimeSignature);
+    harness.get_by_label(tr(Msg::TimeAbbreviate)).click();
+    harness.run();
+    harness.get_by_label(tr(Msg::TimeOk)).click();
+    harness.run();
+    assert_eq!(stated(&harness)[0], Some(TimeSignature::new(2, 2)));
+
     // Free time has no numbers, so the dialog starts from four-four.
     open_with_metre(&mut harness, TimeSignature::Free);
     hold_bars(&mut harness, 0, 0);

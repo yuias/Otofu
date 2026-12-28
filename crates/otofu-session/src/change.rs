@@ -21,8 +21,8 @@ use super::{
 };
 use otofu_model::{
     Accidental, BarStaff, Barline, Beats, Break, Clef, ClefShape, Command, Duration, EndingStop,
-    Event, Id, Key, Measure, MeasureAttributes, NoteValue, Rest, Staff, TimeSignature, Voice,
-    write_bar_accidentals,
+    Event, Id, Key, Measure, MeasureAttributes, NoteValue, Rest, Staff, TimeSignature, TimeSymbol,
+    Voice, write_bar_accidentals,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -49,8 +49,13 @@ pub enum BarChange {
     /// selected staff.
     Key(i8),
     /// The metre from the first selected bar, on every staff. The music is
-    /// divided into bars of its length.
-    Time { beats: u8, unit: u8 },
+    /// divided into bars of its length. Without a `symbol` a metre that is
+    /// there already keeps the one it is drawn with.
+    Time {
+        beats: u8,
+        unit: u8,
+        symbol: Option<TimeSymbol>,
+    },
     /// Makes the first bar as short as this value with its dots, on every
     /// staff, or with `None` a full bar again.
     Pickup(Option<(NoteValue, u8)>),
@@ -311,9 +316,13 @@ impl Session {
                 self.write_key(range, &span, len, fifths, &mut commands, &mut cuts);
             }
             BarChange::Key(_) => {}
-            BarChange::Time { beats, unit } if beats > 0 && unit.is_power_of_two() => {
+            BarChange::Time {
+                beats,
+                unit,
+                symbol,
+            } if beats > 0 && unit.is_power_of_two() => {
                 let time = TimeSignature::new(beats, unit);
-                let mut edit = self.change_time(range, &span, len, time)?;
+                let mut edit = self.change_time(range, &span, len, time, symbol)?;
                 edit.commands = self.bars_with_lines(edit.commands, &HashMap::new());
                 return Ok(edit);
             }

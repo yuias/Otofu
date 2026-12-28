@@ -5,15 +5,15 @@ use eframe::egui::{
     text::{CCursor, CCursorRange},
     text_edit::TextEditState,
 };
-use otofu_model::TimeSignature;
+use otofu_model::{TimeSignature, TimeSymbol};
 use otofu_session::BarChange;
 
 use super::new_score::clamp;
 use crate::{
     i18n::{Msg, tr},
     style::{
-        self, MenuItem, Sheet, SheetText, keep_enter, menu_item, palette_of, select, text_field,
-        well,
+        self, MenuItem, Sheet, SheetText, checkbox, keep_enter, menu_item, palette_of, select,
+        text_field, well,
     },
 };
 
@@ -25,6 +25,8 @@ const UNITS: [u8; 7] = [1, 2, 4, 8, 16, 32, 64];
 pub struct Wanted {
     beats: String,
     unit: u8,
+    /// Whether to draw C or its struck form, where one stands for the metre.
+    abbreviate: bool,
     focused: bool,
     composing: bool,
 }
@@ -47,6 +49,7 @@ impl Wanted {
         Self {
             beats: beats.to_string(),
             unit,
+            abbreviate: *time != TimeSignature::Free && time.symbol() != TimeSymbol::Numeric,
             focused: false,
             composing: false,
         }
@@ -54,9 +57,22 @@ impl Wanted {
 
     fn result(&self) -> BarChange {
         BarChange::Time {
-            beats: clamp(&self.beats, 1.0, 32.0) as u8,
+            beats: self.count(),
             unit: self.unit,
+            symbol: Some(
+                self.sign()
+                    .filter(|_| self.abbreviate)
+                    .unwrap_or(TimeSymbol::Numeric),
+            ),
         }
+    }
+
+    fn count(&self) -> u8 {
+        clamp(&self.beats, 1.0, 32.0) as u8
+    }
+
+    fn sign(&self) -> Option<TimeSymbol> {
+        TimeSymbol::standing_for(self.count(), self.unit)
     }
 }
 
@@ -112,6 +128,15 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
                 );
                 keep_enter(ui, &response);
             });
+            // Shown ticked only where it applies, and remembered meanwhile.
+            let applies = wanted.sign().is_some();
+            let mut ticked = applies && wanted.abbreviate;
+            ui.add_enabled_ui(applies, |ui| {
+                checkbox(ui, &mut ticked, tr(Msg::TimeAbbreviate));
+            });
+            if applies {
+                wanted.abbreviate = ticked;
+            }
         });
     });
     wanted.composing = composing;

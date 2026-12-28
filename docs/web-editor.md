@@ -718,14 +718,15 @@ bars, on every staff but for the clef:
   top selected staff writes; a transposing part gets the key that sounds the
   same.
 - Time Signature… asks for the beats in a bar and the beat unit, starting from
-  the metre in force at the first selected bar. It holds over one bar or several
-  as Clef and Key do, and the music is divided into bars of the new length: a
-  note across a new barline becomes tied notes, and the last bar of the score is
-  filled with rests. A bar can come out short before a repeat, an ending, a
-  double or final barline, a key change or the end of the selected bars. Where
-  only empty bars are divided, they keep their number. It is refused, with a
-  message and no change, for music in free time and where a tuplet or a length
-  cannot be cut at a new barline.
+  the metre in force at the first selected bar. Abbreviate to C or ¢ draws 4/4
+  as C and 2/2 as ¢; it is off for any other metre. The metre holds over one bar
+  or several as Clef and Key do, and the music is divided into bars of the new
+  length: a note across a new barline becomes tied notes, and the last bar of
+  the score is filled with rests. A bar can come out short before a repeat, an
+  ending, a double or final barline, a key change or the end of the selected
+  bars. Where only empty bars are divided, they keep their number. It is
+  refused, with a message and no change, for music in free time and where a
+  tuplet or a length cannot be cut at a new barline.
 - Pickup shows with the first bar of the score selected, and makes that bar, on
   every staff, as short as an eighth, quarter, dotted quarter, half or dotted
   half, whichever of them are shorter than the bar. The bar is then numbered 0
