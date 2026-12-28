@@ -75,7 +75,10 @@ line. The systems after the last break are left as they fill.
 
 A page break starts a system and a page: the page before it ends there, however
 much room it has left, and the packing and shrinking above never move a system
-across it. `--system-breaks own` ignores page breaks together with system
+across it.The music of a source with page breaks is made smaller, down to the
+style's floor, where that keeps the score on as many pages as the source had. A
+page break added in Otofu asks for a page more instead, and with no page break
+left the source's page count no longer counts. `--system-breaks own` ignores page breaks together with system
 breaks; `--system-breaks written`, the default, follows them. A saved document
 never holds `own`: `otofu save --system-breaks own` removes the breaks and page
 staff sizes from the score it writes, as `--no-source-layout` does for a source

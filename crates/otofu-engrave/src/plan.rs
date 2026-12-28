@@ -1880,17 +1880,18 @@ fn shrink_to_fit(
         .pages
         .len()
     });
-    // The page starts say how many pages the source set the score on;
-    // the music is made smaller to keep to that rather than spill a system.
-    let source_pages = 1 + forced_page_breaks(score, options)
+    // The source set the score on so many pages; the music is made smaller to
+    // keep to that rather than spill a system. A page break the user adds asks
+    // for one page more, not for smaller music. With every page break taken
+    // off, the source's pages are given up.
+    let page_breaks = forced_page_breaks(score, options)
         .iter()
         .skip(1)
         .filter(|&&starts| starts)
         .count();
-    let wanted = if source_pages > 1 {
-        wanted.min(source_pages)
-    } else {
-        wanted
+    let wanted = match options.page.source_pages {
+        Some(pages) if page_breaks > 0 => wanted.min(usize::from(pages).max(page_breaks + 1)),
+        _ => wanted,
     };
 
     let mut space = nominal;
@@ -40429,6 +40430,7 @@ mod tests {
             const AT: usize = 150;
             let mut options = staff_size_options(SystemBreaks::Written);
             options.page.overflow = Overflow::Shrink { least_scale: 0.5 };
+            options.page.source_pages = Some(2);
             let mut score = sized_bars(BARS, &[(AT, 8000)]);
             for measure in &mut score.parts[0].staves[0].measures[1..] {
                 measure.system_break = Some(Break::System);

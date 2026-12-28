@@ -4005,6 +4005,66 @@ fn a_source_page_break_holds_in_a_score_of_many_pages() {
     );
 }
 
+/// The page count and staff size of `bars` one-bar systems with page breaks
+/// before the bars numbered in `page_breaks`.
+fn pages_and_staff_size(
+    font: &SmuflFont,
+    bars: u32,
+    page_breaks: &[u32],
+    source_pages: Option<u16>,
+) -> (usize, f32) {
+    let mut score = narrow_measure_score(bars);
+    for measure in score.parts[0].staves[0].measures.iter_mut().skip(1) {
+        let page = page_breaks.contains(&measure.number);
+        measure.system_break = Some(if page { Break::Page } else { Break::System });
+    }
+    let mut opts = options();
+    opts.page.source_pages = source_pages;
+    let layout = engrave(&score, font, &NominalText, &opts);
+    (layout.pages.len(), layout.pages[0].staff_space_mm)
+}
+
+#[test]
+fn a_page_break_does_not_make_the_music_smaller() {
+    let font = font_or_skip!();
+    let full = options().staff.space_mm;
+    let (pages, size) = pages_and_staff_size(&font, 60, &[], None);
+    assert!(
+        pages > 3 && size == full,
+        "premise: {pages} pages at {size}"
+    );
+    let (broken, size) = pages_and_staff_size(&font, 60, &[30], None);
+    assert!(broken >= pages, "{broken} pages, {pages} without the break");
+    assert_eq!(size, full);
+}
+
+#[test]
+fn the_sources_page_count_yields_to_the_users_page_breaks() {
+    let font = font_or_skip!();
+    let full = options().staff.space_mm;
+    // Two bars more than two pages hold.
+    let per_page = (2..)
+        .find(|&bars| pages_and_staff_size(&font, bars, &[], None).0 == 2)
+        .expect("a page fills up")
+        - 1;
+    let bars = 2 * per_page + 2;
+    let second = per_page + 1;
+    let third = 2 * per_page + 1;
+
+    let (pages, size) = pages_and_staff_size(&font, bars, &[second], Some(2));
+    assert!(pages == 2 && size < full, "kept: {pages} at {size}");
+    // One break more asks for a page more, and none left for no count at all.
+    for breaks in [&[second, third][..], &[]] {
+        let (pages, size) = pages_and_staff_size(&font, bars, breaks, Some(2));
+        assert_eq!((pages, size), (3, full), "breaks before {breaks:?}");
+    }
+    // A break taken off lowers nothing: three pages are still enough.
+    assert_eq!(
+        pages_and_staff_size(&font, bars, &[second], Some(3)),
+        (3, full)
+    );
+}
+
 /// A multi-measure rest stops at a page break: two rests of four bars
 /// on two pages, rather than one of eight or two on one page.
 #[test]
