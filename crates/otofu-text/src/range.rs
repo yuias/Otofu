@@ -7,6 +7,7 @@
 use otofu_model::instrument::names::{self, TermRow, leading, note_number as number, segments};
 use otofu_model::{DirectionKind, Event, NameLanguage, Score};
 use otofu_playback::part_name;
+use std::ops;
 
 fn ranged(row: &TermRow) -> bool {
     row.range.is_some()
@@ -20,7 +21,7 @@ fn high(row: &TermRow) -> Option<&'static str> {
     row.range.expect("only rows with a range are read").1
 }
 
-/// The instruments the part at a time plays, by its instrument or its name.
+/// The instruments a player has at a time, by the instrument or the part's name.
 pub(crate) struct Range {
     /// The instrument's name, else the part's, on one line.
     name: String,
@@ -28,18 +29,15 @@ pub(crate) struct Range {
 }
 
 impl Range {
-    /// `None` where that does not say for certain what the part can play,
-    /// or the part changes to something else on the way.
-    pub(crate) fn of(score: &Score, part: usize) -> Option<Self> {
-        // What was said to play the part goes before what the part is called.
-        let name = match score.parts.get(part)?.instrument {
-            Some(own) => own.row().name(NameLanguage::English).to_owned(),
-            None => part_name(score, part),
+    /// The stretches of the part, each with what can be played there. One is
+    /// left out where nothing says that for certain, and all are where the part
+    /// has no change of instrument and its words speak of one.
+    pub(crate) fn of(score: &Score, part: usize) -> Vec<(ops::Range<usize>, Self)> {
+        let Some(held) = score.parts.get(part) else {
+            return Vec::new();
         };
-        let instruments = instruments(&name)?;
         let events = || {
-            score.parts[part]
-                .staves
+            held.staves
                 .iter()
                 .flat_map(|staff| &staff.measures)
                 .flat_map(|measure| &measure.voices)
@@ -48,22 +46,44 @@ impl Range {
         let lyrics = || {
             events().any(|event| matches!(event, Event::Chord(chord) if !chord.lyrics.is_empty()))
         };
-        if instruments.iter().any(|instrument| instrument.sung) && !lyrics() {
-            return None;
-        }
-        let changes = events()
-            .flat_map(Event::directions)
-            .any(|direction| match &direction.kind {
-                DirectionKind::Words { text, .. } => changes(text, &instruments),
-                _ => false,
-            });
-        if changes {
-            return None;
-        }
-        Some(Self {
-            name: name.split_whitespace().collect::<Vec<_>>().join(" "),
-            instruments,
-        })
+        held.stretches()
+            .into_iter()
+            .filter_map(|(bars, switch)| {
+                // A way back to the part's own is read as the part is.
+                let another = switch.filter(|switch| {
+                    (switch.instrument, switch.transpose) != (held.instrument, held.transpose)
+                });
+                let instrument = match another {
+                    Some(_) => Some(score.instrument_at(part, bars.start)?),
+                    None => held.instrument,
+                };
+                // What was said to play goes before what the part is called.
+                let name = match instrument {
+                    Some(own) => own.row().name(NameLanguage::English).to_owned(),
+                    None => part_name(score, part),
+                };
+                let instruments = instruments(&name)?;
+                if instruments.iter().any(|instrument| instrument.sung) && !lyrics() {
+                    return None;
+                }
+                // Where the changes are stated, no words have to be guessed at.
+                let announced = !held.switches()
+                    && events().flat_map(Event::directions).any(|direction| {
+                        match &direction.kind {
+                            DirectionKind::Words { text, .. } => changes(text, &instruments),
+                            _ => false,
+                        }
+                    });
+                if announced {
+                    return None;
+                }
+                let range = Self {
+                    name: name.split_whitespace().collect::<Vec<_>>().join(" "),
+                    instruments,
+                };
+                Some((bars, range))
+            })
+            .collect()
     }
 
     /// Whether a sounding MIDI note is below the range (`true`) or above it.

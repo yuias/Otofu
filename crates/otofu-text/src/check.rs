@@ -84,15 +84,17 @@ pub fn report(score: &Score, findings: &[Finding]) -> Vec<String> {
     for finding in findings {
         match finding.code {
             "range" => {
-                let of_part: Vec<&Finding> = outside
+                // A part that changes its instrument has a range for each.
+                let of = |finding: &Finding| finding.outside.as_ref().map(|note| note.of.clone());
+                let alike: Vec<&Finding> = outside
                     .iter()
                     .copied()
-                    .filter(|other| other.part == finding.part)
+                    .filter(|other| other.part == finding.part && of(other) == of(finding))
                     .collect();
-                if of_part.len() == 1 {
+                if alike.len() == 1 {
                     lines.push(finding.to_string());
-                } else if ranges_said.insert(&finding.part) {
-                    lines.push(outside_line(&of_part));
+                } else if ranges_said.insert((&finding.part, of(finding))) {
+                    lines.push(outside_line(&alike));
                 }
             }
             "voice-short" if voices.len() > 1 => {
@@ -1095,15 +1097,18 @@ fn signs(score: &mut Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Find
 /// another instrument's.
 fn ranges(score: &Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Finding>) {
     for (part, held) in score.parts.iter().enumerate() {
-        let Some(range) = Range::of(score, part) else {
+        let ranges = Range::of(score, part);
+        if ranges.is_empty() {
             continue;
-        };
-        let transposed = held.transpose.is_some_and(|by| {
-            (i32::from(by.chromatic) + 12 * i32::from(by.octave_change)).abs() >= 12
-        });
+        }
+        let transposes = held.transposes();
         for staff in &held.staves {
             let mut clef = Clef::TREBLE;
-            for measure in &staff.measures {
+            for (bar, (measure, &transpose)) in staff.measures.iter().zip(&transposes).enumerate() {
+                let range = ranges.iter().find(|(bars, _)| bars.contains(&bar));
+                let transposed = transpose.is_some_and(|by| {
+                    (i32::from(by.chromatic) + 12 * i32::from(by.octave_change)).abs() >= 12
+                });
                 clef = measure.attributes.clef.unwrap_or(clef);
                 for voice in &measure.voices {
                     for event in &voice.events {
@@ -1125,15 +1130,17 @@ fn ranges(score: &Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Finding
                             if !note.visible || note.head != NoteheadShape::Normal {
                                 continue;
                             }
-                            let midi = Transpose::sounding(held.transpose, written);
+                            let midi = Transpose::sounding(transpose, written);
                             let stated = transposed || clef.octave_change != 0;
+                            let Some((_, range)) = range else {
+                                continue;
+                            };
                             let (Some(below), Some(at)) =
                                 (range.misses(midi, stated), notes.get(&note.id))
                             else {
                                 continue;
                             };
-                            let sounding = held
-                                .transpose
+                            let sounding = transpose
                                 .map_or(written, |by| written.transposed(by, &Key::default()));
                             let pitch = pitch_name(sounding);
                             let side = if below { "below" } else { "above" };

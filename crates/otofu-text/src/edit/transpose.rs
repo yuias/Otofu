@@ -26,6 +26,8 @@ struct Read {
     /// concert key, by which its chord names are spelled.
     key: Key,
     drums: bool,
+    /// How the staff transposes in this bar; a percussion staff does not.
+    by: Transpose,
 }
 
 /// By part, staff and bar.
@@ -36,6 +38,7 @@ fn read(score: &Score) -> Staves<Read> {
         .parts
         .iter()
         .map(|part| {
+            let transposes = part.transposes();
             part.staves
                 .iter()
                 .map(|staff| {
@@ -44,7 +47,8 @@ fn read(score: &Score) -> Staves<Read> {
                     staff
                         .measures
                         .iter()
-                        .map(|measure| {
+                        .zip(&transposes)
+                        .map(|(measure, by)| {
                             if let Some(stated) = &measure.attributes.key {
                                 key = stated.clone();
                             }
@@ -54,6 +58,10 @@ fn read(score: &Score) -> Staves<Read> {
                             Read {
                                 key: key.clone(),
                                 drums,
+                                by: match drums {
+                                    true => Transpose::default(),
+                                    false => by.unwrap_or_default(),
+                                },
                             }
                         })
                         .collect()
@@ -61,16 +69,8 @@ fn read(score: &Score) -> Staves<Read> {
                 .collect()
         })
         .collect();
-    let concert: Vec<Key> = match show::key_reference(score) {
-        Some((part, staff)) => {
-            let by = score.parts[part].transpose.unwrap_or_default();
-            staves[part][staff]
-                .iter()
-                .map(|bar| by.concert_key(&bar.key))
-                .collect()
-        }
-        None => Vec::new(),
-    };
+    let concert = show::key_reference(score).map(|at| show::concert_keys(score, at));
+    let concert = concert.unwrap_or_default();
     for staff in staves.iter_mut().flatten() {
         for (bar, key) in staff.iter_mut().zip(&concert) {
             if bar.drums {
@@ -95,16 +95,11 @@ fn moved_key(key: &Key, delta: i32) -> Option<Key> {
     Some(Key::Fifths(fifths as i8))
 }
 
-/// The keys the staves of `part` are to write in the bars of `span`, `concert`
-/// being the key there. A part that writes what its transposition makes of the
-/// concert key goes on doing so.
-fn new_key(part: &Part, old: &Read, concert: &Key, delta: i32) -> Option<Key> {
-    let by = match old.drums {
-        true => Transpose::default(),
-        false => part.transpose.unwrap_or_default(),
-    };
-    if old.key == by.written_key(concert) {
-        Some(by.written_key(&moved_key(concert, delta)?))
+/// The key a staff is to write in a bar, `concert` being the key there. One that
+/// writes what its transposition makes of the concert key goes on doing so.
+fn new_key(old: &Read, concert: &Key, delta: i32) -> Option<Key> {
+    if old.key == old.by.written_key(concert) {
+        Some(old.by.written_key(&moved_key(concert, delta)?))
     } else {
         moved_key(&old.key, delta)
     }
@@ -357,7 +352,7 @@ pub(super) fn carry(
     // back, so that octaves cancel.
     let delta = 7 * i32::from(by.chromatic) - 12 * i32::from(by.diatonic);
     let old = read(&before);
-    let reference = show::key_reference(&before);
+    let concert = show::key_reference(&before).map(|at| show::concert_keys(&before, at));
     let mut keys: Staves<Key> = old
         .iter()
         .map(|part| {
@@ -370,11 +365,10 @@ pub(super) fn carry(
         for (part, held) in before.parts.iter().enumerate() {
             for staff in 0..held.staves.len() {
                 for bar in span.clone() {
-                    let concert = reference.map_or_else(Key::default, |(of, staff)| {
-                        let by = before.parts[of].transpose.unwrap_or_default();
-                        by.concert_key(&old[of][staff][bar].key)
-                    });
-                    let Some(key) = new_key(held, &old[part][staff][bar], &concert, delta) else {
+                    let concert = concert
+                        .as_ref()
+                        .map_or_else(Key::default, |keys| keys[bar].clone());
+                    let Some(key) = new_key(&old[part][staff][bar], &concert, delta) else {
                         let why = "with-key cannot move a key signature of its own; leave \
                                    with-key off, or name other bars";
                         return Err(refusal(&before, line, bar, why));

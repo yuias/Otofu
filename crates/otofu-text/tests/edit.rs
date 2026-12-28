@@ -410,6 +410,26 @@ fn a_tie_written_over_a_change_of_instrument_keeps_the_written_notes() {
 }
 
 #[test]
+fn switch_survives_an_edit_of_its_bar() {
+    font_or_skip!();
+    let mut before = built("part P1\nbar 1\nP1: D5/1\nbar 2\nP1: D5/1\n");
+    let switch = InstrumentSwitch {
+        instrument: Some(Instrument::Piccolo),
+        transpose: Instrument::Piccolo.row().transpose,
+        short: None,
+    };
+    before.score.parts[0].staves[0].measures[1]
+        .attributes
+        .switch = Some(switch.clone());
+
+    let after = edited(&before, "bar 2\nP1: E5/2 F5\n");
+
+    let measures = &after.document.score.parts[0].staves[0].measures;
+    assert_eq!(measures[1].attributes.switch.as_ref(), Some(&switch));
+    assert!(after.notes.is_empty(), "{}", said(&after.notes));
+}
+
+#[test]
 fn a_bar_under_a_multi_bar_rest_splits_it() {
     font_or_skip!();
     let mut before = built("part P1\nbar 1\nbar 2\nbar 3\nbar 4\n");

@@ -4,7 +4,8 @@
 use otofu_document::Document;
 use otofu_font::SmuflFont;
 use otofu_model::{
-    Accidental, Clef, DirectionKind, Event, Harmony, Key, Note, NotePlacement, Pitch, Score, Step,
+    Accidental, Clef, DirectionKind, Event, Harmony, Instrument, InstrumentSwitch, Key, Note,
+    NotePlacement, Pitch, Score, Step, Transpose,
 };
 use otofu_text::{Finding, Outcome, check, edit_text, from_text, show};
 
@@ -106,15 +107,14 @@ fn signs(score: &Score, part: usize, staff: usize, bar: usize) -> Vec<Option<Acc
 fn sounding(score: &Score) -> Vec<i32> {
     let mut sounds = Vec::new();
     for (part, held) in score.parts.iter().enumerate() {
-        let by = held.transpose.unwrap_or_default();
-        let shift = i32::from(by.chromatic) + 12 * i32::from(by.octave_change);
+        let transposes = held.transposes();
         for staff in 0..held.staves.len() {
-            for bar in 0..score.measure_count() {
+            for (bar, &by) in transposes.iter().enumerate() {
                 sounds.extend(
                     notes(score, part, staff, bar)
                         .iter()
                         .filter_map(|note| note.pitch())
-                        .map(|pitch| pitch.midi_number() + shift),
+                        .map(|pitch| Transpose::sounding(by, pitch)),
                 );
             }
         }
@@ -541,4 +541,103 @@ fn transpose_leaves_drums() {
 
     let outcome = edited(&before, "transpose 2 D +M2\n");
     assert!(outcome.changed.is_empty());
+}
+
+/// Has the clarinet in B flat at `part` take the one in A from the third bar
+/// on, where it writes the key of `fifths`.
+fn switched_to_a(document: &mut Document, part: usize, fifths: i8) {
+    let measures = &mut document.score.parts[part].staves[0].measures;
+    measures[2].attributes.switch = Some(InstrumentSwitch {
+        instrument: Some(Instrument::ClarinetA),
+        transpose: Instrument::ClarinetA.row().transpose,
+        short: None,
+    });
+    measures[2].attributes.key = Some(Key::Fifths(fifths));
+}
+
+/// The key signatures a part states, bar by bar.
+fn stated(document: &Document, part: usize) -> Vec<Option<i8>> {
+    document.score.parts[part].staves[0]
+        .measures
+        .iter()
+        .map(|measure| measure.attributes.key.as_ref().and_then(Key::fifths))
+        .collect()
+}
+
+/// A flute and a clarinet in B flat with the same four bars, the clarinet on
+/// the one in A from the third on.
+fn flute_and_clarinet(key: &str, notes: &str, in_a: i8) -> Document {
+    let mut text = "part Fl \"Flute\"\npart Cl \"Clarinet\" sounds=-M2\n".to_string();
+    for bar in 1..=4 {
+        let key = match bar {
+            1 => format!(" key={key} time=4/4"),
+            _ => String::new(),
+        };
+        text.push_str(&format!("bar {bar}{key}\nFl: {notes}\nCl: {notes}\n"));
+    }
+    let mut document = built(&text);
+    switched_to_a(&mut document, 1, in_a);
+    document
+}
+
+#[test]
+fn switch_takes_a_transposed_key() {
+    font_or_skip!();
+    let before = flute_and_clarinet("C", "G4/4 D5 G4 D5", -3);
+    let after = edited(&before, "transpose all +M2 with-key\n").document;
+    assert_eq!(stated(&after, 0), [Some(2), None, None, None]);
+    assert_eq!(stated(&after, 1), [Some(4), None, Some(-1), None]);
+    assert_eq!(head(&after, 2), "bar 3");
+    assert!(!whole(&after).contains("a key signature of its own"));
+    moved_by(&before, &after, 2);
+
+    // Without with-key the signatures stay, and the notes of both clarinets
+    // move alike.
+    let kept = edited(&before, "transpose all +M2\n").document;
+    assert_eq!(stated(&kept, 1), [Some(2), None, Some(-3), None]);
+    moved_by(&before, &kept, 2);
+
+    // B flat writes C sharp major where the music comes to sound in it, which
+    // it takes as E flat, and the letters with it. A has no need to.
+    let before = flute_and_clarinet("B", "F#4/4 C#5 F#4 C#5", 2);
+    let after = edited(&before, "transpose all +M2 with-key\n").document;
+    assert_eq!(stated(&after, 0), [Some(7), None, None, None]);
+    assert_eq!(stated(&after, 1), [Some(-3), None, Some(4), None]);
+    assert_eq!(lines(&after, 0)[1], "Cl: Ab4/4 Eb5 Ab4 Eb5");
+    assert_eq!(lines(&after, 2)[1], "Cl: G#4/4 D#5 G#4 D#5");
+    for bar in 0..4 {
+        assert_eq!(signs(&after.score, 1, 0, bar), [None; 4], "bar {bar}");
+    }
+    moved_by(&before, &after, 2);
+
+    // A clarinet in A goes on writing what it makes of the concert key, here C
+    // flat major for A flat, not the B major its signature would move to.
+    let before = flute_and_clarinet("6#", "C#5/1", 3);
+    let after = edited(&before, "transpose all +M2 with-key\n").document;
+    assert_eq!(stated(&after, 0), [Some(-4), None, None, None]);
+    assert_eq!(stated(&after, 1), [Some(-2), None, Some(-7), None]);
+    moved_by(&before, &after, 2);
+}
+
+#[test]
+fn switch_takes_a_key_item() {
+    font_or_skip!();
+    // A key chosen before the switch holds over it, each clarinet writing it
+    // its own way.
+    let before = flute_and_clarinet("C", "G4/4 D5 G4 D5", -3);
+    let after = edited(&before, "bar 2 key=F\n").document;
+    assert_eq!(stated(&after, 0), [Some(0), Some(-1), None, None]);
+    assert_eq!(stated(&after, 1), [Some(2), Some(1), Some(-4), None]);
+    moved_by(&before, &after, 0);
+
+    // Alone, the clarinet is what the concert key is read from, and the bar
+    // named says which of the two writes it.
+    let text = "part Cl \"Clarinet\" sounds=-M2\nbar 1 key=C time=4/4\nCl: G4/1\n\
+                bar 2\nCl: G4/1\nbar 3\nCl: G4/1\n";
+    let mut before = built(text);
+    switched_to_a(&mut before, 0, -3);
+    let after = edited(&before, "bar 3 key=G\n").document;
+    assert_eq!(stated(&after, 0), [Some(2), None, Some(-2)]);
+    assert_eq!(head(&after, 2), "bar 3 key=1# line=final");
+    moved_by(&before, &after, 0);
 }

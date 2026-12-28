@@ -157,7 +157,7 @@ fn set_key(work: &mut Work, bar: usize, fifths: i8) -> Result<(), String> {
     // The staff `show` reads the key from, so that it reads back as written.
     let staff = show::key_reference(score).ok_or("no staff takes a key")?;
     let concert = Key::Fifths(fifths);
-    let written = match score.parts[staff.0].transpose {
+    let written = match score.parts[staff.0].transpose_at(bar) {
         Some(by) => by.written_key(&concert),
         None => concert,
     };

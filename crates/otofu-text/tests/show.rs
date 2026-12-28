@@ -2,9 +2,9 @@
 
 use otofu_model::{
     Barline, Beats, Chord, ChordKind, Clef, Direction, DirectionKind, Duration, Event, Grace,
-    Hairpin, Harmony, HarmonyNote, Instrument, Lyric, LyricAlign, Measure, Note, NotePlacement,
-    NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, Syllabic,
-    TimeSignature, Transpose, TupletRatio, Voice,
+    Hairpin, Harmony, HarmonyNote, Instrument, InstrumentSwitch, Key, Lyric, LyricAlign, Measure,
+    Note, NotePlacement, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step,
+    Syllabic, TimeSignature, Transpose, TupletRatio, Voice,
 };
 use otofu_session::parts::played;
 use otofu_text::form::{PartItem, instruments};
@@ -612,4 +612,86 @@ fn a_bracket_over_singers_has_no_bar_lines_through() {
     let (_, again) = shown_and_built(&built);
     assert_eq!(again.groups.len(), 2);
     assert!(!again.groups[0].barline);
+}
+
+/// What a measure states where `instrument` takes the part.
+fn switch_to(instrument: Instrument) -> Option<InstrumentSwitch> {
+    Some(InstrumentSwitch {
+        instrument: Some(instrument),
+        transpose: instrument.row().transpose,
+        short: None,
+    })
+}
+
+#[test]
+fn switch_is_named_in_a_comment() {
+    let bar = || measure(vec![rest(Duration::new(NoteValue::Whole))]);
+    let mut score = score(vec![vec![bar(), bar(), bar(), bar()]]);
+    let measures = &mut score.parts[0].staves[0].measures;
+    measures[1].attributes.switch = switch_to(Instrument::Piccolo);
+    measures[3].attributes.switch = switch_to(Instrument::Flute);
+
+    let text = show(&score, 0..4, &[]);
+    let named: Vec<bool> = text
+        .split("\nbar ")
+        .skip(1)
+        .map(|bar| bar.contains("% P1 also has: a change of instrument"))
+        .collect();
+    assert_eq!(named, [false, true, false, true], "{text}");
+}
+
+/// A clarinet in B flat that takes the one in A in the second of three bars,
+/// writing `before` and `after` as its keys.
+fn clarinet(before: i8, after: Option<i8>) -> Vec<Measure> {
+    let bar = || measure(vec![rest(Duration::new(NoteValue::Whole))]);
+    let mut measures = vec![bar(), bar(), bar()];
+    measures[0].attributes.key = Some(Key::Fifths(before));
+    measures[1].attributes.switch = switch_to(Instrument::ClarinetA);
+    measures[1].attributes.key = after.map(Key::Fifths);
+    measures
+}
+
+/// The `key=` items and the staves said to have a key of their own, with the
+/// bar each is in.
+fn keys_said(score: &Score) -> Vec<String> {
+    let text = show(score, 0..score.measure_count(), &[]);
+    let mut said = Vec::new();
+    let mut bar = "";
+    for line in text.lines() {
+        if let Some(head) = line.strip_prefix("bar ") {
+            let (number, items) = head.split_once(' ').unwrap_or((head, ""));
+            bar = number;
+            let keys = items.split(' ').filter(|item| item.starts_with("key="));
+            said.extend(keys.map(|key| format!("{bar} {key}")));
+        } else if line.contains("a key signature of its own") {
+            said.push(format!("{bar} {line}"));
+        }
+    }
+    said
+}
+
+#[test]
+fn switch_key_is_not_a_key_of_its_own() {
+    let bar = || measure(vec![rest(Duration::new(NoteValue::Whole))]);
+    let with_a_flute = |after: Option<i8>| {
+        let mut held = score(vec![vec![bar(), bar(), bar()], clarinet(2, after)]);
+        held.parts[1].transpose = Instrument::ClarinetBFlat.row().transpose;
+        held
+    };
+    assert_eq!(keys_said(&with_a_flute(Some(-3))), ["1 key=C"]);
+    // Left as it was, the key sounds a semitone lower on the other clarinet,
+    // which is a key of its own.
+    assert_eq!(
+        keys_said(&with_a_flute(None)),
+        [
+            "1 key=C",
+            "2 % P2 also has: a key signature of its own, a change of instrument"
+        ]
+    );
+
+    // Alone, the clarinet tells the concert key itself. It writes D flat major
+    // as E flat in B flat and as E in A, which reads as C sharp.
+    let mut alone = score(vec![clarinet(-3, Some(4))]);
+    alone.parts[0].transpose = Instrument::ClarinetBFlat.row().transpose;
+    assert_eq!(keys_said(&alone), ["1 key=5b"]);
 }

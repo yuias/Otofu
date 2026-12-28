@@ -3,9 +3,9 @@
 
 use otofu_model::{
     Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Duration, Event, Family,
-    Hairpin, Instrument, Key, Lyric, LyricAlign, Measure, NoteValue, NoteheadShape, Part, Pitch,
-    Rest, Score, Spanner, SpannerKind, Staff, Step, Syllabic, TimeSignature, Transpose,
-    TupletRatio, Voice,
+    Hairpin, Instrument, InstrumentSwitch, Key, Lyric, LyricAlign, Measure, NoteValue,
+    NoteheadShape, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, Syllabic,
+    TimeSignature, Transpose, TupletRatio, Voice,
 };
 use otofu_text::{Finding, Severity, check, place};
 
@@ -1221,4 +1221,56 @@ fn range_is_one_line_a_part() {
           the highest G7; the first: bar 1 P1.1, beat 1"
         ]
     );
+}
+
+#[test]
+fn switch_range_is_its_instruments() {
+    let bar = |pitches: [Pitch; 4]| {
+        let chords = pitches.map(|pitch| Chord::single(pitch, Duration::new(NoteValue::Quarter)));
+        measure(chords.map(Event::Chord).to_vec())
+    };
+    let (g3, c4, c5) = (
+        natural(Step::G, 3),
+        natural(Step::C, 4),
+        natural(Step::C, 5),
+    );
+    let mut score = one_staff(vec![
+        bar([g3, g3, c4, c5]),
+        bar([c4, c4, c5, c5]),
+        bar([c4, c4, c5, c5]),
+        bar([g3, g3, g3, g3]),
+    ]);
+    score.parts[0].instrument = Some(Instrument::Flute);
+    score.parts[0].name = Some("Melody".to_string());
+    let switch = |instrument: Option<Instrument>, transpose| {
+        Some(InstrumentSwitch {
+            instrument,
+            transpose,
+            short: None,
+        })
+    };
+    let piccolo = Instrument::Piccolo;
+    let measures = &mut score.parts[0].staves[0].measures;
+    measures[1].attributes.switch = switch(Some(piccolo), piccolo.row().transpose);
+    measures[2].attributes.switch = switch(Some(Instrument::Flute), None);
+    // Neither the switch nor the name says what this is, so nothing is said of
+    // its range.
+    measures[3].attributes.switch = switch(None, Instrument::ClarinetBFlat.row().transpose);
+    words(&mut score, "to Picc.");
+
+    assert_eq!(
+        check::report(&score, &check(&score)),
+        [
+            "hint range: P1: 2 notes are below the range of Flute (B3 to D7), the lowest G3; \
+             the first: bar 1 P1.1, beat 1",
+            "hint range: P1: 2 notes are below the range of Piccolo (D5 to C8), the lowest C5; \
+             the first: bar 2 P1.1, beat 1",
+        ]
+    );
+
+    // Without a switch the words leave it open what plays.
+    for measure in &mut score.parts[0].staves[0].measures {
+        measure.attributes.switch = None;
+    }
+    assert!(ranges(&score).is_empty());
 }
