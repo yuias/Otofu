@@ -2042,6 +2042,13 @@ impl Measure {
         }
     }
 
+    /// The staff size that starts a page here. A [`staff_size`](Self::staff_size)
+    /// outside 1000..=40000 (10-400 %) can only come from a hand-edited file and
+    /// is ignored.
+    pub fn page_size(&self) -> Option<u16> {
+        self.staff_size.filter(|size| (1000..=40000).contains(size))
+    }
+
     /// Every clef change inside the measure, by onset, ascending.
     ///
     /// Two voices changing at one onset is a source contradicting itself; the

@@ -1298,11 +1298,7 @@ impl Writer<'_> {
                 if *metre != now.time {
                     self.names.add(index, part, staff, 1, "a metre of its own");
                 }
-                // The sizes the engraver takes; one starts a page.
-                page |= measure.system_break == Some(Break::Page)
-                    || measure
-                        .staff_size
-                        .is_some_and(|size| (1000..=40000).contains(&size));
+                page |= measure.system_break == Some(Break::Page) || measure.page_size().is_some();
                 system |= measure.system_break == Some(Break::System);
                 // Said once for the system, on its second bar.
                 let kept = |at: usize| {

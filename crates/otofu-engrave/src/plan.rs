@@ -8170,14 +8170,6 @@ pub fn source_pages(score: &Score) -> Option<u16> {
     (starts > 0).then(|| u16::try_from(starts + 1).unwrap_or(u16::MAX))
 }
 
-/// The factor a usable `Measure::staff_size` stands for. A value outside
-/// 1000..=40000 (10-400 %) can only come from a hand-edited file and is
-/// ignored.
-fn usable_staff_size(size: Option<u16>) -> Option<f32> {
-    size.filter(|size| (1000..=40000).contains(size))
-        .map(|size| f32::from(size) / 10000.0)
-}
-
 /// The factor each measure's page is drawn at against the staff space of the
 /// pass, indexed by measure. 1.0 throughout unless `mode` is `Written`; then
 /// a measure's usable size holds from that measure on. A measure's size is the
@@ -8195,7 +8187,7 @@ fn page_scales(score: &Score, mode: SystemBreaks) -> Vec<f32> {
             .flat_map(|part| &part.staves)
             .find_map(|staff| {
                 let measure = staff.measures.get(index)?;
-                usable_staff_size(measure.staff_size)
+                measure.page_size().map(|size| f32::from(size) / 10000.0)
             });
         current = stated.unwrap_or(current);
         *scale = current;
@@ -8225,7 +8217,7 @@ fn marked_measures(
                 // the page's frame never straddles two sizes.
                 let kind = if own_part {
                     measure.part_break
-                } else if usable_staff_size(measure.staff_size).is_some() {
+                } else if measure.page_size().is_some() {
                     Some(Break::Page)
                 } else {
                     measure.system_break

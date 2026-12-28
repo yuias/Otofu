@@ -532,8 +532,7 @@ impl Session {
             return None;
         }
         self.break_staves()
-            .filter_map(|staff| staff.measures.get(at)?.staff_size)
-            .find(|size| (1000..=40000).contains(size))
+            .find_map(|staff| staff.measures.get(at)?.page_size())
     }
 
     /// The break the measure `at` starts with in the shown view, any staff
