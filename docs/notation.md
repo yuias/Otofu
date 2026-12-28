@@ -6,7 +6,9 @@ What the engraver draws today.
 
 - Staves, clefs (including mid-measure clef changes), key and time signatures,
   barlines
-- Key changes that cancel the previous signature's accidentals
+- Key changes that cancel the previous signature's accidentals; clef, key and
+  time changes announced at the end of the line before
+- Staves of percussion, with their noteheads
 - Braces for multi-staff parts, with barlines running between the staves
 - Brackets for instrument families, with barlines carried through when the
   score asks
@@ -26,6 +28,7 @@ What the engraver draws today.
 - Two voices on one staff: rests moved apart; on a second or a unison of unlike
   heads the down-stem chord steps aside, and a unison of like heads shares one
   notehead
+- Grace notes, single and beamed, with a stroke where the score has one
 - Cue-sized notes at three quarters of full size
 
 ## Markings

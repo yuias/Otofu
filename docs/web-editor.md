@@ -60,9 +60,14 @@ storage, else the browser's, else English.
   for entry.
 - **File › Instruments…** adds, removes, moves and changes the parts of the
   score; see [Instruments](#instruments).
-- **File › Open** opens a `.otofu` document.
+- **File › Open…** opens a `.otofu` document or any other file the build reads:
+  MusicXML, MIDI and, with the `musx` feature, Finale. A MIDI file shows the
+  options of [midi-import.md](midi-import.md) first. **File › Import** offers
+  MusicXML files alone.
 - **File › Save a copy** downloads the document under the name it was opened
   with.
+- **File › File Info…** (⌘K / Ctrl+K) edits the title, subtitle, composer,
+  arranger, lyricist and copyright line.
 - **File › Page Layout…** edits the paper, its orientation, the four margins
   and the staff space (in millimetres) of the view shown. In the full score it
   edits the score's settings; in a part it edits that part's own settings,
