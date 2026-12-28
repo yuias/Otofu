@@ -895,18 +895,18 @@
     const dot = { keys: keysFor('dot'), label: m.hint_dot() };
     // `nav` is offered wherever a note, a chord or a rest stands selected:
     // every kind `Session::adjacent` answers for.
-    const move = { keys: [...keysFor('up'), ...keysFor('down')], label: m.hint_move() };
+    const pitch = { keys: [...keysFor('pitchUp'), ...keysFor('pitchDown')], label: m.hint_pitch() };
     const accidental = {
       keys: (['sharp', 'flat', 'natural'] as Action[]).flatMap(keysFor),
       label: m.hint_accidental(),
     };
     if (gracesAlone) {
       // Only a head moves or takes a sign.
-      return [...(notes.length > 0 ? [move, accidental] : []), values, nav, del];
+      return [...(notes.length > 0 ? [pitch, accidental] : []), values, nav, del];
     }
     if (notes.length > 0) {
       return [
-        move,
+        pitch,
         accidental,
         stem,
         values,
@@ -2682,8 +2682,8 @@
     previous: 'Previous',
     nextMeasure: 'NextMeasure',
     previousMeasure: 'PreviousMeasure',
-    navUp: 'Up',
-    navDown: 'Down',
+    up: 'Up',
+    down: 'Down',
   };
 
   /// Moves the selection to the entry next to its last pick, the way
@@ -3063,20 +3063,24 @@
     // A toolbar with focus moves it with the arrows, and a note must not move
     // with it. Letters still reach the score.
     const roving = target?.closest('[role="toolbar"], [role="menubar"]');
+    const vertical =
+      action === 'up' ||
+      action === 'down' ||
+      action === 'pitchUp' ||
+      action === 'pitchDown' ||
+      action === 'octaveUp' ||
+      action === 'octaveDown';
     if (
       roving &&
-      (action === 'up' ||
-        action === 'down' ||
-        action === 'octaveUp' ||
-        action === 'octaveDown' ||
+      (vertical ||
         action === 'next' ||
         action === 'previous' ||
         action === 'nextMeasure' ||
-        action === 'previousMeasure' ||
-        action === 'navUp' ||
-        action === 'navDown')
+        action === 'previousMeasure')
     )
       return;
+    // A menu's button opens it with Down, and the bars must not move as it does.
+    if (vertical && target?.closest('[aria-haspopup]')) return;
 
     if (lengthKey(action) !== undefined) {
       event.preventDefault();
@@ -3190,6 +3194,23 @@
       if (!event.repeat) (action === 'text' ? openText : openTempo)(event.code);
       return;
     }
+    if (action === 'systemBreak' || action === 'pageBreak') {
+      // Enter presses a focused control, and does nothing to the score
+      // without bars.
+      if (!heldBars || entering || target?.closest('button, a[href], summary, [role="button"]')) return;
+      event.preventDefault();
+      changeBars(action === 'systemBreak' ? 'SystemBreak' : 'PageBreak');
+      return;
+    }
+    if (action === 'up' || action === 'down') {
+      if (heldBars && !entering) {
+        event.preventDefault();
+        changeBars(action === 'up' ? 'Previous' : 'Next');
+        return;
+      }
+      // With nothing to walk from, the arrows are left to scroll the page.
+      if (!entering && picks.length === 0) return;
+    }
     const toward = TOWARD[action];
     if (toward) {
       event.preventDefault();
@@ -3251,9 +3272,9 @@
     }
 
     if (notes.length === 0) return;
-    if (action === 'up' || action === 'down') {
+    if (action === 'pitchUp' || action === 'pitchDown') {
       event.preventDefault();
-      move(action === 'up' ? 1 : -1);
+      move(action === 'pitchUp' ? 1 : -1);
       return;
     }
     if (action === 'octaveUp' || action === 'octaveDown') {

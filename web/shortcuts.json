@@ -12,19 +12,36 @@
     "why": "Finale's ScoreManager > File Info shortcut, kept for the same dialog here.",
     "bindings": [{ "code": "KeyK", "primary": true }]
   },
-  "up": { "bindings": [{ "code": "ArrowUp" }] },
+  "up": {
+    "why": "Moving takes no modifier: up and down walk a chord and cross to the staff above or below, and move selected bars to the system before or after.",
+    "bindings": [{ "code": "ArrowUp" }]
+  },
   "down": { "bindings": [{ "code": "ArrowDown" }] },
-  "octaveUp": { "bindings": [{ "code": "ArrowUp", "shift": true }] },
-  "octaveDown": { "bindings": [{ "code": "ArrowDown", "shift": true }] },
+  "pitchUp": {
+    "why": "The plain arrows move, so changing the pitch takes Alt: by a step, and with Shift as well by an octave.",
+    "bindings": [{ "code": "ArrowUp", "alt": true }]
+  },
+  "pitchDown": { "bindings": [{ "code": "ArrowDown", "alt": true }] },
+  "octaveUp": { "bindings": [{ "code": "ArrowUp", "alt": true, "shift": true }] },
+  "octaveDown": { "bindings": [{ "code": "ArrowDown", "alt": true, "shift": true }] },
   "next": {
-    "why": "Finale-style entry navigation: left and right step to the next or previous entry, Ctrl to the next or previous measure, and Ctrl+up/down crosses to the staff above or below.",
+    "why": "Finale-style entry navigation: left and right step to the next or previous entry, and with the primary key to the next or previous measure.",
     "bindings": [{ "code": "ArrowRight" }]
   },
   "previous": { "bindings": [{ "code": "ArrowLeft" }] },
   "nextMeasure": { "bindings": [{ "code": "ArrowRight", "primary": true }] },
   "previousMeasure": { "bindings": [{ "code": "ArrowLeft", "primary": true }] },
-  "navUp": { "bindings": [{ "code": "ArrowUp", "primary": true }] },
-  "navDown": { "bindings": [{ "code": "ArrowDown", "primary": true }] },
+  "systemBreak": {
+    "why": "As Enter starts a line of text, it starts a system at the first selected bar. It acts only on selected bars.",
+    "bindings": [{ "code": "Enter" }, { "code": "NumpadEnter" }]
+  },
+  "pageBreak": {
+    "why": "The system break's key with the primary key, for a page.",
+    "bindings": [
+      { "code": "Enter", "primary": true },
+      { "code": "NumpadEnter", "primary": true }
+    ]
+  },
   "sharp": {
     "why": "Finale's Simple Entry keys, matched by position: on a JIS keyboard the sharp is the key printed ^, which is where a US keyboard has =.",
     "bindings": [{ "code": "Equal" }]

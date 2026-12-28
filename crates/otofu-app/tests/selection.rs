@@ -378,7 +378,7 @@ fn the_status_names_the_note_and_offers_its_keys() {
     click_on(&mut harness, &note, false);
     harness.get_by_label("notehead \u{2014} C5");
     for hint in [
-        Msg::HintMove,
+        Msg::HintPitch,
         Msg::HintAccidental,
         Msg::HintStem,
         Msg::HintValue,
@@ -412,7 +412,7 @@ fn the_status_names_the_note_and_offers_its_keys() {
         .expect("a chord has a stem");
     click_on(&mut harness, &stem, false);
     harness.get_by_label(tr(Msg::HintStem));
-    assert!(harness.query_by_label(tr(Msg::HintMove)).is_none());
+    assert!(harness.query_by_label(tr(Msg::HintPitch)).is_none());
     assert!(harness.query_by_label(tr(Msg::HintAccidental)).is_none());
 
     // Nothing selected offers no keys.

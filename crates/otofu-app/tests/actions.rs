@@ -12,7 +12,7 @@ use otofu_app::{
     prefs::{Paper, Prefs},
 };
 use otofu_model::{Command, NoteValue};
-use otofu_session::NewDocument;
+use otofu_session::{BarChange, NewDocument};
 
 fn fonts() -> Option<Fonts> {
     let fonts = Fonts::load().ok();
@@ -304,7 +304,14 @@ fn alt_nine_is_not_nine() {
             let Some(key) = Key::from_name(&binding.code) else {
                 continue;
             };
-            if binding.code.starts_with("Numpad") || binding.alt || key == Key::Num9 {
+            // The arrows have actions of their own with Alt.
+            let bound_with_alt = actions::table().flat_map(|(_, all)| all).any(|other| {
+                other.alt
+                    && other.code == binding.code
+                    && other.shift == binding.shift
+                    && other.primary == binding.primary
+            });
+            if binding.code.starts_with("Numpad") || bound_with_alt || key == Key::Num9 {
                 continue;
             }
             let modifiers = Modifiers {
@@ -337,6 +344,66 @@ fn primary_is_command_on_macos_and_ctrl_elsewhere() {
     assert_eq!(Action::Value(NoteValue::Whole).keys(true), ["1"]);
     assert_eq!(Action::Preferences.keys(true), ["⌘", ","]);
     assert!(Action::About.keys(true).is_empty());
+}
+
+#[test]
+fn arrows_move_alt_changes_pitch_and_enter_breaks() {
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::NONE
+    };
+    let alt_shift = Modifiers { shift: true, ..alt };
+    let system = Action::Bars(BarChange::SystemBreak);
+    let page = Action::Bars(BarChange::PageBreak);
+    for (mac, primary) in [(false, CTRL), (true, CMD)] {
+        let keyed = |key, modifiers| pressed(&[press(key, Some(key), modifiers)], mac, true);
+        for (key, modifiers, action) in [
+            (Key::ArrowUp, Modifiers::NONE, Action::Up),
+            (Key::ArrowDown, Modifiers::NONE, Action::Down),
+            (Key::ArrowUp, alt, Action::PitchUp),
+            (Key::ArrowDown, alt, Action::PitchDown),
+            (Key::ArrowUp, alt_shift, Action::OctaveUp),
+            (Key::ArrowDown, alt_shift, Action::OctaveDown),
+            (Key::Enter, Modifiers::NONE, system),
+            (Key::Enter, primary, page),
+            (Key::ArrowLeft, primary, Action::PreviousMeasure),
+            (Key::ArrowRight, primary, Action::NextMeasure),
+        ] {
+            assert_eq!(
+                keyed(key, modifiers),
+                [action],
+                "{key:?} with {modifiers:?}"
+            );
+        }
+        for (key, modifiers) in [
+            (Key::ArrowUp, primary),
+            (Key::ArrowDown, primary),
+            (Key::ArrowUp, SHIFT),
+            (Key::ArrowDown, SHIFT),
+            (Key::Enter, SHIFT),
+            (Key::Enter, alt),
+        ] {
+            assert!(
+                keyed(key, modifiers).is_empty(),
+                "{key:?} with {modifiers:?}"
+            );
+        }
+        // Held, a break would go on and off in turn.
+        for modifiers in [Modifiers::NONE, primary] {
+            let mut held = press(Key::Enter, Some(Key::Enter), modifiers);
+            if let Event::Key { repeat, .. } = &mut held {
+                *repeat = true;
+            }
+            assert!(pressed(&[held], mac, true).is_empty());
+        }
+    }
+    // The menu shows the main Enter, not the numpad's.
+    assert_eq!(system.keys(true), ["Enter"]);
+    assert_eq!(page.keys(true), ["⌘", "Enter"]);
+    assert_eq!(page.keys(false), ["Ctrl", "Enter"]);
+    assert_eq!(Action::PitchUp.keys(true), ["⌥", "↑"]);
+    assert_eq!(Action::PitchDown.keys(false), ["Alt", "↓"]);
+    assert_eq!(Action::from_name("navUp"), None);
 }
 
 #[test]
@@ -479,7 +546,7 @@ fn a_held_space_does_not_play_again() {
         pressed(&[first, held(Key::Space, Modifiers::NONE)], true, true),
         [Action::Play]
     );
-    // Other keys go on repeating: an arrow key moves a note on every repeat.
+    // Other keys go on repeating: an arrow key moves on with every repeat.
     assert_eq!(
         pressed(&[held(Key::ArrowUp, Modifiers::NONE)], true, true),
         [Action::Up]

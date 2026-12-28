@@ -2858,7 +2858,7 @@ fn moving_a_note_sounds_it() {
     assert_eq!(begun(&sounded(&mut rig, 3)), [(0, 72)]);
 
     // The arrow keys, a step and then an octave.
-    rig.perform(Action::Up);
+    rig.perform(Action::PitchUp);
     assert_eq!(begun(&sounded(&mut rig, 3)), [(0, 74)]);
     rig.perform(Action::OctaveDown);
     assert_eq!(begun(&sounded(&mut rig, 3)), [(0, 62)]);
@@ -2914,7 +2914,7 @@ fn several_notes_moved_at_once_sound_together() {
     sweep_heads(&mut rig, 0, 3);
     assert!(sounded(&mut rig, 1).is_empty());
 
-    rig.perform(Action::Up);
+    rig.perform(Action::PitchUp);
     let mut chord = begun(&sounded(&mut rig, 1));
     chord.sort();
     assert_eq!(chord, [(0, 62), (0, 65), (0, 69)]);
@@ -2923,12 +2923,12 @@ fn several_notes_moved_at_once_sound_together() {
     rig.listen(3);
     events(&mut rig);
     sweep_heads(&mut rig, 3, 13);
-    rig.perform(Action::Up);
+    rig.perform(Action::PitchUp);
     assert_eq!(begun(&sounded(&mut rig, 1)).len(), 10);
     rig.listen(3);
     events(&mut rig);
     sweep_heads(&mut rig, 13, 24);
-    rig.perform(Action::Up);
+    rig.perform(Action::PitchUp);
     assert!(sounded(&mut rig, 3).is_empty());
 }
 
@@ -2977,7 +2977,7 @@ fn selecting_and_editing_without_a_note_in_hand_is_silent() {
     rig.select_bars((0, 0), (0, 1), false);
     let sheet = rig.app().editor.picks().len();
     assert_eq!(sheet, 1);
-    rig.perform(Action::Up);
+    rig.perform(Action::PitchUp);
     rig.perform(Action::OctaveDown);
     // The same keys on bars change the notes in them, and nobody hears it.
     assert!(rig.app().editor.doc().session().can_undo(), "premise");
@@ -3020,7 +3020,7 @@ fn notes_are_silent_when_turned_off() {
     rig.app_mut().prefs.sound_notes = false;
     let note = mark(&rig, MarkRole::Notehead, 0);
     rig.click(note, false);
-    rig.perform(Action::Up);
+    rig.perform(Action::PitchUp);
     rig.app_mut().editor.perform(Action::Enter);
     let at = on_bar(&rig, 0, 1);
     rig.click(at, false);
@@ -3043,7 +3043,7 @@ fn nothing_changes_without_an_output() {
     };
     let note = mark(&rig, MarkRole::Notehead, 0);
     rig.click(note, false);
-    rig.perform(Action::Up);
+    rig.perform(Action::PitchUp);
     assert_eq!(rig.manual.opened(), 0);
     assert!(rig.app().editor.picks().len() == 1);
     // What was heard is not kept for later.
@@ -3064,7 +3064,7 @@ fn nothing_sounds_while_it_plays_and_the_line_stays_where_it_was() {
     // A note clicked while the music plays does not join it.
     let note = mark(&rig, MarkRole::Notehead, 3);
     rig.click(note, false);
-    rig.perform(Action::Up);
+    rig.perform(Action::PitchUp);
     rig.listen(1);
     assert_eq!(rig.playing(), Some(true));
     // Only the music's own next note began in that quarter of a second.

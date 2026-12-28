@@ -262,7 +262,7 @@
   "hint_click_overwrite": "クリックで上書き",
   "hint_click_chord": "クリックで和音に追加",
   "hint_leave": "選択に戻る",
-  "hint_move": "移動",
+  "hint_pitch": "音の高さ",
   "hint_navigate": "前後へ",
   "hint_accidental": "臨時記号",
   "hint_stem": "符幹",

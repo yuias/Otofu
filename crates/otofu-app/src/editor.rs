@@ -15,7 +15,7 @@ use otofu_model::{
 };
 use otofu_playback::Moment;
 use otofu_session::{
-    Bar, BarAt, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, EntryMode,
+    Bar, BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, EntryMode,
     GraceRefusal, Graced, HeldBars, KeyEntry, KeyEvent, Leave as TypeLeave, LengthKey,
     LengthRefusal, LengthStep, Lengths, LineGrip, LineKind, LineStop, MarkChange, Marked, PartEdit,
     PartRefusal, PartsDone, PlaceMarks, Pressed, Reading, RhythmRefusal, StaffText, TempoText,
@@ -2786,18 +2786,27 @@ impl Editor {
                 self.navigate(Toward::PreviousMeasure);
                 None
             }
-            Action::NavUp => {
+            // While entering, Up and Down stay the caret's, though a
+            // right-click can have selected bars.
+            Action::Up | Action::Down if self.bars().is_some() && !self.entering => {
+                let change = match action {
+                    Action::Up => BarChange::Previous,
+                    _ => BarChange::Next,
+                };
+                return self.perform(Action::Bars(change));
+            }
+            Action::Up => {
                 self.navigate(Toward::Up);
                 None
             }
-            Action::NavDown => {
+            Action::Down => {
                 self.navigate(Toward::Down);
                 None
             }
-            Action::Up | Action::Down | Action::OctaveUp | Action::OctaveDown => {
+            Action::PitchUp | Action::PitchDown | Action::OctaveUp | Action::OctaveDown => {
                 let steps = match action {
-                    Action::Up => 1,
-                    Action::Down => -1,
+                    Action::PitchUp => 1,
+                    Action::PitchDown => -1,
                     Action::OctaveUp => 7,
                     _ => -7,
                 };
@@ -3054,6 +3063,8 @@ impl Editor {
                 };
                 self.apply_bars(edit)
             }
+            // As in the web, entry takes no break.
+            Action::Bars(BarChange::SystemBreak | BarChange::PageBreak) if self.entering => None,
             Action::Bars(change) if self.bars().is_some() => {
                 let range = self.bars().expect("guarded").range;
                 let edit = self.doc.session().change_bars(&range, change);
@@ -3450,7 +3461,7 @@ mod tests {
         editor.perform(Action::Rest);
         assert_eq!(kinds(&editor), inside);
         let before = editor.held().notes;
-        editor.perform(Action::Up);
+        editor.perform(Action::PitchUp);
         assert_eq!(editor.held().notes, before, "the same bars are held");
         editor.perform(Action::Delete);
         assert_eq!(kinds(&editor), blank);

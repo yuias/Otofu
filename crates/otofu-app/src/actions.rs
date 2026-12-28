@@ -21,16 +21,20 @@ pub enum Action {
     Redo,
     Save,
     FileInfo,
+    /// Walks up the chord and to the staff above, or moves the selected bars
+    /// to the system before.
     Up,
+    /// The same downwards, the bars going to the system after.
     Down,
+    /// Raises the held notes by a step.
+    PitchUp,
+    PitchDown,
     OctaveUp,
     OctaveDown,
     Next,
     Previous,
     NextMeasure,
     PreviousMeasure,
-    NavUp,
-    NavDown,
     Sharp,
     Flat,
     Natural,
@@ -85,13 +89,13 @@ pub enum Action {
     Print,
     Preferences,
     Quit,
+    /// A choice from the page menu for the selected bars' barlines, repeats
+    /// and endings. The table's keys reach the system and page breaks.
+    Bars(BarChange),
 
     // Only menus and buttons reach these.
     /// Insert Measures Before, which has no key.
     InsertBarsBefore,
-    /// A choice from the page menu for the selected bars' barlines, repeats
-    /// and endings.
-    Bars(BarChange),
     /// The page menu's Time Signature…, which asks for the metre of the
     /// selected bars.
     TimeSignature,
@@ -169,14 +173,16 @@ impl Action {
             "fileInfo" => Action::FileInfo,
             "up" => Action::Up,
             "down" => Action::Down,
+            "pitchUp" => Action::PitchUp,
+            "pitchDown" => Action::PitchDown,
             "octaveUp" => Action::OctaveUp,
             "octaveDown" => Action::OctaveDown,
             "next" => Action::Next,
             "previous" => Action::Previous,
             "nextMeasure" => Action::NextMeasure,
             "previousMeasure" => Action::PreviousMeasure,
-            "navUp" => Action::NavUp,
-            "navDown" => Action::NavDown,
+            "systemBreak" => Action::Bars(BarChange::SystemBreak),
+            "pageBreak" => Action::Bars(BarChange::PageBreak),
             "sharp" => Action::Sharp,
             "flat" => Action::Flat,
             "natural" => Action::Natural,
@@ -283,8 +289,8 @@ pub struct Binding {
     /// Option on a Mac, Alt elsewhere.
     pub alt: bool,
     /// The egui key for `code`. `None` for a numpad key: egui-winit reports
-    /// numpad digits as the main-row digits, so a numpad binding cannot be told
-    /// from the digit's own and is dropped.
+    /// numpad digits and Enter as the main keys, so a numpad binding cannot be
+    /// told from the main key's own and is dropped.
     key: Option<egui::Key>,
 }
 
@@ -347,7 +353,9 @@ pub fn table() -> impl Iterator<Item = (Action, &'static [Binding])> {
 /// milliseconds, so a repeated key gives neither play action. Nor does it give:
 /// a value, which would run down the melody in the lengths mode; a rest, which a
 /// key held a moment too long would enter several of; a dot, a tie, a tuplet or
-/// a grace note, which it would make and take off in turn; the lengths mode; the
+/// a grace note, which it would make and take off in turn; a system or page
+/// break, for the same reason and because the Enter that answered a dialog is
+/// still down once the dialog has gone; the lengths mode; the
 /// Tuplet, Text or Tempo Mark dialog, which would open again once dismissed; or
 /// the field for lyrics or chord names, which would start over before it has the
 /// focus.
@@ -423,6 +431,7 @@ pub fn pressed(events: &[egui::Event], mac: bool, native_menu: bool) -> Vec<Acti
                         | Action::Tempo
                         | Action::Lyrics
                         | Action::ChordNames
+                        | Action::Bars(_)
                 ))
         {
             actions.push(action);

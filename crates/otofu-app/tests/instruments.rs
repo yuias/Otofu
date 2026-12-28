@@ -779,6 +779,8 @@ fn panel_keys_do_not_reach_the_page() {
     }
     click_at(&mut harness, heading);
     press(&mut harness, Key::ArrowUp);
+    harness.key_press_modifiers(Modifiers::ALT, Key::ArrowUp);
+    harness.run();
     assert_eq!(score(&harness), before);
 
     // Escape is the panel's, and the selection stays.
@@ -791,7 +793,8 @@ fn panel_keys_do_not_reach_the_page() {
     click_at(&mut harness, grip);
     let note = first_note(&harness);
     click_at(&mut harness, note);
-    press(&mut harness, Key::ArrowUp);
+    harness.key_press_modifiers(Modifiers::ALT, Key::ArrowUp);
+    harness.run();
     assert_ne!(score(&harness), before);
     assert!(harness.state().instruments_open());
 }
@@ -907,7 +910,8 @@ fn panel_closed_from_its_grip_gives_the_keys_back() {
     assert!(harness.ctx.egui_wants_keyboard_input(), "premise");
     perform(&mut harness, Action::Instruments);
     let before = harness.state().editor.doc().session().score().clone();
-    press(&mut harness, Key::ArrowUp);
+    harness.key_press_modifiers(Modifiers::ALT, Key::ArrowUp);
+    harness.run();
     assert_ne!(*harness.state().editor.doc().session().score(), before);
 }
 

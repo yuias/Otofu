@@ -183,7 +183,7 @@ fn arrow_up_moves_a_note_a_step() {
     let before = placement(&editor, note);
     let score = editor.doc().session().score().clone();
 
-    assert_eq!(editor.perform(Action::Up), Effect::Redraw);
+    assert_eq!(editor.perform(Action::PitchUp), Effect::Redraw);
     assert_eq!(degree(placement(&editor, note)), degree(before) + 1);
     // Still the one picked, now reading as what it became.
     assert_eq!(editor.picks().len(), 1);
@@ -555,7 +555,7 @@ fn a_key_with_nothing_to_act_on_does_nothing() {
     };
     let score = editor.doc().session().score().clone();
     for action in [
-        Action::Up,
+        Action::PitchUp,
         Action::Sharp,
         Action::Dot,
         Action::Stem,
@@ -2437,7 +2437,7 @@ fn grace_waits_and_says_so() {
 
     // A change of pitch or of the value chosen leaves it waiting.
     alt_g(&mut editor);
-    editor.perform(Action::Up);
+    editor.perform(Action::PitchUp);
     editor.perform(Action::Value(NoteValue::Half));
     let caret = editor.caret_line().expect("still entering");
     assert!(caret.x < after.x);
@@ -2836,7 +2836,7 @@ fn grace_offers_no_rest_and_no_dot() {
     assert_eq!(
         labels,
         [
-            Msg::HintMove,
+            Msg::HintPitch,
             Msg::HintAccidental,
             Msg::HintValue,
             Msg::HintNavigate,
@@ -2887,7 +2887,7 @@ fn a_gesture_with_nothing_to_change_leaves_the_document_saved() {
 
     editor.perform(Action::Deselect);
     editor.perform(Action::Cue);
-    editor.perform(Action::Up);
+    editor.perform(Action::PitchUp);
     editor.perform(Action::Delete);
     editor.perform(Action::Rest);
     assert!(!editor.doc().unsaved());

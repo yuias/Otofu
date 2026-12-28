@@ -13,14 +13,16 @@ export type Action =
   | 'fileInfo'
   | 'up'
   | 'down'
+  | 'pitchUp'
+  | 'pitchDown'
   | 'octaveUp'
   | 'octaveDown'
   | 'next'
   | 'previous'
   | 'nextMeasure'
   | 'previousMeasure'
-  | 'navUp'
-  | 'navDown'
+  | 'systemBreak'
+  | 'pageBreak'
   | 'sharp'
   | 'flat'
   | 'natural'
@@ -75,8 +77,9 @@ export const ALTERNATE_KEY = MAC ? '⌥' : 'Alt';
 /// arrives as `key: "Process"`.
 ///
 /// A held key gives no value, which would run down the melody in the lengths
-/// mode, no dot or tie, which it would make and take off in turn, and not the
-/// lengths mode.
+/// mode, no dot, tie or break, which it would make and take off in turn, and not
+/// the lengths mode. The Enter that answered a dialog is also still down once
+/// the dialog has gone.
 export function actionFor(event: KeyboardEvent): Action | undefined {
   const primary = MAC ? event.metaKey : event.ctrlKey;
   for (const [action, bindings] of Object.entries(BINDINGS) as [Action, Binding[]][]) {
@@ -88,7 +91,12 @@ export function actionFor(event: KeyboardEvent): Action | undefined {
         !!binding.alt === event.altKey
       ) {
         const once =
-          action.startsWith('value:') || action === 'dot' || action === 'tie' || action === 'lengths';
+          action.startsWith('value:') ||
+          action === 'dot' ||
+          action === 'tie' ||
+          action === 'lengths' ||
+          action === 'systemBreak' ||
+          action === 'pageBreak';
         if (once && event.repeat) return undefined;
         return action;
       }

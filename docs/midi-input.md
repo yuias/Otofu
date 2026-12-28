@@ -47,11 +47,11 @@ controllers are ignored.
 A melody can be played at one value and given its lengths afterwards. `M` after
 playing starts [Setting lengths](web-editor.md#setting-lengths) on the first note
 entered since entry was switched on, in the voice of the latest one, where
-nothing or just the latest note is selected. An arrow key forgets what was
-entered before it, so after one the start is the first note played since. Starting
-the mode uses this up: `M` again starts on the selection, until entry is switched
-on or something is played. The keyboard stays in use in the mode, to put a pitch
-right.
+nothing or just the latest note is selected. Moving with an arrow key forgets
+what was entered before it, so after that the start is the first note played
+since. Starting the mode uses this up: `M` again starts on the selection, until
+entry is switched on or something is played. The keyboard stays in use in the
+mode, to put a pitch right.
 
 ## The caret
 
@@ -59,13 +59,13 @@ right.
   the start of the earliest thing selected, else at the first bar of the page.
 - A click that enters a note moves the caret after it, as `0` does with its
   rest.
-- An arrow key selects as usual and moves the caret to the start of what it
-  selects; on a grace note, to the start of the note it leads to. With nothing
-  selected it starts from the caret. Right at the end of the music puts the
-  caret after the last note.
+- An arrow key without Alt selects as usual and moves the caret to the start of
+  what it selects; on a grace note, to the start of the note it leads to. With
+  nothing selected it starts from the caret. Right at the end of the music puts
+  the caret after the last note.
 - After an undo, a deletion or a change of length, the caret stands after the
-  last entered note that still exists. An arrow forgets what was entered before
-  it.
+  last entered note that still exists. An arrow that moves the selection forgets
+  what was entered before it.
 - A note that was waiting to be a grace waits again when an undo takes out the
   note that took it, and the caret stands at its start.
 - In a part view, the caret stays if its part is shown.

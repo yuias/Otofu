@@ -204,7 +204,7 @@ pub fn hints(held: &Held, entering: Option<bool>, mode: Option<EntryMode>, mac: 
         });
         return hints;
     }
-    let move_by = hint(&[Action::Up, Action::Down], Msg::HintMove);
+    let pitch = hint(&[Action::PitchUp, Action::PitchDown], Msg::HintPitch);
     let accidental = hint(
         &[Action::Sharp, Action::Flat, Action::Natural],
         Msg::HintAccidental,
@@ -214,14 +214,12 @@ pub fn hints(held: &Held, entering: Option<bool>, mode: Option<EntryMode>, mac: 
         let mut hints = if held.notes.is_empty() {
             Vec::new()
         } else {
-            vec![move_by, accidental]
+            vec![pitch, accidental]
         };
         hints.extend([values, navigate, delete]);
         hints
     } else if !held.notes.is_empty() {
-        vec![
-            move_by, accidental, stem, values, dot, navigate, delete, rest,
-        ]
+        vec![pitch, accidental, stem, values, dot, navigate, delete, rest]
     } else if !held.chords.is_empty() {
         vec![stem, values, dot, navigate, delete, rest]
     } else if !held.rests.is_empty() {
