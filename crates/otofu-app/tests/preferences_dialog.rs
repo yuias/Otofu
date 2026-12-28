@@ -16,7 +16,7 @@ use otofu_app::{
     actions::Action,
     assets::Fonts,
     i18n::{Locale, Msg, tr},
-    prefs::{FontChoice, Language, Prefs, Theme as ThemeChoice},
+    prefs::{FontChoice, InstrumentNames, Language, Prefs, Theme as ThemeChoice},
     style,
 };
 use reference::HarnessExt;
@@ -182,6 +182,84 @@ fn font_change_applies_and_cancel_restores() {
     harness.run();
     assert!(!harness.state().dialog_open());
     assert_eq!(harness.state().prefs.font, FontChoice::System);
+}
+
+/// What the choice of the language of names reads.
+fn names_choice(harness: &Harness<'_, App>) -> String {
+    harness
+        .get_by_role_and_label(Role::ComboBox, tr(Msg::NamesLanguage))
+        .value()
+        .unwrap()
+}
+
+fn choose_names(harness: &mut Harness<'_, App>, choice: &str) {
+    harness
+        .get_by_role_and_label(Role::ComboBox, tr(Msg::NamesLanguage))
+        .click();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::MenuItem, choice)
+        .click();
+    harness.run();
+}
+
+#[test]
+fn the_language_of_instrument_names_is_kept_and_cancel_restores_it() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut harness = window(Theme::Light, Language::English, &fonts);
+    assert_eq!(harness.state().prefs.names, InstrumentNames::Interface);
+    assert_eq!(names_choice(&harness), tr(Msg::NamesInterface));
+
+    choose_names(&mut harness, "Italiano");
+    assert_eq!(harness.state().prefs.names, InstrumentNames::Italian);
+    harness.get_by_label(tr(Msg::InfoOk)).click();
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    assert_eq!(harness.state().prefs.names, InstrumentNames::Italian);
+
+    let ctx = harness.ctx.clone();
+    harness.state_mut().perform(&ctx, Action::Preferences);
+    harness.run();
+    assert_eq!(names_choice(&harness), "Italiano");
+    choose_names(&mut harness, "日本語");
+    harness.get_by_label(tr(Msg::InfoCancel)).click();
+    harness.run();
+    assert_eq!(harness.state().prefs.names, InstrumentNames::Italian);
+    // The window's language is a choice of its own.
+    assert_eq!(harness.state().prefs.language, Language::English);
+}
+
+#[test]
+fn enter_on_the_choice_of_names_opens_it_and_answers_nothing() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut harness = window(Theme::Light, Language::English, &fonts);
+    harness
+        .get_by_role_and_label(Role::ComboBox, tr(Msg::NamesLanguage))
+        .focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.state().dialog_open());
+    harness.get_by_role_and_label(Role::MenuItem, "Italiano");
+}
+
+/// The part of the score the window starts with is what later ones follow.
+#[test]
+fn the_score_the_app_starts_with_is_named_by_the_setting() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    Locale::En.set();
+    let app = App::new(
+        fonts,
+        Prefs {
+            names: InstrumentNames::Italian,
+            ..Prefs::default()
+        },
+    );
+    let score = app.editor.doc().session().score();
+    assert_eq!(score.part_name(0), "Pianoforte");
 }
 
 #[test]

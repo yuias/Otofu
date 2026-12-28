@@ -199,9 +199,9 @@ pub struct App {
 
 impl App {
     pub fn new(fonts: Fonts, prefs: Prefs) -> Self {
-        // Its name is what later ones follow, so it is in the interface's language.
+        // Its name is what later ones follow.
         let blank = NewDocument {
-            names: new_score::interface_names(),
+            names: prefs.names.language(),
             ..NewDocument::default()
         };
         let editor = Editor::new(Doc::new_blank(&blank, &fonts));
@@ -603,7 +603,10 @@ impl App {
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            Job::Leave(Leave::New) => self.form = Some(Form::NewScore),
+            Job::Leave(Leave::New) => {
+                self.new_score.open(self.prefs.names);
+                self.form = Some(Form::NewScore);
+            }
             Job::Leave(Leave::Open) => {
                 let formats = otofu_formats::all();
                 let documents = ["otofu", "json"];
@@ -701,7 +704,8 @@ impl App {
         // takes it back as one step. Escape is the field's own: egui drops the
         // focus on it before this runs, and the field abandons the edit.
         if action != Action::Select {
-            self.instruments.commit(&mut self.editor);
+            self.instruments
+                .commit(&mut self.editor, self.prefs.names.language());
             self.editor.commit_text();
             if self.editor.take_redraw() {
                 self.page.invalidate();
@@ -846,7 +850,8 @@ impl eframe::App for App {
         // sends the request itself.
         if ctx.input(|input| input.viewport().close_requested()) {
             // A name still in its field is an edit to ask about too.
-            self.instruments.commit(&mut self.editor);
+            self.instruments
+                .commit(&mut self.editor, self.prefs.names.language());
             if !self.closing && self.editor.doc().unsaved() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.ask.get_or_insert(Ask::Unsaved(Leave::Close));
@@ -1014,7 +1019,9 @@ impl eframe::App for App {
         // Before the page, which takes the room the panel leaves.
         let takes_escape =
             self.ask.is_none() && self.form.is_none() && !self.popup_open && !self.sounds.is_open();
-        self.instruments.show(ui, &mut self.editor, takes_escape);
+        let names = self.prefs.names.language();
+        self.instruments
+            .show(ui, &mut self.editor, takes_escape, names);
         if self.editor.take_redraw() {
             self.page.invalidate();
             ui.ctx().request_repaint();
@@ -1084,6 +1091,8 @@ impl eframe::App for App {
                     // Unsaved edits were asked about before the dialog opened,
                     // and nothing could be edited behind it since.
                     self.close_playback();
+                    // Only now: what Cancel leaves is no choice made.
+                    self.prefs.names = self.new_score.names;
                     self.editor = Editor::new(Doc::new_blank(&settings, &self.fonts));
                     self.page.invalidate();
                     true

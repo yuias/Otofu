@@ -5,7 +5,7 @@ mod reference;
 mod ui_font;
 
 use eframe::egui::{
-    self, Event, ImeEvent, Key, Modifiers, Theme,
+    self, Event, ImeEvent, Key, Modifiers, PointerButton, Theme,
     accesskit::{Role, Toggled},
     vec2,
 };
@@ -25,15 +25,15 @@ use otofu_app::{
     editor::Editor,
     i18n::{Locale, Msg, tr, trf},
     menu::{self, Entry},
-    prefs::{PdfExport, Prefs},
+    prefs::{InstrumentNames, PdfExport, Prefs},
     style,
 };
 use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_model::{
-    Beats, Chord, Command, Direction, DirectionAlign, DirectionKind, Duration, Event as Music,
-    Instrument, MeasureAttributes, NameLanguage, NoteValue, Pitch, Placement, Step, TimeSignature,
-    TimeSymbol, TupletRatio,
+    Beats, Chord, Command, Direction, DirectionAlign, DirectionKind, Duration, Ensemble,
+    Event as Music, Instrument, MeasureAttributes, NameLanguage, NoteValue, Pitch, Placement, Step,
+    TimeSignature, TimeSymbol, TupletRatio,
 };
 use otofu_session::{KeyEvent, NewDocument};
 use reference::HarnessExt;
@@ -51,12 +51,16 @@ fn fonts() -> Option<Fonts> {
     }
 }
 
-fn harness(theme: Theme, _fonts: &Fonts) -> Harness<'static, App> {
+fn harness(theme: Theme, fonts: &Fonts) -> Harness<'static, App> {
+    sized(theme, WINDOW, fonts)
+}
+
+fn sized(theme: Theme, size: egui::Vec2, _fonts: &Fonts) -> Harness<'static, App> {
     let ui_fonts = ui_font::ui_font().expect("checked where the fonts were loaded");
     let app_fonts = Fonts::load().expect("the fonts loaded above");
     Locale::En.set();
     let mut harness = Harness::builder()
-        .with_size(WINDOW)
+        .with_size(size)
         .with_pixels_per_point(2.0)
         .with_theme(theme)
         .with_context_setup(move |ctx| style::install(ctx, &ui_fonts))
@@ -95,6 +99,66 @@ fn type_into(harness: &mut Harness<'_, App>, name: &str, text: &str) {
         field(harness, name).type_text(text);
     }
     harness.run();
+}
+
+/// Picks a row of the list of what to write for, scrolled into view first.
+fn choose(harness: &mut Harness<'_, App>, name: &str) {
+    harness
+        .get_by_role_and_label(Role::RadioButton, name)
+        .scroll_to_me();
+    harness.run();
+    click(harness, Role::RadioButton, name);
+}
+
+fn click(harness: &mut Harness<'_, App>, role: Role, name: &str) {
+    harness.get_by_role_and_label(role, name).click();
+    harness.run();
+}
+
+fn press(harness: &mut Harness<'_, App>, key: Key) {
+    harness.key_press(key);
+    harness.run();
+}
+
+fn type_text(harness: &mut Harness<'_, App>, text: &str) {
+    harness.event(Event::Text(text.to_owned()));
+    harness.run();
+}
+
+/// The instruments the dialog lists for the score, from the top.
+fn listed(harness: &Harness<'_, App>) -> Vec<String> {
+    harness
+        .query_all_by_role(Role::ListItem)
+        .map(|row| row.accesskit_node().label().unwrap().to_owned())
+        .collect()
+}
+
+fn chosen(harness: &Harness<'_, App>, name: &str) -> bool {
+    harness
+        .get_by_role_and_label(Role::RadioButton, name)
+        .accesskit_node()
+        .toggled()
+        == Some(Toggled::True)
+}
+
+/// What the dialog's choice of the language of names reads.
+fn names_choice(harness: &Harness<'_, App>) -> String {
+    harness
+        .get_by_role_and_label(Role::ComboBox, tr(Msg::NamesLanguage))
+        .value()
+        .unwrap()
+}
+
+fn choose_names(harness: &mut Harness<'_, App>, choice: &str) {
+    click(harness, Role::ComboBox, tr(Msg::NamesLanguage));
+    click(harness, Role::MenuItem, choice);
+}
+
+fn part_names(harness: &Harness<'_, App>) -> Vec<String> {
+    let score = harness.state().editor.doc().session().score();
+    (0..score.parts.len())
+        .map(|at| score.part_name(at))
+        .collect()
 }
 
 fn score_json(harness: &Harness<'_, App>) -> String {
@@ -144,10 +208,7 @@ fn new_score_clamps_and_builds_the_document() {
     let mut harness = harness(Theme::Light, &fonts);
     open(&mut harness, Action::New);
     assert!(harness.state().dialog_open());
-    harness
-        .get_by_role_and_label(Role::RadioButton, tr(Msg::InstrumentTreble))
-        .click();
-    harness.run();
+    choose(&mut harness, tr(Msg::InstrumentTreble));
     type_into(&mut harness, tr(Msg::NewBeats), "99");
     type_into(&mut harness, tr(Msg::NewUnit), "8");
     type_into(&mut harness, tr(Msg::NewMeasures), "12");
@@ -190,10 +251,7 @@ fn new_score_cancel_leaves_nothing() {
     let before = score_json(&harness);
 
     open(&mut harness, Action::New);
-    harness
-        .get_by_role_and_label(Role::RadioButton, tr(Msg::InstrumentBass))
-        .click();
-    harness.run();
+    choose(&mut harness, tr(Msg::InstrumentBass));
     type_into(&mut harness, tr(Msg::NewMeasures), "40");
     harness.get_by_label(tr(Msg::NewCancel)).click();
     harness.run();
@@ -273,17 +331,448 @@ fn new_score_list_closes_before_the_dialog_does() {
 }
 
 #[test]
+fn new_score_offers_the_ensembles() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    open(&mut harness, Action::New);
+
+    let mut names: Vec<&str> = Ensemble::all()
+        .iter()
+        .map(|ensemble| ensemble.names[0])
+        .collect();
+    assert_eq!(names.len(), 13);
+    names.extend([
+        tr(Msg::InstrumentTreble),
+        tr(Msg::InstrumentBass),
+        tr(Msg::NewChoose),
+    ]);
+    // Piano first and chosen, and the rest from the top as listed. Picking is
+    // below the scrolled rows, in sight without scrolling.
+    let tops: Vec<f32> = names
+        .iter()
+        .map(|name| {
+            harness
+                .get_by_role_and_label(Role::RadioButton, name)
+                .rect()
+                .top()
+        })
+        .collect();
+    assert!(tops[..15].is_sorted_by(|a, b| a < b), "{tops:?}");
+    assert!(tops[15] < WINDOW.y);
+    assert!(chosen(&harness, "Piano"));
+    assert_eq!(
+        names.iter().filter(|name| chosen(&harness, name)).count(),
+        1
+    );
+    assert_eq!(listed(&harness), ["Piano"]);
+
+    // What the chosen row stands for is listed beside it.
+    choose(&mut harness, "Piano Trio");
+    assert_eq!(listed(&harness), ["Violin", "Cello", "Piano"]);
+    choose(&mut harness, "Orchestra");
+    assert_eq!(listed(&harness).len(), 24);
+}
+
+#[test]
+fn new_score_creates_a_quartet() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    open(&mut harness, Action::New);
+    choose(&mut harness, "String Quartet");
+    click(&mut harness, Role::Button, tr(Msg::NewCreate));
+    assert!(!harness.state().dialog_open());
+    assert_eq!(
+        part_names(&harness),
+        ["Violin I", "Violin II", "Viola", "Cello"]
+    );
+    let score = harness.state().editor.doc().session().score();
+    // A bracket over the four, and one over the violins inside it.
+    let mut spans: Vec<(usize, usize)> = score
+        .groups
+        .iter()
+        .map(|group| (group.first, group.end))
+        .collect();
+    spans.sort_unstable();
+    assert_eq!(spans, [(0, 2), (0, 4)]);
+}
+
+#[test]
+fn new_score_takes_chosen_instruments() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    open(&mut harness, Action::New);
+    choose(&mut harness, "Flute and Piano");
+    // Picking starts from the ensemble, with the search ready.
+    click(&mut harness, Role::RadioButton, tr(Msg::NewChoose));
+    assert_eq!(listed(&harness), ["Flute", "Piano"]);
+    assert!(field(&harness, tr(Msg::PartsSearch)).is_focused());
+
+    // Enter adds and stays; each goes to its place in the score.
+    for text in ["cello", "violin"] {
+        type_text(&mut harness, text);
+        press(&mut harness, Key::Enter);
+    }
+    assert!(harness.state().dialog_open());
+    assert_eq!(listed(&harness), ["Flute", "Violin", "Cello", "Piano"]);
+
+    // One click adds none, a double click one: two of an instrument.
+    click(&mut harness, Role::MenuItem, "Violin");
+    assert_eq!(listed(&harness).len(), 4);
+    let row = harness
+        .get_by_role_and_label(Role::MenuItem, "Violin")
+        .rect()
+        .center();
+    // Past the time of a double click since the click above.
+    harness.step();
+    harness.step();
+    // Both clicks in one frame: the harness gives each queued event a frame of
+    // its own, which takes longer than a double click may.
+    for pressed in [true, false, true, false] {
+        harness.input_mut().events.push(Event::PointerButton {
+            pos: row,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    harness.run();
+    assert_eq!(
+        listed(&harness),
+        ["Flute", "Violin", "Violin", "Cello", "Piano"]
+    );
+
+    // Move and remove.
+    click(&mut harness, Role::ListItem, "Piano");
+    click(&mut harness, Role::Button, tr(Msg::PartsUp));
+    assert_eq!(
+        listed(&harness),
+        ["Flute", "Violin", "Violin", "Piano", "Cello"]
+    );
+    click(&mut harness, Role::Button, tr(Msg::PartsDown));
+    click(&mut harness, Role::Button, tr(Msg::PartsDown));
+    click(
+        &mut harness,
+        Role::Button,
+        &trf(Msg::PartsRemove, &[("part", "Cello")]),
+    );
+    assert_eq!(listed(&harness), ["Flute", "Violin", "Violin", "Piano"]);
+
+    // A plain staff has no place in the order, and goes last.
+    type_into(&mut harness, tr(Msg::PartsSearch), "treble");
+    press(&mut harness, Key::Enter);
+    assert_eq!(
+        listed(&harness).last().map(String::as_str),
+        Some("Treble staff")
+    );
+
+    click(&mut harness, Role::Button, tr(Msg::NewCreate));
+    assert!(!harness.state().dialog_open());
+    assert_eq!(
+        part_names(&harness),
+        ["Flute", "Violin I", "Violin II", "Piano", ""]
+    );
+}
+
+#[test]
+fn new_score_without_an_instrument_cannot_be_created() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    let before = score_json(&harness);
+    open(&mut harness, Action::New);
+    click(&mut harness, Role::RadioButton, tr(Msg::NewChoose));
+    click(
+        &mut harness,
+        Role::Button,
+        &trf(Msg::PartsRemove, &[("part", "Piano")]),
+    );
+    assert!(listed(&harness).is_empty());
+    let create = harness.get_by_role_and_label(Role::Button, tr(Msg::NewCreate));
+    assert!(create.accesskit_node().is_disabled());
+    create.click();
+    harness.run();
+    // Nor by Enter: from the list, from the search and from a field.
+    press(&mut harness, Key::Enter);
+    click(&mut harness, Role::TextInput, tr(Msg::PartsSearch));
+    press(&mut harness, Key::Enter);
+    click(&mut harness, Role::TextInput, tr(Msg::NewMeasures));
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().dialog_open());
+    assert_eq!(score_json(&harness), before);
+
+    // One added, it can be.
+    type_into(&mut harness, tr(Msg::PartsSearch), "tuba");
+    press(&mut harness, Key::Enter);
+    click(&mut harness, Role::Button, tr(Msg::NewCreate));
+    assert!(!harness.state().dialog_open());
+    assert_eq!(part_names(&harness), ["Tuba"]);
+}
+
+#[test]
+fn new_score_opens_as_it_was_left() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    open(&mut harness, Action::New);
+    choose(&mut harness, "Wind Quintet");
+    type_into(&mut harness, tr(Msg::NewMeasures), "24");
+    click(&mut harness, Role::Button, tr(Msg::NewCancel));
+
+    open(&mut harness, Action::New);
+    assert!(chosen(&harness, "Wind Quintet"));
+    assert_eq!(listed(&harness).len(), 5);
+    assert_eq!(
+        field(&harness, tr(Msg::NewMeasures)).value().as_deref(),
+        Some("24")
+    );
+
+    // So are the instruments picked, after Create too.
+    click(&mut harness, Role::RadioButton, tr(Msg::NewChoose));
+    click(
+        &mut harness,
+        Role::Button,
+        &trf(Msg::PartsRemove, &[("part", "Oboe")]),
+    );
+    let picked = listed(&harness);
+    assert_eq!(picked.len(), 4);
+    click(&mut harness, Role::Button, tr(Msg::NewCreate));
+    assert!(!harness.state().dialog_open());
+    open(&mut harness, Action::New);
+    assert!(chosen(&harness, tr(Msg::NewChoose)));
+    assert_eq!(listed(&harness), picked);
+    // The search does not take the keys from the list the dialog opens on.
+    assert!(!field(&harness, tr(Msg::PartsSearch)).is_focused());
+}
+
+#[test]
+fn new_score_is_made_by_keyboard_alone() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    open(&mut harness, Action::New);
+    // The list has the keys as the dialog opens.
+    for _ in 0..3 {
+        press(&mut harness, Key::ArrowDown);
+    }
+    assert!(chosen(&harness, "String Quartet"));
+    press(&mut harness, Key::Enter);
+    assert!(!harness.state().dialog_open());
+    assert_eq!(part_names(&harness).len(), 4);
+
+    open(&mut harness, Action::New);
+    // The arrows stop before picking.
+    for _ in 0..20 {
+        press(&mut harness, Key::ArrowDown);
+    }
+    assert!(chosen(&harness, tr(Msg::InstrumentBass)));
+    for _ in 0..20 {
+        press(&mut harness, Key::ArrowUp);
+    }
+    for _ in 0..3 {
+        press(&mut harness, Key::ArrowDown);
+    }
+    // Tab goes to picking, which Enter starts from the ensemble.
+    press(&mut harness, Key::Tab);
+    assert!(
+        harness
+            .get_by_role_and_label(Role::RadioButton, tr(Msg::NewChoose))
+            .is_focused()
+    );
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().dialog_open());
+    assert_eq!(listed(&harness), ["Violin", "Violin", "Viola", "Cello"]);
+    assert!(field(&harness, tr(Msg::PartsSearch)).is_focused());
+    // With nothing typed Enter neither adds nor creates.
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().dialog_open());
+    assert_eq!(listed(&harness).len(), 4);
+    type_text(&mut harness, "flute");
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().dialog_open());
+    assert_eq!(
+        listed(&harness),
+        ["Flute", "Violin", "Violin", "Viola", "Cello"]
+    );
+
+    // Tab goes on to what is picked, past the instruments.
+    press(&mut harness, Key::Tab);
+    assert!(
+        harness
+            .get_by_role_and_label(Role::ListBox, tr(Msg::PartsPanel))
+            .is_focused()
+    );
+    press(&mut harness, Key::ArrowDown);
+    press(&mut harness, Key::Delete);
+    assert_eq!(listed(&harness), ["Flute", "Violin", "Viola", "Cello"]);
+    // On Up, Enter moves and creates nothing, also at the end.
+    press(&mut harness, Key::Tab);
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().dialog_open());
+    assert_eq!(listed(&harness), ["Violin", "Flute", "Viola", "Cello"]);
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().dialog_open());
+
+    // On a select Enter opens the list and creates nothing.
+    harness
+        .get_by_role_and_label(Role::ComboBox, tr(Msg::NamesLanguage))
+        .focus();
+    harness.run();
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().dialog_open());
+    harness.get_by_role_and_label(Role::MenuItem, "Italiano");
+    press(&mut harness, Key::Escape);
+    assert!(harness.state().dialog_open());
+
+    // Anywhere else in the dialog it creates.
+    click(&mut harness, Role::ListItem, "Cello");
+    press(&mut harness, Key::Enter);
+    assert!(!harness.state().dialog_open());
+    assert_eq!(part_names(&harness).len(), 4);
+
+    // It opens on what was picked, which the arrows do not replace.
+    open(&mut harness, Action::New);
+    assert!(
+        harness
+            .get_by_role_and_label(Role::ListBox, tr(Msg::PartsPanel))
+            .is_focused()
+    );
+    let picked = listed(&harness);
+    press(&mut harness, Key::ArrowUp);
+    assert!(chosen(&harness, tr(Msg::NewChoose)));
+    assert_eq!(listed(&harness), picked);
+    // Escape leaves from the search field too.
+    click(&mut harness, Role::TextInput, tr(Msg::PartsSearch));
+    type_text(&mut harness, "tu");
+    press(&mut harness, Key::Escape);
+    assert!(!harness.state().dialog_open());
+}
+
+#[test]
+fn new_score_search_leaves_an_input_method_its_keys() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    open(&mut harness, Action::New);
+    click(&mut harness, Role::RadioButton, tr(Msg::NewChoose));
+    harness.event(Event::Ime(ImeEvent::Preedit {
+        text: "ちぇろ".to_owned(),
+        active_range_chars: None,
+    }));
+    harness.run();
+    // The Enter that accepts a candidate neither adds nor creates.
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().dialog_open());
+    assert_eq!(listed(&harness), ["Piano"]);
+    harness.event(Event::Ime(ImeEvent::Commit("チェロ".to_owned())));
+    harness.run();
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().dialog_open());
+    assert_eq!(listed(&harness), ["Cello", "Piano"]);
+}
+
+#[test]
+fn new_score_keys_do_not_reach_the_panel_behind_it() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    // The panel's own list stands open.
+    open(&mut harness, Action::Instruments);
+    click(&mut harness, Role::Button, tr(Msg::PartsAdd));
+    let before = score_json(&harness);
+    open(&mut harness, Action::New);
+    click(&mut harness, Role::RadioButton, tr(Msg::NewChoose));
+    type_text(&mut harness, "cello");
+    press(&mut harness, Key::Enter);
+    assert_eq!(listed(&harness), ["Cello", "Piano"]);
+    assert_eq!(score_json(&harness), before);
+}
+
+#[test]
+fn new_score_keeps_the_language_of_names_only_once_created() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    open(&mut harness, Action::New);
+    assert_eq!(names_choice(&harness), tr(Msg::NamesInterface));
+    choose_names(&mut harness, "Italiano");
+    // The lists stay in the language of the interface.
+    harness.get_by_role_and_label(Role::RadioButton, "Piano");
+    assert_eq!(listed(&harness), ["Piano"]);
+    click(&mut harness, Role::Button, tr(Msg::NewCancel));
+    assert_eq!(harness.state().prefs.names, InstrumentNames::Interface);
+
+    open(&mut harness, Action::New);
+    assert_eq!(names_choice(&harness), tr(Msg::NamesInterface));
+    choose_names(&mut harness, "Italiano");
+    press(&mut harness, Key::Escape);
+    assert!(!harness.state().dialog_open());
+    assert_eq!(harness.state().prefs.names, InstrumentNames::Interface);
+
+    open(&mut harness, Action::New);
+    choose_names(&mut harness, "Italiano");
+    choose(&mut harness, "String Quartet");
+    click(&mut harness, Role::Button, tr(Msg::NewCreate));
+    assert_eq!(harness.state().prefs.names, InstrumentNames::Italian);
+    assert_eq!(
+        part_names(&harness),
+        ["Violino I", "Violino II", "Viola", "Violoncello"]
+    );
+
+    // It opens with the setting, also one made elsewhere.
+    open(&mut harness, Action::New);
+    assert_eq!(names_choice(&harness), "Italiano");
+    click(&mut harness, Role::Button, tr(Msg::NewCancel));
+    harness.state_mut().prefs.names = InstrumentNames::Japanese;
+    open(&mut harness, Action::New);
+    assert_eq!(names_choice(&harness), "日本語");
+    click(&mut harness, Role::Button, tr(Msg::NewCreate));
+    assert_eq!(part_names(&harness)[0], "ヴァイオリン I");
+}
+
+#[test]
+fn new_score_fits_a_small_window() {
+    let Some(fonts) = fonts() else { return };
+    let small = vec2(800.0, 600.0);
+    let mut harness = sized(Theme::Light, small, &fonts);
+    open(&mut harness, Action::New);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, small);
+    let fits = |harness: &Harness<'_, App>| {
+        for node in [
+            harness.get_by_label(tr(Msg::NewTitle)),
+            harness.get_by_role_and_label(Role::Button, tr(Msg::NewCreate)),
+            harness.get_by_role_and_label(Role::Button, tr(Msg::NewCancel)),
+            harness.get_by_role_and_label(Role::ComboBox, tr(Msg::NamesLanguage)),
+            harness.get_by_role_and_label(Role::RadioButton, tr(Msg::NewChoose)),
+        ] {
+            assert!(window.contains_rect(node.rect()), "{:?}", node.rect());
+        }
+    };
+    fits(&harness);
+    // The orchestra's 24, then picking with them.
+    choose(&mut harness, "Orchestra");
+    fits(&harness);
+    click(&mut harness, Role::RadioButton, tr(Msg::NewChoose));
+    assert_eq!(listed(&harness).len(), 24);
+    fits(&harness);
+    for name in [tr(Msg::PartsUp), tr(Msg::PartsDown)] {
+        let button = harness.get_by_role_and_label(Role::Button, name);
+        assert!(window.contains_rect(button.rect()), "{:?}", button.rect());
+    }
+}
+
+#[test]
 fn new_score_dialog_looks_right() {
     let Some(fonts) = fonts() else { return };
     let mut results = SnapshotResults::new();
-    for (theme, name) in [
-        (Theme::Light, "new_score_light"),
-        (Theme::Dark, "new_score_dark"),
-    ] {
+    for (theme, name) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
         let mut harness = harness(theme, &fonts);
         open(&mut harness, Action::New);
         settle(&mut harness);
-        harness.snapshot_or_create(name);
+        harness.snapshot_or_create(format!("new_score_{name}"));
+        results.extend(harness.take_snapshot_results());
+
+        // Picking, in the smallest window thought of.
+        let mut harness = sized(theme, vec2(800.0, 600.0), &fonts);
+        open(&mut harness, Action::New);
+        choose(&mut harness, "String Quartet");
+        click(&mut harness, Role::RadioButton, tr(Msg::NewChoose));
+        type_text(&mut harness, "fl");
+        settle(&mut harness);
+        harness.snapshot_or_create(format!("new_score_choose_{name}"));
         results.extend(harness.take_snapshot_results());
     }
 }

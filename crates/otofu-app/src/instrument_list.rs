@@ -1,5 +1,6 @@
 //! The instruments under their families with a search field: where the panel
-//! adds a part, and the menu in which a row chooses another instrument.
+//! adds a part, the menu in which a row chooses another instrument, and where
+//! File > New picks them.
 
 use eframe::egui::{
     self, Event, EventFilter, Id, Key, Modifiers, ScrollArea, TextEdit, Ui,
@@ -92,6 +93,8 @@ pub struct InstrumentList {
     focus: bool,
     /// Whether to bring the marked row into view.
     reveal: bool,
+    /// Whether Tab passes the rows by.
+    pointer_only: bool,
 }
 
 impl InstrumentList {
@@ -105,6 +108,22 @@ impl InstrumentList {
         Self::new(Id::unique("instruments_choose"), true, current)
     }
 
+    /// The list of File > New, which does not take the focus as it is shown.
+    /// Its ids are its own: the panel's list may stand open behind the dialog.
+    pub fn in_dialog() -> Self {
+        Self {
+            focus: false,
+            // Tab goes on to what is picked, not through every instrument.
+            pointer_only: true,
+            ..Self::new(Id::unique("instruments_new"), false, None)
+        }
+    }
+
+    /// Gives the search field the focus at the next frame shown.
+    pub fn focus(&mut self) {
+        self.focus = true;
+    }
+
     fn new(field: Id, menu: bool, current: Option<Instrument>) -> Self {
         Self {
             field,
@@ -114,6 +133,7 @@ impl InstrumentList {
             current,
             focus: true,
             reveal: true,
+            pointer_only: false,
         }
     }
 
@@ -219,6 +239,7 @@ impl InstrumentList {
                     let item = MenuItem {
                         label: row.name(language),
                         highlighted: self.marked == Some(instrument),
+                        pointer_only: self.pointer_only,
                         ..MenuItem::default()
                     };
                     let response = menu_item(ui, &item);

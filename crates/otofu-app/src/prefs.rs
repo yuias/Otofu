@@ -1,9 +1,15 @@
 //! What the user chose and the app remembers between runs.
 
 use eframe::{Storage, egui};
+use otofu_model::NameLanguage;
 use serde::{Deserialize, Serialize};
 
-use crate::{i18n::Locale, style, ui_font::UiFont};
+use crate::{
+    dialogs::new_score::interface_names,
+    i18n::{Locale, Msg, tr},
+    style,
+    ui_font::UiFont,
+};
 
 const KEY: &str = "otofu.prefs";
 
@@ -63,6 +69,46 @@ impl Language {
     pub fn apply(self, ctx: &egui::Context) {
         Locale::initial(self.stored()).set();
         ctx.request_repaint();
+    }
+}
+
+/// The language the names of instruments are put into a score in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum InstrumentNames {
+    /// That of the window's words, followed as it changes.
+    #[default]
+    Interface,
+    English,
+    Japanese,
+    Italian,
+}
+
+impl InstrumentNames {
+    pub const ALL: [Self; 4] = [
+        Self::Interface,
+        Self::English,
+        Self::Japanese,
+        Self::Italian,
+    ];
+
+    pub fn language(self) -> NameLanguage {
+        match self {
+            Self::Interface => interface_names(),
+            Self::English => NameLanguage::English,
+            Self::Japanese => NameLanguage::Japanese,
+            Self::Italian => NameLanguage::Italian,
+        }
+    }
+
+    /// What the choice is called: a language by its own name, as in the
+    /// choice of the window's.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Interface => tr(Msg::NamesInterface),
+            Self::English => "English",
+            Self::Japanese => "日本語",
+            Self::Italian => "Italiano",
+        }
     }
 }
 
@@ -220,6 +266,7 @@ impl PdfExport {
 pub struct Prefs {
     pub theme: Theme,
     pub language: Language,
+    pub names: InstrumentNames,
     pub font: FontChoice,
     pub paper: Paper,
     pub palette: Placement,
@@ -237,6 +284,7 @@ impl Default for Prefs {
         Self {
             theme: Theme::default(),
             language: Language::default(),
+            names: InstrumentNames::default(),
             font: FontChoice::default(),
             paper: Paper::default(),
             palette: Placement::default(),
@@ -295,6 +343,7 @@ mod tests {
         let chosen = Prefs {
             theme: Theme::Dark,
             language: Language::Japanese,
+            names: InstrumentNames::Italian,
             font: FontChoice::Family("Example Sans".to_owned()),
             paper: Paper::Warm,
             palette: Placement {

@@ -362,6 +362,34 @@ fn japanese_new_score() {
             &mut results,
             &format!("japanese_new_score_{name}"),
         );
+
+        // The orchestra's 24 picked, in the smallest window thought of.
+        let small = vec2(800.0, 600.0);
+        let mut harness = window(theme, small, &fonts, |_| {});
+        perform(&mut harness, Action::New);
+        harness
+            .get_by_role_and_label(Role::RadioButton, "オーケストラ")
+            .scroll_to_me();
+        harness.run();
+        click_button(&mut harness, Role::RadioButton, "オーケストラ");
+        click_button(&mut harness, Role::RadioButton, tr(Msg::NewChoose));
+        harness.event(Event::Text("ふる".to_owned()));
+        harness.run();
+        assert_eq!(harness.query_all_by_role(Role::ListItem).count(), 24);
+        for node in [
+            harness.get_by_label(tr(Msg::NewTitle)),
+            harness.get_by_role_and_label(Role::Button, tr(Msg::NewCreate)),
+            harness.get_by_role_and_label(Role::ComboBox, tr(Msg::NamesLanguage)),
+        ] {
+            let window = egui::Rect::from_min_size(Pos2::ZERO, small);
+            assert!(window.contains_rect(node.rect()), "{:?}", node.rect());
+        }
+        settle(&mut harness);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_new_score_choose_{name}"),
+        );
     }
 }
 

@@ -12,7 +12,7 @@ use eframe::egui::{
     ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, accesskit::Role,
     containers::PopupCloseBehavior, pos2, vec2,
 };
-use otofu_model::Id as PartId;
+use otofu_model::{Id as PartId, NameLanguage};
 use otofu_session::{PartEdit, PartRow};
 
 use crate::{
@@ -122,20 +122,26 @@ impl Panel {
     }
 
     /// Puts what is typed in a name field into the score, before anything
-    /// else is done with it.
-    pub fn commit(&mut self, editor: &mut Editor) {
+    /// else is done with it. `names` is the setting for the language of names.
+    pub fn commit(&mut self, editor: &mut Editor, names: NameLanguage) {
         let Some(draft) = self.draft.take() else {
             return;
         };
         if draft.revision == editor.doc().session().revision() {
-            editor.rename_part(draft.part, draft.short, &draft.text, interface_names());
+            editor.rename_part(draft.part, draft.short, &draft.text, names);
         }
     }
 
     /// Draws the panel if it is open, and applies what was asked in it. Call it
     /// after the bars and before the page, which takes the room it leaves.
     /// `takes_escape` is false while something over the window has that key.
-    pub fn show(&mut self, ui: &mut Ui, editor: &mut Editor, takes_escape: bool) {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        editor: &mut Editor,
+        takes_escape: bool,
+        names: NameLanguage,
+    ) {
         if !self.open {
             return;
         }
@@ -219,7 +225,6 @@ impl Panel {
         }
         // A name being left is put in before what was pressed to leave it.
         asked.sort_by_key(|asked| matches!(asked, Asked::Edit(_)));
-        let names = interface_names();
         for asked in asked {
             let done = match asked {
                 Asked::Rename(part, short, text) => editor.rename_part(part, short, &text, names),

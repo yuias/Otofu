@@ -24,15 +24,15 @@ use otofu_app::{
     assets::Fonts,
     i18n::{Locale, Msg, tr, trf},
     menu::{Entry, Kind, context},
-    prefs::Prefs,
+    prefs::{InstrumentNames, Prefs},
     style,
 };
 use otofu_document::Document;
 use otofu_drawlist::{DrawItem, Point};
 use otofu_engrave::EngraveOptions;
 use otofu_model::{
-    Chord, Duration, Event as Note, Instrument, Measure, NoteValue, Part, Pitch, Rest, Score,
-    Staff, Step, Voice,
+    Chord, Duration, Event as Note, Instrument, Measure, NameLanguage, NoteValue, Part, Pitch,
+    Rest, Score, Staff, Step, Voice,
 };
 use otofu_session::{NewDocument, View};
 use reference::HarnessExt;
@@ -274,6 +274,54 @@ fn open_list(harness: &mut Harness<'_, App>) {
 
 fn row_of(msg: Msg, part: &str) -> String {
     trf(msg, &[("part", part)])
+}
+
+/// Adds a flute from the panel with the setting for names at `setting`, to a
+/// score as File > New makes it, and says what the parts are then called.
+fn names_after_adding(
+    instrument: Instrument,
+    names: NameLanguage,
+    setting: InstrumentNames,
+) -> Option<Vec<String>> {
+    let held = NewDocument {
+        instruments: vec![instrument],
+        names,
+        ..NewDocument::default()
+    };
+    let mut harness = window(Some(held.document().score), Theme::Light, WINDOW)?;
+    harness.state_mut().prefs.names = setting;
+    perform(&mut harness, Action::Instruments);
+    open_list(&mut harness);
+    type_text(&mut harness, "flute");
+    press(&mut harness, Key::Enter);
+    Some(self::names(&harness))
+}
+
+#[test]
+fn panel_names_by_the_setting_where_a_score_has_no_names() {
+    let staff = Instrument::TrebleStaff;
+    for (setting, expected) in [
+        (InstrumentNames::Italian, "Flauto"),
+        (InstrumentNames::Japanese, "フルート"),
+        (InstrumentNames::Interface, "Flute"),
+    ] {
+        let Some(names) = names_after_adding(staff, NameLanguage::English, setting) else {
+            return;
+        };
+        assert_eq!(names[1], expected, "{setting:?}: {names:?}");
+    }
+}
+
+#[test]
+fn panel_follows_the_names_a_score_has_over_the_setting() {
+    let Some(names) = names_after_adding(
+        Instrument::Violin,
+        NameLanguage::Japanese,
+        InstrumentNames::Italian,
+    ) else {
+        return;
+    };
+    assert_eq!(names, ["フルート", "ヴァイオリン"]);
 }
 
 #[test]

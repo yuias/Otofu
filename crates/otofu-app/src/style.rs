@@ -7,8 +7,9 @@ use std::sync::{Arc, LazyLock};
 
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Event, FontData, FontDefinitions, FontFamily, FontId,
-    Frame, Galley, ImeEvent, Key, Layout, Margin, Modal, Painter, Rect, Response, RichText, Sense,
-    Shadow, Stroke, StrokeKind, Style, TextStyle, Theme, Tooltip, Ui, Vec2, WidgetInfo,
+    Frame, Galley, ImeEvent, Key, Layout, Margin, Modal, Modifiers, Painter, Rect, Response,
+    RichText, Sense, Shadow, Stroke, StrokeKind, Style, TextStyle, Theme, Tooltip, Ui, Vec2,
+    WidgetInfo,
     accesskit::Role,
     containers::{
         PopupCloseBehavior,
@@ -564,7 +565,14 @@ pub fn tip(tooltip: Tooltip<'_>, label: &str, keys: &[&str]) {
 fn dialog_button(ui: &mut Ui, text: &str, keys: &[&str], primary: bool) -> Response {
     let p = palette_of(ui);
     let (font, text_ink) = if primary {
-        (semibold(13.0), p.on_accent)
+        (
+            semibold(13.0),
+            if ui.is_enabled() {
+                p.on_accent
+            } else {
+                p.faint
+            },
+        )
     } else {
         (regular(13.0), ink(ui, p.muted))
     };
@@ -573,7 +581,10 @@ fn dialog_button(ui: &mut Ui, text: &str, keys: &[&str], primary: bool) -> Respo
         .iter()
         .map(|key| keycap_galley(ui, key, text_ink))
         .collect();
-    let (_, edge, _) = keycap_colours(p, KeycapOn::PrimaryButton);
+    let (_, mut edge, _) = keycap_colours(p, KeycapOn::PrimaryButton);
+    if !ui.is_enabled() {
+        edge = p.border;
+    }
     let keys_width = match caps.len() {
         0 => 0.0,
         n => 8.0 + 2.0 * (n - 1) as f32 + caps.iter().map(|cap| keycap_width(cap)).sum::<f32>(),
@@ -585,7 +596,8 @@ fn dialog_button(ui: &mut Ui, text: &str, keys: &[&str], primary: bool) -> Respo
     let enabled = ui.is_enabled();
     let painter = opaque(ui);
     let fill = match (primary, response.hovered() && enabled) {
-        (true, _) => p.accent,
+        (true, _) if enabled => p.accent,
+        (true, _) => p.well,
         (false, true) => p.item_hover,
         (false, false) => Color32::TRANSPARENT,
     };
@@ -615,6 +627,14 @@ pub fn text_button(ui: &mut Ui, text: &str) -> Response {
 /// A dialog's main button, in `--accent`. `keys` are the keycaps it shows.
 pub fn primary_button(ui: &mut Ui, text: &str, keys: &[&str]) -> Response {
     dialog_button(ui, text, keys, true)
+}
+
+/// Enter on a focused control of a sheet opens or presses it, and is no answer
+/// to the dialog.
+pub fn keep_enter(ui: &Ui, response: &Response) {
+    if response.has_focus() {
+        ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
+    }
 }
 
 /// What a sheet dialog was answered with. The scrim and Escape cancel it;
@@ -659,10 +679,12 @@ pub fn sheet_with<T>(
     leading: impl FnOnce(&mut Ui) -> bool,
     content: impl FnOnce(&mut Ui) -> T,
 ) -> Sheet<T> {
-    sheet_sized(ctx, id, 520.0, text, composing, leading, content)
+    sheet_sized(ctx, id, 520.0, text, composing, leading, |_| true, content)
 }
 
-/// [`sheet_with`] at most `most` points wide.
+/// [`sheet_with`] at most `most` points wide. While `ready` is false for what
+/// `content` answered, the main button is off and Enter does not submit.
+#[allow(clippy::too_many_arguments)]
 pub fn sheet_sized<T>(
     ctx: &egui::Context,
     id: &'static str,
@@ -670,6 +692,7 @@ pub fn sheet_sized<T>(
     text: &SheetText<'_>,
     composing: &mut bool,
     leading: impl FnOnce(&mut Ui) -> bool,
+    ready: impl FnOnce(&T) -> bool,
     content: impl FnOnce(&mut Ui) -> T,
 ) -> Sheet<T> {
     let p = palette(ctx.theme() == egui::Theme::Dark);
@@ -690,6 +713,7 @@ pub fn sheet_sized<T>(
         });
     });
     let mut clicked = (false, false, false);
+    let mut off = false;
     let modal = Modal::new(egui::Id::unique(id))
         .backdrop_color(p.scrim)
         .frame(dialog_frame(&ctx.global_style()))
@@ -708,9 +732,14 @@ pub fn sheet_sized<T>(
                 }
             });
             let inner = content(ui);
+            off = !ready(&inner);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                clicked.1 = primary_button(ui, text.submit, &["\u{21b5}"]).clicked();
+                clicked.1 = ui
+                    .add_enabled_ui(!off, |ui| {
+                        primary_button(ui, text.submit, &["\u{21b5}"]).clicked()
+                    })
+                    .inner;
                 clicked.0 = text_button(ui, text.cancel).clicked();
                 // What is left of the row, from its left edge.
                 clicked.2 = ui
@@ -729,7 +758,7 @@ pub fn sheet_sized<T>(
     Sheet {
         inner: modal.inner,
         cancelled,
-        submitted: clicked.1 || (enter && !cancelled),
+        submitted: clicked.1 || (enter && !cancelled && !off),
         leading: clicked.2,
     }
 }
@@ -909,13 +938,20 @@ pub struct MenuItem<'a> {
     pub submenu: bool,
     /// The row the arrow keys stand on, which Enter chooses.
     pub highlighted: bool,
+    /// Tab passes the row by, in a list that is moved through by the arrows.
+    pub pointer_only: bool,
 }
 
 pub fn menu_item(ui: &mut Ui, item: &MenuItem) -> Response {
     let p = palette_of(ui);
     let enabled = ui.is_enabled() && !item.disabled;
+    let sense = if item.pointer_only {
+        Sense::CLICK
+    } else {
+        Sense::click()
+    };
     let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), MENU_ITEM_HEIGHT), Sense::click());
+        ui.allocate_exact_size(vec2(ui.available_width(), MENU_ITEM_HEIGHT), sense);
     if item.highlighted {
         response.widget_info(|| WidgetInfo::selected(Role::MenuItem, enabled, true, item.label));
     } else {

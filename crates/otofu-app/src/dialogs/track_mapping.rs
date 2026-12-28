@@ -282,6 +282,7 @@ pub fn show(ctx: &Context, wanted: &mut Wanted) -> Option<Outcome> {
             }
             false
         },
+        |_| true,
         |ui| {
             let p = palette_of(ui);
             let across = ui.available_width();

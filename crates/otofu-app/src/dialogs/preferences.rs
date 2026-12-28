@@ -1,12 +1,14 @@
-//! The Settings dialog: the theme, the language, the font and whether notes
-//! sound.
+//! The Settings dialog: the theme, the language, that of the instruments'
+//! names, the font and whether notes sound.
 
-use eframe::egui::{Context, vec2};
+use eframe::egui::{Context, Response, Ui, vec2};
 
 use crate::{
     i18n::{Msg, tr},
-    prefs::{FontChoice, Language, Prefs, Theme},
-    style::{self, MenuItem, Sheet, SheetText, checkbox, menu_item, radio, select, well},
+    prefs::{FontChoice, InstrumentNames, Language, Prefs, Theme},
+    style::{
+        self, MenuItem, Sheet, SheetText, checkbox, keep_enter, menu_item, radio, select, well,
+    },
     ui_font::UiFont,
 };
 
@@ -14,6 +16,7 @@ use crate::{
 pub struct Wanted {
     theme: Theme,
     language: Language,
+    names: InstrumentNames,
     font: FontChoice,
     sound_notes: bool,
 }
@@ -23,10 +26,35 @@ impl Wanted {
         Self {
             theme: prefs.theme,
             language: prefs.language,
+            names: prefs.names,
             font: prefs.font.clone(),
             sound_notes: prefs.sound_notes,
         }
     }
+}
+
+/// The choice of the language of the instruments' names, here and in File > New.
+pub(crate) fn names_select(
+    ui: &mut Ui,
+    id: &str,
+    names: &mut InstrumentNames,
+    width: f32,
+) -> Response {
+    let response = select(ui, id, tr(Msg::NamesLanguage), names.label(), width, |ui| {
+        for choice in InstrumentNames::ALL {
+            let row = MenuItem {
+                label: choice.label(),
+                checked: *names == choice,
+                ..MenuItem::default()
+            };
+            if menu_item(ui, &row).clicked() {
+                *names = choice;
+                ui.close();
+            }
+        }
+    });
+    keep_enter(ui, &response);
+    response
 }
 
 /// Shows the dialog over the window until it is answered, and says whether it
@@ -77,6 +105,9 @@ pub fn show(ctx: &Context, wanted: &Wanted, prefs: &mut Prefs) -> bool {
                 }
             });
         });
+        well(ui, across, tr(Msg::NamesLanguage), |ui| {
+            names_select(ui, "preferences-names", &mut prefs.names, across - 28.0);
+        });
         well(ui, across, tr(Msg::AppPrefsFont), |ui| {
             let current = prefs
                 .font
@@ -122,6 +153,7 @@ pub fn show(ctx: &Context, wanted: &Wanted, prefs: &mut Prefs) -> bool {
     if cancelled {
         prefs.theme = wanted.theme;
         prefs.language = wanted.language;
+        prefs.names = wanted.names;
         prefs.font = wanted.font.clone();
         prefs.sound_notes = wanted.sound_notes;
     }
