@@ -57,7 +57,8 @@ cargo run -p otofu-cli -- new --from piece.txt -o piece.otofu
 cargo run -p otofu-cli -- edit piece.otofu -e 'bar 5' -e 'P1.2: C3/2.'
 ```
 
-Commands: `render`, `inspect`, `new`, `save`, `export`, `lint`, `fix`, `show`, `edit`, `guide`. Run
+Commands: `render`, `inspect`, `new`, `save`, `export`, `lint`, `fix`, `show`, `edit`, `guide`,
+`instruments`. Run
 `cargo run -p otofu-cli -- help <command>` for options. Layout flags are
 described in [docs/page-layout.md](docs/page-layout.md).
 

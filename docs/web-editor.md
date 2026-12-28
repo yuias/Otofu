@@ -17,7 +17,9 @@ a menu of fits and fixed sizes; 100% is the printed size at the CSS reference
 density.
 
 The picker beside the file name chooses what the editor shows: the full score
-or one part on its own. It appears only when the score has two or more parts.
+or one part on its own. It appears when the score has two or more parts, and
+stays while a part is shown on its own though the others have been removed.
+Instruments… at its foot opens the panel of [Instruments](#instruments).
 A part is a view of the score, not a copy: a note entered or changed in a part
 changes the one score, so every other view follows. A part on its own gathers
 its silent bars into multi-measure rests and is headed with its name, which
@@ -36,6 +38,9 @@ later bar of it, switch to the full score. See "A part on its own" in
 white. It changes the screen only; a PDF is always written on paper white. The
 browser remembers the choice.
 
+**View › Instrument names** chooses the language of the names put into a score;
+see [The language of names](#the-language-of-names).
+
 The palette sets what a click on the page does (select or enter, insert or
 overwrite, the value, note, rest or grace note, the voice) and switches on
 [Setting lengths](#setting-lengths), which shares a row with entering. It can be
@@ -49,9 +54,12 @@ storage, else the browser's, else English.
 
 ## Files
 
-- **File › New** asks for the instrument (piano or a single staff), key, metre,
-  number of bars and paper, and makes an empty score. Rests are not
-  consolidated, so every bar is shown for entry.
+- **File › New…** makes an empty score for an ensemble or for instruments
+  chosen one by one, with a key, a metre, a number of bars and a paper; see
+  [A new score](#a-new-score). Rests are not consolidated, so every bar is shown
+  for entry.
+- **File › Instruments…** adds, removes, moves and changes the parts of the
+  score; see [Instruments](#instruments).
 - **File › Open** opens a `.otofu` document.
 - **File › Save a copy** downloads the document under the name it was opened
   with.
@@ -86,6 +94,195 @@ The same from a terminal:
 cargo run -p otofu-cli -- new -o untitled.otofu
 cargo run -p otofu-cli -- save score.musicxml -o score.otofu
 ```
+
+`new` makes a piano, or one plain staff with `--instrument treble` or `bass`.
+Other instruments are written in a script for `new --from`; see
+[text-form.md](text-form.md).
+
+## Instruments
+
+**File › Instruments…** opens a panel at the right of the page, and closes it
+again. Instruments… at the foot of the view picker, and in the page menu of a
+part's name, does the same. The panel stays open while you work on the page, and
+when another document is opened; a reload closes it. In a window narrower than
+720 px it lies over the page. It changes the whole score, whichever view is
+shown. The desktop app has the same panel.
+
+The panel has one row for each part, from the top: a grip, the name, the short
+name, the instrument, and a button that removes the part. Below the rows are
+Add, Move up and Move down. The highlighted row, which Add, Move up and Move
+down go by, is the one last pressed or given the keyboard, else that of the part
+selected on the page.
+
+| To | Do this | What happens |
+| --- | --- | --- |
+| add a part | Add, search, then double-click or Enter | a part of rests, in the score's key and metre, goes to its place in the [order](#order) and its row is selected. The list stays open with the text selected, for the next one |
+| remove it | the × at the end of its row | the part goes, without a question. What stands over the whole score, such as tempo and rehearsal marks, repeat signs and endings, stays on the top staff. The button is off on the only part |
+| move it | drag the grip, press Move up or Move down, or press ↑ or ↓ with the grip focused | the part moves with its music, sound and settings, and what stands over the whole score stays at the top. A line shows where a dragged part will go, and nothing changes until it is dropped |
+| change its instrument | open the list in the row, which has the same search, and click one | see [Changing the instrument](#changing-the-instrument) |
+| rename it | type in the row's name or short name, then press Enter or leave the field | the printed name changes and the instrument stays, as with a double-click on the name on the page. An emptied field takes the name off |
+
+Each of these is one step to undo. Undo brings a removed part back with its page
+settings and the sound chosen for it in the desktop app.
+
+The search finds an instrument by its English, Japanese or Italian name, its
+short name, and other words that a part's name is read by. Latin letters match
+from the start of a word and Japanese anywhere; hiragana finds katakana, and
+full-width letters find half-width ones. The list is grouped by family, in the
+language of the interface. The arrow keys move in it, and the likeliest
+instrument is marked as you type, so `clarinet` and Enter gives the clarinet in
+B♭. Treble staff and Bass staff, under Staves, add a part with no name and no
+instrument.
+
+A row shows the instrument the part holds, else the one its name says, else a
+piano for a nameless part of two staves, else "No instrument".
+
+While the panel has the keyboard, only Undo, Redo and Save reach the score (and
+in the desktop app Space, outside a text field, which plays). In a half-typed
+name, Undo is the field's. Escape gives up a drag; else it closes the list that
+Add opened; else it closes the panel. What was half typed into a name is
+dropped. In a row's list of instruments it closes that list only.
+
+Adding, removing, moving or changing a part, and undoing or redoing that, ends
+note entry and [Setting lengths](#setting-lengths). Selected bars stay on their
+staves, and are no longer selected where one of those staves has gone. Where the
+part shown on its own goes, the full score is shown.
+
+### Order
+
+A part that is added goes after the last part that ranks no later than it. The
+parts already there never move by themselves. There are two orders, and within a
+family both follow the order of the list:
+
+| Order | From the top |
+| --- | --- |
+| Chamber music | voices, woodwinds, saxophones, brass, strings, plucked strings, keyboards and harp, electric bass, percussion |
+| Full score | woodwinds, saxophones, brass, percussion, keyboards and harp, plucked strings, voices, strings |
+
+The order is the one the parts stand in. Where they stand in both, it is that of
+chamber music while the score, with the new part, has fewer than 10 parts, and
+else that of a full score. Parts without an instrument are passed over. Where
+the others stand in neither order, or no part has an instrument, the new part
+goes below the selected row, or last, and so does a plain staff that is added.
+The Wind Quintet, Brass Quintet, Jazz Band and Concert Band of
+[a new score](#a-new-score) stand in neither order.
+
+### Brackets and numbers
+
+The file holds no setting for them. Before each change, what a score has exactly
+as these rules would make it follows the rules; anything else, typed by you or
+read from a file, is left as it is.
+
+**Brackets.** A bracket stands over each run of two or more adjacent parts:
+
+| The score has | Parts bracketed together |
+| --- | --- |
+| fewer than 10 parts | woodwinds, saxophones, brass, strings and percussion, taken as one |
+| 10 parts or more | woodwinds with saxophones; brass; percussion; strings |
+
+Voices have a bracket of their own in either case. Keyboards, the harp, plucked
+strings, the drum set and parts without an instrument have none, and end a run.
+Inside a bracket, a second one stands over adjacent parts of the same
+instrument, where that is fewer parts than the first holds. Barlines run through
+a bracket, except over voices.
+
+While the score's brackets are exactly these, they are made anew after each
+change. Otherwise they only grow and shrink: an added part joins a group when it
+comes to stand between two of its parts, a moved part leaves the groups it is
+moved out of and joins those it lands inside, and a group left with one part by
+a part that leaves it goes.
+
+**Numbers.** Two or more parts of one instrument are numbered from the top, in
+the name and in the short name: "Violin I" and "Violin II", "Flute 1" and "Flute
+2". Violins take Roman numbers. Moving the second violin above the first swaps
+their numbers, and a part that is left alone loses its number. The names of an
+instrument's parts follow only while every one of them is exactly the name in
+Otofu's list, in any of its three languages, with the number these rules give
+and no other printed form, as a file may give one; the short names are judged
+the same way, apart from the names. A part added to others that do not follow
+gets the name without a number. A rename runs none of these rules: what you
+typed stands, and the other parts keep their names.
+
+**A second part.** A score of one part prints no name. When a second part comes,
+the first one's name is printed, even if it was hidden. Where it has no name and
+its instrument is known, it gets the name and short name of the instrument, and
+where it has exactly that name and no short name, the short name.
+
+### Changing the instrument
+
+Choosing another instrument in a row keeps the music sounding as before, apart
+from octaves:
+
+- **Drums.** A part with notes cannot change between a percussion staff and a
+  pitched one, as from a flute to a drum set. The status line says "A part with
+  notes cannot change to or from drums. Add a new instrument instead". A part
+  without notes can change: it loses its key signatures on a percussion staff
+  and gets the score's again on a pitched one.
+- **Staves.** The part gets the new instrument's staves. From a flute to a piano,
+  the music stays on the upper staff and the lower one rests. From a piano to a
+  flute, the upper staff becomes the flute, and a lower staff with notes or
+  marks becomes a part of its own below, with its clef and no name or
+  instrument; choose those in its row. A lower staff with only rests goes. A
+  slur or other line that joins two staves that part is removed, and the status
+  line says "Slurs between the staves were removed". A note drawn on the other
+  staff goes back to its own.
+- **Transposition.** Notes, chord names and keys are written anew for the new
+  instrument.
+- **Octaves.** All the part's notes, grace notes included, move by the number of
+  octaves, up to four, that leaves the fewest outside the new instrument's
+  comfortable range: of equal choices the smallest move, and down rather than
+  up. The status line says how many, as "Tuba: moved to fit its range, octaves:
+  2". Nothing moves for Percussion, Drum Set or Synthesizer, or where the part
+  already played the instrument chosen.
+- **Clef.** The new instrument's clef stands at the start, and later clef changes
+  of the part go. Where the old and the new instrument start in the same clef,
+  the clefs stay as written, so a part that opens in another one keeps it.
+- **Name.** A name that is empty or that reads as the old instrument ("Flutes"
+  too) is replaced, with the short name. Any other name stays, with its short
+  name.
+- **Sound.** A sound chosen for the part in the desktop app is dropped, and its
+  volume stays. Undo brings the sound back.
+
+Treble staff or Bass staff chosen in a row gives the part that staff and takes
+its instrument away, and with it a name that was the instrument's.
+
+### A new score
+
+The dialog of File › New… lists these ensembles, with Piano chosen at first:
+Piano, Voice and Piano, Flute and Piano, String Quartet, Piano Trio, Wind
+Quintet, Brass Quintet, Choir (SATB), Choir and Piano, Pop Band, Jazz Band,
+Concert Band and Orchestra. Below them are Treble staff, Bass staff and Choose
+instruments…. The parts the score is to have are listed beside the choices, and
+they come with their names, brackets and numbers.
+
+Choose instruments… starts from what was chosen before it and adds the search of
+the panel: a double-click or Enter adds an instrument at its place in the
+[order](#order), or last. In the list of parts, the × or Delete removes one, and
+Move up and Move down reorder them. Create is off while the list is empty.
+
+The dialog also asks for Key, Time, Measures, Paper with its orientation, and
+Instrument names. It opens as it was left, except for Instrument names, which
+shows the setting. A language chosen there is that of the new score, and becomes
+the setting once the score is made.
+
+### The language of names
+
+**View › Instrument names** is Same as the interface (the default), English,
+日本語 or Italiano, and the browser remembers it. In the desktop app it is in
+Settings (the application menu on macOS, Edit › Preferences… elsewhere). It
+is the language of the names put into a score. The lists of instruments and
+ensembles stay in the language of the interface.
+
+Adding or changing a part in a score that already has names from Otofu's list
+follows them. A name that languages share, such as "Oboe", counts for each. The
+setting's language is used where it fits all those names, else another language
+that does. Where none fits them all, or no name is from the list, the setting is
+used. Short names tell nothing, and the file does not record a language.
+
+A name that is not printed counts too: parts added to a score of one piano named
+"Piano" get English names, whatever the setting is. The desktop app makes the
+score it starts with again when the setting changes, as long as nothing has been
+done to it. Japanese names go with the same short names as English ones.
 
 ## Drawing
 
@@ -610,9 +807,10 @@ same staff later by its length:
   score at their place in the bar, on whatever now stands there. Those marks are
   rehearsal marks, metronome marks, segno, coda, tempo words (bold and upright,
   a guitar position such as "VII" excepted, or right before their metronome
-  mark) and tempo alterations such as "rit." (italic, set above, and naming no
-  technique such as "pizz."). Words that open dashes or a bracket travel with
-  their line. A dynamic on an absorbed rest stays at its place too. A tie that would
+  mark) and tempo alterations such as "rit." (italic, set above, and naming
+  neither a technique nor a manner of playing, such as "pizz." or "dolce").
+  Words that open dashes or a bracket travel with their line. A dynamic on an
+  absorbed rest stays at its place too. A tie that would
   jump over the entered note is removed. The notes of a bar in free time are not
   taken out to be moved, so everything on them, chord names and whole-score
   marks included, goes with them.

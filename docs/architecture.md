@@ -30,6 +30,23 @@ way:
   browser's keys come from `web/src/lib/midi-input.ts`, over Web MIDI. See
   [midi-input.md](midi-input.md).
 
+## Instruments and parts
+
+The table of instruments is in `otofu-model`
+(`crates/otofu-model/src/instrument.rs`): a row for each instrument with its
+names in English, Japanese and Italian, family, clefs, transposition, General
+MIDI program, comfortable range and MusicXML sound name, and beside it the
+ensembles of a new score and the orders parts are placed in. A further language
+of names is one more column. `instrument/names.rs` reads which instrument a
+part's name says and answers the searches. A part states its instrument only
+where a source or the user did; else its name tells.
+
+Changes to the parts of a score are in `otofu-session`: `src/parts.rs` plans a
+change on a copy of the score and makes of the two scores one command, and
+`src/parts/rules.rs` places, brackets and numbers the parts. The editors and the
+text form go through the same code, but a script states its own brackets and
+numbers.
+
 ## The browser build
 
 `otofu-wasm` compiles the engine to WebAssembly and is driven from JavaScript

@@ -52,8 +52,9 @@ app on other systems have no playback and show no control for it.
   selection, when none of them is left. The line that marks where it stopped
   stays with its bar the same way. It also stops when parts are added, taken
   out or moved, or a part is given another instrument, and the next Play goes
-  on from there. A part that is renamed goes on with the instrument it has; the
-  next Play sets up the new one, unless an instrument was chosen for it.
+  on from there. A rename in the editor keeps what the part plays. Only a part
+  whose instrument nothing told before is played as its new name says, from the
+  next Play, unless an instrument was chosen for it.
 - A note sounds for half a second when it is entered, clicked or moved, with
   the instrument of its part. Entering sounds the note put in, from a
   [MIDI keyboard](midi-input.md) as from a click. A click on a
@@ -92,11 +93,14 @@ app on other systems have no playback and show no control for it.
     drum parts (below).
   - The instrument and the volume are saved with the document (not in undo, so
     undoing an edit leaves them, and a change marks the document unsaved), and
-    a recovery copy has them. A document that is opened plays with them from
-    the first Play and sounds its notes with them. A new instrument is heard
-    from the next Play and in the next note that sounds for editing, which opens
-    the instruments again; the music that plays goes on with the one it has,
-    because loading the instruments again takes a moment and cuts the notes.
+    a recovery copy has them. Changing the part's instrument in the [panel of
+    instruments](web-editor.md#instruments) drops the one chosen here and
+    keeps the volume, and Undo brings it back. A document that is opened plays
+    with them from the first Play and sounds its notes with them. A new
+    instrument is heard from the next Play and in the next note that sounds
+    for editing, which opens the instruments again; the music that plays goes
+    on with the one it has, because loading the instruments again takes a
+    moment and cuts the notes.
   - Mute and solo are not saved, do not mark the document unsaved, and last
     until another document is opened. The button of the panel shows a dot and
     its accent colour while any part is muted or soloed, also with the panel

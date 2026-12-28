@@ -150,10 +150,13 @@ they always meant. Mute, solo and the speed are not in the file.
   left for a part that is gone could otherwise be found by a part added later.
   A session does not prune its own list: it applies the routine when it
   reports and writes sounds, so an entry for a part the score lacks is kept in
-  memory and comes back with its part. No command removes a part today.
+  memory and comes back with its part, as when the removal of a part is undone
+  in an editor. A script that removes a part drops its entry.
 - **A sound change is not an edit.** It is not on the undo stack and undo and
-  redo leave it. It raises `Session::revision`, which is what makes the
-  document unsaved and due for a recovery copy, but not
+  redo leave it. The one exception is a change of a part's instrument, which
+  drops the chosen program and keeps the volume; in an editor, Undo brings the
+  program back. A sound change raises `Session::revision`, which is what makes
+  the document unsaved and due for a recovery copy, but not
   `Session::music_revision`, which playback compares to decide whether a
   performance is out of date.
 
