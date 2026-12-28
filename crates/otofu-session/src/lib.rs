@@ -35,7 +35,7 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, BeamAction, Beats, Blank, BreathShape, CaesuraShape, Chord,
     Clef, ClefShape, Command, Direction, DirectionKind, Duration, EditError, Event, EventAt,
     Fermata, Fingering, Grace, Id, Instrument, Key, Located, Measure, MeasureAttributes, Note,
-    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Rest,
+    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, PartLabel, Pitch, Rest,
     RollDirection, Score, ScoreInfo, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
     TimeSignature, Tremolo, TupletRatio, VoiceRef, read_bar_through,
 };
@@ -1528,6 +1528,9 @@ impl Session {
     /// question. The role is the other half, because an event numbers each kind
     /// of its marks in a list of its own and the source cannot tell them apart.
     ///
+    /// A part's name is answered as printed, or as [`Part::name`] has it where
+    /// it is printed over several lines, which a field cannot hold.
+    ///
     /// Answers `None` for anything that no field can stand over: a measure
     /// number and an ending are drawn from something other than a string, and
     /// a dynamic partly in the music font, so it is typed in the Text dialog.
@@ -1548,6 +1551,10 @@ impl Session {
     /// what goes in it.
     ///
     /// Empty text clears a credit or a name, which stops it being drawn at all.
+    ///
+    /// A part's name, set to what [`Session::wording`] answers, takes no
+    /// command. Set to anything else it is printed as typed, and the part keeps
+    /// the instrument that its names said, see [`Score::instrument_of`].
     /// Blank words or rehearsal mark take the direction off, since kept they
     /// would be a mark nobody can see or click. A rehearsal mark goes as
     /// [`Session::erasure`] takes it off.
@@ -1560,15 +1567,46 @@ impl Session {
                 Command::SetInfo { info }
             }
             Written::Label(_) => match self.score.locate(id)? {
-                Located::Part { part } => {
-                    let part = self.score.parts.get(part)?;
-                    let (mut name, mut abbreviation) =
-                        (part.name.clone(), part.abbreviation.clone());
-                    *label_mut(&mut name, &mut abbreviation, nth) = blank(text);
-                    Command::SetPartNames {
+                Located::Part { part: at } => {
+                    // The printed form stays for the same text.
+                    if text == self.wording(id, nth, role).unwrap_or_default() {
+                        return Some(Vec::new());
+                    }
+                    let part = self.score.parts.get(at)?;
+                    let mut label = PartLabel::of(part);
+                    // A "Bass" with no words to sing is read as the voice, but
+                    // is the string bass, as it sounds under that name.
+                    let sung = || {
+                        part.staves
+                            .iter()
+                            .flat_map(|staff| &staff.measures)
+                            .flat_map(|measure| &measure.voices)
+                            .flat_map(|voice| &voice.events)
+                            .any(|event| matches!(event, Event::Chord(chord) if !chord.lyrics.is_empty()))
+                    };
+                    label.instrument = match self.score.instrument_of(at) {
+                        Some(Instrument::Bass)
+                            if part.instrument.is_none() && part.transpose.is_none() && !sung() =>
+                        {
+                            Some(Instrument::DoubleBass)
+                        }
+                        named => named,
+                    };
+                    match nth {
+                        Part::ABBREVIATION => {
+                            label.abbreviation = blank(text);
+                            label.abbreviation_display = None;
+                            label.print_abbreviation = true;
+                        }
+                        _ => {
+                            label.name = blank(text);
+                            label.name_display = None;
+                            label.print_name = true;
+                        }
+                    }
+                    Command::SetPartLabel {
                         part: part.id,
-                        name,
-                        abbreviation,
+                        label,
                     }
                 }
                 Located::Group { group } => {
@@ -2897,7 +2935,11 @@ impl Session {
             MarkRole::PartName | MarkRole::GroupName => match self.score.locate(id)? {
                 Located::Part { part } => {
                     let part = self.score.parts.get(part)?;
-                    Written::Label(label(&part.name, &part.abbreviation, nth))
+                    let printed = label(&part.name_display, &part.abbreviation_display, nth);
+                    Written::Label(match printed {
+                        Some(text) if !text.contains('\n') => printed,
+                        _ => label(&part.name, &part.abbreviation, nth),
+                    })
                 }
                 Located::Group { group } => {
                     let group = self.score.groups.get(group)?;

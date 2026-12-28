@@ -31,8 +31,8 @@ use otofu_drawlist::Point;
 use otofu_engrave::{EngraveOptions, layout::MarkRole};
 use otofu_model::{
     Barline, Beats, Chord, Command, Direction, DirectionKind, Duration as Length, Event as Note,
-    Grace, Id, Instrument, Lyric, LyricAlign, Measure, NotePlacement, NoteValue, Part, Pitch, Rest,
-    Score, Spanner, SpannerKind, Staff, Step, Syllabic, Voice,
+    Grace, Id, Instrument, Lyric, LyricAlign, Measure, NotePlacement, NoteValue, Part, PartLabel,
+    Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, Syllabic, Voice,
 };
 use otofu_session::{Reading, View};
 use reference::HarnessExt;
@@ -2556,11 +2556,15 @@ fn a_renamed_part_goes_on_with_its_instrument_until_the_next_play() {
     };
     rig.space();
     rig.listen(2);
-    let part = rig.app().editor.doc().session().part_views()[0].id;
-    rig.apply(vec![Command::SetPartNames {
+    let part = &rig.app().editor.doc().session().score().parts[0];
+    let (part, label) = (part.id, PartLabel::of(part));
+    rig.apply(vec![Command::SetPartLabel {
         part,
-        name: Some("Violin".to_owned()),
-        abbreviation: None,
+        label: PartLabel {
+            name: Some("Violin".to_owned()),
+            abbreviation: None,
+            ..label
+        },
     }]);
     assert_eq!(rig.playing(), Some(true));
     assert!(loud(&rig.listen(3)));

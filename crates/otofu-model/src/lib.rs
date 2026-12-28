@@ -24,7 +24,7 @@ pub mod score;
 
 pub use accidentals::{BarStaff, read_bar_signs, read_bar_through, tied_to, write_bar_accidentals};
 pub use duration::{Beats, Duration, NoteValue, NoteheadShape, TupletRatio};
-pub use edit::{Command, EditError, EventAt, Located, VoiceRef};
+pub use edit::{Command, EditError, EventAt, Located, PartLabel, VoiceRef};
 pub use instrument::{Family, Instrument, NameLanguage};
 pub use pitch::{Accidental, Pitch, Step};
 pub use score::{

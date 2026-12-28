@@ -11,14 +11,14 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, BreathShape,
     CaesuraShape, Chord, ChordKind, Clef, Command, Direction, DirectionKind, Duration, Enclosure,
     Event, Fermata, FermataShape, Fingering, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id,
-    Key, Located, Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue, NoteheadShape,
-    Ornament, OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Spanner,
-    SpannerKind, Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo,
-    TupletRatio, Voice, VoiceRef,
+    Instrument, Key, Located, Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue,
+    NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, Score,
+    ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO,
+    TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
 };
 use otofu_session::{
-    BarAt, BarRange, BarsTaken, Caret, Entry, EntryMode, Erasure, Marked, PartView, Reading,
-    RhythmRefusal, Session, Toward, View,
+    BarAt, BarRange, BarsTaken, Caret, Changed, Entry, EntryMode, Erasure, Marked, PartView,
+    Reading, RhythmRefusal, Session, Toward, View,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8182,9 +8182,171 @@ fn the_part_name_at_the_head_of_a_part_is_editable_text() {
         .expect("a name is text");
     assert!(matches!(
         commands.as_slice(),
-        [Command::SetPartNames { part, name: Some(name), .. }]
-            if *part == cello && name == "Violoncello"
+        [Command::SetPartLabel { part, label }]
+            if *part == cello && label.name.as_deref() == Some("Violoncello")
     ));
+}
+
+/// The text drawn beside the staves of the first page.
+fn part_labels(session: &Session) -> Vec<String> {
+    session.layout().pages[0]
+        .systems
+        .iter()
+        .flat_map(|system| &system.marks)
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.role == MarkRole::PartName => Some(text.content.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Sets the full name of `part` to `text` as a field on the page does.
+fn renamed(session: &mut Session, part: Id, text: &str) -> Changed {
+    let commands = session
+        .rewording(part, Part::NAME, MarkRole::PartName, text)
+        .expect("a name is text");
+    session.apply(commands).expect("accepted")
+}
+
+#[test]
+fn renaming_a_part_with_a_printed_form_redraws_it() {
+    let font = font_or_skip!();
+    let mut score = two_parts();
+    score.parts[0].name = Some("Flute".to_string());
+    score.parts[0].name_display = Some("Flute\n(solo)".to_string());
+    score.parts[0].abbreviation_display = Some("Fl. solo".to_string());
+    let flute = score.parts[0].id;
+    let mut session = opened(score, font);
+    let before = format!("{:?}", session.score().parts);
+    let labels = part_labels(&session);
+    let wording = |session: &Session, nth| {
+        let held = session.wording(flute, nth, MarkRole::PartName);
+        held.map(str::to_owned)
+    };
+    // A field cannot hold two lines, so the name stands for them.
+    assert_eq!(wording(&session, Part::NAME).as_deref(), Some("Flute"));
+    assert_eq!(
+        wording(&session, Part::ABBREVIATION).as_deref(),
+        Some("Fl. solo")
+    );
+
+    let changed = renamed(&mut session, flute, "Piccolo");
+    assert!(changed.redraw.contains(&0), "{changed:?}");
+    assert!(
+        part_labels(&session).contains(&"Piccolo".to_owned()),
+        "{:?}",
+        part_labels(&session)
+    );
+    let part = &session.score().parts[0];
+    assert_eq!(part.name_display, None);
+    // The other name keeps its own printed form.
+    assert_eq!(part.abbreviation_display.as_deref(), Some("Fl. solo"));
+
+    session.undo().expect("one step");
+    assert_eq!(format!("{:?}", session.score().parts), before);
+    assert_eq!(part_labels(&session), labels);
+    assert!(!session.can_undo());
+}
+
+#[test]
+fn renaming_keeps_the_instrument() {
+    let font = font_or_skip!();
+    let mut score = two_parts();
+    score.parts[0].name = Some("Flute".to_string());
+    score.parts[1].instrument = Some(Instrument::DoubleBass);
+    let ids = [score.parts[0].id, score.parts[1].id];
+    let mut session = opened(score, font);
+
+    renamed(&mut session, ids[0], "Melody");
+    let commands = session
+        .rewording(ids[1], Part::ABBREVIATION, MarkRole::PartName, "Low")
+        .expect("a name is text");
+    session.apply(commands).expect("accepted");
+    let held: Vec<_> = session
+        .score()
+        .parts
+        .iter()
+        .map(|part| part.instrument)
+        .collect();
+    // What the name said, and what the part stated already.
+    assert_eq!(
+        held,
+        [Some(Instrument::Flute), Some(Instrument::DoubleBass)]
+    );
+    assert_eq!(session.score().instrument_of(0), Some(Instrument::Flute));
+}
+
+#[test]
+fn renaming_a_bass_keeps_what_it_sounds_as() {
+    // A "Bass" is the voice only where it has words to sing.
+    for (sung, instrument, programs) in [
+        (false, Instrument::DoubleBass, (32, 43)),
+        (true, Instrument::Bass, (52, 52)),
+    ] {
+        let font = font_or_skip!();
+        let mut score = two_parts();
+        score.parts[1].name = Some("Bass".to_string());
+        if sung {
+            let Event::Chord(chord) = &mut score.parts[1].staves[0].measures[0].voices[0].events[0]
+            else {
+                panic!("the fixture should open on a chord");
+            };
+            chord.lyrics.push(Lyric {
+                number: 1,
+                text: "la".to_owned(),
+                syllabic: Syllabic::Single,
+                extend: false,
+                align: LyricAlign::Center,
+            });
+        }
+        let part = score.parts[1].id;
+        let mut session = opened(score, font);
+        let program = |session: &Session| otofu_playback::part_sound(session.score(), 1).program;
+        assert_eq!(program(&session), programs.0);
+
+        renamed(&mut session, part, "Low");
+        assert_eq!(session.score().parts[1].instrument, Some(instrument));
+        assert_eq!(program(&session), programs.1);
+    }
+}
+
+#[test]
+fn renaming_shows_a_hidden_name() {
+    let font = font_or_skip!();
+    let mut score = two_parts();
+    score.parts[0].name = Some("Flute".to_string());
+    score.parts[0].print_name = false;
+    let flute = score.parts[0].id;
+    let mut session = opened(score, font);
+    assert!(!part_labels(&session).contains(&"Flute".to_owned()));
+
+    renamed(&mut session, flute, "Piccolo");
+    assert!(session.score().parts[0].print_name);
+    assert!(part_labels(&session).contains(&"Piccolo".to_owned()));
+}
+
+#[test]
+fn renaming_to_the_same_text_makes_no_step() {
+    let font = font_or_skip!();
+    let mut score = two_parts();
+    score.parts[0].name = Some("Clarinet in Bb".to_string());
+    score.parts[0].name_display = Some("Clarinet in B\u{266d}".to_string());
+    score.parts[0].print_name = false;
+    let part = score.parts[0].id;
+    let session = opened(score, font);
+    for (nth, text) in [
+        (Part::NAME, "Clarinet in B\u{266d}"),
+        (Part::ABBREVIATION, ""),
+    ] {
+        assert_eq!(
+            session.wording(part, nth, MarkRole::PartName).unwrap_or(""),
+            text
+        );
+        assert_eq!(
+            session.rewording(part, nth, MarkRole::PartName, text),
+            Some(Vec::new())
+        );
+    }
 }
 
 #[test]

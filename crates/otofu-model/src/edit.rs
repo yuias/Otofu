@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use std::mem;
 
 use crate::duration::{Duration, NoteValue, NoteheadShape};
+use crate::instrument::Instrument;
 use crate::pitch::{Accidental, Step};
 use crate::score::{
     Arpeggio, Articulation, Barline, BeamAction, Chord, Clef, Direction, EndingStop, Event,
@@ -562,14 +563,31 @@ pub enum Command {
         part: Id,
         transpose: Option<Transpose>,
     },
-    SetPartNames {
-        part: Id,
-        name: Option<String>,
-        abbreviation: Option<String>,
+    /// The parts of the score, in this order: `parts` holds those that are new
+    /// or differ, and `groups` replaces all groups, which name parts by
+    /// position, so that both change in one step. Inverts to itself.
+    ///
+    /// What carries no id in `parts` or `groups` is given one, and a new part
+    /// needs one to be named in `order` (see [`Score::unminted`]). Refuses,
+    /// changing nothing: (`Unknown`) an id of `order` that is neither a part
+    /// here nor one of `parts`, a part of `parts` that `order` leaves out, and
+    /// a curve of `parts` ending outside its part; (`Taken`) an id used twice;
+    /// (`OutOfRange`) an order of no parts, or a group past its end.
+    SetParts {
+        order: Vec<Id>,
+        parts: Vec<Part>,
+        groups: Vec<PartGroup>,
     },
-    /// Both names of a group of parts, for the reason [`Command::SetPartNames`]
-    /// takes both: they are one label written twice, and setting one without
-    /// the other leaves a system captioned two different things.
+    /// All that says what a part is called, since a name and its printed form
+    /// change together: the printed form left as it was would go on being
+    /// drawn.
+    SetPartLabel {
+        part: Id,
+        label: PartLabel,
+    },
+    /// Both names of a group of parts: they are one label written twice, and
+    /// setting one without the other leaves a system captioned two different
+    /// things.
     SetGroupNames {
         group: Id,
         name: Option<String>,
@@ -578,6 +596,33 @@ pub enum Command {
     SetInfo {
         info: ScoreInfo,
     },
+}
+
+/// The fields of a [`Part`] that [`Command::SetPartLabel`] sets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartLabel {
+    pub name: Option<String>,
+    pub abbreviation: Option<String>,
+    pub name_display: Option<String>,
+    pub abbreviation_display: Option<String>,
+    pub print_name: bool,
+    pub print_abbreviation: bool,
+    pub instrument: Option<Instrument>,
+}
+
+impl PartLabel {
+    /// What `part` holds now.
+    pub fn of(part: &Part) -> Self {
+        Self {
+            name: part.name.clone(),
+            abbreviation: part.abbreviation.clone(),
+            name_display: part.name_display.clone(),
+            abbreviation_display: part.abbreviation_display.clone(),
+            print_name: part.print_name,
+            print_abbreviation: part.print_abbreviation,
+            instrument: part.instrument,
+        }
+    }
 }
 
 /// Why a command was refused.
@@ -836,17 +881,22 @@ impl Score {
                 part,
                 transpose: mem::replace(&mut self.part_mut(part)?.transpose, transpose),
             }),
-            Command::SetPartNames {
-                part,
-                name,
-                abbreviation,
-            } => {
+            Command::SetParts {
+                order,
+                parts,
+                groups,
+            } => self.set_parts(order, parts, groups),
+            Command::SetPartLabel { part, label } => {
                 let target = self.part_mut(part)?;
-                Ok(Command::SetPartNames {
-                    part,
-                    name: mem::replace(&mut target.name, name),
-                    abbreviation: mem::replace(&mut target.abbreviation, abbreviation),
-                })
+                let was = PartLabel::of(target);
+                target.name = label.name;
+                target.abbreviation = label.abbreviation;
+                target.name_display = label.name_display;
+                target.abbreviation_display = label.abbreviation_display;
+                target.print_name = label.print_name;
+                target.print_abbreviation = label.print_abbreviation;
+                target.instrument = label.instrument;
+                Ok(Command::SetPartLabel { part, label: was })
             }
             Command::SetGroupNames {
                 group,
@@ -1226,6 +1276,90 @@ impl Score {
             Some(id) => Err(EditError::Taken(id)),
             None => Ok(()),
         }
+    }
+
+    fn set_parts(
+        &mut self,
+        order: Vec<Id>,
+        mut parts: Vec<Part>,
+        groups: Vec<PartGroup>,
+    ) -> Result<Command, EditError> {
+        if order.is_empty() {
+            return Err(EditError::OutOfRange(0));
+        }
+        if let Some(group) = groups.iter().find(|group| group.end > order.len()) {
+            return Err(EditError::OutOfRange(group.end));
+        }
+        let mut named = HashSet::new();
+        for &id in &order {
+            if !named.insert(id) {
+                return Err(EditError::Taken(id));
+            }
+            if !parts.iter().chain(&self.parts).any(|part| part.id == id) {
+                return Err(EditError::Unknown(id));
+            }
+        }
+        if let Some(part) = parts.iter().find(|part| !named.contains(&part.id)) {
+            return Err(EditError::Unknown(part.id));
+        }
+        // Over the score as it will be: what a part that goes, or one that is
+        // replaced, held is free again, so that an inverse fits.
+        let kept = self
+            .parts
+            .iter()
+            .filter(|held| named.contains(&held.id) && !parts.iter().any(|new| new.id == held.id));
+        let mut held = HashSet::from([self.info.id]);
+        let twice = kept
+            .chain(&parts)
+            .flat_map(Part::ids)
+            .chain(groups.iter().map(|group| group.id))
+            .find(|&id| id.is_assigned() && !held.insert(id));
+        if let Some(id) = twice {
+            return Err(EditError::Taken(id));
+        }
+        for part in &parts {
+            let inside: HashSet<Id> = part
+                .staves
+                .iter()
+                .flat_map(|staff| &staff.measures)
+                .flat_map(|measure| &measure.voices)
+                .flat_map(|voice| &voice.events)
+                .flat_map(Event::ids)
+                .filter(|id| id.is_assigned())
+                .collect();
+            let outside = part
+                .spanners
+                .iter()
+                .flat_map(|spanner| [spanner.from, spanner.to])
+                .find(|end| !inside.contains(end));
+            if let Some(end) = outside {
+                return Err(EditError::Unknown(end));
+            }
+        }
+
+        let was: Vec<Id> = self.parts.iter().map(|part| part.id).collect();
+        let mut old = mem::take(&mut self.parts);
+        let mut dropped = Vec::new();
+        for id in order {
+            let had = old.iter().position(|part| part.id == id);
+            let had = had.map(|at| old.remove(at));
+            match parts.iter().position(|part| part.id == id) {
+                Some(at) => {
+                    self.parts.push(parts.remove(at));
+                    dropped.extend(had);
+                }
+                None => self.parts.extend(had),
+            }
+        }
+        dropped.extend(old);
+        let groups = mem::replace(&mut self.groups, groups);
+        // Also moves the counter past the ids that an undo takes out again.
+        self.assign_ids();
+        Ok(Command::SetParts {
+            order: was,
+            parts: dropped,
+            groups,
+        })
     }
 
     fn set_voices(&mut self, measure: Id, voices: Vec<Voice>) -> Result<Command, EditError> {
@@ -1672,6 +1806,7 @@ mod tests {
     /// what is being asked of all of them is the same question.
     fn every_command(score: &Score) -> Vec<(&'static str, Command)> {
         let at = named(score);
+        let new = score.unminted().next().expect("ids do not run out");
         vec![
             (
                 "InsertEvent",
@@ -2001,11 +2136,32 @@ mod tests {
                 },
             ),
             (
-                "SetPartNames",
-                Command::SetPartNames {
+                "SetParts",
+                Command::SetParts {
+                    order: vec![new, at.part],
+                    parts: vec![Part {
+                        id: new,
+                        source_id: "P2".to_owned(),
+                        staves: vec![Staff::new(vec![measure_of(
+                            1,
+                            Event::Rest(Rest::new(Duration::new(NoteValue::Whole))),
+                        )])],
+                        ..Part::default()
+                    }],
+                    groups: Vec::new(),
+                },
+            ),
+            (
+                "SetPartLabel",
+                Command::SetPartLabel {
                     part: at.part,
-                    name: Some("Clarinet".to_owned()),
-                    abbreviation: Some("Cl.".to_owned()),
+                    label: PartLabel {
+                        name: Some("Clarinet".to_owned()),
+                        name_display: Some("Clarinet\nin B♭".to_owned()),
+                        print_abbreviation: false,
+                        instrument: Some(Instrument::ClarinetBFlat),
+                        ..PartLabel::of(&score.parts[0])
+                    },
                 },
             ),
             (
@@ -2026,6 +2182,158 @@ mod tests {
                 },
             ),
         ]
+    }
+
+    fn whole_rest() -> Event {
+        Event::Rest(Rest::new(Duration::new(NoteValue::Whole)))
+    }
+
+    /// Parts and groups as they are, ids among them, which equality ignores.
+    fn exact(score: &Score) -> String {
+        format!("{:?}{:?}", score.parts, score.groups)
+    }
+
+    /// The fixture with a second and a third part of a rest each, the three in
+    /// one group.
+    fn three_parts() -> Score {
+        let mut score = score();
+        for name in ["Oboe", "Cello"] {
+            score.parts.push(Part {
+                name: Some(name.to_owned()),
+                staves: vec![Staff::new(vec![measure_of(1, whole_rest())])],
+                ..Part::default()
+            });
+        }
+        score.groups[0].end = 3;
+        score.assign_ids();
+        score
+    }
+
+    /// A part whose own id is named ahead and whose insides are not.
+    fn new_part(id: Id) -> Part {
+        Part {
+            id,
+            staves: vec![Staff::new(vec![measure_of(1, whole_rest())])],
+            ..Part::default()
+        }
+    }
+
+    #[test]
+    fn set_parts_inverts_ids_included() {
+        let mut score = three_parts();
+        let before = exact(&score);
+        let [flute, oboe, cello] = [0, 1, 2].map(|at| score.parts[at].id);
+        let new = score.unminted().next().expect("an id");
+        // The oboe goes, a part comes, the cello changes and moves up.
+        let changed = Part {
+            name: Some("Violoncello".to_owned()),
+            ..score.parts[2].clone()
+        };
+        let inverse = score
+            .apply(Command::SetParts {
+                order: vec![cello, new, flute],
+                parts: vec![changed, new_part(new)],
+                groups: Vec::new(),
+            })
+            .expect("accepted");
+        let names: Vec<_> = score.parts.iter().map(|part| part.name.clone()).collect();
+        assert_eq!(
+            names,
+            [
+                Some("Violoncello".to_owned()),
+                None,
+                Some("Flute".to_owned())
+            ]
+        );
+        assert!(score.parts[1].ids().all(Id::is_assigned));
+        assert!(score.parts.iter().all(|part| part.id != oboe));
+        let after = exact(&score);
+
+        let redo = score.apply(inverse).expect("the inverse fits");
+        assert_eq!(exact(&score), before);
+        let undo = score.apply(redo).expect("and its own");
+        assert_eq!(exact(&score), after);
+        score.apply(undo).expect("and again");
+        assert_eq!(exact(&score), before);
+    }
+
+    #[test]
+    fn set_parts_refuses_before_changing() {
+        let mut score = three_parts();
+        let before = exact(&score);
+        let next_id = score.next_id;
+        let [flute, oboe, cello] = [0, 1, 2].map(|at| score.parts[at].id);
+        let ids = [flute, oboe, cello];
+        let new = score.unminted().next().expect("an id");
+        let taken = score.parts[1].staves[0].id;
+        let elsewhere = score.parts[0].spanners[0].from;
+        let group = |end| PartGroup {
+            first: 0,
+            end,
+            ..PartGroup::default()
+        };
+        let set = |order: &[Id], parts: Vec<Part>, groups: Vec<PartGroup>| Command::SetParts {
+            order: order.to_vec(),
+            parts,
+            groups,
+        };
+        let mut shared = new_part(new);
+        shared.staves[0].id = taken;
+        let mut spanned = new_part(new);
+        spanned.spanners.push(Spanner::new(
+            SpannerKind::Slur,
+            elsewhere,
+            score.parts[0].spanners[0].to,
+        ));
+
+        for (command, refused) in [
+            (set(&[], Vec::new(), Vec::new()), EditError::OutOfRange(0)),
+            (
+                set(&ids, Vec::new(), vec![group(4)]),
+                EditError::OutOfRange(4),
+            ),
+            (
+                set(&[flute, new], Vec::new(), Vec::new()),
+                EditError::Unknown(new),
+            ),
+            (
+                set(&ids, vec![new_part(new)], Vec::new()),
+                EditError::Unknown(new),
+            ),
+            (
+                set(&[flute, flute], Vec::new(), Vec::new()),
+                EditError::Taken(flute),
+            ),
+            (
+                set(&[flute, oboe, new], vec![shared], Vec::new()),
+                EditError::Taken(taken),
+            ),
+            (
+                set(&[new], vec![spanned], Vec::new()),
+                EditError::Unknown(elsewhere),
+            ),
+        ] {
+            assert_eq!(score.apply(command), Err(refused));
+            assert_eq!(exact(&score), before);
+            assert_eq!(score.next_id, next_id);
+        }
+    }
+
+    #[test]
+    fn set_parts_never_gives_an_id_out_again() {
+        let mut score = three_parts();
+        let flute = score.parts[0].id;
+        let new = score.unminted().next().expect("an id");
+        let inverse = score
+            .apply(Command::SetParts {
+                order: vec![flute, new],
+                parts: vec![new_part(new)],
+                groups: Vec::new(),
+            })
+            .expect("accepted");
+        let given = score.parts[1].ids().map(Id::number).max().expect("ids");
+        score.apply(inverse).expect("undone");
+        assert!(score.mint().number() > given);
     }
 
     #[test]

@@ -2286,6 +2286,23 @@ impl Part {
         }
     }
 
+    /// Every id the part and what it holds answer to, in the order it is
+    /// walked, what is still unassigned among them.
+    pub fn ids(&self) -> impl Iterator<Item = Id> + '_ {
+        std::iter::once(self.id)
+            .chain(self.spanners.iter().map(|spanner| spanner.id))
+            .chain(self.staves.iter().flat_map(|staff| {
+                std::iter::once(staff.id).chain(staff.measures.iter().flat_map(|measure| {
+                    std::iter::once(measure.id).chain(
+                        measure
+                            .voices
+                            .iter()
+                            .flat_map(|voice| voice.events.iter().flat_map(Event::ids)),
+                    )
+                }))
+            }))
+    }
+
     pub fn measure_count(&self) -> usize {
         self.staves
             .iter()
@@ -3168,20 +3185,7 @@ impl Score {
     /// did not build itself can see that too.
     pub fn ids(&self) -> impl Iterator<Item = Id> + '_ {
         std::iter::once(self.info.id)
-            .chain(self.parts.iter().flat_map(|part| {
-                std::iter::once(part.id)
-                    .chain(part.spanners.iter().map(|spanner| spanner.id))
-                    .chain(part.staves.iter().flat_map(|staff| {
-                        std::iter::once(staff.id).chain(staff.measures.iter().flat_map(|measure| {
-                            std::iter::once(measure.id).chain(
-                                measure
-                                    .voices
-                                    .iter()
-                                    .flat_map(|voice| voice.events.iter().flat_map(Event::ids)),
-                            )
-                        }))
-                    }))
-            }))
+            .chain(self.parts.iter().flat_map(Part::ids))
             .chain(self.groups.iter().map(|group| group.id))
     }
 
