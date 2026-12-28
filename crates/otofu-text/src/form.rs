@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use otofu_model::score::is_dynamic_name;
+use otofu_model::score::{SIGN_WORDS, is_dynamic_name};
 use otofu_model::{
     Articulation, Barline, Beats, BreathShape, CaesuraShape, Clef, ClefShape, GroupSymbol,
     NoteValue, OrnamentKind, Pitch, Step, TimeSignature, TimeSymbol, Transpose, TupletRatio,
@@ -371,12 +371,12 @@ impl Sign {
     pub fn words(self) -> Option<&'static str> {
         match self {
             Self::Segno | Self::Coda => None,
-            Self::ToCoda => Some("To Coda"),
-            Self::Fine => Some("Fine"),
-            Self::DcFine => Some("D.C. al Fine"),
-            Self::DcCoda => Some("D.C. al Coda"),
-            Self::DsFine => Some("D.S. al Fine"),
-            Self::DsCoda => Some("D.S. al Coda"),
+            Self::ToCoda => Some(SIGN_WORDS[0]),
+            Self::Fine => Some(SIGN_WORDS[1]),
+            Self::DcFine => Some(SIGN_WORDS[2]),
+            Self::DcCoda => Some(SIGN_WORDS[3]),
+            Self::DsFine => Some(SIGN_WORDS[4]),
+            Self::DsCoda => Some(SIGN_WORDS[5]),
         }
     }
 }

@@ -200,6 +200,7 @@ Verbs, titles, `part` and `group` lines take no `bar` line.
 | `transpose 5-8 P1 +M3` | notes and chord names of those bars and staves (none named: all); the key stays |
 | `title "New"`, `composer none` | sets a title line, or takes it off |
 | `part Vc "Cello" clefs=bass short="Vc."` | a new id adds a part at the end; `before=Va` puts it above Va |
+| `part Vc before=Va` | moves Vc above Va, its music with it; `before=none` puts it last |
 | `part P1 "Vocals" short="Vo."` | renames; `short=` is the name beside later systems |
 | `part Va clefs=alto` | the clef the part starts in; notes keep their pitch |
 | `part Cl sounds=-M2` | writes notes, chord names and keys anew to sound the same; `sounds=+P1` is concert pitch |
@@ -256,7 +257,7 @@ Vc: G3/2 A3/4
 
 - A score keeps one part at least, so add before you take out. A new last part stands outside a
   group: send the group line again.
-- A part cannot be moved or given another number of staves: add a new one, copy, take out the old.
+- A part cannot be given another number of staves: add a new one, copy, take out the old.
 - After a pickup, copy from bar 0. Chords are copied as they are: write anew the bars where one note
   must do, as bar 1 here.
 

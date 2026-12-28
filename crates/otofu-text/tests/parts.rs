@@ -407,6 +407,88 @@ fn the_marks_of_the_bar_stay_on_the_top_staff() {
 }
 
 #[test]
+fn before_moves_a_part() {
+    font_or_skip!();
+    let before = built(SONG);
+    let marks = |document: &Document| -> Vec<String> {
+        shown(document)
+            .lines()
+            .filter(|line| line.starts_with("bar "))
+            .map(str::to_string)
+            .collect()
+    };
+    let ids = |document: &Document| -> Vec<Id> {
+        document.score.parts.iter().map(|part| part.id).collect()
+    };
+    let [voice, piano] = [0, 1].map(|at| before.score.parts[at].id);
+
+    // The part comes to the top, and what stands over the score with it.
+    let outcome = edited(&before, "part P before=V\n");
+    let after = &outcome.document;
+    assert_eq!(ids(after), [piano, voice]);
+    assert_eq!(marks(after), marks(&before));
+    let over = |document: &Document, part: usize| {
+        document.score.parts[part].staves[0]
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.voices)
+            .flat_map(|voice| &voice.events)
+            .flat_map(Event::directions)
+            .filter(|direction| !matches!(direction.kind, otofu_model::DirectionKind::Harmony(_)))
+            .count()
+    };
+    assert_eq!(over(after, 0), over(&before, 0));
+    assert_eq!(over(after, 1), 0);
+
+    // And back, ids and all.
+    let back = edited(after, "part V before=P\n").document;
+    for part in 0..2 {
+        assert_eq!(exact(&back.score, part), exact(&before.score, part));
+    }
+
+    // With the other lines of the part, and the others called as before.
+    let mut unnamed = built("part A\npart B\npart C\nbar 1\nA: C4/1\nB: D4/1\nC: E4/1\n");
+    for part in &mut unnamed.score.parts {
+        part.source_id = String::new();
+    }
+    let outcome = edited(&unnamed, "part P3 \"Third\" before=P1\nbar 1\nP2: F4/1\n");
+    let text = shown(&outcome.document);
+    assert!(text.contains("P3: E4/1\nP1: C4/1\nP2: F4/1\n"), "{text}");
+    assert_eq!(
+        outcome.document.score.parts[0].name.as_deref(),
+        Some("Third")
+    );
+
+    // A group the part leaves with one part goes, and is said.
+    let grouped = built("part A\npart B\npart C\ngroup bracket A-B\nbar 1\n");
+    let outcome = edited(&grouped, "part A before=none\n");
+    assert!(outcome.document.score.groups.is_empty());
+    assert_eq!(
+        notes(&outcome),
+        ["hint lost: the bracket over A-B, which is left with one part"]
+    );
+}
+
+#[test]
+fn before_none_puts_it_last() {
+    font_or_skip!();
+    let before = built(SONG);
+    let [voice, piano] = [0, 1].map(|at| before.score.parts[at].id);
+    let outcome = edited(&before, "part V before=none\n");
+    let score = &outcome.document.score;
+    let ids: Vec<Id> = score.parts.iter().map(|part| part.id).collect();
+    assert_eq!(ids, [piano, voice]);
+    // Where it stands already is no move.
+    assert_eq!(
+        edited(&before, "part P before=none\n").document.to_file(),
+        before.to_file()
+    );
+    // A part that comes in goes last by it too.
+    let outcome = edited(&before, "part Vc before=none\n");
+    assert_eq!(outcome.document.score.parts[2].source_id, "Vc");
+}
+
+#[test]
 fn a_group_line_takes_the_place_of_those_within_it() {
     font_or_skip!();
     let before = built("part A\npart B\npart C\ngroup bracket A-B \"Violins\"\nbar 1\nA: C5/1\n");
@@ -512,7 +594,6 @@ fn what_a_part_line_cannot_do_is_refused() {
             "bad-item",
             "copy 1-1 P.1 to 1 NEW",
         ),
-        (&before, "part F before=P\n", "bad-item", "moving a part"),
     ] {
         let findings = refused(document, script);
         assert_eq!(findings[0].code, code, "{}", said(&findings));

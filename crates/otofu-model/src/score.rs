@@ -964,6 +964,26 @@ pub fn is_position(text: &str) -> bool {
     .contains(&text.trim().trim_end_matches('.'))
 }
 
+/// The bold words that stand for the repeat signs which are not symbols: "To
+/// Coda", "Fine", "D.C. al Fine", "D.C. al Coda", "D.S. al Fine" and "D.S. al
+/// Coda".
+pub const SIGN_WORDS: [&str; 6] = [
+    "To Coda",
+    "Fine",
+    "D.C. al Fine",
+    "D.C. al Coda",
+    "D.S. al Fine",
+    "D.S. al Coda",
+];
+
+/// Whether `text` is one of [`SIGN_WORDS`], in whatever case.
+pub fn is_sign_words(text: &str) -> bool {
+    let text = text.trim();
+    SIGN_WORDS
+        .iter()
+        .any(|words| text.eq_ignore_ascii_case(words))
+}
+
 /// Whether `directions[index]` is for every player rather than for its staff.
 ///
 /// The model has no category for words, so they are told by what is printed:

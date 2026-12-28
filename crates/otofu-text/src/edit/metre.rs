@@ -3,13 +3,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use otofu_model::{Beats, Command, Duration, Event, Id, Measure, Score, TimeSignature};
+use otofu_model::{Command, Event, Id, Score, TimeSignature};
 
 use super::score::metres;
 use super::session::Work;
 use crate::build;
 use crate::finding::Finding;
 use crate::place;
+pub(super) use otofu_session::parts::longest;
 
 /// The bars `time=` has put under another metre. They are measured at the end,
 /// since a later line may write them anew or put the old metre back.
@@ -143,22 +144,6 @@ impl Metred {
 
 fn staves(score: &Score) -> impl Iterator<Item = &otofu_model::Staff> {
     score.parts.iter().flat_map(|part| &part.staves)
-}
-
-/// The voice of `measure` that says how long it is, one that rests the whole
-/// bar saying nothing of it.
-pub(super) fn longest(measure: &Measure, time: &TimeSignature) -> Option<(u8, Beats)> {
-    measure
-        .voices
-        .iter()
-        .filter(|voice| {
-            !voice
-                .events
-                .iter()
-                .all(|event| event.duration() == Duration::Measure)
-        })
-        .map(|voice| (voice.number, voice.length(time)))
-        .max_by_key(|&(_, length)| length)
 }
 
 /// Puts `time` from the bar at `bar` to the next change of metre, on every

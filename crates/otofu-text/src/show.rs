@@ -10,6 +10,8 @@ use otofu_model::{
     FermataShape, GroupSymbol, Id, Key, Measure, Note, NoteValue, NoteheadShape, Part, Placement,
     Score, SpannerKind, Staff, Syllabic, TimeSignature, TupletNumber, TupletRatio, Voice,
 };
+use otofu_session::parts::metres;
+pub(crate) use otofu_session::parts::{first_clef, key_reference};
 
 use crate::check::same_sound;
 use crate::drums;
@@ -253,20 +255,6 @@ struct Analysis {
     /// The notes with a tie the text writes, and those such a tie leads to.
     tied: HashSet<Id>,
     reached: HashSet<Id>,
-}
-
-fn metres(staff: &Staff) -> Vec<TimeSignature> {
-    let mut time = TimeSignature::new(4, 4);
-    staff
-        .measures
-        .iter()
-        .map(|measure| {
-            if let Some(stated) = &measure.attributes.time {
-                time = stated.clone();
-            }
-            time.clone()
-        })
-        .collect()
 }
 
 fn timed(staff: usize, bar: usize, measure: &Measure, time: &TimeSignature) -> Vec<Timed> {
@@ -1018,18 +1006,6 @@ struct InForce {
     /// Whether the last syllable of a verse is held, by part, staff, voice and
     /// verse.
     held: HashSet<(usize, usize, u8, u8)>,
-}
-
-/// The clef at the start of a staff.
-pub(crate) fn first_clef(staff: &Staff) -> Clef {
-    let Some(measure) = staff.measures.first() else {
-        return Clef::TREBLE;
-    };
-    let time = metres(staff).swap_remove(0);
-    match measure.clef_changes(&time).first() {
-        Some(&(onset, clef)) if onset == Beats::from_integer(0) => clef,
-        _ => measure.attributes.clef.unwrap_or(Clef::TREBLE),
-    }
 }
 
 impl Writer<'_> {
@@ -1891,26 +1867,6 @@ fn fingering(marks: &mut Vec<Mark>, chord: &Chord, unsaid: &mut Vec<&'static str
         true => marks.push(Mark::Finger(fingers)),
         false => unsaid.push("a fingering of other text"),
     }
-}
-
-/// The staff the concert key is read from: a pitched one that sounds as
-/// written where there is one.
-pub(crate) fn key_reference(score: &Score) -> Option<(usize, usize)> {
-    let staves = || {
-        score.parts.iter().enumerate().flat_map(|(part, held)| {
-            held.staves
-                .iter()
-                .enumerate()
-                .filter(|(_, staff)| first_clef(staff).shape != ClefShape::Percussion)
-                .map(move |(staff, _)| (part, staff))
-        })
-    };
-    let plain = |&(part, _): &(usize, usize)| {
-        score.parts[part]
-            .transpose
-            .is_none_or(|by| by.chromatic % 12 == 0)
-    };
-    staves().find(plain).or_else(|| staves().next())
 }
 
 /// The keys of every staff, as the bars are gone through.

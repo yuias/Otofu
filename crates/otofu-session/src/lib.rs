@@ -55,6 +55,7 @@ mod keys;
 mod lengths;
 mod lines;
 mod marks;
+pub mod parts;
 mod rebar;
 mod rewrite;
 mod tuplet;

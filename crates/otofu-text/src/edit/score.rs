@@ -1,21 +1,7 @@
 use super::StaffAt;
 use crate::drums::{self, Tone};
 use otofu_model::{Beats, Clef, Event, Measure, Note, Score, TimeSignature, TupletRatio};
-
-/// The metre of each bar of a staff.
-pub(super) fn metres(staff: &otofu_model::Staff) -> Vec<TimeSignature> {
-    let mut time = TimeSignature::new(4, 4);
-    staff
-        .measures
-        .iter()
-        .map(|measure| {
-            if let Some(stated) = &measure.attributes.time {
-                time = stated.clone();
-            }
-            time.clone()
-        })
-        .collect()
-}
+pub(super) use otofu_session::parts::{metres, onsets};
 
 /// The lowest voice number on a staff, which the text calls 1.
 pub(super) fn lowest_voice(staff: &otofu_model::Staff) -> u8 {
@@ -31,19 +17,6 @@ pub(super) fn lowest_voice(staff: &otofu_model::Staff) -> u8 {
 
 pub(super) fn source_voice(score: &Score, (part, staff): StaffAt, voice: u8) -> u8 {
     lowest_voice(&score.parts[part].staves[staff]).saturating_add(voice.saturating_sub(1))
-}
-
-/// An event with the moment it starts at.
-pub(super) fn onsets(events: &[Event], time: &TimeSignature) -> Vec<Beats> {
-    let mut onset = Beats::from_integer(0);
-    events
-        .iter()
-        .map(|event| {
-            let at = onset;
-            onset += event.whole_notes(time);
-            at
-        })
-        .collect()
 }
 
 pub(super) fn events_of(measure: &Measure, number: u8) -> &[Event] {
