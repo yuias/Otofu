@@ -712,7 +712,10 @@ fn japanese_octaves_of_a_change() {
     Locale::Ja.set();
     assert_eq!(
         editor.status(),
-        trf(Msg::StatusPartsOctaves, &[("part", "Tuba"), ("count", "2")])
+        trf(
+            Msg::StatusPartsOctavesDown,
+            &[("part", "Tuba"), ("count", "2")]
+        )
     );
     assert_ne!(editor.status(), english);
 }

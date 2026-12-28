@@ -9,8 +9,8 @@
 use eframe::egui::{
     self, Align, Align2, Area, Context, CursorIcon, Event, EventFilter, Frame, Id, ImeEvent, Key,
     LayerId, Layout, Margin, Modifiers, Order, Popup, Pos2, Rect, RectAlign, Response, RichText,
-    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, accesskit::Role,
-    containers::PopupCloseBehavior, pos2, vec2,
+    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, WidgetInfo,
+    accesskit::Role, containers::PopupCloseBehavior, pos2, vec2,
 };
 use otofu_model::{Id as PartId, NameLanguage};
 use otofu_session::{PartEdit, PartRow};
@@ -62,6 +62,7 @@ struct Draft {
 enum Asked {
     Rename(PartId, bool, String),
     Edit(PartEdit),
+    Close,
 }
 
 #[derive(Default)]
@@ -228,14 +229,25 @@ impl Panel {
         }
         // A name being left is put in before what was pressed to leave it.
         asked.sort_by_key(|asked| matches!(asked, Asked::Edit(_)));
+        let mut close = false;
         for asked in asked {
             let done = match asked {
                 Asked::Rename(part, short, text) => editor.rename_part(part, short, &text, names),
                 Asked::Edit(edit) => editor.edit_parts(&edit, names),
+                Asked::Close => {
+                    close = true;
+                    continue;
+                }
             };
             if let Some(part) = done.and_then(|done| done.part) {
                 self.touched = Some(part);
             }
+        }
+        if close {
+            // A name still in its field, as where the press that left it and
+            // this one came in one frame.
+            self.commit(editor, names);
+            self.toggle();
         }
         ctx.request_repaint();
     }
@@ -285,10 +297,19 @@ impl Panel {
         let at = selected.and_then(|id| rows.iter().position(|row| row.id == id));
 
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-        ui.label(
-            RichText::new(tr(Msg::PartsPanel))
-                .font(style::semibold(15.0))
-                .color(p.text),
+        let heading = ui
+            .label(
+                RichText::new(tr(Msg::PartsPanel))
+                    .font(style::semibold(15.0))
+                    .color(p.text),
+            )
+            .rect;
+        let corner = Rect::from_center_size(
+            pos2(
+                ui.max_rect().right() - CONTROL_HEIGHT / 2.0,
+                heading.center().y,
+            ),
+            egui::Vec2::splat(CONTROL_HEIGHT),
         );
 
         let rest = (ui.available_height() - FOOT_HEIGHT - GAP).max(0.0);
@@ -368,6 +389,14 @@ impl Panel {
                 }
             }
         });
+
+        // At the head, but drawn last so that Tab comes to the rows first.
+        let mut corner = ui.new_child(UiBuilder::new().max_rect(corner));
+        let close = icon_button(&mut corner, Icon::Close, tr(Msg::PartsClose));
+        self.focused |= close.has_focus();
+        if close.clicked() {
+            asked.push(Asked::Close);
+        }
     }
 
     /// One part: the grip, its two names, its instrument and its removal.

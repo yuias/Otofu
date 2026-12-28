@@ -362,12 +362,13 @@ fn a_change_of_the_parts_and_its_answer_cross_as_serde_writes_them() {
         part: Some(part),
         octaves: -2,
         parted: false,
+        homeless: vec![3],
     };
     assert_eq!(
         serde_json::to_string(&done).expect("writable"),
         concat!(
             r#"{"changed":{"pages":1,"redraw":[0],"added":[],"parts":true},"#,
-            r#""part":0,"octaves":-2,"parted":false}"#
+            r#""part":0,"octaves":-2,"parted":false,"homeless":[3]}"#
         )
     );
     let row = PartRow {

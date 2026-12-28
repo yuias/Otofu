@@ -328,10 +328,29 @@
       </Tip>
     {/each}
   </footer>
+
+  <!-- At the head, but after the rest so that Tab comes to the rows first. -->
+  <div class="corner">
+    <Tip label={m.parts_close()} side="left">
+      {#snippet trigger(props)}
+        <button
+          {...props}
+          type="button"
+          class="step close"
+          aria-label={m.parts_close()}
+          onclick={onclose}
+        >
+          <Icon name="close" />
+        </button>
+      {/snippet}
+    </Tip>
+  </div>
 </aside>
 
 <style>
+  /* The close button is placed within it. */
   .parts {
+    position: relative;
     grid-area: 2 / 2;
     display: flex;
     flex-direction: column;
@@ -357,6 +376,13 @@
       width: min(400px, 100%);
       box-shadow: var(--pop-shadow);
     }
+  }
+
+  /* Centred on the heading's line, in the panel's padding. */
+  .corner {
+    position: absolute;
+    top: 7px;
+    right: 10px;
   }
 
   h2 {

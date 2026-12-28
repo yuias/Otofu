@@ -103,10 +103,11 @@ Other instruments are written in a script for `new --from`; see
 
 **File › Instruments…** opens a panel at the right of the page, and closes it
 again. Instruments… at the foot of the view picker, and in the page menu of a
-part's name, does the same. The panel stays open while you work on the page, and
-when another document is opened; a reload closes it. In a window narrower than
-720 px it lies over the page. It changes the whole score, whichever view is
-shown. The desktop app has the same panel.
+part's name, does the same. The × at the head of the panel closes it too; Tab
+reaches it after the rows and the buttons below them. The panel stays open while
+you work on the page, and when another document is opened; a reload closes it.
+In a window narrower than 720 px it lies over the page. It changes the whole
+score, whichever view is shown. The desktop app has the same panel.
 
 The panel has one row for each part, from the top: a grip, the name, the short
 name, the instrument, and a button that removes the part. Below the rows are
@@ -124,6 +125,11 @@ selected on the page.
 
 Each of these is one step to undo. Undo brings a removed part back with its page
 settings and the sound chosen for it in the desktop app.
+
+After a part is added, removed or moved, the status line says so, as "Flute
+added". Where a bar of the staff that comes to the top has nothing for a tempo,
+rehearsal mark or sign to stand on, that mark is gone, and the line says in which
+measures.
 
 The search finds an instrument by its English, Japanese or Italian name, its
 short name, and other words that a part's name is read by. Latin letters match
@@ -224,16 +230,16 @@ from octaves:
   marks becomes a part of its own below, with its clef and no name or
   instrument; choose those in its row. A lower staff with only rests goes. A
   slur or other line that joins two staves that part is removed, and the status
-  line says "Slurs between the staves were removed". A note drawn on the other
+  line says "Lines between the staves were removed". A note drawn on the other
   staff goes back to its own.
 - **Transposition.** Notes, chord names and keys are written anew for the new
   instrument.
 - **Octaves.** All the part's notes, grace notes included, move by the number of
   octaves, up to four, that leaves the fewest outside the new instrument's
   comfortable range: of equal choices the smallest move, and down rather than
-  up. The status line says how many, as "Tuba: moved to fit its range, octaves:
-  2". Nothing moves for Percussion, Drum Set or Synthesizer, or where the part
-  already played the instrument chosen.
+  up. The status line says how many and which way, as "Tuba: moved 2 octaves
+  down to fit its range". Nothing moves for Percussion, Drum Set or Synthesizer,
+  or where the part already played the instrument chosen.
 - **Clef.** The new instrument's clef stands at the start, and later clef changes
   of the part go. Where the old and the new instrument start in the same clef and
   the part opens in it, the clefs stay as written. So they do where it opens in
@@ -256,7 +262,9 @@ Piano, Voice and Piano, Flute and Piano, String Quartet, Piano Trio, Wind
 Quintet, Brass Quintet, Choir (SATB), Choir and Piano, Pop Band, Jazz Band,
 Concert Band and Orchestra. Below them are Treble staff, Bass staff and Choose
 instruments…. The parts the score is to have are listed beside the choices, and
-they come with their names, brackets and numbers.
+they come with their names, brackets and numbers. The list of choices is as tall
+as the window allows, up to all of them; where they do not all fit, it scrolls,
+and its foot is faded to show it.
 
 Choose instruments… starts from what was chosen before it and adds the search of
 the panel: a double-click or Enter adds an instrument at its place in the

@@ -1987,11 +1987,12 @@ mod tests {
             part: Some(id(5)),
             octaves: -2,
             parted: false,
+            homeless: vec![3],
         };
         assert_eq!(
             answer(Ok(Some(done))).as_deref(),
             Some(
-                r#"{"Ok":{"changed":{"pages":1,"redraw":[0],"added":[],"parts":true},"part":5,"octaves":-2,"parted":false}}"#
+                r#"{"Ok":{"changed":{"pages":1,"redraw":[0],"added":[],"parts":true},"part":5,"octaves":-2,"parted":false,"homeless":[3]}}"#
             )
         );
         assert_eq!(answer(Ok(None)).as_deref(), Some(r#"{"Ok":null}"#));

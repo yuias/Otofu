@@ -709,7 +709,7 @@ fn clefs_change_the_number_of_staves() {
     assert_eq!(
         notes(&outcome)[1..],
         [
-            "hint lost: P: the ties and slurs between the staves that parted",
+            "hint lost: P: the ties, slurs and other lines between the staves that parted",
             "hint lost: P: the drawing of its notes on a staff that parted from theirs",
         ]
     );

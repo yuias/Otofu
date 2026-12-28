@@ -489,8 +489,15 @@ export type PartEdit =
   | { Print: { part: number; short: boolean } };
 
 /// What a `PartEdit` came to: the part to select, the octaves a changed part's
-/// notes moved by, and whether curves between parted staves were taken away.
-export type PartsDone = { changed: Changed; part: number | null; octaves: number; parted: boolean };
+/// notes moved by, whether curves between parted staves were taken away, and
+/// the numbers of the bars whose tempo, rehearsal mark or sign found no place.
+export type PartsDone = {
+  changed: Changed;
+  part: number | null;
+  octaves: number;
+  parted: boolean;
+  homeless: number[];
+};
 
 export type PartRefusal = 'LastPart' | 'Drums' | 'Gone';
 

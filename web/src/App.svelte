@@ -2759,6 +2759,8 @@
   function editParts(edit: PartEdit) {
     commit();
     if (!engine) return;
+    // Read before the edit, after which a removed part has no row.
+    const removed = 'Remove' in edit ? namedRow(edit.Remove.part) : undefined;
     let answer: { Ok: PartsDone | null } | { Err: PartRefusal };
     try {
       answer = JSON.parse(engine.editParts(JSON.stringify(edit), nameLanguage(names)));
@@ -2776,14 +2778,39 @@
     if (done.part !== null) touched = done.part;
     settle(done.changed);
     // After `settle`, which words the status line from the selection.
-    const at = partRows.findIndex((row) => row.id === done.part);
+    const part = removed ?? (done.part === null ? undefined : namedRow(done.part));
     const said: string[] = [];
-    if (done.octaves !== 0 && at >= 0) {
-      const part = partRows[at].label || m.view_part_unnamed({ number: at + 1 });
-      said.push(m.status_parts_octaves({ part, count: Math.abs(done.octaves) }));
+    if (part !== undefined) {
+      if ('Add' in edit) said.push(m.status_parts_added({ part }));
+      else if ('Remove' in edit) said.push(m.status_parts_removed({ part }));
+      else if ('Move' in edit) said.push(m.status_parts_moved({ part }));
+      if (done.octaves !== 0) {
+        const count = Math.abs(done.octaves);
+        const down = done.octaves < 0;
+        if (count === 1) {
+          said.push((down ? m.status_parts_octave_down : m.status_parts_octave_up)({ part }));
+        } else {
+          const message = down ? m.status_parts_octaves_down : m.status_parts_octaves_up;
+          said.push(message({ part, count }));
+        }
+      }
     }
     if (done.parted) said.push(m.status_parts_parted());
+    if (done.homeless.length === 1) {
+      said.push(m.status_parts_lost_bar({ bar: done.homeless[0] }));
+    } else if (done.homeless.length > 1) {
+      said.push(m.status_parts_lost_bars({ bars: done.homeless.join(', ') }));
+    }
+    // With nothing to say and nothing held, the line would read that nothing
+    // is there, which after a change of the parts sounds like its failure.
     if (said.length > 0) status = said.join(' \u00b7 ');
+    else if (!entering && picks.length === 0) status = '';
+  }
+
+  /// What a message calls the part with this id.
+  function namedRow(part: number): string | undefined {
+    const at = partRows.findIndex((row) => row.id === part);
+    return at < 0 ? undefined : partRows[at].label || m.view_part_unnamed({ number: at + 1 });
   }
 
   /// Enters what one of a part's two fields reads, `short` for the short one;

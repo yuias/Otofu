@@ -724,6 +724,22 @@ fn new_score_keeps_the_language_of_names_only_once_created() {
 }
 
 #[test]
+fn new_score_shows_every_choice_in_a_tall_window() {
+    let Some(fonts) = fonts() else { return };
+    let tall = vec2(1280.0, 900.0);
+    let mut harness = sized(Theme::Light, tall, &fonts);
+    open(&mut harness, Action::New);
+    let row = |name| {
+        let node = harness.get_by_role_and_label(Role::RadioButton, name);
+        node.rect()
+    };
+    // The last of the scrolled rows stands above picking, which is below them.
+    assert!(row(tr(Msg::InstrumentBass)).bottom() <= row(tr(Msg::NewChoose)).top());
+    let create = harness.get_by_role_and_label(Role::Button, tr(Msg::NewCreate));
+    assert!(create.rect().bottom() <= tall.y);
+}
+
+#[test]
 fn new_score_fits_a_small_window() {
     let Some(fonts) = fonts() else { return };
     let small = vec2(800.0, 600.0);

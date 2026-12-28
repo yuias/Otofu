@@ -232,7 +232,7 @@
           <Dialog.Description class="description">{m.new_description()}</Dialog.Description>
         </div>
 
-        <div class="lists" class:picking>
+        <div class="lists" class:picking style:--choices={CHOICES.length}>
           <div class="box choices">
             <div
               bind:this={choices}
@@ -507,11 +507,18 @@
     overflow-y: auto;
   }
 
-  /* The lists are as tall as the window leaves them beside the rest. */
+  /* The lists are as tall as the window leaves them beside the rest, up to
+     all the choices. Short of that, the height goes by whole rows of 30px and a
+     part of one, so that a cut row shows that the list scrolls: 72px is what the
+     box of the choices holds besides them, and 21px of the cut row. */
   .lists {
     display: grid;
     grid-template-columns: 200px minmax(0, 1fr);
-    grid-auto-rows: clamp(140px, 100dvh - 360px, 240px);
+    grid-auto-rows: clamp(
+      140px,
+      round(down, 100dvh - 416px, 30px) + 72px,
+      var(--choices) * 30px + 67px
+    );
     gap: var(--space-4);
   }
 
@@ -541,14 +548,14 @@
     display: block;
     position: sticky;
     bottom: 0;
-    height: 20px;
+    height: 16px;
     background: linear-gradient(transparent, var(--well));
     pointer-events: none;
   }
 
   .choice,
   .picked {
-    scroll-margin-bottom: 20px;
+    scroll-margin-bottom: 16px;
   }
 
   /* A list with the focus marks its box: a ring of its own would be cut off. */

@@ -23,8 +23,6 @@ use crate::{
 };
 
 const WIDTH: f32 = 720.0;
-/// The height of the lists, less in a window that has not that much to give.
-const LISTS: f32 = 240.0;
 const LISTS_LEAST: f32 = 140.0;
 /// What the dialog takes besides the lists, with a margin around it.
 const REST: f32 = 360.0;
@@ -33,6 +31,14 @@ const CHOICES_WIDTH: f32 = 200.0;
 const ROW_HEIGHT: f32 = 30.0;
 /// The room a menu's rule takes, with the gap on each side of it.
 const RULE_HEIGHT: f32 = 11.0;
+
+/// The height of the lists that shows every choice, above picking.
+fn full_lists() -> f32 {
+    // All rows but picking's are scrolled, a point apart; the box keeps six
+    // points around them.
+    let scrolled = (Choice::all().len() - 1) as f32;
+    scrolled * (ROW_HEIGHT + 1.0) - 1.0 + RULE_HEIGHT + ROW_HEIGHT + 12.0
+}
 
 /// The papers worth offering, in millimetres upright.
 pub const PAPERS: [(&str, f32, f32); 5] = [
@@ -571,7 +577,7 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
                 _ => held,
             })
     });
-    let lists = (ctx.content_rect().height() - REST).clamp(LISTS_LEAST, LISTS);
+    let lists = (ctx.content_rect().height() - REST).clamp(LISTS_LEAST, full_lists());
     let Sheet {
         cancelled,
         submitted,

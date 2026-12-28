@@ -668,7 +668,7 @@ fn tell_parted(
         ));
     }
     if parted.curves > 0 {
-        lose("the ties and slurs between the staves that parted".to_string());
+        lose("the ties, slurs and other lines between the staves that parted".to_string());
     }
     if parted.returned {
         lose("the drawing of its notes on a staff that parted from theirs".to_string());

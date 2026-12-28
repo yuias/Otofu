@@ -471,6 +471,46 @@ fn panel_entering_a_name_prints_one_the_file_hides() {
 }
 
 #[test]
+fn panel_closes_by_its_button_after_the_rows_for_tab() {
+    let Some(mut harness) = panel(&[Instrument::Flute, Instrument::Cello]) else {
+        return;
+    };
+    // A half-typed name is put in first.
+    click(
+        &mut harness,
+        Role::TextInput,
+        &row_of(Msg::PartsName, "Flute"),
+    );
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    type_text(&mut harness, "Solo");
+    click(&mut harness, Role::Button, "Close instruments");
+    assert!(!harness.state().instruments_open());
+    assert_eq!(names(&harness), ["Solo", "Cello"]);
+
+    // It is reached by Tab after the foot, not before the rows.
+    perform(&mut harness, Action::Instruments);
+    let focused = |harness: &Harness<'_, App>, label: &str| {
+        let node = harness.get_by_role_and_label(Role::Button, label);
+        node.accesskit_node().is_focused()
+    };
+    click(&mut harness, Role::Button, tr(Msg::PartsAdd));
+    click(&mut harness, Role::Button, tr(Msg::PartsAdd));
+    harness
+        .get_by_role_and_label(Role::Button, tr(Msg::PartsAdd))
+        .focus();
+    harness.run();
+    let mut tabs = 0;
+    while !focused(&harness, "Close instruments") {
+        press(&mut harness, Key::Tab);
+        tabs += 1;
+        assert!(tabs < 4, "it stands after Add, Up and Down");
+    }
+    press(&mut harness, Key::Enter);
+    assert!(!harness.state().instruments_open());
+}
+
+#[test]
 fn panel_search_adds_with_enter_and_stays() {
     let Some(mut harness) = panel(&[Instrument::Flute]) else {
         return;

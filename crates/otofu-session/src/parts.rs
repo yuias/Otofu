@@ -137,6 +137,9 @@ pub struct PartsDone {
     pub octaves: i8,
     /// Whether curves between staves that parted were taken away.
     pub parted: bool,
+    /// The numbers of the bars whose tempo, rehearsal mark or sign found no
+    /// place to stand, and is gone: see [`Homeless`].
+    pub homeless: Vec<u32>,
 }
 
 /// A part as a list of them shows it.
@@ -202,23 +205,24 @@ impl Session {
         let language = rules::name_language(before, instrument, names);
         let mut after = before.clone();
         let (mut octaves, mut parted, mut replaced) = (0, false, None);
+        let homeless;
         let selected = match *edit {
             PartEdit::Add { instrument, below } => {
                 let at = rules::placed_in(before, instrument, below);
                 let part = NewPart::of(instrument, language);
-                put_in(&mut after, at, part, &HashSet::new());
+                homeless = put_in(&mut after, at, part, &HashSet::new()).homeless;
                 after.parts.get(at).map(|part| part.id)
             }
             PartEdit::Remove { part } => {
                 let at = place(part)?;
-                take_out(&mut after, at)?;
+                homeless = take_out(&mut after, at)?;
                 let next = after.parts.get(at).or(after.parts.last());
                 next.map(|part| part.id)
             }
             PartEdit::Move { part, to } => {
                 let at = place(part)?;
                 let last = after.parts.len() - 1;
-                move_to(&mut after, at, to.min(last));
+                homeless = move_to(&mut after, at, to.min(last));
                 Some(part)
             }
             PartEdit::Change { part, instrument } => {
@@ -228,6 +232,7 @@ impl Session {
                 parted = made.parted.curves > 0;
                 // A part that goes on playing what it did keeps its program.
                 replaced = (played(before, at) != played(&after, at)).then_some(part);
+                homeless = made.parted.homeless;
                 Some(part)
             }
             PartEdit::Rename {
@@ -251,6 +256,7 @@ impl Session {
         {
             return Ok(None);
         }
+        let homeless = bar_numbers(before, homeless);
         let changed = self
             .apply_replacing(vec![command], replaced)
             .expect("a plan made on the score fits it");
@@ -259,6 +265,7 @@ impl Session {
             part: selected,
             octaves,
             parted,
+            homeless,
         }))
     }
 
@@ -308,6 +315,7 @@ impl Session {
             part: Some(id),
             octaves: 0,
             parted: false,
+            homeless: Vec::new(),
         }
     }
 }
@@ -328,6 +336,18 @@ pub(crate) fn printed(part: &Part, short: bool) -> Option<PartLabel> {
     }
     *print = true;
     Some(label)
+}
+
+/// The numbers of the bars at `bars`, counted from 0, each once and in the
+/// order of the score.
+fn bar_numbers(score: &Score, mut bars: Homeless) -> Vec<u32> {
+    bars.sort_unstable();
+    bars.dedup();
+    let staves = || score.parts.iter().flat_map(|part| &part.staves);
+    bars.into_iter()
+        .filter_map(|bar| staves().find_map(|staff| staff.measures.get(bar)))
+        .map(|measure| measure.number)
+        .collect()
 }
 
 /// What the field of one of a part's names reads: the form that is printed

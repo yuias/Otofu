@@ -16,15 +16,15 @@ use otofu_app::{
     assets::Fonts,
     doc::{Doc, Opening},
     editor::Editor,
-    i18n::{Locale, Msg, tr, trf},
+    i18n::{Locale, Msg, tr},
     prefs::Prefs,
     style,
 };
 use otofu_document::Document;
 use otofu_drawlist::{DrawItem, Point};
 use otofu_model::{
-    Chord, Duration, Event, Id, Instrument, Measure, NameLanguage, NoteValue, Part, Pitch, Score,
-    Staff, Step, Voice,
+    Chord, Direction, DirectionKind, Duration, Enclosure, Event, Id, Instrument, Measure,
+    NameLanguage, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, Voice,
 };
 use otofu_session::{NewDocument, PartEdit, View};
 
@@ -108,10 +108,15 @@ fn opened(fonts: &Fonts, test: &str, instruments: &[Instrument]) -> (Scratch, Ed
             ..Part::default()
         }
     };
-    let mut score = Score {
+    let score = Score {
         parts: instruments.iter().copied().map(part).collect(),
         ..Score::default()
     };
+    saved(fonts, test, score)
+}
+
+/// `score` written to a file and opened.
+fn saved(fonts: &Fonts, test: &str, mut score: Score) -> (Scratch, Editor) {
     score.assign_ids();
     let scratch = Scratch::new(test);
     let path = scratch.0.join("parts.otofu");
@@ -301,23 +306,155 @@ fn parts_edit_says_the_octaves() {
     let Some(fonts) = fonts() else { return };
     let (_scratch, mut editor) = opened(&fonts, "octaves", &[Instrument::Flute]);
     let part = part_id(&editor, 0);
-    editor.edit_parts(
-        &PartEdit::Change {
-            part,
-            instrument: Instrument::Tuba,
-        },
-        EN,
+    let mut change = |instrument| {
+        editor.edit_parts(&PartEdit::Change { part, instrument }, EN);
+        editor.status()
+    };
+    assert_eq!(
+        change(Instrument::Tuba),
+        "Tuba: moved 2 octaves down to fit its range"
     );
     assert_eq!(
-        editor.status(),
-        trf(Msg::StatusPartsOctaves, &[("part", "Tuba"), ("count", "2")]),
-        "down, and said without a sign"
+        change(Instrument::Piccolo),
+        "Piccolo: moved 2 octaves up to fit its range"
+    );
+    assert_eq!(
+        change(Instrument::Horn),
+        "Horn in F: moved 1 octave down to fit its range"
+    );
+    assert_eq!(
+        change(Instrument::Glockenspiel),
+        "Glockenspiel: moved 1 octave up to fit its range"
     );
     assert!(editor.doc().unsaved());
 
     // An edit that moves nothing says nothing of octaves.
     editor.rename_part(part, false, "Low", EN);
-    assert!(!editor.status().contains("octaves"), "{}", editor.status());
+    assert!(!editor.status().contains("octave"), "{}", editor.status());
+}
+
+#[test]
+fn parts_edit_says_what_was_done() {
+    let Some(fonts) = fonts() else { return };
+    let (_scratch, mut editor) = opened(&fonts, "done", &[Instrument::Flute, Instrument::Cello]);
+    let add = PartEdit::Add {
+        instrument: Instrument::Oboe,
+        below: None,
+    };
+    editor.edit_parts(&add, EN);
+    assert_eq!(editor.status(), "Oboe added");
+    move_part(&mut editor, 1, 2);
+    assert_eq!(editor.status(), "Oboe moved");
+    remove(&mut editor, 2);
+    assert_eq!(editor.status(), "Oboe removed");
+    // What has nothing to say of itself leaves no line either.
+    let part = part_id(&editor, 0);
+    let change = PartEdit::Change {
+        part,
+        instrument: Instrument::Oboe,
+    };
+    editor.edit_parts(&change, EN);
+    assert_eq!(editor.status(), "");
+    editor.rename_part(part, false, "Solo", EN);
+    assert_eq!(editor.status(), "");
+}
+
+#[test]
+fn parts_edit_says_which_marks_found_no_place() {
+    let Some(fonts) = fonts() else { return };
+    let part = |name: &str| {
+        let measures = (1..=3)
+            .map(|number| {
+                let mut measure = Measure::new(number);
+                let mut voice = Voice::new(1);
+                voice.events = vec![Event::Rest(Rest::new(Duration::Measure))];
+                measure.voices.push(voice);
+                measure
+            })
+            .collect();
+        Part {
+            name: Some(name.to_owned()),
+            staves: vec![Staff::new(measures)],
+            ..Part::default()
+        }
+    };
+    let mut score = Score {
+        parts: vec![part("Flute"), part("Oboe")],
+        ..Score::default()
+    };
+    // Bars of the oboe that have nothing for a mark to stand on.
+    for bar in [1, 2] {
+        score.parts[1].staves[0].measures[bar].voices.clear();
+        let mark = Direction {
+            kind: DirectionKind::Rehearsal {
+                text: "A".to_owned(),
+                enclosure: Enclosure::Rectangle,
+            },
+            placement: None,
+            source_height: None,
+            offset: Default::default(),
+            shift: 0,
+            align: None,
+        };
+        let event = &mut score.parts[0].staves[0].measures[bar].voices[0].events[0];
+        // Twice, for a bar said once.
+        event.directions_mut().extend([mark.clone(), mark]);
+    }
+    let (_scratch, mut editor) = saved(&fonts, "marks", score);
+
+    move_part(&mut editor, 0, 1);
+    assert_eq!(
+        editor.status(),
+        "Flute moved \u{b7} No place for the tempo, rehearsal mark or sign of measures 2, 3"
+    );
+    editor.perform(Action::Undo);
+    remove(&mut editor, 0);
+    assert_eq!(
+        editor.status(),
+        "Flute removed \u{b7} No place for the tempo, rehearsal mark or sign of measures 2, 3"
+    );
+}
+
+#[test]
+fn parts_edit_says_that_lines_between_staves_went() {
+    let Some(fonts) = fonts() else { return };
+    let staff = || {
+        let mut voice = Voice::new(1);
+        voice.events = vec![Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 4),
+            Duration::new(NoteValue::Whole),
+        ))];
+        let mut measure = Measure::new(1);
+        measure.voices.push(voice);
+        Staff::new(vec![measure])
+    };
+    let mut score = Score {
+        parts: vec![Part {
+            name: Some("Piano".to_owned()),
+            instrument: Some(Instrument::Piano),
+            staves: vec![staff(), staff()],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+    let held = &mut score.parts[0];
+    let note = |staff: &Staff| staff.measures[0].voices[0].events[0].id();
+    let (from, to) = (note(&held.staves[0]), note(&held.staves[1]));
+    held.spanners.push(Spanner::new(
+        SpannerKind::OctaveLine { octaves: 1 },
+        from,
+        to,
+    ));
+    let (_scratch, mut editor) = saved(&fonts, "lines", score);
+
+    let part = part_id(&editor, 0);
+    let change = PartEdit::Change {
+        part,
+        instrument: Instrument::Flute,
+    };
+    editor.edit_parts(&change, EN);
+    assert_eq!(editor.status(), "Lines between the staves were removed");
 }
 
 #[test]

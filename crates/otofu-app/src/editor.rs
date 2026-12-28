@@ -143,15 +143,19 @@ enum Status {
     LengthsNone,
     /// Why a key of the lengths mode did nothing.
     LengthsRefused(LengthRefusal),
-    /// What a change of instrument did besides, which the page may not show
-    /// at once.
-    PartChanged {
+    /// What a change of the parts did, which the page may not show at once.
+    /// With nothing to say of it the line is empty.
+    Parts {
+        /// The message that says the part was added, removed or moved.
+        done: Option<Msg>,
         /// The part's name, empty where it has none, and its place, which the
         /// line is worded from when it is read.
         label: String,
         at: usize,
         octaves: i8,
         parted: bool,
+        /// The bars whose tempo, rehearsal mark or sign is gone.
+        homeless: Vec<u32>,
     },
     /// A part with notes was asked to change to or from drums.
     DrumsRefused,
@@ -746,25 +750,42 @@ impl Editor {
                 };
                 tr(message).to_owned()
             }
-            Status::PartChanged {
+            Status::Parts {
+                done,
                 label,
                 at,
                 octaves,
                 parted,
+                homeless,
             } => {
+                let part = match label.is_empty() {
+                    true => trf(Msg::ViewPartUnnamed, &[("number", &(at + 1).to_string())]),
+                    false => label.clone(),
+                };
+                let done = done.map(|msg| trf(msg, &[("part", &part)]));
                 let octaves = (*octaves != 0).then(|| {
-                    let part = match label.is_empty() {
-                        true => trf(Msg::ViewPartUnnamed, &[("number", &(at + 1).to_string())]),
-                        false => label.clone(),
+                    let message = match (octaves.unsigned_abs(), *octaves < 0) {
+                        (1, true) => Msg::StatusPartsOctaveDown,
+                        (1, false) => Msg::StatusPartsOctaveUp,
+                        (_, true) => Msg::StatusPartsOctavesDown,
+                        (_, false) => Msg::StatusPartsOctavesUp,
                     };
                     let count = octaves.unsigned_abs().to_string();
-                    trf(
-                        Msg::StatusPartsOctaves,
-                        &[("part", &part), ("count", &count)],
-                    )
+                    trf(message, &[("part", &part), ("count", &count)])
                 });
                 let parted = parted.then(|| tr(Msg::StatusPartsParted).to_owned());
-                let said: Vec<String> = octaves.into_iter().chain(parted).collect();
+                let lost = match homeless.as_slice() {
+                    [] => None,
+                    [bar] => Some(trf(Msg::StatusPartsLostBar, &[("bar", &bar.to_string())])),
+                    bars => {
+                        let bars: Vec<String> = bars.iter().map(u32::to_string).collect();
+                        Some(trf(Msg::StatusPartsLostBars, &[("bars", &bars.join(", "))]))
+                    }
+                };
+                let said: Vec<String> = [done, octaves, parted, lost]
+                    .into_iter()
+                    .flatten()
+                    .collect();
                 said.join(" \u{b7} ")
             }
             Status::DrumsRefused => tr(Msg::StatusPartsDrums).to_owned(),
@@ -2330,6 +2351,11 @@ impl Editor {
     /// changed; a refusal is said on the status line.
     pub fn edit_parts(&mut self, edit: &PartEdit, names: NameLanguage) -> Option<PartsDone> {
         self.commit_text();
+        // Read before the edit, after which a removed part has no row.
+        let removed = match *edit {
+            PartEdit::Remove { part } => self.named_row(part),
+            _ => None,
+        };
         let done = match self.doc.edit_parts(edit, names) {
             Ok(done) => done?,
             Err(PartRefusal::Drums) => {
@@ -2345,18 +2371,36 @@ impl Editor {
         if self.entering {
             self.announce();
         }
-        if done.octaves != 0 || done.parted {
-            let rows = self.doc.session().part_rows();
-            if let Some(at) = rows.iter().position(|row| Some(row.id) == done.part) {
-                self.status = Status::PartChanged {
-                    label: rows[at].label.clone(),
-                    at,
-                    octaves: done.octaves,
-                    parted: done.parted,
-                };
-            }
+        let verb = match edit {
+            PartEdit::Add { .. } => Some(Msg::StatusPartsAdded),
+            PartEdit::Remove { .. } => Some(Msg::StatusPartsRemoved),
+            PartEdit::Move { .. } => Some(Msg::StatusPartsMoved),
+            _ => None,
+        };
+        let told = verb.is_some() || done.octaves != 0 || done.parted || !done.homeless.is_empty();
+        // With nothing to say and nothing held, the line would read that nothing
+        // is there, which after a change of the parts sounds like its failure.
+        if told || !self.entering && self.picks.is_empty() {
+            let (label, at) = removed
+                .or_else(|| self.named_row(done.part?))
+                .unwrap_or_default();
+            self.status = Status::Parts {
+                done: verb,
+                label,
+                at,
+                octaves: done.octaves,
+                parted: done.parted,
+                homeless: done.homeless.clone(),
+            };
         }
         Some(done)
+    }
+
+    /// The name of the row of `part`, and its place.
+    fn named_row(&self, part: Id) -> Option<(String, usize)> {
+        let rows = self.doc.session().part_rows();
+        let at = rows.iter().position(|row| row.id == part)?;
+        Some((rows[at].label.clone(), at))
     }
 
     /// Enters what one of a part's two fields reads, the short one with
