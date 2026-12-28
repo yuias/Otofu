@@ -9,12 +9,17 @@ pub mod rules;
 
 use std::collections::{HashMap, HashSet};
 
+use otofu_document::{Document, kept_layouts, kept_sounds};
+use otofu_engrave::Parts;
 use otofu_model::score::{host_rank, is_for_the_score, is_sign_words, is_tempo_words};
 use otofu_model::{
     Accidental, Barline, BeamAction, Beats, Clef, ClefShape, Command, Direction, DirectionKind,
     Duration, Event, Id, Instrument, Key, Measure, MeasureAttributes, NameLanguage, NotePlacement,
-    Part, PartGroup, Rest, Score, Staff, StemDirection, TimeSignature, Transpose, Voice,
+    Part, PartGroup, PartLabel, Rest, Score, Staff, StemDirection, TimeSignature, Transpose, Voice,
 };
+use serde::{Deserialize, Serialize};
+
+use crate::{Changed, Session};
 
 /// A part and staff, counted from 0.
 type StaffAt = (usize, usize);
@@ -48,7 +53,7 @@ pub struct PutIn {
 }
 
 /// Why the parts were left as they are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PartRefusal {
     /// A score keeps one part at least.
     LastPart,
@@ -83,6 +88,302 @@ pub struct InstrumentChange {
     /// The octaves the notes moved by to lie within the new instrument.
     pub octaves: i8,
     pub parted: Parted,
+}
+
+/// One change of the parts, as an editor asks for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PartEdit {
+    /// A part of rests at its place in the order of the score; where the parts
+    /// stand in no order that tells one, below the part `below`, else last.
+    Add {
+        instrument: Instrument,
+        below: Option<Id>,
+    },
+    Remove {
+        part: Id,
+    },
+    /// `to`: the place it has afterwards, from 0; past the last is the last.
+    Move {
+        part: Id,
+        to: usize,
+    },
+    Change {
+        part: Id,
+        instrument: Instrument,
+    },
+    /// What the part's two fields read now. One that reads as it did keeps its
+    /// printed form; `None` or an empty text takes the name off.
+    Rename {
+        part: Id,
+        name: Option<String>,
+        short: Option<String>,
+    },
+}
+
+/// What a [`PartEdit`] came to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PartsDone {
+    pub changed: Changed,
+    /// The part to select: the one added, moved, changed or renamed, or the one
+    /// that now stands where the removed one did.
+    pub part: Option<Id>,
+    /// The octaves the notes of a changed part moved by.
+    pub octaves: i8,
+    /// Whether curves between staves that parted were taken away.
+    pub parted: bool,
+}
+
+/// A part as a list of them shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartRow {
+    pub id: Id,
+    /// What a message calls the part: its name on one line, with that of its
+    /// group where its own is only a number. Empty where it has none.
+    pub label: String,
+    /// What the field of each name reads, and what [`PartEdit::Rename`] is
+    /// compared with.
+    pub name: Option<String>,
+    pub short: Option<String>,
+    /// The part's own, else the one it is taken to be by its name or staves.
+    pub instrument: Option<Instrument>,
+}
+
+impl Session {
+    /// Every part, in score order, whichever view is shown.
+    pub fn part_rows(&self) -> Vec<PartRow> {
+        let score = self.score();
+        score
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(at, part)| {
+                let field = |abbreviation| {
+                    let text = field_text(part, abbreviation).clone();
+                    text.filter(|text| !text.is_empty())
+                };
+                PartRow {
+                    id: part.id,
+                    label: score.part_name(at).replace('\n', " "),
+                    name: field(false),
+                    short: field(true),
+                    instrument: played(score, at),
+                }
+            })
+            .collect()
+    }
+
+    /// Plans `edit` on the full score, whichever view is shown, and applies it
+    /// as one step of Undo. `names` is the setting for the language of names,
+    /// which a score with names of the table goes before. `Ok(None)`, with
+    /// nothing pushed, where nothing would change.
+    pub fn edit_parts(
+        &mut self,
+        edit: &PartEdit,
+        names: NameLanguage,
+    ) -> Result<Option<PartsDone>, PartRefusal> {
+        let before = &self.score;
+        let place = |id: Id| {
+            let at = before.parts.iter().position(|part| part.id == id);
+            at.ok_or(PartRefusal::Gone)
+        };
+        let followed = rules::follows(before);
+        let language = rules::name_language(before, names);
+        let mut after = before.clone();
+        let (mut octaves, mut parted, mut replaced) = (0, false, None);
+        let selected = match *edit {
+            PartEdit::Add { instrument, below } => {
+                let at = rules::placed_in(before, instrument, below);
+                let part = NewPart::of(instrument, language);
+                put_in(&mut after, at, part, &HashSet::new());
+                after.parts.get(at).map(|part| part.id)
+            }
+            PartEdit::Remove { part } => {
+                let at = place(part)?;
+                take_out(&mut after, at)?;
+                let next = after.parts.get(at).or(after.parts.last());
+                next.map(|part| part.id)
+            }
+            PartEdit::Move { part, to } => {
+                let at = place(part)?;
+                let last = after.parts.len() - 1;
+                move_to(&mut after, at, to.min(last));
+                Some(part)
+            }
+            PartEdit::Change { part, instrument } => {
+                let at = place(part)?;
+                let made = change_to(&mut after, at, instrument, language)?;
+                octaves = made.octaves;
+                parted = made.parted.curves > 0;
+                // A part that goes on playing what it did keeps its program.
+                replaced = (played(before, at) != played(&after, at)).then_some(part);
+                Some(part)
+            }
+            PartEdit::Rename {
+                part,
+                ref name,
+                ref short,
+            } => return self.rename_part(part, name.as_deref(), short.as_deref()),
+        };
+        rules::dressed(&mut after, &followed, language);
+        let command = between(before, &after);
+        if let Command::SetParts {
+            order,
+            parts,
+            groups,
+        } = &command
+            && parts.is_empty()
+            && order.iter().eq(before.parts.iter().map(|part| &part.id))
+            // Their ids too, which equality of the model passes over.
+            && format!("{groups:?}") == format!("{:?}", before.groups)
+        {
+            return Ok(None);
+        }
+        let changed = self
+            .apply_replacing(vec![command], replaced)
+            .expect("a plan made on the score fits it");
+        Ok(Some(PartsDone {
+            changed,
+            part: selected,
+            octaves,
+            parted,
+        }))
+    }
+
+    /// A rename runs none of the rules of the parts, and changes no list of
+    /// them: it is the command a name typed on the page is.
+    fn rename_part(
+        &mut self,
+        id: Id,
+        name: Option<&str>,
+        short: Option<&str>,
+    ) -> Result<Option<PartsDone>, PartRefusal> {
+        let at = self.score.parts.iter().position(|part| part.id == id);
+        let at = at.ok_or(PartRefusal::Gone)?;
+        let part = &self.score.parts[at];
+        let mut label = PartLabel::of(part);
+        let mut retyped = false;
+        for (abbreviation, text) in [(false, name), (true, short)] {
+            let text = text.unwrap_or_default();
+            if text
+                != field_text(part, abbreviation)
+                    .as_deref()
+                    .unwrap_or_default()
+            {
+                relabel(&mut label, abbreviation, text);
+                retyped = true;
+            }
+        }
+        if !retyped {
+            return Ok(None);
+        }
+        label.instrument = played(&self.score, at);
+        let changed = self
+            .apply(vec![Command::SetPartLabel { part: id, label }])
+            .expect("the part is there");
+        Ok(Some(PartsDone {
+            changed,
+            part: Some(id),
+            octaves: 0,
+            parted: false,
+        }))
+    }
+}
+
+/// What the field of one of a part's names reads: the form that is printed
+/// where it is on one line, else the name.
+pub(crate) fn field_text(part: &Part, abbreviation: bool) -> &Option<String> {
+    let (name, printed) = match abbreviation {
+        true => (&part.abbreviation, &part.abbreviation_display),
+        false => (&part.name, &part.name_display),
+    };
+    match printed {
+        Some(text) if !text.contains('\n') => printed,
+        _ => name,
+    }
+}
+
+/// Puts a name typed into its field: it is printed as typed, and none where the
+/// text is empty.
+pub(crate) fn relabel(label: &mut PartLabel, abbreviation: bool, text: &str) {
+    let text = (!text.is_empty()).then(|| text.to_owned());
+    if abbreviation {
+        label.abbreviation = text;
+        label.abbreviation_display = None;
+        label.print_abbreviation = true;
+    } else {
+        label.name = text;
+        label.name_display = None;
+        label.print_name = true;
+    }
+}
+
+/// The filter as far as `score` has the parts it names: all parts where it has
+/// none of them.
+pub(crate) fn kept_filter(filter: &Parts, score: &Score) -> Parts {
+    let Parts::Only(ids) = filter else {
+        return Parts::All;
+    };
+    let kept: Vec<Id> = ids
+        .iter()
+        .copied()
+        .filter(|&id| score.parts.iter().any(|part| part.id == id))
+        .collect();
+    match kept.is_empty() && !ids.is_empty() {
+        true => Parts::All,
+        false => Parts::Only(kept),
+    }
+}
+
+/// What a filter becomes when an edit leaves `score` with parts other than
+/// `had`: a new part joins it. `None` where it stays as it is, which it also
+/// does where it names none of `had`, since all parts are shown then.
+pub(crate) fn widened(filter: &Parts, had: &[Id], score: &Score) -> Option<Parts> {
+    let Parts::Only(shown) = filter else {
+        return None;
+    };
+    if !shown.iter().any(|id| had.contains(id)) {
+        return None;
+    }
+    let new: Vec<Id> = score
+        .parts
+        .iter()
+        .map(|part| part.id)
+        .filter(|id| !had.contains(id) && !shown.contains(id))
+        .collect();
+    (!new.is_empty()).then(|| Parts::Only(shown.iter().copied().chain(new).collect()))
+}
+
+/// Puts right what `document` keeps by part outside its score, which was
+/// `before`, for a change that is not undone: what is of a part that is gone is
+/// left out, and a new part joins a filter of the parts.
+pub fn follow_parts(document: &mut Document, before: &Score) {
+    let had: Vec<Id> = before.parts.iter().map(|part| part.id).collect();
+    let score = &document.score;
+    if let Some(filter) = widened(&document.options.parts, &had, score) {
+        document.options.parts = filter;
+    }
+    document.options.parts = kept_filter(&document.options.parts, score);
+    document.sounds = kept_sounds(&document.sounds, score);
+    // A new part may be given a number that settings left in the file name.
+    let held = kept_layouts(&document.part_layouts, before);
+    document.part_layouts = kept_layouts(&held, score);
+}
+
+impl NewPart {
+    /// A part of `instrument` as the table has it, named in `names`. A plain
+    /// staff has no name.
+    fn of(instrument: Instrument, names: NameLanguage) -> Self {
+        let row = instrument.row();
+        let choice = matches!(instrument, Instrument::TrebleStaff | Instrument::BassStaff);
+        Self {
+            instrument: Some(instrument),
+            source_id: String::new(),
+            name: (!choice).then(|| row.name(names).to_owned()),
+            short: (!choice).then(|| row.short_name(names).to_owned()),
+            clefs: row.clefs.to_vec(),
+            transpose: row.transpose,
+        }
+    }
 }
 
 /// Puts a part of rests in at the place `at`, which may be past the last. Every

@@ -21,7 +21,7 @@
 //! pages: it is which page numbers now differ, so that the front end redraws
 //! those and leaves the rest alone.
 
-use otofu_document::{Document, Sound, kept_sounds, part_options};
+use otofu_document::{Document, Sound, kept_layouts, kept_sounds, part_options};
 use otofu_drawlist::{DrawList, Page, PageSize, Point, Rect};
 use otofu_engrave::beam;
 use otofu_engrave::hit::{self, Target};
@@ -76,6 +76,7 @@ pub use marks::{
 };
 // What a caller that addresses bars sets before it opens a session.
 pub use otofu_engrave::{HideEmptyStaves, Parts};
+pub use parts::{PartEdit, PartRefusal, PartRow, PartsDone, follow_parts};
 pub use rewrite::Rewritten;
 pub use typing::{
     Leave, TypeLine, TypePlace, TypeRefusal, TypeSpot, Typed, chord_name_paste, lyric_paste,
@@ -193,6 +194,9 @@ pub struct HeldBars {
     /// Every note, grace note and rest in it, staff by staff, for the gestures
     /// that take a selection's ids.
     pub ids: Vec<Id>,
+    /// The staves of the range's `from` and `to`, by which
+    /// [`Session::range_on`] finds it again when parts have moved.
+    pub staves: (Id, Id),
 }
 
 /// What an edit did to the pages.
@@ -217,6 +221,9 @@ pub struct Changed {
     /// holds; nothing is named for an edit that inserted nothing, which
     /// includes undoing an insertion.
     pub added: Vec<Id>,
+    /// Whether the list of parts is another one, so that what a front end holds
+    /// by a part's place, or has open on one, is to be looked at again.
+    pub parts: bool,
 }
 
 /// What a new document is made of, as the interface asks for one.
@@ -517,7 +524,10 @@ pub struct PartView {
 /// One entry of the undo or redo stack.
 enum Record {
     /// What would undo (or redo) a batch of commands.
-    Score(Vec<Command>),
+    Score {
+        commands: Vec<Command>,
+        aside: Aside,
+    },
     /// A view's own settings before (on the undo stack) or after (on the redo
     /// stack) a change. `None` for a part with no settings of its own, which
     /// then follows the score's again.
@@ -525,6 +535,16 @@ enum Record {
         view: View,
         options: Option<Box<EngraveOptions>>,
     },
+}
+
+/// What an edit of the score changed outside it, as it was before (on the undo
+/// stack) or after (on the redo stack), to be swapped with what is there.
+#[derive(Default)]
+struct Aside {
+    /// The score's filter of parts, where the edit added one to it.
+    filter: Option<Parts>,
+    /// The programs chosen for parts, where the edit dropped them.
+    programs: Vec<(Id, Option<u8>)>,
 }
 
 /// A score, its settings, and everything derived from them.
@@ -588,11 +608,16 @@ impl Session {
     /// The session of a document before anything is engraved.
     fn unengraved(document: Document, font: SmuflFont, text: Box<dyn TextMetrics>) -> Self {
         let sounds = kept_sounds(&document.sounds, &document.score);
+        let part_layouts = kept_layouts(&document.part_layouts, &document.score);
+        let engraved = EngraveOptions {
+            parts: parts::kept_filter(&document.options.parts, &document.score),
+            ..document.options.clone()
+        };
         Self {
             score: document.score,
-            engraved: document.options.clone(),
+            engraved,
             options: document.options,
-            part_layouts: document.part_layouts,
+            part_layouts,
             sounds,
             view: View::Score,
             font,
@@ -683,8 +708,10 @@ impl Session {
     /// The document's own settings in every view: showing a part does not
     /// change what is saved.
     pub fn document(&self) -> Document {
-        let mut document = Document::new(self.score.clone(), self.options.clone());
-        document.part_layouts = self.part_layouts.clone();
+        let mut options = self.options.clone();
+        options.parts = parts::kept_filter(&options.parts, &self.score);
+        let mut document = Document::new(self.score.clone(), options);
+        document.part_layouts = kept_layouts(&self.part_layouts, &self.score);
         document.sounds = self.sounds();
         document
     }
@@ -741,7 +768,6 @@ impl Session {
             return None;
         }
         self.view = view;
-        self.engraved = self.engraved_for(view);
         Some(self.reengrave())
     }
 
@@ -752,7 +778,10 @@ impl Session {
 
     fn engraved_for(&self, view: View) -> EngraveOptions {
         match view {
-            View::Score => self.options.clone(),
+            View::Score => EngraveOptions {
+                parts: parts::kept_filter(&self.options.parts, &self.score),
+                ..self.options.clone()
+            },
             View::Part(id) => part_options(&self.options, &self.part_layouts, id),
         }
     }
@@ -944,7 +973,37 @@ impl Session {
                 }
             }
         }
-        Some(HeldBars { first, last, ids })
+        let staff_id = |bar: BarAt| {
+            let part = self.score.parts.get(bar.part);
+            part.and_then(|part| part.staves.get(bar.staff))
+                .map_or(Id::UNASSIGNED, |staff| staff.id)
+        };
+        Some(HeldBars {
+            first,
+            last,
+            ids,
+            staves: (staff_id(range.from), staff_id(range.to)),
+        })
+    }
+
+    /// `range` on the staves with the ids `staves`, those of its `from` and
+    /// `to`, wherever they stand now. `None` where one of them is gone.
+    pub fn range_on(&self, range: &BarRange, staves: (Id, Id)) -> Option<BarRange> {
+        let on = |bar: BarAt, id: Id| {
+            self.score
+                .parts
+                .iter()
+                .enumerate()
+                .find_map(|(part, held)| {
+                    let staff = held.staves.iter().position(|staff| staff.id == id)?;
+                    Some(BarAt { part, staff, ..bar })
+                })
+        };
+        Some(BarRange {
+            from: on(range.from, staves.0)?,
+            to: on(range.to, staves.1)?,
+            ..*range
+        })
     }
 
     /// What playing `range` sounds, or `None` where the pages draw none of it
@@ -1576,18 +1635,7 @@ impl Session {
                     let part = self.score.parts.get(at)?;
                     let mut label = PartLabel::of(part);
                     label.instrument = parts::played(&self.score, at);
-                    match nth {
-                        Part::ABBREVIATION => {
-                            label.abbreviation = blank(text);
-                            label.abbreviation_display = None;
-                            label.print_abbreviation = true;
-                        }
-                        _ => {
-                            label.name = blank(text);
-                            label.name_display = None;
-                            label.print_name = true;
-                        }
-                    }
+                    parts::relabel(&mut label, nth == Part::ABBREVIATION, text);
                     Command::SetPartLabel {
                         part: part.id,
                         label,
@@ -2919,11 +2967,7 @@ impl Session {
             MarkRole::PartName | MarkRole::GroupName => match self.score.locate(id)? {
                 Located::Part { part } => {
                     let part = self.score.parts.get(part)?;
-                    let printed = label(&part.name_display, &part.abbreviation_display, nth);
-                    Written::Label(match printed {
-                        Some(text) if !text.contains('\n') => printed,
-                        _ => label(&part.name, &part.abbreviation, nth),
-                    })
+                    Written::Label(parts::field_text(part, nth == Part::ABBREVIATION))
                 }
                 Located::Group { group } => {
                     let group = self.score.groups.get(group)?;
@@ -5022,6 +5066,18 @@ impl Session {
     /// had already done, so there is nothing to re-engrave and nothing to put
     /// on the undo stack.
     pub fn apply(&mut self, commands: Vec<Command>) -> Result<Changed, EditError> {
+        self.apply_replacing(commands, None)
+    }
+
+    /// [`Session::apply`], where `replaced` is a part that the commands give
+    /// another instrument: the program chosen for it goes in the same step.
+    fn apply_replacing(
+        &mut self,
+        commands: Vec<Command>,
+        replaced: Option<Id>,
+    ) -> Result<Changed, EditError> {
+        let parts = reparts(&commands);
+        let had: Vec<Id> = self.score.parts.iter().map(|part| part.id).collect();
         let lacked = lacking_signs(&mut self.score);
         let mut inverses = self.score.apply_all(commands)?;
         let signs = lacking_signs(&mut self.score)
@@ -5039,29 +5095,74 @@ impl Session {
         undone.append(&mut inverses);
         let inverses = undone;
         let added = self.brought_about(&inverses);
-        self.undo.push(Record::Score(inverses));
+        let mut aside = Aside::default();
+        if parts && let Some(filter) = parts::widened(&self.options.parts, &had, &self.score) {
+            aside.filter = Some(std::mem::replace(&mut self.options.parts, filter));
+        }
+        // The entry stays in its place, so that Undo gives back the same list.
+        if let Some(sound) = self
+            .sounds
+            .iter_mut()
+            .find(|sound| Some(sound.part) == replaced && sound.program.is_some())
+        {
+            aside.programs.push((sound.part, sound.program.take()));
+        }
+        self.undo.push(Record::Score {
+            commands: inverses,
+            aside,
+        });
         // A new edit is a new branch: what was undone is no longer reachable.
         self.redo.clear();
         self.revision += 1;
         Ok(Changed {
             added,
+            parts,
             ..self.reengrave()
         })
+    }
+
+    /// Puts back what `aside` holds, and leaves in it what was there.
+    fn swap_aside(&mut self, aside: &mut Aside) {
+        if let Some(filter) = &mut aside.filter {
+            std::mem::swap(filter, &mut self.options.parts);
+        }
+        for (part, program) in &mut aside.programs {
+            match self.sounds.iter_mut().find(|sound| sound.part == *part) {
+                Some(sound) => std::mem::swap(program, &mut sound.program),
+                None => {
+                    if let Some(chosen) = program.take() {
+                        self.sounds.push(Sound {
+                            program: Some(chosen),
+                            ..Sound::new(*part)
+                        });
+                    }
+                }
+            }
+        }
     }
 
     /// Undoes the last edit, or answers `None` where there is nothing to undo.
     pub fn undo(&mut self) -> Option<Changed> {
         let changed = match self.undo.pop()? {
-            Record::Score(inverses) => {
+            Record::Score {
+                commands: inverses,
+                mut aside,
+            } => {
                 // What goes on the redo stack is what applying the inverses
                 // just produced, not the commands that were originally
                 // applied. Only an inverse that came back from a successful
                 // apply is known to fit the score as it now stands.
+                let parts = reparts(&inverses);
                 let redo = self.score.apply_all(inverses).ok()?;
                 let added = self.brought_about(&redo);
-                self.redo.push(Record::Score(redo));
+                self.swap_aside(&mut aside);
+                self.redo.push(Record::Score {
+                    commands: redo,
+                    aside,
+                });
                 Changed {
                     added,
+                    parts,
                     ..self.reengrave()
                 }
             }
@@ -5081,12 +5182,21 @@ impl Session {
     /// Redoes the last undone edit.
     pub fn redo(&mut self) -> Option<Changed> {
         let changed = match self.redo.pop()? {
-            Record::Score(commands) => {
+            Record::Score {
+                commands,
+                mut aside,
+            } => {
+                let parts = reparts(&commands);
                 let inverses = self.score.apply_all(commands).ok()?;
                 let added = self.brought_about(&inverses);
-                self.undo.push(Record::Score(inverses));
+                self.swap_aside(&mut aside);
+                self.undo.push(Record::Score {
+                    commands: inverses,
+                    aside,
+                });
                 Changed {
                     added,
+                    parts,
                     ..self.reengrave()
                 }
             }
@@ -5161,13 +5271,15 @@ impl Session {
     /// A page size or a staff size changes nearly every page, which the answer
     /// will say.
     pub fn set_options(&mut self, mut options: EngraveOptions) -> Option<Changed> {
+        options.parts = self.engraved.parts.clone();
+        if options == self.engraved {
+            return None;
+        }
+        // Kept with the parts that are gone, which Undo may bring back.
         options.parts = match self.view {
             View::Score => self.options.parts.clone(),
             View::Part(id) => Parts::Only(vec![id]),
         };
-        if options == self.engraved {
-            return None;
-        }
         let before = self.swap_layout(self.view, Some(Box::new(options)));
         self.undo.push(Record::Layout {
             view: self.view,
@@ -5181,13 +5293,13 @@ impl Session {
 
     /// Stores `options` as `view`'s own settings, with `None` removing a part's
     /// entry, and answers what was stored before. The shown view is derived
-    /// again.
+    /// again when it is next engraved.
     fn swap_layout(
         &mut self,
         view: View,
         options: Option<Box<EngraveOptions>>,
     ) -> Option<Box<EngraveOptions>> {
-        let before = match view {
+        match view {
             View::Score => {
                 options.map(|options| Box::new(std::mem::replace(&mut self.options, *options)))
             }
@@ -5210,9 +5322,7 @@ impl Session {
                     (None, None) => None,
                 }
             }
-        };
-        self.engraved = self.engraved_for(self.view);
-        before
+        }
     }
 
     /// What the shown view writes out as MusicXML: the whole score, or the
@@ -5230,12 +5340,15 @@ impl Session {
 
     /// Engraves again and says which pages came out different.
     fn reengrave(&mut self) -> Changed {
+        // A part that is gone, by an edit or by Undo, is not shown any more.
+        if let View::Part(id) = self.view
+            && !self.score.parts.iter().any(|part| part.id == id)
+        {
+            self.view = View::Score;
+        }
+        self.engraved = self.engraved_for(self.view);
         if !self.drawn {
-            return Changed {
-                pages: 0,
-                redraw: Vec::new(),
-                added: Vec::new(),
-            };
+            return Changed::default();
         }
         let before = std::mem::take(&mut self.layout);
         self.layout = self.engrave();
@@ -5247,8 +5360,9 @@ impl Session {
                 .filter(|page| *page < self.layout.pages.len())
                 .collect(),
             // Re-engraving mints nothing; the caller that applied a batch
-            // fills this in from what the batch answered with.
+            // fills this and `parts` in from what the batch answered with.
             added: Vec::new(),
+            parts: false,
         }
     }
 
@@ -5261,6 +5375,13 @@ impl Session {
         };
         engrave(&score, &self.font, self.text.as_ref(), &self.engraved)
     }
+}
+
+/// Whether a batch puts another list of parts in.
+fn reparts(commands: &[Command]) -> bool {
+    commands
+        .iter()
+        .any(|command| matches!(command, Command::SetParts { .. }))
 }
 
 /// The indices of the notes of a chord or a grace, ordered by staff position,

@@ -128,7 +128,8 @@ pub struct Document {
     /// Settings for parts engraved on their own, where the user changed them
     /// from what `EngraveOptions::for_part` derives from `options`. Each entry
     /// names its one part in `parts`. A part with no entry follows the score's
-    /// settings as they change.
+    /// settings as they change. A document read from a file holds only entries
+    /// of parts it has, as [`kept_layouts`] decides.
     #[serde(default)]
     pub part_layouts: Vec<EngraveOptions>,
     /// The instrument and volume the user chose for a part, where they differ
@@ -214,6 +215,17 @@ pub fn kept_sounds(sounds: &[Sound], score: &Score) -> Vec<Sound> {
             first
         })
         .filter(|sound| !sound.is_default() && score.parts.iter().any(|p| p.id == sound.part))
+        .collect()
+}
+
+/// The layouts of `layouts` that are worth keeping in a document of `score`:
+/// all but those of a part that has gone, for the reason [`kept_sounds`] gives.
+pub fn kept_layouts(layouts: &[EngraveOptions], score: &Score) -> Vec<EngraveOptions> {
+    let held = |id: &Id| score.parts.iter().any(|part| part.id == *id);
+    layouts
+        .iter()
+        .filter(|layout| !matches!(&layout.parts, Parts::Only(ids) if !ids.iter().all(held)))
+        .cloned()
         .collect()
 }
 
@@ -367,6 +379,7 @@ impl Document {
             _ => serde_json::from_value(value)?,
         };
         document.sounds = kept_sounds(&document.sounds, &document.score);
+        document.part_layouts = kept_layouts(&document.part_layouts, &document.score);
         Ok(Opened { document, origin })
     }
 

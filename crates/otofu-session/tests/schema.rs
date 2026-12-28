@@ -17,10 +17,11 @@ use otofu_model::{
 };
 use otofu_session::{
     BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, ChordMark,
-    Entry, GraceRefusal, Graced, GripEnd, Held, KeyedEntry, Leave, LengthKey, LengthRefusal,
-    LengthStep, LineGrip, LineKind, LineMove, LineStop, MarkChange, Marked, NewDocument, PartView,
-    PlaceMarks, Pressed, Reading, RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText,
-    TempoText, TextKind, TypeLine, TypePlace, TypeRefusal, Typed, View,
+    Entry, GraceRefusal, Graced, GripEnd, Held, HeldBars, KeyedEntry, Leave, LengthKey,
+    LengthRefusal, LengthStep, LineGrip, LineKind, LineMove, LineStop, MarkChange, Marked,
+    NewDocument, PartEdit, PartRefusal, PartRow, PartView, PartsDone, PlaceMarks, Pressed, Reading,
+    RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText, TempoText, TextKind, TypeLine,
+    TypePlace, TypeRefusal, Typed, View,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -296,12 +297,102 @@ fn what_changed_crosses_both_ways() {
         pages: 3,
         redraw: vec![1, 2],
         added: vec![Id::UNASSIGNED],
+        parts: true,
     };
     let json = serde_json::to_string(&changed).expect("writable");
-    assert_eq!(json, r#"{"pages":3,"redraw":[1,2],"added":[0]}"#);
+    assert_eq!(
+        json,
+        r#"{"pages":3,"redraw":[1,2],"added":[0],"parts":true}"#
+    );
     assert_eq!(
         serde_json::from_str::<Changed>(&json).expect("readable"),
         changed
+    );
+}
+
+#[test]
+fn a_change_of_the_parts_and_its_answer_cross_as_serde_writes_them() {
+    let part = Id::UNASSIGNED;
+    for (edit, json) in [
+        (
+            PartEdit::Add {
+                instrument: Instrument::Cello,
+                below: None,
+            },
+            r#"{"Add":{"instrument":"Cello","below":null}}"#,
+        ),
+        (PartEdit::Remove { part }, r#"{"Remove":{"part":0}}"#),
+        (
+            PartEdit::Move { part, to: 2 },
+            r#"{"Move":{"part":0,"to":2}}"#,
+        ),
+        (
+            PartEdit::Change {
+                part,
+                instrument: Instrument::ClarinetBFlat,
+            },
+            r#"{"Change":{"part":0,"instrument":"ClarinetBFlat"}}"#,
+        ),
+        (
+            PartEdit::Rename {
+                part,
+                name: Some("Solo".to_owned()),
+                short: None,
+            },
+            r#"{"Rename":{"part":0,"name":"Solo","short":null}}"#,
+        ),
+    ] {
+        assert_eq!(serde_json::to_string(&edit).expect("writable"), json);
+        assert_eq!(
+            serde_json::from_str::<PartEdit>(json).expect("readable"),
+            edit
+        );
+    }
+    let done = PartsDone {
+        changed: Changed {
+            pages: 1,
+            redraw: vec![0],
+            added: Vec::new(),
+            parts: true,
+        },
+        part: Some(part),
+        octaves: -2,
+        parted: false,
+    };
+    assert_eq!(
+        serde_json::to_string(&done).expect("writable"),
+        concat!(
+            r#"{"changed":{"pages":1,"redraw":[0],"added":[],"parts":true},"#,
+            r#""part":0,"octaves":-2,"parted":false}"#
+        )
+    );
+    let row = PartRow {
+        id: part,
+        label: "Cello".to_owned(),
+        name: Some("Cello".to_owned()),
+        short: None,
+        instrument: Some(Instrument::Cello),
+    };
+    assert_eq!(
+        serde_json::to_string(&row).expect("writable"),
+        r#"{"id":0,"label":"Cello","name":"Cello","short":null,"instrument":"Cello"}"#
+    );
+    for (refusal, json) in [
+        (PartRefusal::LastPart, r#""LastPart""#),
+        (PartRefusal::Drums, r#""Drums""#),
+        (PartRefusal::Gone, r#""Gone""#),
+    ] {
+        assert_eq!(serde_json::to_string(&refusal).expect("writable"), json);
+    }
+    let held = HeldBars {
+        first: 1,
+        last: 2,
+        ids: Vec::new(),
+        staves: (Id::UNASSIGNED, Id::UNASSIGNED),
+    };
+    assert_eq!(
+        serde_json::to_string(&held).expect("writable"),
+        r#"{"first":1,"last":2,"ids":[],"staves":[0,0]}"#
     );
 }
 
@@ -745,6 +836,7 @@ fn what_a_key_did_crosses_as_serde_writes_it() {
             pages: 2,
             redraw: vec![1],
             added: vec![Id::UNASSIGNED],
+            parts: false,
         },
         entered: vec![Id::UNASSIGNED],
         onset: Beats::new(3, 8),
@@ -753,7 +845,7 @@ fn what_a_key_did_crosses_as_serde_writes_it() {
     assert_eq!(
         json(&Pressed::Entered(entry)),
         concat!(
-            r#"{"Entered":{"changed":{"pages":2,"redraw":[1],"added":[0]},"#,
+            r#"{"Entered":{"changed":{"pages":2,"redraw":[1],"added":[0],"parts":false},"#,
             r#""entered":[0],"onset":[3,8],"heard":[0]}}"#
         )
     );
@@ -810,6 +902,7 @@ fn what_alt_g_did_crosses_as_serde_writes_it() {
             pages: 1,
             redraw: vec![0],
             added: Vec::new(),
+            parts: false,
         },
         entered: vec![Id::UNASSIGNED],
         onset: Beats::new(1, 4),
@@ -818,7 +911,7 @@ fn what_alt_g_did_crosses_as_serde_writes_it() {
     assert_eq!(
         json(&Graced::Entered(entry)),
         concat!(
-            r#"{"Entered":{"changed":{"pages":1,"redraw":[0],"added":[]},"#,
+            r#"{"Entered":{"changed":{"pages":1,"redraw":[0],"added":[],"parts":false},"#,
             r#""entered":[0],"onset":[1,4],"heard":[]}}"#
         )
     );

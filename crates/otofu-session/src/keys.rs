@@ -1202,7 +1202,10 @@ impl Session {
     fn taking_back(&self, records: usize) -> Option<Vec<Command>> {
         let mut commands = Vec::new();
         for record in self.undo.iter().rev().take(records) {
-            let Record::Score(inverses) = record else {
+            let Record::Score {
+                commands: inverses, ..
+            } = record
+            else {
                 return None;
             };
             commands.extend(inverses.iter().cloned());

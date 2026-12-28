@@ -647,56 +647,29 @@ fn group(
     Ok(())
 }
 
-/// Puts right what a document keeps by part outside the score, `before` being
-/// the score it was opened with. Gives what the user chose and lost.
-pub(super) fn follow(document: &mut Document, before: &Score, after: &Score) -> Vec<Finding> {
-    let has = |score: &Score, id: Id| score.parts.iter().any(|part| part.id == id);
-    let removed: Vec<(Id, String)> = before
-        .parts
-        .iter()
-        .map(|part| part.id)
-        .zip(place::part_ids(before))
-        .filter(|&(id, _)| !has(after, id))
-        .collect();
-    let added: Vec<Id> = after
-        .parts
-        .iter()
-        .map(|part| part.id)
-        .filter(|&id| !has(before, id))
-        .collect();
+/// What the user chose for a part that the script took away, and that goes
+/// with it: [`otofu_session::follow_parts`] takes it out of the document.
+pub(super) fn follow(document: &Document, before: &Score, after: &Score) -> Vec<Finding> {
+    let has = |id: Id| after.parts.iter().any(|part| part.id == id);
     let mut notes = Vec::new();
-    let names = |parts: &Parts, id: Id| matches!(parts, Parts::Only(ids) if ids.contains(&id));
-    for (id, name) in &removed {
+    for (part, name) in before.parts.iter().zip(place::part_ids(before)) {
+        if has(part.id) {
+            continue;
+        }
         let mut lose = |what: &str| {
-            let (finding, _) = told("lost", Some(name), what);
+            let (finding, _) = told("lost", Some(&name), what);
             add_lost(&mut notes, finding);
         };
-        if document.sounds.iter().any(|sound| sound.part == *id) {
+        if document.sounds.iter().any(|sound| sound.part == part.id) {
             lose("the instrument and volume chosen for it");
         }
+        let names = |parts: &Parts| matches!(parts, Parts::Only(ids) if ids.contains(&part.id));
         if document
             .part_layouts
             .iter()
-            .any(|layout| names(&layout.parts, *id))
+            .any(|layout| names(&layout.parts))
         {
             lose("the page settings of its own part");
-        }
-        document.sounds.retain(|sound| sound.part != *id);
-    }
-    // A new part may be given a number that settings left in the file name.
-    let stale: Vec<Id> = removed
-        .iter()
-        .map(|(id, _)| *id)
-        .chain(added.iter().copied())
-        .collect();
-    document
-        .part_layouts
-        .retain(|layout| !stale.iter().any(|&id| names(&layout.parts, id)));
-    if let Parts::Only(shown) = &mut document.options.parts {
-        shown.retain(|&id| has(after, id));
-        shown.extend(added);
-        if shown.is_empty() {
-            document.options.parts = Parts::All;
         }
     }
     notes

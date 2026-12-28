@@ -140,7 +140,10 @@ pub fn follows(score: &Score) -> Followed {
             .into_iter()
             .filter(|(instrument, places)| {
                 // The one part of a score gets what it lacks when a second comes.
-                if only.is_some_and(|part| unnamed(part, short)) {
+                if only.is_some_and(|part| {
+                    let owed = || owed_short(part, *instrument, NameLanguage::English).is_some();
+                    unnamed(part, short) || short && owed()
+                }) {
                     return false;
                 }
                 // Not as the rule writes them where it writes none.
@@ -191,13 +194,15 @@ pub fn dressed(score: &mut Score, followed: &Followed, language: NameLanguage) {
             part.print_name = true;
             part.print_abbreviation = true;
         }
-        if let Some(instrument) = known
-            && unnamed(part, false)
-        {
-            if unnamed(part, true) {
-                part.abbreviation = Some(instrument.row().short_name(language).to_owned());
+        if let Some(instrument) = known {
+            if unnamed(part, false) {
+                if unnamed(part, true) {
+                    part.abbreviation = Some(instrument.row().short_name(language).to_owned());
+                }
+                part.name = Some(instrument.row().name(language).to_owned());
+            } else if let Some(short) = owed_short(part, instrument, language) {
+                part.abbreviation = Some(short.to_owned());
             }
-            part.name = Some(instrument.row().name(language).to_owned());
         }
     }
     for (instrument, places) in players(score) {
@@ -257,6 +262,26 @@ fn unnamed(part: &Part, short: bool) -> bool {
     part.name.is_none()
         && part.name_display.is_none()
         && (!short || part.abbreviation.is_none() && part.abbreviation_display.is_none())
+}
+
+/// The short name the table has for a part that is called exactly by its name
+/// of `instrument` and has none, in the language of that name; `language` where
+/// the name is the same in several.
+fn owed_short(part: &Part, instrument: Instrument, language: NameLanguage) -> Option<&'static str> {
+    let without = part.abbreviation.is_none()
+        && part.abbreviation_display.is_none()
+        && part.name_display.is_none();
+    let name = part.name.as_deref().filter(|_| without)?;
+    let row = instrument.row();
+    let mut spoken = NameLanguage::ALL
+        .into_iter()
+        .filter(|&held| row.name(held) == name);
+    let first = spoken.next()?;
+    let found = match row.name(language) == name {
+        true => language,
+        false => first,
+    };
+    Some(row.short_name(found))
 }
 
 /// The names of the parts at `places`, which are all those of `instrument`, as

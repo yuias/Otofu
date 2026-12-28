@@ -558,6 +558,28 @@ fn rule_moving_swaps_the_numbers() {
 }
 
 #[test]
+fn rule_second_part_gives_the_only_one_its_short_name() {
+    // A name that is the table's: the short one comes, and both are numbered.
+    let mut score = written(&[("Violin", Violin)]);
+    add(&mut score, Violin);
+    assert_eq!(names(&score), ["Violin I", "Violin II"]);
+    assert_eq!(shorts(&score), ["Vln. I", "Vln. II"]);
+
+    // In the language of the name, whatever is added.
+    let mut score = written(&[("Violoncello", Cello)]);
+    add(&mut score, Flute);
+    assert_eq!(shorts(&score), ["Fl.", "Vc."]);
+
+    // Not for a name of one's own, or one that carries a number already.
+    // Nothing tells the order about "Melody", so the flute goes below it.
+    for (name, expected) in [("Melody", ["?", "Fl."]), ("Violin 1", ["Fl.", "?"])] {
+        let mut score = written(&[(name, Violin)]);
+        add(&mut score, Flute);
+        assert_eq!(shorts(&score), expected, "{name}");
+    }
+}
+
+#[test]
 fn rule_shows_a_hidden_single_name() {
     let mut score = one(Piano, English);
     score.parts[0].print_name = false;

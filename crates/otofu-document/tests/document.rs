@@ -1,8 +1,8 @@
 //! Saving and loading, and what a file is not allowed to get away with.
 
 use otofu_document::{
-    Document, DocumentError, Done, Problem, Sound, Trouble, kept_sounds, lint, part_options,
-    pointer, repair,
+    Document, DocumentError, Done, Problem, Sound, Trouble, kept_layouts, kept_sounds, lint,
+    part_options, pointer, repair,
 };
 use otofu_engrave::{EngraveOptions, HideEmptyStaves, Parts};
 use otofu_model::{
@@ -58,6 +58,20 @@ fn the_settings_travel_with_the_score() {
 
     let read = Document::from_json(&json).expect("the document should be read");
     assert_eq!(read.options, options);
+}
+
+#[test]
+fn the_layout_of_a_part_that_is_gone_is_left_out_on_reading() {
+    let score = imported();
+    let held = EngraveOptions::default().for_part(score.parts[0].id);
+    let gone = EngraveOptions::default().for_part(Id::UNASSIGNED);
+    let layouts = [held.clone(), gone];
+    assert_eq!(kept_layouts(&layouts, &score), std::slice::from_ref(&held));
+
+    let mut document = Document::new(score, EngraveOptions::default());
+    document.part_layouts = layouts.to_vec();
+    let read = Document::from_json(&document.to_json()).expect("the document should be read");
+    assert_eq!(read.part_layouts, [held]);
 }
 
 #[test]

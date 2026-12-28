@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
-use otofu_document::Document;
-use otofu_engrave::EngraveOptions;
+use otofu_document::{Document, Sound};
+use otofu_engrave::{EngraveOptions, Parts};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, ChordKind, Clef, Command, Direction, DirectionKind,
@@ -11,8 +11,8 @@ use otofu_model::{
     LyricAlign, Measure, NameLanguage, NoteValue, Part, PartGroup, Pitch, Placement, Score,
     Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature, Voice,
 };
-use otofu_session::Session;
 use otofu_session::parts::{self, InstrumentChange, NewPart, PartRefusal};
+use otofu_session::{BarAt, BarRange, PartEdit, PartsDone, Session, View};
 
 macro_rules! font_or_skip {
     () => {
@@ -1156,4 +1156,411 @@ fn change_replaces_a_plural_name() {
     assert_eq!((&held.name, &held.abbreviation), (&None, &None));
     assert_eq!(held.instrument, None);
     assert_eq!(parts::first_clef(&held.staves[0]), Clef::BASS);
+}
+
+/// The parts of `score` as a session, names put in as English.
+fn edited(session: &mut Session, edit: PartEdit) -> PartsDone {
+    session
+        .edit_parts(&edit, NameLanguage::English)
+        .expect("the edit is taken")
+        .expect("something changes")
+}
+
+fn part_id(session: &Session, at: usize) -> otofu_model::Id {
+    session.score().parts[at].id
+}
+
+/// The document as the bytes it is saved as.
+fn bytes(session: &Session) -> Vec<u8> {
+    session.document().to_file()
+}
+
+fn add_of(instrument: Instrument) -> PartEdit {
+    PartEdit::Add {
+        instrument,
+        below: None,
+    }
+}
+
+#[test]
+fn edit_removing_the_shown_part_shows_the_score() {
+    let font = font_or_skip!();
+    let mut session = opened(band(&["Flute", "Oboe"]), font);
+    let oboe = part_id(&session, 1);
+    session.set_view(View::Part(oboe)).expect("a part");
+    let done = edited(&mut session, PartEdit::Remove { part: oboe });
+    assert!(done.changed.parts);
+    assert_eq!(done.part, Some(part_id(&session, 0)));
+    assert_eq!(session.view(), View::Score);
+    assert_eq!(session.view_options().parts, Parts::All);
+    assert_eq!(names(&session.shown_score()), ["Flute"]);
+    assert!(session.undo().expect("a step").parts);
+    // Undo brings the part back, not the view of it.
+    assert_eq!(session.view(), View::Score);
+    session.set_view(View::Part(oboe)).expect("a part again");
+    session.redo().expect("and forth");
+    assert_eq!(session.view(), View::Score);
+    assert_eq!(session.page_count(), 1);
+}
+
+#[test]
+fn edit_undoing_an_added_shown_part_shows_the_score() {
+    let font = font_or_skip!();
+    let mut session = opened(band(&["Flute"]), font);
+    let added = edited(&mut session, add_of(Instrument::Oboe))
+        .part
+        .expect("the new part");
+    assert_eq!(part_id(&session, 1), added);
+    session.set_view(View::Part(added)).expect("a part");
+    session.undo().expect("a step");
+    assert_eq!(session.view(), View::Score);
+    assert_eq!(session.part_rows().len(), 1);
+}
+
+#[test]
+fn edit_filter_of_a_gone_part_shows_all() {
+    let font = font_or_skip!();
+    let score = band(&["Flute", "Oboe", "Cello"]);
+    let oboe = score.parts[1].id;
+    let options = EngraveOptions {
+        parts: Parts::Only(vec![oboe]),
+        ..EngraveOptions::default()
+    };
+    let mut session = Session::open(Document::new(score, options), font, Box::new(NominalText));
+    let before = bytes(&session);
+    edited(&mut session, PartEdit::Remove { part: oboe });
+    assert_eq!(session.view_options().parts, Parts::All);
+    assert_eq!(session.document().options.parts, Parts::All);
+    assert!(session.page_count() > 0);
+    // The settings as they are shown are no change to them.
+    let shown = session.view_options().clone();
+    assert!(session.set_options(shown).is_none());
+    session.undo().expect("a step");
+    assert_eq!(session.view_options().parts, Parts::Only(vec![oboe]));
+    assert_eq!(bytes(&session), before);
+
+    // A part that comes in shows where only some do.
+    let added = edited(&mut session, add_of(Instrument::Tuba))
+        .part
+        .expect("the new part");
+    assert_eq!(session.view_options().parts, Parts::Only(vec![oboe, added]));
+    session.undo().expect("a step");
+    assert_eq!(bytes(&session), before);
+    session.redo().expect("and forth");
+    assert_eq!(session.view_options().parts, Parts::Only(vec![oboe, added]));
+
+    // Where none that was named is left, all show, a new one with them.
+    session.undo().expect("a step");
+    edited(&mut session, PartEdit::Remove { part: oboe });
+    edited(&mut session, add_of(Instrument::Tuba));
+    assert_eq!(session.view_options().parts, Parts::All);
+}
+
+/// A session over a flute and an oboe, the oboe with settings of its own.
+fn laid_out(font: SmuflFont) -> (Session, otofu_model::Id) {
+    let mut session = opened(band(&["Flute", "Oboe"]), font);
+    let oboe = part_id(&session, 1);
+    session.set_view(View::Part(oboe)).expect("a part");
+    let mut options = session.view_options().clone();
+    options.page.even_left = Some(30.0);
+    session.set_options(options).expect("a change");
+    session.set_view(View::Score).expect("the score");
+    assert_eq!(session.document().part_layouts.len(), 1);
+    (session, oboe)
+}
+
+#[test]
+fn edit_layout_of_a_gone_part_is_not_saved_but_undone() {
+    let font = font_or_skip!();
+    let (mut session, oboe) = laid_out(font);
+    let before = bytes(&session);
+    edited(&mut session, PartEdit::Remove { part: oboe });
+    assert_eq!(session.document().part_layouts, []);
+    session.undo().expect("a step");
+    assert_eq!(bytes(&session), before);
+}
+
+#[test]
+fn edit_reopened_file_gives_a_new_part_no_old_layout() {
+    let font = font_or_skip!();
+    let (mut session, oboe) = laid_out(font);
+    edited(&mut session, PartEdit::Remove { part: oboe });
+    let mut saved = session.document();
+    // As a file from before the list was pruned would have it.
+    saved.part_layouts.push(saved.options.for_part(oboe));
+    let read = Document::from_json(&saved.to_json()).expect("readable");
+    assert_eq!(read.part_layouts, []);
+
+    let mut session = Session::open(read, session.into_font(), Box::new(NominalText));
+    let added = edited(&mut session, add_of(Instrument::Oboe))
+        .part
+        .expect("the new part");
+    assert_eq!(session.document().part_layouts, []);
+    session.set_view(View::Part(added)).expect("a part");
+    assert_eq!(*session.view_options(), session.options().for_part(added));
+}
+
+#[test]
+fn edit_change_drops_the_chosen_sound_and_undo_restores_it() {
+    let font = font_or_skip!();
+    let mut session = opened(band(&["Flute", "Oboe"]), font);
+    let (flute, oboe) = (part_id(&session, 0), part_id(&session, 1));
+    let chosen = Sound {
+        program: Some(12),
+        gain_db: -3.0,
+        ..Sound::new(flute)
+    };
+    let other = Sound {
+        program: Some(40),
+        ..Sound::new(oboe)
+    };
+    assert!(session.set_sound(chosen) && session.set_sound(other));
+    let before = bytes(&session);
+
+    // A rename and a move keep it, and so does choosing the instrument the
+    // name says.
+    edited(
+        &mut session,
+        PartEdit::Rename {
+            part: flute,
+            name: Some("Solo".to_owned()),
+            short: None,
+        },
+    );
+    edited(&mut session, PartEdit::Move { part: flute, to: 1 });
+    assert_eq!(session.sound(flute), chosen);
+    edited(
+        &mut session,
+        PartEdit::Change {
+            part: oboe,
+            instrument: Instrument::Oboe,
+        },
+    );
+    assert_eq!(session.sound(oboe), other);
+    while session.can_undo() {
+        session.undo().expect("a step");
+    }
+    assert_eq!(bytes(&session), before);
+
+    let tuba = PartEdit::Change {
+        part: flute,
+        instrument: Instrument::Tuba,
+    };
+    edited(&mut session, tuba);
+    // The volume stays.
+    let dropped = Sound {
+        program: None,
+        ..chosen
+    };
+    assert_eq!(session.sounds(), [dropped, other]);
+    let after = bytes(&session);
+    session.undo().expect("a step");
+    assert_eq!(session.sounds(), [chosen, other]);
+    assert_eq!(bytes(&session), before);
+    session.redo().expect("and forth");
+    assert_eq!(bytes(&session), after);
+
+    // Without a volume the entry goes, and comes back in its place.
+    session.undo().expect("a step");
+    assert!(session.set_sound(Sound {
+        gain_db: 0.0,
+        ..chosen
+    }));
+    let before = bytes(&session);
+    edited(
+        &mut session,
+        PartEdit::Change {
+            part: flute,
+            instrument: Instrument::Tuba,
+        },
+    );
+    assert_eq!(session.sounds(), [other]);
+    session.undo().expect("a step");
+    assert_eq!(bytes(&session), before);
+}
+
+#[test]
+fn edit_selected_bars_follow_their_staff() {
+    let font = font_or_skip!();
+    let mut session = opened(band(&["Flute", "Oboe", "Cello"]), font);
+    let bar = |part, measure| BarAt {
+        part,
+        staff: 0,
+        measure,
+    };
+    let range = BarRange {
+        from: bar(1, 1),
+        to: bar(2, 2),
+        stack: false,
+    };
+    let held = session.bars_held(&range).expect("drawn");
+    let staff = |session: &Session, part: usize| session.score().parts[part].staves[0].id;
+    assert_eq!(held.staves, (staff(&session, 1), staff(&session, 2)));
+
+    edited(&mut session, add_of(Instrument::Piccolo));
+    let moved = session
+        .range_on(&range, held.staves)
+        .expect("both are there");
+    assert_eq!((moved.from, moved.to), (bar(2, 1), bar(3, 2)));
+    let now = session.bars_held(&moved).expect("drawn");
+    assert_eq!((now.ids, now.staves), (held.ids, held.staves));
+
+    let cello = part_id(&session, 3);
+    edited(&mut session, PartEdit::Remove { part: cello });
+    assert_eq!(session.range_on(&moved, held.staves), None);
+}
+
+#[test]
+fn edit_removing_the_only_part_is_refused() {
+    let font = font_or_skip!();
+    let mut session = opened(band(&["Flute"]), font);
+    let part = part_id(&session, 0);
+    let (revision, before) = (session.revision(), bytes(&session));
+    let refused =
+        |session: &mut Session, edit: PartEdit| session.edit_parts(&edit, NameLanguage::English);
+    assert_eq!(
+        refused(&mut session, PartEdit::Remove { part }),
+        Err(PartRefusal::LastPart)
+    );
+    let gone = otofu_model::Id::UNASSIGNED;
+    for edit in [
+        PartEdit::Remove { part: gone },
+        PartEdit::Move { part: gone, to: 0 },
+        PartEdit::Change {
+            part: gone,
+            instrument: Instrument::Oboe,
+        },
+        PartEdit::Rename {
+            part: gone,
+            name: None,
+            short: None,
+        },
+    ] {
+        assert_eq!(refused(&mut session, edit), Err(PartRefusal::Gone));
+    }
+    // A part with notes does not turn into drums.
+    assert_eq!(
+        refused(
+            &mut session,
+            PartEdit::Change {
+                part,
+                instrument: Instrument::DrumSet
+            }
+        ),
+        Err(PartRefusal::Drums)
+    );
+    assert_eq!((session.revision(), bytes(&session)), (revision, before));
+    assert!(!session.can_undo());
+}
+
+#[test]
+fn edit_that_changes_nothing_makes_no_step() {
+    let font = font_or_skip!();
+    let mut session = opened(band(&["Flute", "Oboe"]), font);
+    let (flute, oboe) = (part_id(&session, 0), part_id(&session, 1));
+    edited(
+        &mut session,
+        PartEdit::Change {
+            part: flute,
+            instrument: Instrument::Flute,
+        },
+    );
+    session.undo().expect("a step");
+    for edit in [
+        PartEdit::Move { part: flute, to: 0 },
+        PartEdit::Move { part: oboe, to: 99 },
+        PartEdit::Rename {
+            part: flute,
+            name: Some("Flute".to_owned()),
+            short: None,
+        },
+        PartEdit::Rename {
+            part: oboe,
+            name: Some("Oboe".to_owned()),
+            short: Some(String::new()),
+        },
+    ] {
+        assert_eq!(
+            session.edit_parts(&edit, NameLanguage::Japanese),
+            Ok(None),
+            "{edit:?}"
+        );
+    }
+    assert!(!session.can_undo() && session.can_redo());
+}
+
+#[test]
+fn edit_each_kind_is_one_undo_step() {
+    let font = font_or_skip!();
+    let mut session = opened(band(&["Flute", "Oboe"]), font);
+    let (flute, oboe) = (part_id(&session, 0), part_id(&session, 1));
+    for edit in [
+        add_of(Instrument::Flute),
+        PartEdit::Remove { part: oboe },
+        PartEdit::Move { part: flute, to: 1 },
+        PartEdit::Change {
+            part: flute,
+            instrument: Instrument::Tuba,
+        },
+        PartEdit::Rename {
+            part: flute,
+            name: Some("Melody".to_owned()),
+            short: Some("Mel.".to_owned()),
+        },
+    ] {
+        let before = bytes(&session);
+        let done = edited(&mut session, edit.clone());
+        // A rename leaves the list of parts as it is.
+        let renamed = matches!(edit, PartEdit::Rename { .. });
+        assert_eq!(done.changed.parts, !renamed, "{edit:?}");
+        let after = bytes(&session);
+        assert_eq!(session.undo().expect("a step").parts, !renamed);
+        assert_eq!(bytes(&session), before, "{edit:?}");
+        assert_eq!(session.redo().expect("and forth").parts, !renamed);
+        assert_eq!(bytes(&session), after, "{edit:?}");
+    }
+    let rows: Vec<_> = session
+        .part_rows()
+        .into_iter()
+        .map(|row| (row.label, row.name, row.short, row.instrument))
+        .collect();
+    let some = |text: &str| Some(text.to_owned());
+    assert_eq!(
+        rows,
+        [
+            (
+                "Flute".to_owned(),
+                some("Flute"),
+                some("Fl."),
+                Some(Instrument::Flute)
+            ),
+            (
+                "Melody".to_owned(),
+                some("Melody"),
+                some("Mel."),
+                Some(Instrument::Tuba)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn edit_names_follow_the_score_else_the_setting() {
+    let font = font_or_skip!();
+    let mut session = opened(band(&["Violoncello"]), font);
+    let add = add_of(Instrument::Flute);
+    session
+        .edit_parts(&add, NameLanguage::Japanese)
+        .expect("taken")
+        .expect("a part more");
+    // The one name in the score is Italian, which goes before the setting.
+    assert_eq!(names(session.score()), ["Flauto", "Violoncello"]);
+
+    let mut session = opened(band(&["Melody"]), session.into_font());
+    session
+        .edit_parts(&add, NameLanguage::Japanese)
+        .expect("taken")
+        .expect("a part more");
+    // Nothing tells the order about "Melody", so the flute goes last.
+    assert_eq!(names(session.score()), ["Melody", "フルート"]);
 }

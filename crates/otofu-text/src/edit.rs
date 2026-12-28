@@ -546,8 +546,9 @@ fn carry_out(
     let mut notes = lost;
     let same = !touched || changed.is_empty() && score == original;
     if !same {
-        notes.extend(parts::follow(&mut document, &original, &score));
+        notes.extend(parts::follow(&document, &original, &score));
         document.score = score;
+        otofu_session::follow_parts(&mut document, &original);
     }
     let within = |runs: &[Range<usize>], at: usize| runs.iter().any(|run| run.contains(&(at - 1)));
     let found: Vec<Finding> = check(&document.score)
