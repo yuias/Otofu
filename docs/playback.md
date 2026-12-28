@@ -50,9 +50,10 @@ app on other systems have no playback and show no control for it.
   grace notes sound goes on from the first of them, and ends the notes that
   sound. It stops where the bar it is in is deleted and, for bars played from a
   selection, when none of them is left. The line that marks where it stopped
-  stays with its bar the same way. A part that is renamed goes on with the
-  instrument it has; the next Play sets up the new one, unless an instrument was
-  chosen for it.
+  stays with its bar the same way. It also stops when parts are added, taken
+  out or moved, or a part is given another instrument, and the next Play goes
+  on from there. A part that is renamed goes on with the instrument it has; the
+  next Play sets up the new one, unless an instrument was chosen for it.
 - A note sounds for half a second when it is entered, clicked or moved, with
   the instrument of its part. Entering sounds the note put in, from a
   [MIDI keyboard](midi-input.md) as from a click. A click on a

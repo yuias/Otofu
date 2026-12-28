@@ -20,6 +20,8 @@ use otofu_app::{
     App,
     actions::Action,
     assets::Fonts,
+    doc::Doc,
+    editor::Editor,
     i18n::{Locale, Msg, tr, trf},
     prefs::Prefs,
     recovery::Recovery,
@@ -28,8 +30,11 @@ use otofu_app::{
 use otofu_document::VERSION;
 use otofu_drawlist::Rect;
 use otofu_engrave::{Target, layout::MarkRole};
-use otofu_model::{Command, NotePlacement, Step};
-use otofu_session::{NewDocument, Reading};
+use otofu_model::{
+    Chord, Command, Duration, Event as Note, Instrument, NameLanguage, NotePlacement, NoteValue,
+    Pitch, Step, Voice,
+};
+use otofu_session::{NewDocument, PartEdit, Reading};
 use reference::HarnessExt;
 use support::Scratch;
 
@@ -560,6 +565,48 @@ fn japanese_sounds_list() {
     harness.get_by_label(tr(Msg::GmProgram025));
     settle(&mut harness);
     snapshot(&mut harness, &mut results, "japanese_sounds_list_light");
+}
+
+#[test]
+fn japanese_octaves_of_a_change() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let settings = NewDocument {
+        instruments: vec![Instrument::Flute],
+        ..NewDocument::default()
+    };
+    let mut editor = Editor::new(Doc::new_blank(&settings, &fonts));
+    let score = editor.doc().session().score();
+    let (part, measure) = (score.parts[0].id, score.parts[0].staves[0].measures[0].id);
+    // A note high above the tuba, two octaves of which it has to lose.
+    let mut high = Voice::new(1);
+    high.events = vec![Note::Chord(Chord::single(
+        Pitch::new(Step::C, 0, 6),
+        Duration::new(NoteValue::Whole),
+    ))];
+    editor
+        .doc_mut()
+        .session_mut()
+        .apply(vec![Command::SetVoices {
+            measure,
+            voices: vec![high],
+        }])
+        .unwrap();
+    let change = PartEdit::Change {
+        part,
+        instrument: Instrument::Tuba,
+    };
+
+    // Worded when read, so a change of language reaches it.
+    Locale::En.set();
+    editor.edit_parts(&change, NameLanguage::English);
+    let english = editor.status();
+    Locale::Ja.set();
+    assert_eq!(
+        editor.status(),
+        trf(Msg::StatusPartsOctaves, &[("part", "Tuba"), ("count", "2")])
+    );
+    assert_ne!(editor.status(), english);
 }
 
 /// A document file saved as `version`.

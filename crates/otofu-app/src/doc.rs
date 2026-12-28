@@ -12,10 +12,10 @@ use otofu_document::{Document, DocumentError, Origin, Sound};
 use otofu_drawlist::Point;
 use otofu_engrave::EngraveOptions;
 use otofu_font::FontLibrary;
-use otofu_model::{Command, EditError, Id};
+use otofu_model::{Command, EditError, Id, NameLanguage};
 use otofu_session::{
     Changed, Entry, EntryMode, Graced, History, KeyEntry, KeyEvent, LengthKey, LengthStep, Lengths,
-    NewDocument, Pressed, Session, View, With,
+    NewDocument, PartEdit, PartRefusal, PartRow, PartsDone, Pressed, Session, View, With,
 };
 
 use crate::{
@@ -355,6 +355,18 @@ impl Doc {
         Some(changed)
     }
 
+    /// One change of the parts as one undoable edit; unsaved only if something
+    /// changed, so a refused or empty one leaves the document as it was.
+    pub fn edit_parts(
+        &mut self,
+        edit: &PartEdit,
+        names: NameLanguage,
+    ) -> Result<Option<PartsDone>, PartRefusal> {
+        let done = self.session.edit_parts(edit, names)?;
+        self.unsaved |= done.is_some();
+        Ok(done)
+    }
+
     /// Sets a part's sound, which is not an edit and not undoable. The
     /// document is unsaved only when something changed.
     pub fn set_sound(&mut self, sound: Sound) -> bool {
@@ -378,6 +390,16 @@ impl Doc {
             .name
             .clone()
             .unwrap_or_else(|| trf(Msg::ViewPartUnnamed, &[("number", &(at + 1).to_string())]))
+    }
+
+    /// What the panel of instruments and the status line call the part `row`,
+    /// which stands at `at`: its number where it has no name, as the view's
+    /// picker does.
+    pub fn part_label(row: &PartRow, at: usize) -> String {
+        match row.label.is_empty() {
+            true => trf(Msg::ViewPartUnnamed, &[("number", &(at + 1).to_string())]),
+            false => row.label.clone(),
+        }
     }
 
     /// The fonts the session was opened with, for painting its pages: the text

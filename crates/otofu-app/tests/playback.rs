@@ -31,10 +31,10 @@ use otofu_drawlist::Point;
 use otofu_engrave::{EngraveOptions, layout::MarkRole};
 use otofu_model::{
     Barline, Beats, Chord, Command, Direction, DirectionKind, Duration as Length, Event as Note,
-    Grace, Id, Instrument, Lyric, LyricAlign, Measure, NotePlacement, NoteValue, Part, PartLabel,
-    Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, Syllabic, Voice,
+    Grace, Id, Instrument, Lyric, LyricAlign, Measure, NameLanguage, NotePlacement, NoteValue,
+    Part, PartLabel, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, Syllabic, Voice,
 };
-use otofu_session::{Reading, View};
+use otofu_session::{PartEdit, Reading, View};
 use reference::HarnessExt;
 
 const WINDOW: egui::Vec2 = vec2(1280.0, 800.0);
@@ -4525,4 +4525,69 @@ fn sounds_stay_through_undo_and_redo() {
     assert_eq!(rig.app().editor.doc().session().sounds(), kept);
     assert_eq!(rig.sounds_of(0).program, Some(40));
     assert_eq!(rig.sounds_of(0).gain_db, Sound::MIN_GAIN_DB);
+}
+
+/// The names of the parts, from the top.
+fn part_names(rig: &Rig) -> Vec<String> {
+    let score = rig.app().editor.doc().session().score();
+    (0..score.parts.len())
+        .map(|at| score.part_name(at))
+        .collect()
+}
+
+#[test]
+fn a_moved_part_stops_the_music() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.space();
+    rig.listen(9);
+    let cello = rig.app().editor.doc().session().score().parts[1].id;
+    rig.app_mut().editor.edit_parts(
+        &PartEdit::Move { part: cello, to: 0 },
+        NameLanguage::English,
+    );
+    rig.harness.step();
+    assert_eq!(part_names(&rig), ["Cello", "Flute"]);
+    assert_eq!(rig.playing(), Some(false));
+    // The line stays at the bar it was in, and the next Play goes on there,
+    // where the cello sounds.
+    let line = rig.app().line().expect("the place is kept");
+    assert!(!line.playing);
+    rig.space();
+    assert_eq!(rig.playing(), Some(true));
+    assert!(loud(&rig.listen(3)[1..]));
+
+    // Undo moves it back under the music, which stops it too.
+    rig.perform(Action::Undo);
+    assert_eq!(part_names(&rig), ["Flute", "Cello"]);
+    assert_eq!(rig.playing(), Some(false));
+}
+
+#[test]
+fn a_changed_instrument_stops_the_music() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    let flute = rig.app().editor.doc().session().score().parts[0].id;
+    rig.space();
+    rig.listen(2);
+    // The rename states the flute the name said, which changes nothing that
+    // plays.
+    rig.app_mut()
+        .editor
+        .rename_part(flute, false, "Melody", NameLanguage::English);
+    rig.harness.step();
+    assert_eq!(rig.playing(), Some(true));
+
+    rig.app_mut().editor.edit_parts(
+        &PartEdit::Change {
+            part: flute,
+            instrument: Instrument::Tuba,
+        },
+        NameLanguage::English,
+    );
+    rig.harness.step();
+    assert_eq!(rig.playing(), Some(false));
+    assert!(rig.app().line().is_some(), "the place is kept");
 }

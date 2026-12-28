@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use otofu_audio::{Level, Output, PlayError, Player, Start, State};
-use otofu_model::{Beats, Id, Score};
+use otofu_model::{Beats, Id, Instrument, Score};
 use otofu_playback::{
     Moment, PartSound, Performance, Tick, part_sound, perform, played_order, sound_of,
 };
@@ -52,6 +52,42 @@ struct Run {
     /// the moment heard is found again where the measure is now.
     measures: Vec<Id>,
     scope: Scope,
+    /// The parts the music was set up for, in order.
+    players: Vec<PlayedPart>,
+}
+
+/// A part as the player knows it.
+#[derive(Clone, Copy)]
+struct PlayedPart {
+    id: Id,
+    stated: Option<Instrument>,
+    plays: Option<Instrument>,
+}
+
+fn players(score: &Score) -> Vec<PlayedPart> {
+    score
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| PlayedPart {
+            id: part.id,
+            stated: part.instrument,
+            plays: score.instrument_of(index),
+        })
+        .collect()
+}
+
+/// Whether the parts of the score are no longer the ones `had`: others, in
+/// another order, or one with another instrument. A name alone does not count,
+/// whether it reads as another instrument or a rename states the one it read
+/// as, since a renamed part goes on with the instrument it has.
+fn parts_differ(had: &[PlayedPart], score: &Score) -> bool {
+    let now = players(score);
+    had.len() != now.len()
+        || had.iter().zip(&now).any(|(had, now)| {
+            had.id != now.id
+                || had.plays != now.plays && (had.stated != now.stated || now.plays.is_none())
+        })
 }
 
 /// What a run plays, in ids so that it survives an edit.
@@ -384,6 +420,7 @@ impl Playback {
             },
             measures,
             scope,
+            players: players(score),
         });
         Ok(())
     }
@@ -508,6 +545,15 @@ impl Playback {
                 }
             }
         }
+        // Moved or changed parts would sound other instruments under the
+        // music: it stops, and the next Play goes on from here.
+        if self.run.as_ref().is_some_and(|run| {
+            run.revision != session.music_revision() && parts_differ(&run.players, session.score())
+        }) && let Some(run) = self.run.take()
+        {
+            self.stopped = run.stopped_at(run.heard);
+            self.player.stop();
+        }
         // Before any `replace`, so that a volume that comes back is there
         // before its notes. True where the music that plays has to be set up
         // again: a drum part's volume is in its notes, and a part that is
@@ -572,6 +618,7 @@ impl Playback {
                     following: run.following,
                     measures,
                     scope: run.scope,
+                    players: players(score),
                 });
                 Ok(())
             }

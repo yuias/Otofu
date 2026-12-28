@@ -11,15 +11,15 @@ use otofu_engrave::{
 use otofu_font::TextMetrics;
 use otofu_model::{
     Accidental, Clef, Command, Duration, EditError, Event, EventAt, Hairpin, Id, Located,
-    NoteValue, NoteheadShape, Score, ScoreInfo, TupletRatio,
+    NameLanguage, NoteValue, NoteheadShape, Score, ScoreInfo, TupletRatio,
 };
 use otofu_playback::Moment;
 use otofu_session::{
     Bar, BarAt, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, EntryMode,
     GraceRefusal, Graced, HeldBars, KeyEntry, KeyEvent, Leave as TypeLeave, LengthKey,
-    LengthRefusal, LengthStep, Lengths, LineGrip, LineKind, LineStop, MarkChange, Marked,
-    PlaceMarks, Pressed, Reading, RhythmRefusal, StaffText, TempoText, TextKind, Toward, TypeLine,
-    TypePlace, TypeSpot, With,
+    LengthRefusal, LengthStep, Lengths, LineGrip, LineKind, LineStop, MarkChange, Marked, PartEdit,
+    PartRefusal, PartsDone, PlaceMarks, Pressed, Reading, RhythmRefusal, StaffText, TempoText,
+    TextKind, Toward, TypeLine, TypePlace, TypeSpot, With,
 };
 
 use crate::{
@@ -143,6 +143,18 @@ enum Status {
     LengthsNone,
     /// Why a key of the lengths mode did nothing.
     LengthsRefused(LengthRefusal),
+    /// What a change of instrument did besides, which the page may not show
+    /// at once.
+    PartChanged {
+        /// The part's name, empty where it has none, and its place, which the
+        /// line is worded from when it is read.
+        label: String,
+        at: usize,
+        octaves: i8,
+        parted: bool,
+    },
+    /// A part with notes was asked to change to or from drums.
+    DrumsRefused,
 }
 
 /// Where the chord or rest an id names, or a note or grace of which it names,
@@ -716,6 +728,28 @@ impl Editor {
                 };
                 tr(message).to_owned()
             }
+            Status::PartChanged {
+                label,
+                at,
+                octaves,
+                parted,
+            } => {
+                let octaves = (*octaves != 0).then(|| {
+                    let part = match label.is_empty() {
+                        true => trf(Msg::ViewPartUnnamed, &[("number", &(at + 1).to_string())]),
+                        false => label.clone(),
+                    };
+                    let count = octaves.unsigned_abs().to_string();
+                    trf(
+                        Msg::StatusPartsOctaves,
+                        &[("part", &part), ("count", &count)],
+                    )
+                });
+                let parted = parted.then(|| tr(Msg::StatusPartsParted).to_owned());
+                let said: Vec<String> = octaves.into_iter().chain(parted).collect();
+                said.join(" \u{b7} ")
+            }
+            Status::DrumsRefused => tr(Msg::StatusPartsDrums).to_owned(),
         }
     }
 
@@ -2273,6 +2307,84 @@ impl Editor {
         self.redraw |= self.settle(&changed);
     }
 
+    /// One change of the parts, as one step to undo. A text being typed on
+    /// the page is committed first, as a step of its own. `None` where nothing
+    /// changed; a refusal is said on the status line.
+    pub fn edit_parts(&mut self, edit: &PartEdit, names: NameLanguage) -> Option<PartsDone> {
+        self.commit_text();
+        let done = match self.doc.edit_parts(edit, names) {
+            Ok(done) => done?,
+            Err(PartRefusal::Drums) => {
+                self.status = Status::DrumsRefused;
+                return None;
+            }
+            // The only part's remove is off, and a part that is gone has no
+            // row to ask it from.
+            Err(PartRefusal::LastPart | PartRefusal::Gone) => return None,
+        };
+        self.redraw |= self.settle(&done.changed);
+        // After `settle`, which words the line from the selection.
+        if self.entering {
+            self.announce();
+        }
+        if done.octaves != 0 || done.parted {
+            let rows = self.doc.session().part_rows();
+            if let Some(at) = rows.iter().position(|row| Some(row.id) == done.part) {
+                self.status = Status::PartChanged {
+                    label: rows[at].label.clone(),
+                    at,
+                    octaves: done.octaves,
+                    parted: done.parted,
+                };
+            }
+        }
+        Some(done)
+    }
+
+    /// Renames a part by what one of its two fields reads now, the short one
+    /// with `short`; the other stays as the score has it.
+    pub fn rename_part(
+        &mut self,
+        part: Id,
+        short: bool,
+        text: &str,
+        names: NameLanguage,
+    ) -> Option<PartsDone> {
+        // Before the row is read: a name being typed on the page would be put
+        // back by what the row said before it.
+        self.commit_text();
+        let rows = self.doc.session().part_rows();
+        let row = rows.into_iter().find(|row| row.id == part)?;
+        let (mut name, mut abbreviation) = (row.name, row.short);
+        match short {
+            true => abbreviation = Some(text.to_owned()),
+            false => name = Some(text.to_owned()),
+        }
+        let edit = PartEdit::Rename {
+            part,
+            name,
+            short: abbreviation,
+        };
+        self.edit_parts(&edit, names)
+    }
+
+    /// Lets go of what is held by a place in the list of parts, or was made for
+    /// one part: the list is another one.
+    fn parts_changed(&mut self) {
+        self.abandon();
+        self.hovered = None;
+        self.hovered_bar = None;
+        self.context_text = None;
+        self.lengths = None;
+        if self.entering {
+            self.set_mode(false);
+        }
+        let score = self.doc.session().score();
+        // Bars are found again by their staves, in `settle`.
+        self.picks
+            .retain(|pick| pick.bars.is_some() || score.locate(pick.source.id).is_some());
+    }
+
     /// Gives up the edit. Nothing was applied, so the text stands as it was.
     pub fn abandon_text(&mut self) {
         let Some(typing) = self.typing.take() else {
@@ -2410,6 +2522,9 @@ impl Editor {
             self.index = last;
         }
         self.refit();
+        if changed.parts {
+            self.parts_changed();
+        }
         // What is still there stays picked, `history` having dropped what an
         // undo removed, but may now read as something else.
         let session = self.doc.session();
@@ -2419,6 +2534,14 @@ impl Editor {
             let Some(bars) = &mut pick.bars else {
                 return true;
             };
+            // Only where the parts changed: a command on bars names its own
+            // staves, which may be more than were held.
+            if changed.parts {
+                match session.range_on(&bars.range, bars.held.staves) {
+                    Some(range) => bars.range = range,
+                    None => return false,
+                }
+            }
             // An undo can take away the bars an entry appended.
             match session.bars_held(&bars.range) {
                 Some(held) => {
@@ -2429,7 +2552,8 @@ impl Editor {
             }
         });
         self.describe();
-        let redraw = moved || changed.redraw.contains(&self.index);
+        // Parts that trade places can draw the same ink for other ids.
+        let redraw = moved || changed.parts || changed.redraw.contains(&self.index);
         // The edit may have moved what a field along the notes stands on.
         if let Some(along) = self
             .typing
