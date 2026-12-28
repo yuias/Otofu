@@ -900,7 +900,7 @@ fn the_menu_ticks_what_applies() {
     let others = [
         BarChange::Repeat,
         BarChange::FirstEnding,
-        BarChange::SecondEnding,
+        BarChange::NextEnding,
     ];
     let ticks = |harness: &Harness<'_, App>, changes: [BarChange; 3]| {
         changes.map(|change| tick(harness, change))
@@ -923,6 +923,9 @@ fn the_menu_ticks_what_applies() {
 
     select(&mut harness, 2, 2);
     choose(&mut harness, 0, 2, Msg::CtxSecondEnding);
+    assert_eq!(ticks(&harness, others), [no, no, yes]);
+    select(&mut harness, 3, 3);
+    choose(&mut harness, 0, 3, Msg::CtxThirdEnding);
     assert_eq!(ticks(&harness, others), [no, no, yes]);
 
     select(&mut harness, 0, 1);

@@ -743,7 +743,9 @@ bars, on every staff but for the clef:
 - 1st Ending makes the selected bars the first ending and closes the repeat on
   the last of them. 2nd Ending does it for the bars right after a first ending,
   and is refused with a message anywhere else, since those bars would never be
-  played. Choosing either again takes the bracket off.
+  played. Right after a second ending the item reads 3rd Ending, and so on: the
+  ending before it then closes the repeat too. Choosing any of them again takes
+  the bracket off, and the ending that is then the last has no repeat sign.
 - Times Played shows only where the last bar closes a repeat without an ending
   over it.
 

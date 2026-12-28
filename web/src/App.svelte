@@ -663,6 +663,12 @@
   });
   /// What the page menu ticks for the held bars; null without any. Names `ids`
   /// so that it is read again after an edit that keeps the same bars.
+  function nextEnding(number: number): string {
+    if (number === 2) return m.ctx_second_ending();
+    if (number === 3) return m.ctx_third_ending();
+    if (number === 4) return m.ctx_fourth_ending();
+    return m.ctx_later_ending();
+  }
   const barMarks: BarMarks | null = $derived.by(() => {
     void ids;
     const answer = heldBars && engine?.bar_marks(JSON.stringify(heldBars.range));
@@ -3887,7 +3893,7 @@
                       )}
                       {@render menuToggle(m.ctx_repeat(), () => changeBars('Repeat'), barMarks.repeat)}
                       {@render menuToggle(m.ctx_first_ending(), () => changeBars('FirstEnding'), barMarks.first_ending)}
-                      {@render menuToggle(m.ctx_second_ending(), () => changeBars('SecondEnding'), barMarks.second_ending)}
+                      {@render menuToggle(nextEnding(barMarks.next_number), () => changeBars('NextEnding'), barMarks.next_ending)}
                       {#if barMarks.times !== null}
                         {@render menuChoices(m.ctx_times(), timesChoices, barMarks.times, (times) =>
                           changeBars({ Times: times }),

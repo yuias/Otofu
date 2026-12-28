@@ -141,7 +141,7 @@ error output, and no note tries the device again for five seconds.
 
 ## What is played
 
-- Repeats, repeat counts, and first and second endings. A repeat without a
+- Repeats, repeat counts, and first, second and later endings. A repeat without a
   start goes back to the start of the piece or to where the last one ended.
 - Jumps: "D.C." and "D.S." go back at the end of the bar their words are
   written in, once each: "D.C." to the start, "D.S." to the nearest segno

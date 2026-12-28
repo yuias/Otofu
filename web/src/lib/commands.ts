@@ -335,7 +335,8 @@ export type BarChange =
   | 'Repeat'
   | { Times: number }
   | 'FirstEnding'
-  | 'SecondEnding'
+  /// The number `BarMarks.next_number` says.
+  | 'NextEnding'
   | { Clef: Clef }
   /// By how many sharps, flats counting negative, as the top held staff
   /// writes it.
@@ -380,7 +381,9 @@ export type BarMarks = {
   barline: string;
   repeat: boolean;
   first_ending: boolean;
-  second_ending: boolean;
+  next_ending: boolean;
+  /// The number `NextEnding` gives the bars, or the one they have.
+  next_number: number;
   times: number | null;
   clef: Clef | null;
   takes_clef: boolean;

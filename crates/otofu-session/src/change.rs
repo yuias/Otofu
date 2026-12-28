@@ -40,9 +40,9 @@ pub enum BarChange {
     /// Makes the selected bars the first ending, which closes the repeat, or
     /// takes their bracket off.
     FirstEnding,
-    /// Makes the selected bars the ending after a first one, or takes their
-    /// bracket off.
-    SecondEnding,
+    /// Makes the selected bars the ending after the one before them, which then
+    /// closes the repeat, or takes their bracket off.
+    NextEnding,
     /// The clef from the first selected bar, on the selected staves.
     Clef(Clef),
     /// The key from the first selected bar, as fifths written on the top
@@ -84,7 +84,10 @@ pub struct BarMarks {
     pub barline: Barline,
     pub repeat: bool,
     pub first_ending: bool,
-    pub second_ending: bool,
+    pub next_ending: bool,
+    /// The number [`BarChange::NextEnding`] gives the bars, or the one they
+    /// have where they are such an ending; 2 where it is refused.
+    pub next_number: u8,
     /// `None` where the last bar closes no repeat, or closes it in an ending.
     pub times: Option<u8>,
     /// At the first bar; `None` where the selected staves differ.
@@ -134,7 +137,7 @@ impl Session {
     /// but for a clef, which goes on the selected staves, a key, which
     /// percussion staves do not take, and breaks, which in a part view are
     /// that part's alone. No commands where the bars already are
-    /// that way or cannot take it. A second ending with no first one before it
+    /// that way or cannot take it. A later ending with none before it
     /// is refused, and so are a metre the music cannot be divided by, a pickup
     /// shorter than the notes of the first bar and bars that do not fit on the
     /// system they are to share.
@@ -157,7 +160,7 @@ impl Session {
         // The endings this change takes off, the one it writes, and the bar
         // where an ending may go on following one that goes.
         let mut gone = vec![false; endings.len()];
-        let mut added = None;
+        let mut added = Vec::new();
         let mut stays = None;
         let mut commands = Vec::new();
         // The measure indices a new sign now stands before, which a declared
@@ -172,11 +175,12 @@ impl Session {
                         set_right(&mut commands, bar, style);
                     }
                 }
-                // A first ending whose repeat goes would keep the next from
-                // being played.
+                // An ending whose repeat goes would keep the next from being
+                // played.
                 if self.closes_repeat(b - 1) {
                     for (gone, ending) in gone.iter_mut().zip(&endings) {
-                        *gone = ending.end == b - 1 && ending.numbers.contains(&1);
+                        *gone = ending.end == b - 1 && ending.numbers.contains(&1)
+                            || ending.start == b && !ending.numbers.contains(&1);
                     }
                 }
                 if style != Barline::Regular && !commands.is_empty() {
@@ -241,27 +245,36 @@ impl Session {
                 }
                 cuts.extend([a, b]);
             }
-            BarChange::FirstEnding | BarChange::SecondEnding => {
+            BarChange::FirstEnding | BarChange::NextEnding => {
                 let first = change == BarChange::FirstEnding;
                 let on = if first {
                     marks.first_ending
                 } else {
-                    marks.second_ending
+                    marks.next_ending
                 };
                 if !on {
-                    added = Some(if first {
+                    let bracket = if first {
                         stays = Some(b);
                         (span.clone(), vec![1], EndingStop::Hooked)
                     } else {
-                        // Playback would never reach it otherwise.
-                        let before = endings
-                            .iter()
-                            .find(|ending| ending.end + 1 == a && self.closes_repeat(ending.end))
+                        let before = self
+                            .before_next(&endings, a)
                             .ok_or(BarRefusal::NoFirstEnding)?;
-                        let highest = before.numbers.iter().copied().max().unwrap_or(1);
-                        let number = highest.saturating_add(1);
-                        (span.clone(), vec![number], EndingStop::Open)
-                    });
+                        // Playback would never reach the new one otherwise.
+                        if !self.closes_repeat(before.end) {
+                            for staff in staves() {
+                                let bar = &staff.measures[before.end];
+                                set_right(&mut commands, bar, Barline::RepeatEnd);
+                            }
+                            added.push((
+                                before.start..before.end + 1,
+                                before.numbers.to_vec(),
+                                EndingStop::Hooked,
+                            ));
+                        }
+                        (span.clone(), vec![number_after(before)], EndingStop::Open)
+                    };
+                    added.push(bracket);
                     for staff in staves() {
                         for (at, bar) in (a..b).zip(&staff.measures[a..b]) {
                             // Going back into the ending would skip it.
@@ -286,6 +299,14 @@ impl Session {
                         }
                     }
                     cuts.extend([a, b]);
+                } else if !first
+                    && self.closes_repeat(b - 1)
+                    && endings.iter().any(|ending| ending.start == b)
+                {
+                    // The sign led to the ending after this one, which goes too.
+                    for staff in staves() {
+                        set_right(&mut commands, &staff.measures[b - 1], plain(b - 1));
+                    }
                 }
                 for (gone, ending) in gone.iter_mut().zip(&endings) {
                     *gone = overlaps(ending);
@@ -393,6 +414,35 @@ impl Session {
                 gone[next] = true;
             }
         }
+        // An ending after the first that is the last again needs no repeat.
+        for (pair, lost) in endings.windows(2).zip(gone.windows(2)) {
+            let [ending, next] = pair else { continue };
+            let follows = ending.end + 1 == next.start;
+            let replaced = added.iter().any(|(bars, ..)| bars.start == next.start);
+            if lost != [false, true]
+                || !follows
+                || replaced
+                || ending.numbers.contains(&1)
+                || !self.closes_repeat(ending.end)
+            {
+                continue;
+            }
+            // Before `b` a new barline is there already.
+            if !(matches!(change, BarChange::Barline(_)) && ending.end + 1 == b) {
+                for staff in staves() {
+                    set_right(
+                        &mut commands,
+                        &staff.measures[ending.end],
+                        plain(ending.end),
+                    );
+                }
+            }
+            added.push((
+                ending.start..ending.end + 1,
+                ending.numbers.to_vec(),
+                EndingStop::Open,
+            ));
+        }
         let gone: Vec<&Ending> = endings
             .iter()
             .zip(gone)
@@ -419,7 +469,7 @@ impl Session {
                 }
             }
         }
-        commands.extend(self.write_endings(&gone, added));
+        commands.extend(self.write_endings(&gone, &added));
         commands.extend(self.split_rests(&cuts));
 
         Ok(BarEdit {
@@ -468,6 +518,9 @@ impl Session {
                     .all(|bar| bar.ending_stop.is_none())
                 && bars[1..].iter().all(|bar| bar.ending_start.is_none())
         });
+        let next = bracket
+            .filter(|numbers| !numbers.contains(&1))
+            .and_then(|numbers| numbers.iter().copied().min());
         let metre = (*span == (0..1)).then(|| self.first_metre()).flatten();
         let opening = self.break_at(span.start);
         let starts = self.system_starts();
@@ -498,8 +551,11 @@ impl Session {
                 && !split
                 && (span.start == 0 || first.left_barline == Some(Barline::RepeatStart)),
             first_ending: bracket.is_some_and(|numbers| numbers.contains(&1)),
-            second_ending: bracket
-                .is_some_and(|numbers| !numbers.is_empty() && !numbers.contains(&1)),
+            next_ending: next.is_some(),
+            next_number: next.unwrap_or_else(|| {
+                self.before_next(&self.endings(measures.len()), span.start)
+                    .map_or(2, number_after)
+            }),
             times: (closes && !in_ending).then(|| last.repeat_times.unwrap_or(2)),
             clef: self.shared_clef(range, span.start),
             takes_clef: !self.clef_rows(range, span.start).is_empty(),
@@ -1283,6 +1339,18 @@ impl Session {
             .collect()
     }
 
+    /// The ending that one starting at the measure `at` would follow: it closes
+    /// a repeat, or is itself a later ending that can come to.
+    fn before_next<'a>(&self, endings: &'a [Ending<'a>], at: usize) -> Option<&'a Ending<'a>> {
+        let nth = endings.iter().position(|ending| ending.end + 1 == at)?;
+        let ending = &endings[nth];
+        let later = !ending.numbers.contains(&1)
+            && nth > 0
+            && endings[nth - 1].end + 1 == ending.start
+            && self.closes_repeat(endings[nth - 1].end);
+        (later || self.closes_repeat(ending.end)).then_some(ending)
+    }
+
     /// Whether a repeat closes on the measure at `at` on any staff.
     fn closes_repeat(&self, at: usize) -> bool {
         self.score
@@ -1293,11 +1361,11 @@ impl Session {
     }
 
     /// Takes the marks of the `gone` endings off every staff and writes the
-    /// `added` one: its bars, numbers and how it stops.
+    /// `added` ones: their bars, numbers and how they stop.
     fn write_endings(
         &self,
         gone: &[&Ending],
-        added: Option<(Range<usize>, Vec<u8>, EndingStop)>,
+        added: &[(Range<usize>, Vec<u8>, EndingStop)],
     ) -> Vec<Command> {
         let mut commands = Vec::new();
         for staff in self.score.parts.iter().flat_map(|part| &part.staves) {
@@ -1310,8 +1378,8 @@ impl Session {
                 if gone.iter().any(|ending| ending.stop == Some(at)) {
                     stop = None;
                 }
-                if let Some((span, numbers, kind)) = &added
-                    && span.contains(&at)
+                if let Some((span, numbers, kind)) =
+                    added.iter().find(|(span, ..)| span.contains(&at))
                 {
                     start = (at == span.start).then(|| numbers.clone());
                     stop = (at + 1 == span.end).then_some(*kind);
@@ -1607,6 +1675,12 @@ fn clef_from(start: Clef, changes: &[(Beats, Clef)], onset: Beats) -> Clef {
         .rev()
         .find(|(at, _)| *at <= onset)
         .map_or(start, |&(_, clef)| clef)
+}
+
+/// The number of the ending that comes after `ending`.
+fn number_after(ending: &Ending) -> u8 {
+    let highest = ending.numbers.iter().copied().max().unwrap_or(1);
+    highest.saturating_add(1)
 }
 
 /// Writes the barline at the right of `bar`. A count of times says nothing once

@@ -258,6 +258,16 @@ impl MenuModel {
     }
 }
 
+/// The name of the ending numbered `number`, past the first.
+fn next_ending(number: u8) -> Msg {
+    match number {
+        2 => Msg::CtxSecondEnding,
+        3 => Msg::CtxThirdEnding,
+        4 => Msg::CtxFourthEnding,
+        _ => Msg::CtxLaterEnding,
+    }
+}
+
 fn head_name(head: NoteheadShape) -> Msg {
     match head {
         NoteheadShape::Normal => Msg::HeadNormal,
@@ -504,9 +514,9 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
             marks.first_ending,
         ));
         signs.push(choice(
-            BarChange::SecondEnding,
-            Msg::CtxSecondEnding,
-            marks.second_ending,
+            BarChange::NextEnding,
+            next_ending(marks.next_number),
+            marks.next_ending,
         ));
         if let Some(times) = marks.times {
             let counts = [(2, Msg::Times2), (3, Msg::Times3), (4, Msg::Times4)];

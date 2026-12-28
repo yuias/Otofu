@@ -147,7 +147,8 @@ fn repeat_marks_every_staff_and_undoes() {
         barline: Barline::Regular,
         repeat: false,
         first_ending: false,
-        second_ending: false,
+        next_ending: false,
+        next_number: 2,
         times: None,
         clef: Some(Clef::TREBLE),
         takes_clef: true,
@@ -174,7 +175,8 @@ fn repeat_marks_every_staff_and_undoes() {
         barline: Barline::RepeatEnd,
         repeat: true,
         first_ending: false,
-        second_ending: false,
+        next_ending: false,
+        next_number: 2,
         times: Some(2),
         clef: Some(Clef::TREBLE),
         takes_clef: true,
@@ -418,29 +420,92 @@ fn endings_one_and_two_play_in_order() {
 
     // The first ending alone writes the repeat.
     change(&mut session, 3, 3, BarChange::FirstEnding);
-    change(&mut session, 4, 4, BarChange::SecondEnding);
+    change(&mut session, 4, 4, BarChange::NextEnding);
     written(&session);
     let first = session.bar_marks(&range(3, 3)).expect("drawn");
-    assert!(first.first_ending && !first.second_ending);
+    assert!(first.first_ending && !first.next_ending);
     let second = session.bar_marks(&range(4, 4)).expect("drawn");
-    assert!(second.second_ending && !second.first_ending);
+    assert!(second.next_ending && !second.first_ending);
     let both = session.bar_marks(&range(3, 4)).expect("drawn");
-    assert!(!both.first_ending && !both.second_ending);
+    assert!(!both.first_ending && !both.next_ending);
     undone(&mut session, 2, &before);
 
     // The repeat first, over the bars up to the first ending.
     change(&mut session, 0, 3, BarChange::Repeat);
     change(&mut session, 3, 3, BarChange::FirstEnding);
-    change(&mut session, 4, 4, BarChange::SecondEnding);
+    change(&mut session, 4, 4, BarChange::NextEnding);
     written(&session);
     undone(&mut session, 3, &before);
 
     // The repeat first, over both endings: its sign gives way to the second.
     change(&mut session, 0, 4, BarChange::Repeat);
     change(&mut session, 3, 3, BarChange::FirstEnding);
-    change(&mut session, 4, 4, BarChange::SecondEnding);
+    change(&mut session, 4, 4, BarChange::NextEnding);
     written(&session);
     undone(&mut session, 3, &before);
+}
+
+#[test]
+fn a_third_ending_makes_the_second_repeat() {
+    let mut session = opened([finished(6), finished(6)], font_or_skip!());
+    let next = |session: &Session, bar| {
+        let marks = session.bar_marks(&range(bar, bar)).expect("drawn");
+        (marks.next_ending, marks.next_number)
+    };
+    let hooked = |bar, number| (bar, Some(vec![number]), Some(EndingStop::Hooked));
+
+    change(&mut session, 2, 2, BarChange::FirstEnding);
+    assert_eq!(next(&session, 3), (false, 2));
+    change(&mut session, 3, 3, BarChange::NextEnding);
+    let two = json(&session);
+    assert_eq!(next(&session, 3), (true, 2));
+    assert_eq!(next(&session, 4), (false, 3));
+    // A bar away from the endings, where one would be refused.
+    assert_eq!(next(&session, 5), (false, 2));
+
+    change(&mut session, 4, 4, BarChange::NextEnding);
+    let three = json(&session);
+    for part in 0..2 {
+        assert_eq!(
+            brackets(&session, part),
+            [hooked(2, 1), hooked(3, 2), bracket(4, 3)]
+        );
+        assert_eq!(signs(&session, part), (vec![], vec![2, 3], vec![]));
+    }
+    assert_eq!(next(&session, 4), (true, 3));
+    assert_eq!(
+        played_order(session.score()),
+        [0, 1, 2, 0, 1, 3, 0, 1, 4, 5]
+    );
+    undone(&mut session, 1, &two);
+
+    // Off again, or under a repeat of its own, it leaves the second as the last.
+    session.redo().expect("there is a step to redo");
+    change(&mut session, 4, 4, BarChange::NextEnding);
+    assert_eq!(json(&session), two);
+    undone(&mut session, 1, &three);
+    change(&mut session, 4, 4, BarChange::Repeat);
+    for part in 0..2 {
+        assert_eq!(brackets(&session, part), [bracket(2, 1), bracket(3, 2)]);
+        assert_eq!(signs(&session, part), (vec![4], vec![2, 4], vec![]));
+    }
+    undone(&mut session, 1, &three);
+
+    // A barline in place of the second's repeat does too.
+    change(&mut session, 3, 3, BarChange::Barline(Barline::Double));
+    for part in 0..2 {
+        assert_eq!(brackets(&session, part), [bracket(2, 1), bracket(3, 2)]);
+        assert_eq!(bars(&session, part)[3].right_barline, Barline::Double);
+    }
+    undone(&mut session, 1, &three);
+
+    // Without the second the third goes, and so does the sign between them.
+    change(&mut session, 3, 3, BarChange::NextEnding);
+    for part in 0..2 {
+        assert_eq!(brackets(&session, part), [bracket(2, 1)]);
+        assert_eq!(signs(&session, part), (vec![], vec![2], vec![]));
+    }
+    undone(&mut session, 1, &three);
 }
 
 #[test]
@@ -450,11 +515,11 @@ fn ending_again_takes_it_off() {
 
     change(&mut session, 3, 3, BarChange::FirstEnding);
     let first = json(&session);
-    change(&mut session, 4, 4, BarChange::SecondEnding);
+    change(&mut session, 4, 4, BarChange::NextEnding);
     let both = json(&session);
 
     // The second goes alone, and the first stays.
-    change(&mut session, 4, 4, BarChange::SecondEnding);
+    change(&mut session, 4, 4, BarChange::NextEnding);
     assert_eq!(json(&session), first);
     undone(&mut session, 1, &both);
 
@@ -479,7 +544,7 @@ fn ending_two_without_one_is_refused() {
     let before = json(&session);
     let refused = |session: &Session, bar| {
         assert_eq!(
-            session.change_bars(&range(bar, bar), BarChange::SecondEnding),
+            session.change_bars(&range(bar, bar), BarChange::NextEnding),
             Err(BarRefusal::NoFirstEnding)
         );
     };
@@ -497,7 +562,7 @@ fn ending_two_without_one_is_refused() {
     undone(&mut session, 2, &before);
 
     change(&mut session, 1, 1, BarChange::FirstEnding);
-    change(&mut session, 2, 3, BarChange::SecondEnding);
+    change(&mut session, 2, 3, BarChange::NextEnding);
     for part in 0..2 {
         assert_eq!(
             brackets(&session, part),
@@ -523,7 +588,7 @@ fn ending_replaces_what_it_overlaps() {
     };
 
     change(&mut session, 2, 3, BarChange::FirstEnding);
-    change(&mut session, 4, 4, BarChange::SecondEnding);
+    change(&mut session, 4, 4, BarChange::NextEnding);
     let both = json(&session);
 
     // Shortened at its start, it still runs into the second.
@@ -578,7 +643,7 @@ fn ending_goes_with_its_repeat() {
     let mut session = opened([finished(5), finished(5)], font_or_skip!());
     let before = json(&session);
     change(&mut session, 3, 3, BarChange::FirstEnding);
-    change(&mut session, 4, 4, BarChange::SecondEnding);
+    change(&mut session, 4, 4, BarChange::NextEnding);
     let both = json(&session);
 
     // Taking the repeat off takes both endings, the one after it too.
@@ -631,7 +696,7 @@ fn ending_leaves_no_sign_that_plays_wrong() {
 
     // A repeat that takes an ending off takes the sign closing it too.
     change(&mut session, 2, 3, BarChange::FirstEnding);
-    change(&mut session, 4, 4, BarChange::SecondEnding);
+    change(&mut session, 4, 4, BarChange::NextEnding);
     let both = json(&session);
     change(&mut session, 0, 2, BarChange::Repeat);
     left(&session, (vec![], vec![2], vec![]));
@@ -648,7 +713,7 @@ fn ending_leaves_no_sign_that_plays_wrong() {
     change(&mut session, 2, 3, BarChange::Repeat);
     let repeated = json(&session);
     change(&mut session, 1, 3, BarChange::FirstEnding);
-    change(&mut session, 4, 4, BarChange::SecondEnding);
+    change(&mut session, 4, 4, BarChange::NextEnding);
     assert_eq!(played_order(session.score()), [0, 1, 2, 3, 0, 4, 5]);
     undone(&mut session, 2, &repeated);
     undone(&mut session, 1, &before);
