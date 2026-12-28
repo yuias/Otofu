@@ -1,0 +1,31 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-macos ]
+install-name: '/System/Library/Frameworks/AudioToolbox.framework/Versions/A/AudioToolbox'
+exports:
+  - targets: [ arm64-macos ]
+    symbols:
+      - _AUEventListenerAddEventType
+      - _AUEventListenerCreate
+      - _AUListenerDispose
+      - _AUParameterListenerNotify
+      - _AudioComponentCopyName
+      - _AudioComponentFindNext
+      - _AudioComponentGetDescription
+      - _AudioComponentGetVersion
+      - _AudioComponentInstanceDispose
+      - _AudioComponentInstanceNew
+      - _AudioOutputUnitStart
+      - _AudioOutputUnitStop
+      - _AudioUnitAddPropertyListener
+      - _AudioUnitGetParameter
+      - _AudioUnitGetProperty
+      - _AudioUnitGetPropertyInfo
+      - _AudioUnitInitialize
+      - _AudioUnitRemovePropertyListenerWithUserData
+      - _AudioUnitRender
+      - _AudioUnitSetParameter
+      - _AudioUnitSetProperty
+      - _AudioUnitUninitialize
+      - _MusicDeviceMIDIEvent
+...

@@ -1,0 +1,134 @@
+name: Release
+
+# A version tag packages both platforms and drafts a GitHub release with the
+# archives attached. A manual run only packages; the archives are then on the
+# run's summary page.
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+          # Cross-compiled, because macOS runners can stay queued for a long time.
+          - name: macOS
+            os: ubuntu-latest
+    name: package (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The archive names and the app bundle take the version from Cargo.toml,
+      # not from the tag.
+      - name: Check that the tag matches the workspace version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml."
+            exit 1
+          fi
+
+      - name: Set up Rust
+        run: |
+          rustup update stable
+          rustup default stable
+
+      # nod is private, and the job's own token cannot read another repository.
+      # The key is gone again before any build script runs.
+      - name: Fetch the dependencies
+        env:
+          NOD_DEPLOY_KEY: ${{ secrets.NOD_DEPLOY_KEY }}
+        run: |
+          if [ -z "$NOD_DEPLOY_KEY" ]; then
+            echo "::error::The NOD_DEPLOY_KEY secret is not set; see docs/development.md."
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          trap 'rm -f ~/.ssh/id_ed25519' EXIT
+          (umask 077 && printf '%s\n' "$NOD_DEPLOY_KEY" > ~/.ssh/id_ed25519)
+          # GitHub's published host key, from https://api.github.com/meta.
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >> ~/.ssh/known_hosts
+          cargo fetch --locked
+
+      # fetch-assets.sh leaves the Japanese fonts out when unzip is missing.
+      - name: Fetch the fonts
+        run: |
+          ./scripts/fetch-assets.sh
+          test -s assets/fonts/SourceHanSerifJP-Regular.otf
+          test -s assets/fonts/SourceHanSansJP-Regular.otf
+
+      - name: Package (Windows)
+        if: matrix.name == 'Windows'
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+
+      - name: Install the cross-compilation tools (macOS)
+        if: matrix.name == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install cargo-zigbuild==0.25.1 ziglang==0.17.1
+          curl -fsSL -o "$RUNNER_TEMP/rcodesign.tar.gz" \
+            https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP/tools/bin" --strip-components=1 --wildcards '*/rcodesign'
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y xorriso
+
+      - name: Package (macOS)
+        if: matrix.name == 'macOS'
+        run: ./scripts/package-macos.sh
+
+      # Run outside the checkout: the font lookup starts at the current
+      # directory and would find the checkout's fonts instead of the archive's.
+      - name: Smoke test the archive (Windows)
+        if: matrix.name == 'Windows'
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          Expand-Archive "$env:GITHUB_WORKSPACE/target/package/Otofu-*.zip" archive
+          ./archive/Otofu/otofu.exe render "$env:GITHUB_WORKSPACE/crates/otofu-musicxml/tests/fixtures/piano_two_staves.musicxml" -o smoke.pdf
+          if ($LASTEXITCODE -ne 0) { throw 'otofu render failed' }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Otofu-${{ matrix.name }}
+          path: |
+            target/package/Otofu-*.zip
+            target/package/Otofu-*.dmg
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push'
+    needs: package
+    runs-on: ubuntu-slim
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "v$GITHUB_REF_NAME" --generate-notes

@@ -107,14 +107,24 @@ pnpm run deploy                            # wasm, Vite build, wrangler deploy
 cargo run -p otofu-app
 ```
 
-To build a standalone package with the fonts and their licences inside:
+To build a standalone package with the command line, the fonts and all licence
+texts inside:
 
-| Platform | Command | Output |
+| Platform | Command | Output in `target/package/` |
 | --- | --- | --- |
-| macOS | `./scripts/package-macos.sh` | `target/package/Otofu.app` |
-| Windows | `.\scripts\package-windows.ps1` | `target\package\Otofu\` |
+| macOS | `./scripts/package-macos.sh` | `Otofu.app`, `Otofu-<version>-macos-arm64.dmg` |
+| Windows | `.\scripts\package-windows.ps1` | `Otofu\`, `Otofu-<version>-windows-x64.zip` |
 
-Neither package is signed or notarised.
+The macOS bundle is signed ad hoc and not notarised, so the first start of a
+downloaded copy has to be allowed under System Settings › Privacy & Security.
+The Windows executables are not signed, and need the Visual C++ runtime.
+
+Both scripts need Python 3: `packaging/third_party_notices.py` collects the
+licences of the linked crates, and stops at one it does not know.
+`package-macos.sh` also runs on Linux, with `cargo-zigbuild`, `zig`, `rcodesign`
+and `xorriso`. It links there against `packaging/macos-sdk-stubs`, which lists
+the system symbols the app imports; add to it when an update makes the link fail
+with "undefined symbol".
 
 After editing `crates/otofu-app/icon/otofu.svg`, regenerate `Otofu.icns` and
 `otofu.ico`. This needs `iconutil`, so it works on macOS only:
@@ -122,6 +132,32 @@ After editing `crates/otofu-app/icon/otofu.svg`, regenerate `Otofu.icns` and
 ```sh
 cargo run -p otofu-app --example icon
 ```
+
+## Releases
+
+`.github/workflows/release.yml` packages the desktop app for Windows (x64) on a
+Windows runner and for macOS (arm64) on a Linux one. Started by hand, it leaves the packages on the run's
+summary page. Started by a version tag, it also drafts a GitHub release with
+them, to be published by hand:
+
+1. Set `version` under `[workspace.package]` in `Cargo.toml`, let Cargo update
+   `Cargo.lock`, and commit both.
+2. Push a tag of the same version with no prefix, such as `0.1.0`. The run fails
+   if the two differ.
+
+The runners need access to `nod`. Once, make a key pair without a passphrase,
+add the public key to the `nod` repository as a read-only deploy key, and the
+private key to this repository as the Actions secret `NOD_DEPLOY_KEY`:
+
+```sh
+ssh-keygen -t ed25519 -N "" -C otofu-release -f nod-deploy-key
+gh repo deploy-key add nod-deploy-key.pub -R yuias/nod -t otofu-release
+gh secret set NOD_DEPLOY_KEY -R yuias/Otofu < nod-deploy-key
+rm nod-deploy-key nod-deploy-key.pub
+```
+
+GitHub removes a deploy key added by `gh` when that `gh` login is revoked; one
+added on the repository's settings page stays.
 
 ## Crates
 

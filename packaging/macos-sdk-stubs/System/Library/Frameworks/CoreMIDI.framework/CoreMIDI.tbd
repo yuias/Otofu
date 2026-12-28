@@ -1,0 +1,20 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-macos ]
+install-name: '/System/Library/Frameworks/CoreMIDI.framework/Versions/A/CoreMIDI'
+exports:
+  - targets: [ arm64-macos ]
+    symbols:
+      - _MIDIClientCreate
+      - _MIDIGetNumberOfSources
+      - _MIDIGetSource
+      - _MIDIInputPortCreateWithProtocol
+      - _MIDIObjectFindByUniqueID
+      - _MIDIObjectGetIntegerProperty
+      - _MIDIObjectGetStringProperty
+      - _MIDIPortConnectSource
+      - _MIDIPortDisconnectSource
+      - _MIDIPortDispose
+      - _kMIDIPropertyDisplayName
+      - _kMIDIPropertyUniqueID
+...
