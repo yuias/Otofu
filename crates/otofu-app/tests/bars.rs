@@ -15,8 +15,8 @@ use otofu_app::{
     assets::Fonts,
     doc::Doc,
     editor::Editor,
-    i18n::{Locale, Msg, tr},
-    menu::{Entry, context},
+    i18n::{Locale, Msg, tr, trf},
+    menu::{Entry, Kind, context},
     prefs::Prefs,
     style,
 };
@@ -1174,4 +1174,168 @@ fn a_gathered_rest_made_notes_keeps_all_its_bars_selected() {
     assert_eq!(chords(&harness), 0);
     assert_eq!(picked(&harness), [(0, 0)]);
     assert_eq!(held_rests(&harness).len(), 4);
+}
+
+/// Puts two parts of `instruments`, of four bars, in the place of the piano.
+fn two_parts(harness: &mut Harness<'_, App>, instruments: [Instrument; 2]) {
+    let settings = NewDocument {
+        measures: 4,
+        instruments: instruments.to_vec(),
+        ..NewDocument::default()
+    };
+    let fonts = Fonts::load().expect("loaded for the window");
+    harness.state_mut().editor = Editor::new(Doc::new_blank(&settings, &fonts));
+    harness.run();
+}
+
+/// What plays each bar of the part at `part`.
+fn playing(harness: &Harness<'_, App>, part: usize) -> Vec<Option<Instrument>> {
+    let score = harness.state().editor.doc().session().score();
+    (0..score.parts[part].measure_count())
+        .map(|bar| score.instrument_at(part, bar))
+        .collect()
+}
+
+fn json(harness: &Harness<'_, App>) -> String {
+    serde_json::to_string(harness.state().editor.doc().session().score()).unwrap()
+}
+
+/// Whether the page menu has Change Instrument….
+fn offers_instrument(harness: &Harness<'_, App>) -> bool {
+    context(&harness.state().editor)
+        .iter()
+        .any(|entry| matches!(entry, Entry::Item(item) if item.action == Action::ChangeInstrument))
+}
+
+/// Chooses the first match of `search` in the Change Instrument dialog.
+fn answer(harness: &mut Harness<'_, App>, search: &str) {
+    assert!(harness.state().dialog_open());
+    harness.event(Event::Text(search.to_owned()));
+    harness.run();
+    press(harness, Key::Enter, Modifiers::NONE);
+    assert!(!harness.state().dialog_open());
+}
+
+#[test]
+fn switch_from_the_page_menu() {
+    use Instrument::{Cello, Flute, Piccolo};
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    two_parts(&mut harness, [Flute, Cello]);
+    let start = json(&harness);
+    select(&mut harness, 1, 2);
+
+    // In the group of the signs, after Key and before Time Signature.
+    let entries = context(&harness.state().editor);
+    let key = entries
+        .iter()
+        .position(|entry| {
+            matches!(entry, Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxKey)))
+        })
+        .expect("bars offer a key");
+    assert!(matches!(
+        &entries[key + 1],
+        Entry::Item(item) if item.action == Action::ChangeInstrument
+    ));
+    assert!(matches!(
+        &entries[key + 2],
+        Entry::Item(item) if item.action == Action::TimeSignature
+    ));
+
+    choose(&mut harness, 0, 1, Msg::CtxInstrument);
+    answer(&mut harness, "piccolo");
+    assert_eq!(
+        playing(&harness, 0),
+        [Some(Flute), Some(Piccolo), Some(Piccolo), Some(Flute)]
+    );
+    assert_eq!(playing(&harness, 1), [Some(Cello); 4]);
+    assert!(harness.state().editor.doc().unsaved());
+
+    // And back from the panel, by the change the menu made.
+    let ctx = harness.ctx.clone();
+    harness.state_mut().perform(&ctx, Action::Instruments);
+    harness.run();
+    let change = |msg, number: usize| {
+        let from = trf(Msg::PartsFrom, &[("number", &number.to_string())]);
+        trf(msg, &[("part", &format!("Flute, {from}"))])
+    };
+    for number in [2, 4] {
+        harness.get_by_role_and_label(Role::ComboBox, &change(Msg::PartsInstrument, number));
+    }
+    harness
+        .get_by_role_and_label(Role::Button, &change(Msg::PartsRemove, 2))
+        .click();
+    harness.run();
+    assert_eq!(playing(&harness, 0), [Some(Flute); 4]);
+    for number in [2, 4] {
+        let gone = change(Msg::PartsRemove, number);
+        assert!(
+            harness
+                .query_by_role_and_label(Role::Button, &gone)
+                .is_none(),
+            "{gone}"
+        );
+    }
+    undo(&mut harness);
+    undo(&mut harness);
+    assert_eq!(json(&harness), start);
+}
+
+#[test]
+fn switch_menu_is_offered_for_bars_only() {
+    use Instrument::{DrumSet, Flute};
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    let asked = |harness: &mut Harness<'_, App>| {
+        let ctx = harness.ctx.clone();
+        harness.state_mut().perform(&ctx, Action::ChangeInstrument);
+        harness.run();
+        harness.state().dialog_open()
+    };
+    assert!(!offers_instrument(&harness), "nothing is selected");
+    assert!(!asked(&mut harness));
+
+    let note = enter_note(&mut harness, 0);
+    click_note(&mut harness, note);
+    assert!(!offers_instrument(&harness), "a note is not a bar");
+    assert!(!asked(&mut harness));
+
+    // The part of the top staff counts, and drums take no other instrument.
+    two_parts(&mut harness, [Flute, DrumSet]);
+    select(&mut harness, 1, 2);
+    assert!(offers_instrument(&harness));
+    let below = on_bar(&harness, 1, 1);
+    harness.state_mut().editor.click(below, false, false);
+    harness.run();
+    assert!(harness.state().editor.holds_bars(), "premise");
+    assert!(!offers_instrument(&harness), "a drum part");
+    assert!(!asked(&mut harness));
+}
+
+#[test]
+fn switch_keeps_the_bars_selected() {
+    use Instrument::{Cello, Flute, Piccolo};
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    two_parts(&mut harness, [Flute, Cello]);
+    select(&mut harness, 1, 2);
+    let (before, bars) = (json(&harness), picked(&harness));
+    assert_eq!(bars, [(0, 1), (0, 2)]);
+
+    choose(&mut harness, 0, 1, Msg::CtxInstrument);
+    answer(&mut harness, "piccolo");
+    let after = json(&harness);
+    assert_eq!(picked(&harness), bars);
+
+    // One step each way.
+    undo(&mut harness);
+    assert_eq!(json(&harness), before);
+    assert_eq!(picked(&harness), bars);
+    assert!(!harness.state().editor.doc().session().can_undo());
+    let ctx = harness.ctx.clone();
+    harness.state_mut().perform(&ctx, Action::Redo);
+    harness.run();
+    assert_eq!(json(&harness), after);
+    assert_eq!(picked(&harness), bars);
+    assert_eq!(playing(&harness, 0)[1], Some(Piccolo));
 }

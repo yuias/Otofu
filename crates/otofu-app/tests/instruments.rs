@@ -31,8 +31,8 @@ use otofu_document::Document;
 use otofu_drawlist::{DrawItem, Point};
 use otofu_engrave::EngraveOptions;
 use otofu_model::{
-    Chord, Duration, Event as Note, Instrument, Measure, NameLanguage, NoteValue, Part, Pitch,
-    Rest, Score, Staff, Step, Voice,
+    Chord, Duration, Event as Note, Instrument, InstrumentSwitch, Measure, NameLanguage, NoteValue,
+    Part, Pitch, Rest, Score, Staff, Step, Voice,
 };
 use otofu_session::{NewDocument, View};
 use reference::HarnessExt;
@@ -1049,6 +1049,301 @@ fn panel_lies_over_the_page_in_a_narrow_window() {
     assert_eq!(names(&harness), ["Flute", "Oboe", "Cello"]);
     let add = harness.get_by_role_and_label(Role::Button, tr(Msg::PartsAdd));
     assert!(add.rect().bottom() <= 480.0, "{:?}", add.rect());
+}
+
+/// A score as File > New makes it, of four bars unless `measures` says more.
+fn written(instruments: &[Instrument], measures: u32) -> Score {
+    let settings = NewDocument {
+        instruments: instruments.to_vec(),
+        measures,
+        ..NewDocument::default()
+    };
+    settings.document().score
+}
+
+/// Gives the part from the bar `number` on to `instrument`, as a file that
+/// changes instrument states it.
+fn change_at(score: &mut Score, part: usize, number: usize, instrument: Instrument) {
+    let own = score.parts[part].instrument == Some(instrument);
+    for staff in &mut score.parts[part].staves {
+        staff.measures[number - 1].attributes.switch = Some(InstrumentSwitch {
+            instrument: Some(instrument),
+            transpose: instrument.row().transpose.filter(|_| !own),
+            short: None,
+        });
+    }
+}
+
+/// A flute that takes the piccolo for bars 2 and 3, and a cello.
+fn piccolo_passage() -> Score {
+    let mut score = written(&[Instrument::Flute, Instrument::Cello], 4);
+    change_at(&mut score, 0, 2, Instrument::Piccolo);
+    change_at(&mut score, 0, 4, Instrument::Flute);
+    score
+}
+
+/// What plays each bar of the part at `part`.
+fn playing(harness: &Harness<'_, App>, part: usize) -> Vec<Option<Instrument>> {
+    let score = harness.state().editor.doc().session().score();
+    (0..score.parts[part].measure_count())
+        .map(|bar| score.instrument_at(part, bar))
+        .collect()
+}
+
+fn json(harness: &Harness<'_, App>) -> String {
+    serde_json::to_string(harness.state().editor.doc().session().score()).unwrap()
+}
+
+fn rect_of(harness: &Harness<'_, App>, label: &str) -> egui::Rect {
+    harness.get_by_label(label).rect()
+}
+
+/// The label of a row under the part `label`, which names what it is for.
+fn change_of(msg: Msg, label: &str, number: usize) -> String {
+    let from = trf(Msg::PartsFrom, &[("number", &number.to_string())]);
+    row_of(msg, &format!("{label}, {from}"))
+}
+
+#[test]
+fn switch_rows_stand_under_their_part() {
+    let Some(mut harness) = window(Some(piccolo_passage()), Theme::Light, WINDOW) else {
+        return;
+    };
+    perform(&mut harness, Action::Instruments);
+    let from = |number: usize| trf(Msg::PartsFrom, &[("number", &number.to_string())]);
+    let order = |harness: &Harness<'_, App>, labels: [&str; 4]| {
+        let tops: Vec<f32> = labels
+            .iter()
+            .map(|label| {
+                harness
+                    .query_by_role_and_label(Role::Button, label)
+                    .map_or_else(|| rect_of(harness, label), |grip| grip.rect())
+                    .top()
+            })
+            .collect();
+        assert!(tops.is_sorted(), "{labels:?} at {tops:?}");
+    };
+    let (second, fourth) = (from(2), from(4));
+    order(&harness, ["Flute", &second, &fourth, "Cello"]);
+    // A change has no grip and no names of its own.
+    assert_eq!(
+        harness.query_all_by_role(Role::TextInput).count(),
+        4,
+        "two names for each part"
+    );
+
+    // A press on a change touches its part, which Down then moves: by one part,
+    // the changes not being counted.
+    let cello = centre(&harness, Role::Button, "Cello");
+    click_at(&mut harness, cello);
+    let change = rect_of(&harness, &second).center();
+    click_at(&mut harness, change);
+    click(&mut harness, Role::Button, tr(Msg::PartsDown));
+    assert_eq!(names(&harness), ["Cello", "Flute"]);
+    order(&harness, ["Cello", "Flute", &second, &fourth]);
+
+    // Dragged, the part goes with its changes, and lands beyond those of another.
+    let above = centre(&harness, Role::Button, "Cello") - vec2(0.0, 14.0);
+    take(&mut harness, "Flute", above);
+    let_go(&mut harness, above);
+    assert_eq!(names(&harness), ["Flute", "Cello"]);
+    let below = centre(&harness, Role::Button, "Cello") + vec2(0.0, 14.0);
+    take(&mut harness, "Flute", below);
+    let_go(&mut harness, below);
+    assert_eq!(names(&harness), ["Cello", "Flute"]);
+    order(&harness, ["Cello", "Flute", &second, &fourth]);
+}
+
+#[test]
+fn switch_rows_keep_their_place_when_pressed() {
+    use Instrument::{BaritoneSax, Cello, Flute};
+    // More changes than the panel can show under one part, with long names.
+    let mut score = written(&[Flute, Cello], 40);
+    for number in (2..=40).step_by(2) {
+        let instrument = if number % 4 == 2 { BaritoneSax } else { Flute };
+        change_at(&mut score, 0, number, instrument);
+    }
+    let Some(mut harness) = window(Some(score), Theme::Light, vec2(640.0, 420.0)) else {
+        return;
+    };
+    perform(&mut harness, Action::Instruments);
+    let remove = change_of(Msg::PartsRemove, "Flute", 30);
+    harness
+        .get_by_role_and_label(Role::Button, &remove)
+        .scroll_to_me();
+    harness.run();
+    let cross = harness.get_by_role_and_label(Role::Button, &remove).rect();
+    assert!(cross.right() <= 640.0 && cross.left() >= 240.0, "{cross:?}");
+    assert!(cross.top() >= 0.0 && cross.bottom() <= 420.0, "{cross:?}");
+
+    // A name too long for its field is cut, and pushes nothing along.
+    let short = change_of(Msg::PartsRemove, "Flute", 32);
+    let short = harness.get_by_role_and_label(Role::Button, &short).rect();
+    assert_eq!(cross.left(), short.left());
+    let part = harness.get_by_role_and_label(Role::Button, "Flute").rect();
+    let heading = harness.get_by_label(tr(Msg::PartsPanel)).rect();
+    assert!(part.top() < heading.bottom(), "premise: out of sight");
+    // Pressing a change must not scroll to its part, which would move what was
+    // pressed from under the pointer.
+    harness.drag_at(cross.center());
+    harness.run();
+    let pressed = harness.get_by_role_and_label(Role::Button, &remove).rect();
+    assert_eq!(pressed, cross);
+    harness.drop_at(cross.center());
+    harness.run();
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Button, &remove)
+            .is_none(),
+        "the change is gone"
+    );
+}
+
+#[test]
+fn switch_row_changes_and_goes() {
+    use Instrument::{BassStaff, DrumSet, Flute, Oboe, Percussion, Piccolo, TrebleStaff};
+    let Some(mut harness) = window(Some(piccolo_passage()), Theme::Light, WINDOW) else {
+        return;
+    };
+    perform(&mut harness, Action::Instruments);
+    let start = json(&harness);
+    let field = change_of(Msg::PartsInstrument, "Flute", 2);
+    let item = |harness: &Harness<'_, App>, instrument: Instrument| {
+        harness
+            .query_by_role_and_label(Role::MenuItem, instrument.row().names[0])
+            .map(|row| row.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+    };
+
+    // The list of a change opens on what plays there, without what bars cannot
+    // be given to, which the part's own list keeps.
+    click(&mut harness, Role::ComboBox, &field);
+    assert_eq!(item(&harness, Piccolo), Some(true));
+    for refused in [Percussion, DrumSet, TrebleStaff, BassStaff] {
+        assert_eq!(item(&harness, refused), None, "{refused:?}");
+    }
+    press(&mut harness, Key::Escape);
+    assert!(!search_field(&harness));
+    assert!(
+        harness.state().instruments_open(),
+        "Escape closes the menu alone"
+    );
+    click(
+        &mut harness,
+        Role::ComboBox,
+        &row_of(Msg::PartsInstrument, "Flute"),
+    );
+    type_text(&mut harness, "drum set");
+    assert!(item(&harness, DrumSet).is_some());
+    press(&mut harness, Key::Escape);
+
+    click(&mut harness, Role::ComboBox, &field);
+    type_text(&mut harness, "oboe");
+    press(&mut harness, Key::Enter);
+    assert!(!search_field(&harness), "the menu closes");
+    assert_eq!(
+        playing(&harness, 0),
+        [Some(Flute), Some(Oboe), Some(Oboe), Some(Flute)]
+    );
+    perform(&mut harness, Action::Undo);
+    assert_eq!(json(&harness), start);
+
+    click(
+        &mut harness,
+        Role::Button,
+        &change_of(Msg::PartsRemove, "Flute", 2),
+    );
+    assert_eq!(playing(&harness, 0), [Some(Flute); 4]);
+    perform(&mut harness, Action::Undo);
+    assert_eq!(json(&harness), start);
+
+    // A change that goes while its list is open takes the list with it: the
+    // next Escape is the panel's.
+    click(&mut harness, Role::ComboBox, &field);
+    perform(&mut harness, Action::Redo);
+    assert!(!search_field(&harness));
+    press(&mut harness, Key::Escape);
+    assert!(!harness.state().instruments_open());
+    perform(&mut harness, Action::Instruments);
+    perform(&mut harness, Action::Undo);
+    assert_eq!(json(&harness), start);
+
+    // A part view shows the rows of every part, as it does the parts.
+    let cello = View::Part(harness.state().editor.doc().session().part_views()[1].id);
+    perform(&mut harness, Action::ShowView(cello));
+    click(
+        &mut harness,
+        Role::Button,
+        &change_of(Msg::PartsRemove, "Flute", 2),
+    );
+    assert_eq!(playing(&harness, 0), [Some(Flute); 4]);
+    assert_eq!(harness.state().editor.doc().session().view(), cello);
+}
+
+#[test]
+fn switch_says_the_octaves_by_its_name() {
+    let mut score = piccolo_passage();
+    // Its own name, so that the message cannot be taken for the part's.
+    score.parts[0].name = Some("Solo".to_owned());
+    // Low enough that the flute's range is left when the tuba has had it.
+    for measure in &mut score.parts[0].staves[0].measures {
+        let mut voice = Voice::new(1);
+        voice.events = vec![Note::Chord(Chord::single(
+            Pitch::new(Step::G, 0, 4),
+            Duration::new(NoteValue::Whole),
+        ))];
+        measure.voices = vec![voice];
+    }
+    score.assign_ids();
+    let Some(mut harness) = window(Some(score), Theme::Light, WINDOW) else {
+        return;
+    };
+    perform(&mut harness, Action::Instruments);
+    let says = |harness: &Harness<'_, App>, instrument: &str, way: &str| {
+        let status = status(harness);
+        assert!(
+            status.starts_with(&format!("{instrument}: moved ")) && status.contains(way),
+            "{status:?}"
+        );
+    };
+
+    click(
+        &mut harness,
+        Role::ComboBox,
+        &change_of(Msg::PartsInstrument, "Solo", 2),
+    );
+    type_text(&mut harness, "tuba");
+    press(&mut harness, Key::Enter);
+    says(&harness, "Tuba", "down");
+
+    // Taking it off names what goes on.
+    click(
+        &mut harness,
+        Role::Button,
+        &change_of(Msg::PartsRemove, "Solo", 2),
+    );
+    says(&harness, "Flute", "up");
+
+    // And from the dialog of the page menu.
+    perform(&mut harness, Action::SelectAll);
+    perform(&mut harness, Action::ChangeInstrument);
+    type_text(&mut harness, "tuba");
+    press(&mut harness, Key::Enter);
+    says(&harness, "Tuba", "down");
+}
+
+#[test]
+fn switch_rows_are_in_the_snapshot() {
+    let mut results = SnapshotResults::new();
+    for (theme, shade) in THEMES {
+        let mut score = piccolo_passage();
+        change_at(&mut score, 1, 3, Instrument::BassClarinet);
+        let Some(mut harness) = window(Some(score), theme, vec2(1000.0, 640.0)) else {
+            return;
+        };
+        perform(&mut harness, Action::Instruments);
+        harness.snapshot_or_create(format!("instruments_switches_{shade}"));
+        results.extend_harness(&mut harness);
+    }
 }
 
 /// The scenes of the pictures, each made from a window that has its score.

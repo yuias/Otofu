@@ -1,14 +1,14 @@
 //! The instruments under their families with a search field: where the panel
-//! adds a part, the menu in which a row chooses another instrument, and where
-//! File > New picks them.
+//! adds a part, the menu in which a row chooses another instrument, the Change
+//! Instrument dialog, and where File > New picks them.
 
 use eframe::egui::{
-    self, Event, EventFilter, Id, Key, Modifiers, ScrollArea, TextEdit, Ui,
+    self, Context, Event, EventFilter, Id, ImeEvent, Key, Modifiers, ScrollArea, TextEdit, Ui,
     text::{CCursor, CCursorRange},
     text_edit::TextEditState,
     vec2,
 };
-use otofu_model::{Family, Instrument};
+use otofu_model::{ClefShape, Family, Instrument};
 
 use crate::{
     dialogs::new_score::interface_names,
@@ -22,6 +22,40 @@ fn family_name(family: Family) -> &'static str {
         Locale::En => 0,
         Locale::Ja => 1,
     }]
+}
+
+/// Whether bars of a part can be given to `instrument`: not drums, and not a
+/// plain staff, which is only a choice of a new one.
+fn plays_bars(instrument: Instrument) -> bool {
+    !matches!(instrument, Instrument::TrebleStaff | Instrument::BassStaff)
+        && instrument
+            .row()
+            .clefs
+            .iter()
+            .all(|clef| clef.shape != ClefShape::Percussion)
+}
+
+/// Keeps the keys of an input method from a list and what it stands in: the
+/// Enter that accepts a candidate neither chooses an instrument nor applies a
+/// name. `composing` is whether a word was part-way at the last frame.
+pub fn compose(ctx: &Context, composing: &mut bool) {
+    ctx.input_mut(|input| {
+        input.events.retain(|event| match event {
+            Event::Ime(ImeEvent::Preedit { text, .. }) => {
+                *composing = !text.is_empty();
+                true
+            }
+            Event::Ime(ImeEvent::Commit(_)) => {
+                *composing = false;
+                true
+            }
+            Event::Key {
+                key: Key::Enter | Key::Escape | Key::ArrowUp | Key::ArrowDown | Key::Tab,
+                ..
+            } => !*composing,
+            _ => true,
+        });
+    });
 }
 
 pub struct InstrumentList {
@@ -41,6 +75,8 @@ pub struct InstrumentList {
     reveal: bool,
     /// Whether Tab passes the rows by.
     pointer_only: bool,
+    /// Whether only what bars of a part can be given to is listed.
+    for_bars: bool,
 }
 
 impl InstrumentList {
@@ -52,6 +88,15 @@ impl InstrumentList {
     /// The menu of a row whose instrument is `current`.
     pub fn choosing(current: Option<Instrument>) -> Self {
         Self::new(Id::unique("instruments_choose"), true, current)
+    }
+
+    /// What plays some bars of a part, `current` now: in the dialog and in a
+    /// panel row of a change of instrument.
+    pub fn for_bars(current: Option<Instrument>) -> Self {
+        Self {
+            for_bars: true,
+            ..Self::new(Id::unique("instruments_bars"), true, current)
+        }
     }
 
     /// The list of File > New, which does not take the focus as it is shown.
@@ -80,6 +125,7 @@ impl InstrumentList {
             focus: true,
             reveal: true,
             pointer_only: false,
+            for_bars: false,
         }
     }
 
@@ -142,9 +188,16 @@ impl InstrumentList {
             ui.available_width(),
         );
 
-        let found = Instrument::search(&self.search);
+        let mut found = Instrument::search(&self.search);
+        if self.for_bars {
+            found.retain(|&instrument| plays_bars(instrument));
+        }
         if response.changed() {
-            self.marked = Instrument::best_match(&self.search, interface_names()).or(self.current);
+            self.marked = match Instrument::best_match(&self.search, interface_names()) {
+                // The best of all may be one this list leaves out.
+                Some(best) if !found.contains(&best) => found.first().copied(),
+                best => best.or(self.current),
+            };
             self.reveal = true;
         }
         if steps != 0 && !found.is_empty() {

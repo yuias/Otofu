@@ -5,6 +5,7 @@ pub mod assets;
 pub mod bar;
 pub mod dialogs {
     pub mod file_info;
+    pub mod instrument;
     pub mod layout;
     #[cfg(feature = "midi")]
     pub mod midi_import;
@@ -50,7 +51,7 @@ pub mod ui_font;
 use actions::Action;
 use assets::Fonts;
 use dialogs::{
-    file_info, layout, new_score,
+    file_info, instrument, layout, new_score,
     notice::{self, Answer, Notice},
     pdf_export, preferences, tempo, text, time_signature, tuplet,
 };
@@ -61,7 +62,7 @@ use i18n::{Msg, tr, trf};
 use menu::MenuModel;
 use otofu_audio::Output;
 use otofu_midi_input::{Heard, Input};
-use otofu_session::{BarChange, MarkChange};
+use otofu_session::{BarChange, MarkChange, PartEdit};
 use page::PageView;
 use playback::Playback;
 use prefs::Prefs;
@@ -108,6 +109,8 @@ enum Form {
     Layout(Box<layout::Wanted>),
     /// The page menu's Time Signature…, for the bars held.
     TimeSignature(time_signature::Wanted),
+    /// The page menu's Change Instrument…, for the bars held.
+    Instrument(instrument::Wanted),
     /// The page menu's Tuplet…, for what was selected when it opened.
     Tuplet(tuplet::Wanted),
     /// The page menu's Text… or Dynamic › Other…, or a double-click on a
@@ -819,6 +822,12 @@ impl App {
                     ctx.request_repaint();
                 }
             }
+            Effect::ChangeInstrument => {
+                if let Some((bars, current)) = self.editor.instrument_asked() {
+                    self.form = Some(Form::Instrument(instrument::Wanted::new(bars, current)));
+                    ctx.request_repaint();
+                }
+            }
             Effect::Tuplet => {
                 if let Some((ids, entering)) = self.editor.tuplet_asked() {
                     self.form = Some(Form::Tuplet(tuplet::Wanted::new(ids, entering)));
@@ -1155,6 +1164,21 @@ impl eframe::App for App {
                 Some(time_signature::Outcome::Cancel) => true,
                 Some(time_signature::Outcome::Apply(change)) => {
                     self.perform(&ctx, Action::Bars(change));
+                    true
+                }
+            },
+            Some(Form::Instrument(wanted)) => match instrument::show(&ctx, wanted) {
+                None => false,
+                Some(instrument::Outcome::Cancel) => true,
+                Some(instrument::Outcome::Choose(instrument)) => {
+                    let edit = PartEdit::PlayBars {
+                        bars: wanted.bars,
+                        instrument,
+                    };
+                    self.editor.edit_parts(&edit, self.prefs.names.language());
+                    if self.editor.take_redraw() {
+                        self.page.invalidate();
+                    }
                     true
                 }
             },

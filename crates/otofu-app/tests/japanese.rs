@@ -31,8 +31,8 @@ use otofu_document::VERSION;
 use otofu_drawlist::Rect;
 use otofu_engrave::{Target, layout::MarkRole};
 use otofu_model::{
-    Chord, Command, Duration, Event as Note, Instrument, NameLanguage, NotePlacement, NoteValue,
-    Pitch, Step, Voice,
+    Chord, Command, Duration, Event as Note, Instrument, InstrumentSwitch, NameLanguage,
+    NotePlacement, NoteValue, Pitch, Step, Voice,
 };
 use otofu_session::{BarChange, NewDocument, PartEdit, Reading};
 use reference::HarnessExt;
@@ -710,6 +710,58 @@ fn japanese_instruments_panel() {
 }
 
 #[test]
+fn japanese_instrument_change() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let scratch = Scratch::new("japanese-instrument-change");
+    let settings = NewDocument {
+        instruments: vec![Instrument::Flute, Instrument::Cello],
+        names: NameLanguage::Japanese,
+        measures: 4,
+        ..NewDocument::default()
+    };
+    let mut score = settings.document();
+    let flute = &mut score.score.parts[0].staves[0];
+    for (measure, instrument) in [(1, Instrument::Piccolo), (3, Instrument::Flute)] {
+        flute.measures[measure].attributes.switch = Some(InstrumentSwitch {
+            instrument: Some(instrument),
+            transpose: instrument.row().transpose,
+            short: None,
+        });
+    }
+    let mut results = SnapshotResults::new();
+    for (theme, shade) in THEMES {
+        let path = scratch.write("score.otofu", &score.to_file());
+        let mut harness = window(theme, vec2(1000.0, 640.0), &fonts, |app| {
+            app.open_path(&path).unwrap();
+        });
+        perform(&mut harness, Action::Instruments);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_instruments_switches_{shade}"),
+        );
+
+        perform(&mut harness, Action::Instruments);
+        perform(&mut harness, Action::SelectAll);
+        // The menu first, on the bars just selected.
+        let staff = &harness.state().editor.doc().session().layout().pages[0].systems[0].staves[0];
+        let at = screen(&harness, staff.measures[1].right - 2.5, staff.top + 3.0);
+        right_click(&mut harness, at);
+        harness
+            .get_by_role_and_label(Role::MenuItem, tr(Msg::CtxInstrument))
+            .click();
+        harness.run();
+        settle(&mut harness);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_instrument_change_{shade}"),
+        );
+    }
+}
+
+#[test]
 fn japanese_octaves_of_a_change() {
     let _turn = turn();
     let Some(fonts) = fonts() else { return };
@@ -752,6 +804,17 @@ fn japanese_octaves_of_a_change() {
         )
     );
     assert_ne!(editor.status(), english);
+
+    // Bars given to another instrument are named by it, in the language of the
+    // interface, whatever the part is called.
+    editor.perform(Action::SelectAll);
+    let (bars, _) = editor.instrument_asked().expect("bars are held");
+    let play = PartEdit::PlayBars {
+        bars,
+        instrument: Instrument::Piccolo,
+    };
+    editor.edit_parts(&play, NameLanguage::English);
+    assert!(editor.status().contains("ピッコロ"), "{}", editor.status());
 }
 
 /// A document file saved as `version`.

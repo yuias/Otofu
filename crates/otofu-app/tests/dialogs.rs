@@ -1180,6 +1180,161 @@ fn write_bar(harness: &mut Harness<'_, App>, measure: usize, events: Vec<Music>)
     harness.run();
 }
 
+/// What plays each bar of the first part.
+fn playing(harness: &Harness<'_, App>) -> Vec<Option<Instrument>> {
+    let score = harness.state().editor.doc().session().score();
+    (0..score.parts[0].measure_count())
+        .map(|bar| score.instrument_at(0, bar))
+        .collect()
+}
+
+/// The row of `instrument` in the list of the dialog.
+fn offer<'a>(
+    harness: &'a Harness<'_, App>,
+    instrument: Instrument,
+) -> Option<egui_kittest::Node<'a>> {
+    harness.query_by_role_and_label(Role::MenuItem, instrument.row().names[0])
+}
+
+fn marked(harness: &Harness<'_, App>, instrument: Instrument) -> bool {
+    let row = offer(harness, instrument).expect("the instrument is listed");
+    row.accesskit_node().toggled() == Some(Toggled::True)
+}
+
+#[test]
+fn switch_dialog_marks_what_plays() {
+    use Instrument::*;
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    hold_bars(&mut harness, 1, 2);
+    open(&mut harness, Action::ChangeInstrument);
+
+    // The piano stands far down the list, which is scrolled to it.
+    assert!(marked(&harness, Piano));
+    let search = field(&harness, tr(Msg::PartsSearch)).rect();
+    let piano = offer(&harness, Piano).unwrap().rect();
+    assert!(
+        piano.top() >= search.bottom() && piano.bottom() <= WINDOW.y,
+        "{piano:?} under {search:?}"
+    );
+
+    // Drums and the plain staves cannot take bars, though the timpani can.
+    for refused in [Percussion, DrumSet, TrebleStaff, BassStaff] {
+        assert!(offer(&harness, refused).is_none(), "{refused:?}");
+    }
+    assert!(offer(&harness, Timpani).is_some());
+    type_text(&mut harness, "drum");
+    assert!(offer(&harness, DrumSet).is_none());
+    press(&mut harness, Key::Escape);
+
+    // What plays already changes nothing, and the dialog closes.
+    let before = score_json(&harness);
+    open(&mut harness, Action::ChangeInstrument);
+    offer(&harness, Piano).unwrap().click();
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    assert_eq!(score_json(&harness), before);
+    assert!(!harness.state().editor.doc().session().can_undo());
+
+    // In a stretch of another instrument that one is marked.
+    open(&mut harness, Action::ChangeInstrument);
+    type_text(&mut harness, "marimba");
+    press(&mut harness, Key::Enter);
+    open(&mut harness, Action::ChangeInstrument);
+    assert!(marked(&harness, Marimba));
+    assert!(!marked(&harness, Vibraphone));
+}
+
+#[test]
+fn switch_dialog_takes_enter_and_escape() {
+    use Instrument::*;
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    hold_bars(&mut harness, 1, 2);
+    let before = score_json(&harness);
+    let unchanged = |harness: &Harness<'_, App>| {
+        assert_eq!(score_json(harness), before);
+        assert!(!harness.state().editor.doc().session().can_undo());
+    };
+
+    open(&mut harness, Action::ChangeInstrument);
+    let search = field(&harness, tr(Msg::PartsSearch));
+    assert!(search.accesskit_node().is_focused());
+    // The keys of the page are not the page's while the dialog is open.
+    for key in [Key::Delete, Key::Backspace, Key::ArrowUp, Key::R] {
+        press(&mut harness, key);
+    }
+    unchanged(&harness);
+    type_text(&mut harness, "oboe");
+    press(&mut harness, Key::Escape);
+    assert!(!harness.state().dialog_open());
+    unchanged(&harness);
+
+    // Enter on opening takes the mark, which is what plays: no system break
+    // either, which the key would set on the page.
+    open(&mut harness, Action::ChangeInstrument);
+    press(&mut harness, Key::Enter);
+    assert!(!harness.state().dialog_open());
+    unchanged(&harness);
+
+    // The Enter that accepts a word of an input method chooses nothing.
+    open(&mut harness, Action::ChangeInstrument);
+    harness.event(Event::Ime(ImeEvent::Preedit {
+        text: "おーぼえ".to_owned(),
+        active_range_chars: None,
+    }));
+    harness.run();
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().dialog_open());
+    unchanged(&harness);
+    harness.event(Event::Ime(ImeEvent::Commit("オーボエ".to_owned())));
+    harness.run();
+    press(&mut harness, Key::Enter);
+    assert!(!harness.state().dialog_open());
+    assert_eq!(playing(&harness)[1..3], [Some(Oboe); 2]);
+
+    // Nothing found, so nothing to take.
+    open(&mut harness, Action::ChangeInstrument);
+    type_text(&mut harness, "zzz");
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().dialog_open());
+    press(&mut harness, Key::Escape);
+
+    // The best of all for this text is the treble staff, which the list leaves
+    // out: the first match left is taken, a recorder known by that name.
+    open(&mut harness, Action::ChangeInstrument);
+    type_text(&mut harness, "treble");
+    press(&mut harness, Key::Enter);
+    assert!(!harness.state().dialog_open());
+    assert_eq!(playing(&harness)[1..3], [Some(AltoRecorder); 2]);
+
+    // One click chooses.
+    open(&mut harness, Action::ChangeInstrument);
+    type_text(&mut harness, "flute");
+    offer(&harness, Flute).unwrap().click();
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    assert_eq!(playing(&harness)[1..3], [Some(Flute); 2]);
+    assert_eq!(playing(&harness)[3], Some(Piano));
+}
+
+#[test]
+fn switch_dialog_is_in_the_snapshot() {
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in [
+        (Theme::Light, "instrument_change_light"),
+        (Theme::Dark, "instrument_change_dark"),
+    ] {
+        let mut harness = harness(theme, &fonts);
+        hold_bars(&mut harness, 1, 2);
+        open(&mut harness, Action::ChangeInstrument);
+        settle(&mut harness);
+        harness.snapshot_or_create(name);
+        results.extend(harness.take_snapshot_results());
+    }
+}
+
 #[test]
 fn time_signature_starts_from_the_metre_in_force() {
     let Some(fonts) = fonts() else { return };

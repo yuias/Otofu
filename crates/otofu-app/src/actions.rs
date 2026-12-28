@@ -110,6 +110,9 @@ pub enum Action {
     /// The page menu's Time Signature…, which asks for the metre of the
     /// selected bars.
     TimeSignature,
+    /// The page menu's Change Instrument…, which asks what is to play the
+    /// selected bars.
+    ChangeInstrument,
     /// A choice from the page menu's Clef submenu for one note or rest.
     ClefHere(Clef),
     ImportMusicXml,

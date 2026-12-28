@@ -1,5 +1,6 @@
 //! The panel of instruments at the right of the page: one row per part, to add,
-//! remove, move, change and rename them.
+//! remove, move, change and rename them, and under it one for each change of
+//! instrument inside the piece.
 //!
 //! It stays open while the page is worked on, so the keys are its own only
 //! after a press in it or while one of its widgets has the focus. egui gives no
@@ -7,13 +8,13 @@
 //! kept here.
 
 use eframe::egui::{
-    self, Align, Align2, Area, Context, CursorIcon, Event, EventFilter, Frame, Id, ImeEvent, Key,
-    LayerId, Layout, Margin, Modifiers, Order, Popup, Pos2, Rect, RectAlign, Response, RichText,
-    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, WidgetInfo,
-    accesskit::Role, containers::PopupCloseBehavior, pos2, vec2,
+    self, Align, Align2, Area, Context, CursorIcon, EventFilter, Frame, Id, Key, Label, LayerId,
+    Layout, Margin, Modifiers, Order, Popup, Pos2, Rect, RectAlign, Response, RichText, ScrollArea,
+    Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, WidgetInfo, accesskit::Role,
+    containers::PopupCloseBehavior, pos2, vec2,
 };
-use otofu_model::{Id as PartId, NameLanguage};
-use otofu_session::{PartEdit, PartRow};
+use otofu_model::{Id as PartId, Instrument, NameLanguage};
+use otofu_session::{PartEdit, PartRow, SwitchRow};
 
 use crate::{
     dialogs::new_score::interface_names,
@@ -21,7 +22,7 @@ use crate::{
     editor::Editor,
     i18n::{Msg, tr, trf},
     icons::{self, Icon},
-    instrument_list::InstrumentList,
+    instrument_list::{InstrumentList, compose},
     sounds::{cell, fitted},
     style::{self, CONTROL_HEIGHT, FIELD_HEIGHT, icon_button, on_hover_tip, opaque, palette_of},
 };
@@ -75,7 +76,8 @@ pub struct Panel {
     draft: Option<Draft>,
     /// The list that Add opened.
     adding: Option<InstrumentList>,
-    /// The part whose menu of instruments is open.
+    /// The row whose menu of instruments is open: a part, or the measure of
+    /// one of its changes.
     choosing: Option<(PartId, InstrumentList)>,
     /// The part held by its grip.
     drag: Option<PartId>,
@@ -150,7 +152,11 @@ impl Panel {
             return;
         }
         let ctx = ui.ctx().clone();
-        self.compose(&ctx);
+        if self.focused {
+            compose(&ctx, &mut self.composing);
+        } else {
+            self.composing = false;
+        }
         if takes_escape
             && self.focused
             && self.choosing.is_none()
@@ -252,32 +258,6 @@ impl Panel {
         ctx.request_repaint();
     }
 
-    /// Keeps the keys of an input method from the panel: the Enter that
-    /// accepts a candidate neither adds an instrument nor applies a name.
-    fn compose(&mut self, ctx: &Context) {
-        if !self.focused {
-            self.composing = false;
-            return;
-        }
-        ctx.input_mut(|input| {
-            input.events.retain(|event| match event {
-                Event::Ime(ImeEvent::Preedit { text, .. }) => {
-                    self.composing = !text.is_empty();
-                    true
-                }
-                Event::Ime(ImeEvent::Commit(_)) => {
-                    self.composing = false;
-                    true
-                }
-                Event::Key {
-                    key: Key::Enter | Key::Escape | Key::ArrowUp | Key::ArrowDown | Key::Tab,
-                    ..
-                } => !self.composing,
-                _ => true,
-            });
-        });
-    }
-
     /// The heading, the rows, the list where it is open, and the foot.
     fn contents(
         &mut self,
@@ -295,6 +275,14 @@ impl Panel {
             .filter(|id| rows.iter().any(|row| row.id == *id))
             .or_else(|| editor.selected_part());
         let at = selected.and_then(|id| rows.iter().position(|row| row.id == id));
+        // A row can go while its menu is open, as by Undo from the menu bar.
+        if let Some((key, _)) = &self.choosing
+            && !rows.iter().any(|row| {
+                row.id == *key || row.switches.iter().any(|switch| switch.measure == *key)
+            })
+        {
+            self.choosing = None;
+        }
 
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
         let heading = ui
@@ -327,7 +315,7 @@ impl Panel {
             .auto_shrink([false, adding])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(GAP, 2.0);
-                let rects: Vec<Rect> = rows
+                let drawn: Vec<Drawn> = rows
                     .iter()
                     .enumerate()
                     .map(|(index, row)| {
@@ -343,13 +331,19 @@ impl Panel {
                         )
                     })
                     .collect();
-                self.drop_line(ui, &rows, &rects, asked);
+                let groups: Vec<Rect> = drawn.iter().map(|drawn| drawn.group).collect();
+                self.drop_line(ui, &rows, &groups, asked);
                 let now = selected.zip(at);
                 if now != self.shown && self.drag.is_none() {
                     self.shown = now;
                     if let Some(at) = at {
-                        ui.scroll_to_rect(rects[at], None);
+                        ui.scroll_to_rect(drawn[at].row, None);
                     }
+                }
+                // A press on a change must not then scroll its part into view,
+                // which would move what was pressed from under the pointer.
+                if let Some(at) = drawn.iter().position(|drawn| drawn.on_change) {
+                    self.shown = Some((rows[at].id, at));
                 }
             });
 
@@ -399,8 +393,8 @@ impl Panel {
         }
     }
 
-    /// One part: the grip, its two names, its instrument and its removal.
-    /// Returns where the row stands.
+    /// One part: the grip, its two names, its instrument and its removal, and
+    /// under them its changes of instrument.
     #[allow(clippy::too_many_arguments)]
     fn row(
         &mut self,
@@ -412,7 +406,7 @@ impl Panel {
         revision: u64,
         press: bool,
         asked: &mut Vec<Asked>,
-    ) -> Rect {
+    ) -> Drawn {
         let p = palette_of(ui);
         let label = Doc::part_label(row, at);
         let rest = ui.available_width() - GRIP_WIDTH - CONTROL_HEIGHT - 4.0 * GAP;
@@ -433,7 +427,16 @@ impl Panel {
                         });
                     }
                     cell(ui, instrument, Layout::left_to_right(Align::Center), |ui| {
-                        focused |= self.instrument(ui, row, &label, asked);
+                        let list = InstrumentList::choosing;
+                        let (held, chosen) =
+                            self.instrument(ui, row.id, row.instrument, list, &label);
+                        focused |= held;
+                        if let Some(instrument) = chosen {
+                            asked.push(Asked::Edit(PartEdit::Change {
+                                part: row.id,
+                                instrument,
+                            }));
+                        }
                     });
                     cell(
                         ui,
@@ -456,9 +459,21 @@ impl Panel {
             })
             .inner;
 
+        let mut group = rect;
+        let mut on_change = false;
+        for switch in &row.switches {
+            let widths = [name + GAP + short, instrument];
+            let (below, held) = self.change_row(ui, row.id, switch, &label, widths, asked);
+            group = group.union(below);
+            on_change |= held || press && ui.rect_contains_pointer(below);
+            focused |= held;
+        }
+        // Not while a menu lies over the rows.
+        on_change &= self.choosing.is_none();
+
         // A press anywhere in the row touches it, but not one on what lies
         // over it, such as the sounds panel.
-        let pressed = self.choosing.is_none() && press && ui.rect_contains_pointer(rect);
+        let pressed = self.choosing.is_none() && press && ui.rect_contains_pointer(group);
         // Not while a button is down: a press on the page leaves a field its
         // focus until it is released, which must not take the keys back.
         let focused = focused && !ui.input(|input| input.pointer.any_down());
@@ -477,7 +492,76 @@ impl Panel {
                 Shape::rect_filled(rect.expand2(vec2(2.0, 0.0)), 10, fill),
             );
         }
-        rect
+        Drawn {
+            row: rect,
+            group,
+            on_change,
+        }
+    }
+
+    /// A change of instrument under its part's row: the bar it starts at, what
+    /// plays from there and its removal, `widths` being those of the first two.
+    /// Returns where it stands and whether it has the focus.
+    fn change_row(
+        &mut self,
+        ui: &mut Ui,
+        part: PartId,
+        switch: &SwitchRow,
+        label: &str,
+        widths: [f32; 2],
+        asked: &mut Vec<Asked>,
+    ) -> (Rect, bool) {
+        let p = palette_of(ui);
+        let from = trf(Msg::PartsFrom, &[("number", &switch.number.to_string())]);
+        let label = format!("{label}, {from}");
+        let measure = switch.measure;
+        let mut focused = false;
+        let rect = ui
+            .push_id(measure, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = GAP;
+                    // No grip: a change goes where its part goes.
+                    ui.allocate_space(vec2(GRIP_WIDTH, ROW_HEIGHT));
+                    cell(ui, widths[0], Layout::left_to_right(Align::Center), |ui| {
+                        // In line with the text of the name field above.
+                        ui.add_space(8.0);
+                        let text = RichText::new(&from)
+                            .font(style::regular(13.0))
+                            .color(p.muted);
+                        ui.add(Label::new(text).truncate());
+                    });
+                    cell(ui, widths[1], Layout::left_to_right(Align::Center), |ui| {
+                        let list = InstrumentList::for_bars;
+                        let (held, chosen) =
+                            self.instrument(ui, measure, switch.instrument, list, &label);
+                        focused |= held;
+                        if let Some(instrument) = chosen {
+                            asked.push(Asked::Edit(PartEdit::PlaySwitch {
+                                part,
+                                measure,
+                                instrument,
+                            }));
+                        }
+                    });
+                    cell(
+                        ui,
+                        CONTROL_HEIGHT,
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let name = trf(Msg::PartsRemove, &[("part", &label)]);
+                            let response = icon_button(ui, Icon::Close, &name);
+                            focused |= response.has_focus();
+                            if response.clicked() {
+                                asked.push(Asked::Edit(PartEdit::DropSwitch { part, measure }));
+                            }
+                        },
+                    );
+                })
+                .response
+                .rect
+            })
+            .inner;
+        (rect, focused)
     }
 
     /// The handle a row is dragged by, which Up and Down move when it has the
@@ -608,24 +692,26 @@ impl Panel {
         focused
     }
 
-    /// The part's instrument, which opens the list as a menu. Returns whether
-    /// it has the focus.
+    /// The instrument of the row `key`, which opens `list` of it as a menu.
+    /// Returns whether it has the focus, and what was chosen.
     fn instrument(
         &mut self,
         ui: &mut Ui,
-        row: &PartRow,
+        key: PartId,
+        held: Option<Instrument>,
+        list: fn(Option<Instrument>) -> InstrumentList,
         label: &str,
-        asked: &mut Vec<Asked>,
-    ) -> bool {
-        let current = row.instrument.map_or(tr(Msg::PartsNone), |instrument| {
+    ) -> (bool, Option<Instrument>) {
+        let current = held.map_or(tr(Msg::PartsNone), |instrument| {
             instrument.row().name(interface_names())
         });
         let width = ui.available_width();
         let name = trf(Msg::PartsInstrument, &[("part", label)]);
         let response = select_button(ui, current, &name, width);
         if response.clicked() {
-            self.choosing = Some((row.id, InstrumentList::choosing(row.instrument)));
+            self.choosing = Some((key, list(held)));
         }
+        let mut chosen = None;
         let height = (ui.ctx().content_rect().height() - 120.0).clamp(ROW_HEIGHT * 2.0, 320.0);
         let shown = Popup::menu(&response)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
@@ -635,27 +721,18 @@ impl Panel {
             .show(|ui| {
                 ui.set_width(MENU_WIDTH);
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let Some((_, list)) = self.choosing.as_mut().filter(|(part, _)| *part == row.id)
-                else {
+                let Some((_, list)) = self.choosing.as_mut().filter(|(row, _)| *row == key) else {
                     return;
                 };
-                if let Some(instrument) = list.show(ui, height, self.composing) {
-                    asked.push(Asked::Edit(PartEdit::Change {
-                        part: row.id,
-                        instrument,
-                    }));
+                chosen = list.show(ui, height, self.composing);
+                if chosen.is_some() {
                     Popup::close_all(ui.ctx());
                 }
             });
-        if shown.is_none()
-            && self
-                .choosing
-                .as_ref()
-                .is_some_and(|(part, _)| *part == row.id)
-        {
+        if shown.is_none() && self.choosing.as_ref().is_some_and(|(row, _)| *row == key) {
             self.choosing = None;
         }
-        response.has_focus()
+        (response.has_focus(), chosen)
     }
 
     /// Shows where the part being dragged will stand, scrolls to the rows out
@@ -712,6 +789,15 @@ impl Panel {
         ui.painter()
             .hline(last.x_range(), y, Stroke::new(2.0, p.accent));
     }
+}
+
+/// Where a part's row was drawn.
+struct Drawn {
+    row: Rect,
+    /// With the changes of instrument under it, which move with the part.
+    group: Rect,
+    /// Whether one of those was pressed or has the focus.
+    on_change: bool,
 }
 
 /// Takes the focus from a widget of the panel after a press elsewhere. egui

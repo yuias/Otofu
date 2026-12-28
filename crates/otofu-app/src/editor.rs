@@ -10,8 +10,8 @@ use otofu_engrave::{
 };
 use otofu_font::TextMetrics;
 use otofu_model::{
-    Accidental, Clef, Command, Duration, EditError, Event, EventAt, Hairpin, Id, Located,
-    NameLanguage, NoteValue, NoteheadShape, Score, ScoreInfo, TupletRatio,
+    Accidental, Clef, Command, Duration, EditError, Event, EventAt, Hairpin, Id, Instrument,
+    Located, NameLanguage, NoteValue, NoteheadShape, Score, ScoreInfo, TupletRatio,
 };
 use otofu_playback::Moment;
 use otofu_session::{
@@ -24,6 +24,7 @@ use otofu_session::{
 
 use crate::{
     actions::Action,
+    dialogs::new_score::interface_names,
     doc::Doc,
     i18n::{Msg, tr, trf},
     playback::Selected,
@@ -153,6 +154,9 @@ enum Status {
         label: String,
         at: usize,
         octaves: i8,
+        /// What the message of the octaves names, where only some bars of the
+        /// part may have moved.
+        instrument: Option<Instrument>,
         parted: bool,
         /// The bars whose tempo, rehearsal mark or sign is gone.
         homeless: Vec<u32>,
@@ -359,6 +363,8 @@ pub enum Effect {
     Layout,
     /// Show the Time Signature dialog for the bars held.
     TimeSignature,
+    /// Show the Change Instrument dialog for the bars held.
+    ChangeInstrument,
     /// Show the Tuplet dialog for the notes and rests held.
     Tuplet,
     /// Show the Text dialog for what is held, on the kind given where the
@@ -762,6 +768,7 @@ impl Editor {
                 label,
                 at,
                 octaves,
+                instrument,
                 parted,
                 homeless,
             } => {
@@ -778,7 +785,10 @@ impl Editor {
                         (_, false) => Msg::StatusPartsOctavesUp,
                     };
                     let count = octaves.unsigned_abs().to_string();
-                    trf(message, &[("part", &part), ("count", &count)])
+                    let moved = instrument.map_or(part.as_str(), |instrument| {
+                        instrument.row().name(interface_names())
+                    });
+                    trf(message, &[("part", moved), ("count", &count)])
                 });
                 let parted = parted.then(|| tr(Msg::StatusPartsParted).to_owned());
                 let lost = match homeless.as_slice() {
@@ -2397,6 +2407,7 @@ impl Editor {
                 label,
                 at,
                 octaves: done.octaves,
+                instrument: done.instrument,
                 parted: done.parted,
                 homeless: done.homeless.clone(),
             };
@@ -2535,6 +2546,15 @@ impl Editor {
     /// What the page menu ticks for the held bars.
     pub fn bar_marks(&self) -> Option<BarMarks> {
         self.doc.session().bar_marks(&self.bars()?.range)
+    }
+
+    /// The held bars and what plays the first of them, which the Change
+    /// Instrument dialog opens on. `None` where they take no other instrument.
+    pub fn instrument_asked(&self) -> Option<(BarRange, Option<Instrument>)> {
+        let marks = self.bar_marks()?;
+        marks
+            .takes_instrument
+            .then(|| Some((self.bars()?.range, marks.instrument)))?
     }
 
     /// The one note, chord, grace or rest held, with the clef in force there,
@@ -3167,6 +3187,9 @@ impl Editor {
                 None
             }
             Action::TimeSignature if self.bars().is_some() => return Effect::TimeSignature,
+            Action::ChangeInstrument if self.instrument_asked().is_some() => {
+                return Effect::ChangeInstrument;
+            }
             Action::ClefHere(clef) => {
                 let commands = self
                     .clef_here()

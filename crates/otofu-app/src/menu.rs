@@ -473,6 +473,9 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                     .collect(),
             }));
         }
+        if marks.takes_instrument {
+            signs.push(plain(Action::ChangeInstrument, Msg::CtxInstrument));
+        }
         signs.push(plain(Action::TimeSignature, Msg::CtxTime));
         if marks.takes_pickup {
             let lengths = [
