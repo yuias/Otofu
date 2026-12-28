@@ -1,6 +1,6 @@
 //! The items of the bar lines.
 
-use otofu_model::{Barline, Beats, Key, Score};
+use otofu_model::{Barline, Beats, Break, Key, Score};
 use otofu_session::BarChange;
 
 use super::barlines;
@@ -8,6 +8,7 @@ use super::blocks::Block;
 use super::metre::{self, Metred};
 use super::script_error;
 use super::session::{Work, refusal_words};
+use crate::build::FIRST_BAR_BREAK;
 use crate::finding::Finding;
 use crate::form::{self, Item, ItemValue};
 use crate::show;
@@ -43,7 +44,8 @@ fn holds(score: &Score, bar: usize, item: &Item) -> bool {
         ItemValue::Repeat(None)
         | ItemValue::Times(None)
         | ItemValue::Ending(None)
-        | ItemValue::Barline(None) => !shown.items.iter().any(one),
+        | ItemValue::Barline(None)
+        | ItemValue::Break(None) => !shown.items.iter().any(one),
         // Twice is what a repeat plays unless told otherwise.
         ItemValue::Times(Some(2)) => !shown
             .items
@@ -104,6 +106,8 @@ pub(super) fn items<'a>(
                 barlines::barline(work, bar, barline.unwrap_or(Barline::Regular))
             }
             ItemValue::Ending(numbers) => barlines::ending(work, bar, numbers.as_deref()),
+            ItemValue::Break(Some(_)) if bar == 0 => Err(FIRST_BAR_BREAK.to_string()),
+            ItemValue::Break(said) => set_break(work, bar, *said),
             _ => {
                 queued.push((bar, item, line));
                 continue;
@@ -119,6 +123,32 @@ pub(super) fn items<'a>(
             findings.push(finding);
         }
     }
+}
+
+/// Gives the bar at `bar`, which is not the first, the break `kind` in the
+/// score, by the toggles of the editors, so that what goes with a break they
+/// take off goes here too. The bar must not read `kind` already.
+fn set_break(work: &mut Work, bar: usize, kind: Option<Break>) -> Result<(), String> {
+    // To take a break off is to toggle the one there is.
+    let kind = kind.or_else(|| {
+        let items = show::bar_line(work.score(), bar).items;
+        items.iter().find_map(|held| match held.value {
+            ItemValue::Break(held) => held,
+            _ => None,
+        })
+    });
+    let change = match kind {
+        Some(Break::Page) => BarChange::PageBreak,
+        _ => BarChange::SystemBreak,
+    };
+    let staff = work.first_staff()?;
+    let range = work.range(staff, staff, bar..bar + 1, false)?;
+    let edit = work
+        .session()
+        .change_bars(&range, change)
+        .map_err(refusal_words)?;
+    work.apply(edit.commands)
+        .map_err(|findings| findings[0].message.clone())
 }
 
 /// Puts the concert key of `fifths` from the bar at `bar` to the next change.

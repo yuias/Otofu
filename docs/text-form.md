@@ -76,9 +76,9 @@ P.1: [A3 C4 F4]/2.
 P.2: F2/2.
 ```
 
-Otofu breaks lines and pages; the text cannot set them. `render --bars 5-8` draws the whole systems
-with those bars; it also takes `--page 2`, `--part P1` and `--paper letter`.
-`otofu export piece.otofu -o piece.musicxml` writes MusicXML.
+Otofu fills the lines and pages itself, so a `break=` of your own is seldom needed.
+`render --bars 5-8` draws the whole systems with those bars; it also takes `--page 2`, `--part P1`
+and `--paper letter`. `otofu export piece.otofu -o piece.musicxml` writes MusicXML.
 
 ## 2. The form
 
@@ -116,6 +116,7 @@ No spaces around `=`; words go in straight quotes.
 | `repeat=` | `start`, `end`, `both`; `times=3` |
 | `ending=1`, `ending=1,2` | on every bar under the bracket |
 | `line=` | `double`, `final`, `regular`; the last bar is `final` by itself |
+| `break=` | `system`, `page`: the bar starts a system or a page of the score (a part's view has its own breaks). Not on the first bar (the pickup, where there is one), which starts both anyway |
 | `sign=` | `segno` `coda` (start of bar); `to-coda` `fine` `dc-fine` `dc-coda` `ds-fine` `ds-coda` (end of bar) |
 
 ### Notes and marks
@@ -151,6 +152,9 @@ next syllable, through any `*` (above, `com-` has two notes). Where no syllable 
 
 **Not in the form**: glissando, trill line, cue notes, two-note tremolo, special noteheads, nested
 tuplets. `show` names what a file has of them (`% P1 also has: ...`); it stays while its notes do.
+Nor are kept systems (bars held on the system of the bar before) or the breaks of a part's own
+view: `show` names them too (`% the bar also has: ...`), and `edit` leaves them as they are, except
+that `break=system` or `break=page` on a bar of a kept system ends it there.
 
 ## 3. Change a score
 
@@ -191,7 +195,7 @@ Verbs, titles, `part` and `group` lines take no `bar` line.
 | --- | --- |
 | `bar 5 key=F` | the concert key from there to the next change; notes keep their pitch |
 | `bar 5 time=2/4` | the metre to the next change, the music staying in its bars. Refused where a bar no longer fits: send those bars too, or use `rebar` |
-| `bar 4 tempo="Largo"` | sets an item; `tempo=none`, `repeat=none`, `sign=none` take it off |
+| `bar 4 tempo="Largo"` | sets an item; `tempo=none`, `repeat=none`, `sign=none`, `break=none` take it off |
 | `insert 2 after 4`, `insert 1 before 1` | empty bars on every staff |
 | `delete 9`, `delete 9-10` | takes bars out |
 | `copy 1-4 to 9` | writes bars 1-4 over bars 9-12 on every staff, adding bars at the end |
@@ -211,7 +215,7 @@ Verbs, titles, `part` and `group` lines take no `bar` line.
 
 - A script runs from the top. After a verb, title, `part` or `group` line, bars are counted as it
   left them, and music needs a `bar` line again.
-- `copy` leaves the barlines, repeat signs, tempo and rehearsal marks of the bars it writes over.
+- `copy` leaves the barlines, repeat signs, breaks, tempo and rehearsal marks of the bars it writes over.
 - `rebar` must leave whole bars: where it is refused, take in more bars, as far as the last.
 - When bars are put before a pickup or after a short last bar, `edit` fills that bar with rests and
   says so (`filled`); with no pickup left, bars are counted from 1. Any other edit that would leave

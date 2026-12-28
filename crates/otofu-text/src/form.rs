@@ -7,9 +7,9 @@ use std::fmt;
 
 use otofu_model::score::{SIGN_WORDS, is_dynamic_name};
 use otofu_model::{
-    Articulation, Barline, Beats, BreathShape, CaesuraShape, Clef, ClefShape, Family, GroupSymbol,
-    Instrument, NameLanguage, NoteValue, OrnamentKind, Pitch, Step, TimeSignature, TimeSymbol,
-    Transpose, TupletRatio,
+    Articulation, Barline, Beats, Break, BreathShape, CaesuraShape, Clef, ClefShape, Family,
+    GroupSymbol, Instrument, NameLanguage, NoteValue, OrnamentKind, Pitch, Step, TimeSignature,
+    TimeSymbol, Transpose, TupletRatio,
 };
 
 use crate::drums;
@@ -385,6 +385,8 @@ pub enum ItemValue {
     Times(Option<u8>),
     Ending(Option<Vec<u8>>),
     Barline(Option<Barline>),
+    /// The score's break before the bar. The text writes no [`Break::Never`].
+    Break(Option<Break>),
     Sign(Option<Sign>),
 }
 
@@ -401,6 +403,7 @@ impl ItemValue {
             Self::Times(_) => "times",
             Self::Ending(_) => "ending",
             Self::Barline(_) => "line",
+            Self::Break(_) => "break",
             Self::Sign(_) => "sign",
         }
     }
@@ -948,6 +951,13 @@ impl fmt::Display for Item {
                     Barline::Double => "double",
                     Barline::Final => "final",
                     _ => "regular",
+                }
+                .to_string()
+            }),
+            ItemValue::Break(held) => held.map(|held| {
+                match held {
+                    Break::Page => "page",
+                    _ => "system",
                 }
                 .to_string()
             }),
@@ -2627,6 +2637,16 @@ impl Reader {
                 .map(ItemValue::Barline),
                 "line= is double, final or regular",
             ),
+            "break" => (
+                match value {
+                    "system" => Some(Some(Break::System)),
+                    "page" => Some(Some(Break::Page)),
+                    "none" => Some(None),
+                    _ => None,
+                }
+                .map(ItemValue::Break),
+                "break= is system, page or none",
+            ),
             "sign" => (
                 match Sign::ALL.into_iter().find(|sign| sign.name() == value) {
                     Some(sign) => Some(Some(sign)),
@@ -2640,7 +2660,7 @@ impl Reader {
                     "bad-item",
                     format!(
                         "there is no bar item {word}; they are key, time, tempo, metronome, \
-                         tempo-change, rehearsal, repeat, times, ending, line and sign"
+                         tempo-change, rehearsal, repeat, times, ending, line, break and sign"
                     ),
                 );
                 return None;

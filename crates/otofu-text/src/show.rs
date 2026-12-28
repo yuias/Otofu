@@ -6,8 +6,8 @@ use std::ops::Range;
 
 use otofu_model::score::{is_dynamic_name, is_for_the_score, is_position, is_tempo_words};
 use otofu_model::{
-    Arpeggio, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionKind, Duration, Event,
-    Family, FermataShape, GroupSymbol, Id, Instrument, Key, Measure, Note, NoteValue,
+    Arpeggio, Barline, Beats, Break, Chord, Clef, ClefShape, Direction, DirectionKind, Duration,
+    Event, Family, FermataShape, GroupSymbol, Id, Instrument, Key, Measure, Note, NoteValue,
     NoteheadShape, Part, Placement, Score, SpannerKind, Staff, Syllabic, TimeSignature,
     TupletNumber, TupletRatio, Voice,
 };
@@ -1286,6 +1286,9 @@ impl Writer<'_> {
             .max()
             .unwrap_or_default();
         let mut longest = Beats::from_integer(0);
+        // The score's break, as the engraver reads it: any staff counts, and a
+        // page before a system.
+        let (mut page, mut system) = (false, false);
         for (part, held) in score.parts.iter().enumerate() {
             for (staff, held) in held.staves.iter().enumerate() {
                 let Some(measure) = held.measures.get(index) else {
@@ -1294,6 +1297,23 @@ impl Writer<'_> {
                 let metre = &self.analyses[part].metres[staff][index];
                 if *metre != now.time {
                     self.names.add(index, part, staff, 1, "a metre of its own");
+                }
+                // The sizes the engraver takes; one starts a page.
+                page |= measure.system_break == Some(Break::Page)
+                    || measure
+                        .staff_size
+                        .is_some_and(|size| (1000..=40000).contains(&size));
+                system |= measure.system_break == Some(Break::System);
+                // Said once for the system, on its second bar.
+                let kept = |at: usize| {
+                    let held = held.measures.get(at);
+                    held.is_some_and(|held| held.system_break == Some(Break::Never))
+                };
+                if kept(index) && !index.checked_sub(1).is_some_and(kept) {
+                    self.names.bar(index, "a kept system");
+                }
+                if measure.part_break.is_some() {
+                    self.names.bar(index, "a part's own break");
                 }
                 if measure.multiple_rest.is_some() {
                     self.names.bar(index, "a multi-bar rest");
@@ -1408,6 +1428,16 @@ impl Writer<'_> {
             }
         }
         items.extend(signs);
+        // A system always starts on the first bar, and the size it may carry
+        // is the opening page's.
+        let held = match () {
+            () if index == 0 => None,
+            () if page => Some(Break::Page),
+            () => system.then_some(Break::System),
+        };
+        if let Some(held) = held {
+            items.push(item(ItemValue::Break(Some(held))));
+        }
 
         let short = now.time.is_printed()
             && longest > Beats::from_integer(0)

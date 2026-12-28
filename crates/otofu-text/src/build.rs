@@ -8,11 +8,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use otofu_model::score::host_rank;
 use otofu_model::{
-    Arpeggio, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionAlign, DirectionKind,
-    Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, Fingering, Grace, GroupSymbol,
-    Hairpin, Harmony, Id, Instrument, Key, Lyric, LyricAlign, Measure, MeasureAttributes,
-    NameLanguage, Note, Ornament, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo,
-    Spanner, SpannerKind, Staff, Syllabic, TimeSignature, Transpose, Tremolo, TupletRatio, Voice,
+    Arpeggio, Barline, Beats, Break, Chord, Clef, ClefShape, Direction, DirectionAlign,
+    DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, Fingering, Grace,
+    GroupSymbol, Hairpin, Harmony, Id, Instrument, Key, Lyric, LyricAlign, Measure,
+    MeasureAttributes, NameLanguage, Note, Ornament, Part, PartGroup, Pitch, Placement, Rest,
+    Score, ScoreInfo, Spanner, SpannerKind, Staff, Syllabic, TimeSignature, Transpose, Tremolo,
+    TupletRatio, Voice,
 };
 use otofu_session::parts::{NewPart, rules};
 
@@ -1429,6 +1430,9 @@ impl Assembly<'_> {
             let (time, length) = (self.times[bar].clone(), self.lengths[bar]);
             let mut marks: Vec<(Beats, u8, Direction)> = Vec::new();
             for &(item, line) in &draft.items {
+                if bar == 0 && matches!(item.value, ItemValue::Break(Some(_))) {
+                    self.error("bad-item", FIRST_BAR_BREAK, bar, None, Some(line));
+                }
                 let moment = match item.beat == Beats::from_integer(0) {
                     true => length,
                     false => (item.beat - 1) / i64::from(time.beat_type().max(1)),
@@ -1813,6 +1817,7 @@ impl Assembly<'_> {
                     None => Barline::Regular,
                 };
                 measure.repeat_times = bar.times;
+                measure.system_break = bar.system_break;
                 let before = index.checked_sub(1).and_then(|before| marks[before].ending);
                 let after = marks.get(index + 1).and_then(|after| after.ending);
                 if let Some(numbers) = bar.ending {
@@ -2328,13 +2333,18 @@ pub(crate) fn score_mark(value: &ItemValue, at_end: bool) -> Option<(u8, Directi
     })
 }
 
-/// What a bar line says of the ends of its bar.
+/// Why the first bar takes no break.
+pub(crate) const FIRST_BAR_BREAK: &str =
+    "a system always starts on the first bar, so it takes no break=";
+
+/// What a bar line says of the ends of its bar, and of the break before it.
 struct Ends<'a> {
     opens: bool,
     closes: bool,
     barline: Option<Barline>,
     times: Option<u8>,
     ending: Option<&'a Vec<u8>>,
+    system_break: Option<Break>,
 }
 
 impl<'a> Ends<'a> {
@@ -2345,6 +2355,7 @@ impl<'a> Ends<'a> {
             barline: None,
             times: None,
             ending: None,
+            system_break: None,
         };
         for &(item, _) in &bar.items {
             match &item.value {
@@ -2355,6 +2366,7 @@ impl<'a> Ends<'a> {
                 ItemValue::Barline(barline) => ends.barline = *barline,
                 ItemValue::Times(times) => ends.times = *times,
                 ItemValue::Ending(numbers) => ends.ending = numbers.as_ref(),
+                ItemValue::Break(held) => ends.system_break = *held,
                 _ => {}
             }
         }

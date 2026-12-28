@@ -3,7 +3,7 @@
 use otofu_document::Document;
 use otofu_font::SmuflFont;
 use otofu_model::{
-    Accidental, Barline, Beats, Duration, EndingStop, Event, Key, Measure, TimeSignature,
+    Accidental, Barline, Beats, Break, Duration, EndingStop, Event, Key, Measure, TimeSignature,
 };
 use otofu_text::{Finding, Outcome, edit_text, from_text, show};
 
@@ -867,4 +867,180 @@ fn a_sign_at_the_end_of_a_bar_of_very_short_notes_is_put_there() {
     // What `show` writes of it changes nothing.
     let again = edited(&after, "bar 1 sign@3=fine\n");
     assert!(again.changed.is_empty(), "{:?}", again.changed);
+}
+
+/// Two parts, one of them on two staves, so that a break has to reach three.
+const BROKEN: &str = "part V \"Violin\"\npart P1 \"Piano\" clefs=treble,bass\n\
+                      bar 1\nbar 2 break=system\nbar 3\nbar 4 break=page\nbar 5\n";
+
+/// The score's break of the bar at `index`, with the staff size beside it, on
+/// each staff.
+fn breaks(document: &Document, index: usize) -> Vec<(Option<Break>, Option<u16>)> {
+    measures(document, index)
+        .map(|measure| (measure.system_break, measure.staff_size))
+        .collect()
+}
+
+#[test]
+fn breaks_are_read_back_as_shown() {
+    let built = built(BROKEN);
+    let score = &built.score;
+    assert_eq!(breaks(&built, 1), [(Some(Break::System), None); 3]);
+    assert_eq!(breaks(&built, 3), [(Some(Break::Page), None); 3]);
+    assert_eq!(breaks(&built, 2), [(None, None); 3]);
+
+    let text = show(score, 0..score.measure_count(), &[]);
+    let heads: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("bar "))
+        .collect();
+    assert_eq!(
+        heads,
+        [
+            "bar 1 key=C time=4/4",
+            "bar 2 break=system",
+            "bar 3",
+            "bar 4 break=page",
+            "bar 5 line=final",
+        ]
+    );
+    let again = self::built(&text);
+    for index in 0..5 {
+        assert_eq!(breaks(&again, index), breaks(&built, index), "{index}");
+    }
+}
+
+#[test]
+fn an_edit_puts_on_switches_and_takes_off_a_break_on_every_staff() {
+    font_or_skip!();
+    let before = built(BROKEN);
+    let after = edited(&before, "bar 3 break=system\n").document;
+    assert_eq!(breaks(&after, 2), [(Some(Break::System), None); 3]);
+    assert_eq!(head(&after, 2), "bar 3 break=system");
+
+    let after = edited(&after, "bar 3 break=page\n").document;
+    assert_eq!(breaks(&after, 2), [(Some(Break::Page), None); 3]);
+
+    let after = edited(&after, "bar 3 break=none\nbar 2 break=none\n").document;
+    assert_eq!(breaks(&after, 1), [(None, None); 3]);
+    assert_eq!(breaks(&after, 2), [(None, None); 3]);
+    assert_eq!(breaks(&after, 3), [(Some(Break::Page), None); 3]);
+
+    // A bar the script adds takes one as any other.
+    let after = edited(&before, "bar 6 break=system\n").document;
+    assert_eq!(breaks(&after, 5), [(Some(Break::System), None); 3]);
+}
+
+#[test]
+fn a_staff_size_counts_as_a_page_break_and_goes_with_it() {
+    font_or_skip!();
+    // As an import has it, and a size with no mark beside it.
+    for mark in [Some(Break::Page), None] {
+        let mut before = built(BROKEN);
+        for staff in before
+            .score
+            .parts
+            .iter_mut()
+            .flat_map(|part| &mut part.staves)
+        {
+            staff.measures[2].system_break = mark;
+            staff.measures[2].staff_size = Some(9259);
+        }
+        assert_eq!(head(&before, 2), "bar 3 break=page");
+
+        let after = edited(&before, "bar 3 break=page\n").document;
+        assert_eq!(breaks(&after, 2), [(mark, Some(9259)); 3]);
+        let after = edited(&before, "bar 3 break=system\n").document;
+        assert_eq!(breaks(&after, 2), [(Some(Break::System), None); 3]);
+        let after = edited(&before, "bar 3 break=none\n").document;
+        assert_eq!(breaks(&after, 2), [(None, None); 3]);
+    }
+}
+
+#[test]
+fn the_first_bar_takes_no_break() {
+    for kind in ["system", "page"] {
+        let text = format!("part V\nbar 1 break={kind}\n");
+        let findings = from_text(&text).expect_err("not refused");
+        assert!(
+            findings[0]
+                .message
+                .contains("always starts on the first bar"),
+            "{}",
+            said(&findings)
+        );
+    }
+    let document = built("part V\nbar 1 break=none\n");
+    assert_eq!(breaks(&document, 0), [(None, None)]);
+    // After a pickup, bar 1 is the second.
+    let pickup = built("part V\nbar 0 short\nV: C4/4\nbar 1 break=system\n");
+    assert_eq!(breaks(&pickup, 1), [(Some(Break::System), None)]);
+
+    font_or_skip!();
+    let findings = refused(&document, "bar 1 break=system\n");
+    assert!(
+        findings[0]
+            .message
+            .contains("always starts on the first bar"),
+        "{}",
+        said(&findings)
+    );
+    let outcome = edited(&document, "bar 1 break=none\n");
+    assert!(outcome.changed.is_empty());
+}
+
+#[test]
+fn an_unknown_break_is_answered_with_the_choices() {
+    let findings = from_text("part V\nbar 1\nbar 2 break=never\n").expect_err("not refused");
+    assert!(
+        findings[0]
+            .message
+            .contains("break= is system, page or none, not \"never\""),
+        "{}",
+        said(&findings)
+    );
+}
+
+#[test]
+fn kept_bars_and_the_breaks_of_parts_are_named_and_stay() {
+    font_or_skip!();
+    let mut before = built(BROKEN);
+    for staff in before
+        .score
+        .parts
+        .iter_mut()
+        .flat_map(|part| &mut part.staves)
+    {
+        staff.measures[2].system_break = Some(Break::Never);
+    }
+    for staff in &mut before.score.parts[1].staves {
+        staff.measures[2].part_break = Some(Break::Page);
+    }
+    assert_eq!(head(&before, 2), "bar 3");
+    let (_, under) = bar(&before, 2);
+    assert!(
+        under.contains(&"% the bar also has: a kept system, a part's own break".to_string()),
+        "{under:?}"
+    );
+
+    let layout = |document: &Document| -> Vec<(Option<Break>, Option<Break>)> {
+        measures(document, 2)
+            .map(|measure| (measure.system_break, measure.part_break))
+            .collect()
+    };
+    let held = layout(&before);
+    for script in ["bar 3 line=double\n", "bar 3 break=none\n"] {
+        let after = edited(&before, script).document;
+        assert_eq!(layout(&after), held, "{script}");
+    }
+    // A break of the score's takes the place of the kept bar, not of a part's.
+    let after = edited(&before, "bar 3 break=system\n").document;
+    assert_eq!(
+        layout(&after),
+        [
+            (Some(Break::System), None),
+            (Some(Break::System), Some(Break::Page)),
+            (Some(Break::System), Some(Break::Page)),
+        ]
+    );
 }
