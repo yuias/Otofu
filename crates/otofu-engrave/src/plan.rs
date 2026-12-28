@@ -176,7 +176,9 @@ pub enum SystemBreaks {
     /// A system starts wherever the score marks one (`Measure::system_break`),
     /// and a page wherever it marks one or changes the staff size
     /// (`Measure::staff_size`). A marked system too wide for the line is still
-    /// split where it overflows.
+    /// split where it overflows, unless every measure after its first is marked
+    /// `Break::Never`: it then goes lower than
+    /// [`SystemStyle::least_stretch`] first.
     #[default]
     Written,
     /// As `Written`, but by the shown part's own marks (`Measure::part_break`):
@@ -242,7 +244,8 @@ pub struct SystemStyle {
     /// The smallest factor a system's spacing curve may be scaled by to fit
     /// more measures on a line, below its natural (factor 1) widths. Ink
     /// never moves closer than it would at factor 1 — only the curve
-    /// compresses, never a floor. 1.0 never compresses.
+    /// compresses, never a floor. 1.0 never compresses. A system the score
+    /// keeps together by `Break::Never` may go below it, to 0.5.
     pub least_stretch: f32,
 }
 
@@ -795,6 +798,11 @@ const COURTESY_END_GAP: f32 = 0.5;
 /// the signatures it announces keep it from fitting. Dividing a marked line
 /// for the sake of that sign would leave two sparse ones.
 const COURTESY_SQUEEZE: f32 = 0.9;
+/// How low a system the user holds together (`Break::Never`) may go before it
+/// is divided, where [`SystemStyle::least_stretch`] is not lower still. Otofu
+/// fills its own lines no tighter than that floor, 0.65 by default, but a line
+/// the user fixed may go further.
+const KEPT_STRETCH: f32 = 0.5;
 /// Smallest gap between the body of one column and the next column's symbols.
 const COLUMN_GAP: f32 = 0.4;
 /// Extra lead in front of a two-chord tremolo's second chord, fixed rather
@@ -2065,7 +2073,8 @@ fn engrave_pass(
     // widens the indent to match restores that invariant.
     let mut indents = plan_indents(score, &staves, &offsets, &metrics, options, several);
     let forced = forced_breaks(score, options);
-    let mut breaks = break_systems(&plans, options, &width_at, &indents, &forced);
+    let never = never_breaks(score, options);
+    let mut breaks = break_systems(&plans, options, &width_at, &indents, &forced, &never);
 
     let mut layout = Layout::default();
     let mut page = new_page(options, first_frame.space_mm);
@@ -2105,6 +2114,7 @@ fn engrave_pass(
                 needs: &[f32]|
      -> Drawn {
         let range = &breaks[index];
+        let opts = &*line_options(opts, &plans, range, &forced, &never);
         let indent = indents.of(index);
         let first = plans[range.start].index;
         let frame = frame_at(first);
@@ -2301,7 +2311,7 @@ fn engrave_pass(
     if brace_widened {
         let widened_offsets = apply_needs(offsets.clone(), &indent_needs);
         indents = plan_indents(score, &staves, &widened_offsets, &metrics, options, several);
-        breaks = break_systems(&plans, options, &width_at, &indents, &forced);
+        breaks = break_systems(&plans, options, &width_at, &indents, &forced, &never);
         (systems, spans, shown_staves, needs_by_system) = settle_all(&indents, &breaks);
     }
 
@@ -7865,8 +7875,9 @@ pub struct SystemReport {
     /// The stretch factor the system's measures were drawn at: equal for
     /// every measure under `MeasureWidthMode::Proportional`, that of the
     /// first measure under `Equal`, where they can differ. Below 1.0 when
-    /// [`SystemStyle::least_stretch`] let the system compress to fit its
-    /// line rather than overflow into another.
+    /// [`SystemStyle::least_stretch`], or the lower floor of a system kept by
+    /// `Break::Never`, let the system compress to fit its line rather than
+    /// overflow into another.
     pub stretch: f32,
     pub measures_detail: Vec<MeasureReport>,
 }
@@ -7911,6 +7922,8 @@ pub fn spacing_report(
     let attributes = resolve_attributes(score, &staves);
     let (octaves, _) = octave_displacements(score, &staves, &attributes);
     let plans = plan_measures(score, &staves, &attributes, &octaves, &metrics, options);
+    let forced = forced_breaks(score, options);
+    let never = never_breaks(score, options);
 
     let total_systems: usize = layout.pages.iter().map(|page| page.systems.len()).sum();
     let mut systems = Vec::with_capacity(total_systems);
@@ -7946,7 +7959,7 @@ pub fn spacing_report(
             let available = frame.width - indent;
             let stretches = system_stretches(
                 plans_here,
-                options,
+                &line_options(options, &plans, &range, &forced, &never),
                 available,
                 systems.is_empty(),
                 systems.len() + 1 == total_systems,
@@ -8063,6 +8076,51 @@ fn forced_page_breaks(score: &Score, options: &EngraveOptions) -> Vec<bool> {
     })
 }
 
+/// Which measures are marked [`Break::Never`], read as [`forced_breaks`] reads
+/// the other marks.
+fn never_breaks(score: &Score, options: &EngraveOptions) -> Vec<bool> {
+    marked_measures(score, &options.parts, options.system.breaks, |kind| {
+        kind == Break::Never
+    })
+}
+
+/// Whether `line` is the whole of a stretch between forced breaks that the
+/// score holds on one system: two measures or more, each after the first marked
+/// [`Break::Never`]. A gathered rest is asked at its first measure only.
+fn is_kept(
+    plans: &[MeasurePlan],
+    line: &std::ops::Range<usize>,
+    forced: &[bool],
+    never: &[bool],
+) -> bool {
+    let marked = |marks: &[bool], at: usize| marks.get(plans[at].index).copied().unwrap_or(false);
+    line.len() > 1
+        && (line.start == 0 || marked(forced, line.start))
+        && (line.end == plans.len() || marked(forced, line.end))
+        && (line.start + 1..line.end).all(|at| marked(never, at) && !marked(forced, at))
+}
+
+/// The floor of a kept system, see [`KEPT_STRETCH`].
+fn kept_stretch(options: &EngraveOptions) -> f32 {
+    least_stretch(options).min(KEPT_STRETCH)
+}
+
+/// The options the system holding `line` is drawn with: a kept one has a lower
+/// floor than the rest.
+fn line_options<'a>(
+    options: &'a EngraveOptions,
+    plans: &[MeasurePlan],
+    line: &std::ops::Range<usize>,
+    forced: &[bool],
+    never: &[bool],
+) -> Cow<'a, EngraveOptions> {
+    let mut own = Cow::Borrowed(options);
+    if is_kept(plans, line, forced, never) {
+        own.to_mut().system.least_stretch = kept_stretch(options);
+    }
+    own
+}
+
 /// The pages the source set the score on, as `PageStyle::source_pages` holds
 /// them: one more than the measures where the score's marks start a page.
 /// `None` where none does.
@@ -8168,6 +8226,9 @@ fn least_stretch(options: &EngraveOptions) -> f32 {
 /// stretch's last line short are its last two lines evened out (see
 /// `balanced_segment`).
 ///
+/// A stretch `never` keeps together (see `is_kept`) is one line wherever it
+/// fits at `KEPT_STRETCH`, and otherwise divided like any other.
+///
 /// The fit test measures at [`SystemStyle::least_stretch`] rather than at
 /// natural width, so a system that only fits once compressed is still packed
 /// that tightly; `system_stretches` then solves for the exact factor that
@@ -8184,11 +8245,27 @@ fn break_systems(
     width: &dyn Fn(usize) -> f32,
     indents: &Indents,
     forced: &[bool],
+    never: &[bool],
 ) -> Vec<std::ops::Range<usize>> {
     let least = least_stretch(options);
     let spacing = &options.spacing;
+    let holds = |line: std::ops::Range<usize>, system: usize| {
+        is_kept(plans, &line, forced, never) && {
+            let floor = kept_stretch(options);
+            let used: f32 = line
+                .clone()
+                .map(|index| measure_width(&plans[index], spacing, floor, index == line.start))
+                .sum();
+            used + plans[line.end - 1].courtesy
+                <= width(plans[line.start].index) - indents.of(system)
+        }
+    };
 
     if !forced.iter().any(|&at| at) {
+        let all = 0..plans.len();
+        if holds(all.clone(), 0) {
+            return vec![all];
+        }
         let width = plans.first().map_or(0.0, |plan| width(plan.index));
         return greedy_fill(plans, spacing, least, width, indents, 0, plans.len(), 0);
     }
@@ -8199,17 +8276,21 @@ fn break_systems(
         let starts_segment =
             index == plans.len() || forced.get(plans[index].index).copied().unwrap_or(false);
         if starts_segment {
-            balanced_segment(
-                plans,
-                spacing,
-                least,
-                width(plans[segment_start].index),
-                indents,
-                segment_start,
-                index,
-                options.system.justify_last_from,
-                &mut systems,
-            );
+            if holds(segment_start..index, systems.len()) {
+                systems.push(segment_start..index);
+            } else {
+                balanced_segment(
+                    plans,
+                    spacing,
+                    least,
+                    width(plans[segment_start].index),
+                    indents,
+                    segment_start,
+                    index,
+                    options.system.justify_last_from,
+                    &mut systems,
+                );
+            }
             segment_start = index;
         }
     }
@@ -22957,7 +23038,7 @@ mod tests {
             rest: 0.0,
         };
         let forced = vec![false; plans.len()];
-        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced);
+        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced, &[]);
         assert_eq!(
             systems.len(),
             1,
@@ -22997,7 +23078,7 @@ mod tests {
             rest: 0.0,
         };
         let forced = vec![false; plans.len()];
-        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced);
+        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced, &[]);
         assert_eq!(
             systems.len(),
             2,
@@ -23166,8 +23247,8 @@ mod tests {
         };
         let forced = vec![false; plans.len()];
         assert_eq!(
-            break_systems(&plans, &over, &|_| width, &indents, &forced),
-            break_systems(&plans, &normal, &|_| width, &indents, &forced),
+            break_systems(&plans, &over, &|_| width, &indents, &forced, &[]),
+            break_systems(&plans, &normal, &|_| width, &indents, &forced, &[]),
             "a least_stretch above 1 should break exactly as 1.0 does"
         );
         assert_eq!(
@@ -23234,7 +23315,7 @@ mod tests {
         };
         let mut forced = vec![false; plans.len()];
         forced[4] = true;
-        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced);
+        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced, &[]);
         assert_eq!(
             systems,
             vec![0..2, 2..4, 4..5],
@@ -23266,6 +23347,7 @@ mod tests {
             &|index| if index < 4 { width } else { 2.0 * width },
             &indents,
             &forced,
+            &[],
         );
         let before: Vec<usize> = systems
             .iter()
@@ -23304,7 +23386,7 @@ mod tests {
             rest: 0.0,
         };
         let forced = vec![false; plans.len()];
-        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced);
+        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced, &[]);
         assert_eq!(
             systems,
             vec![0..3, 3..4],
@@ -23334,7 +23416,7 @@ mod tests {
         };
         let mut forced = vec![false; plans.len()];
         forced[5] = true;
-        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced);
+        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced, &[]);
         assert_eq!(
             systems,
             vec![0..3, 3..5, 5..6],
@@ -23367,13 +23449,234 @@ mod tests {
         let mut forced = vec![false; plans.len()];
         forced[1] = true;
         forced[5] = true;
-        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced);
+        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced, &[]);
         assert_eq!(
             systems,
             vec![0..1, 1..3, 3..5, 5..6],
             "the second forced segment should balance as 2+2 at the rest indent, \
              not skew as if the first-system indent still applied"
         );
+    }
+
+    /// `count` bars of four quarters on one staff, those in `never` marked
+    /// `Break::Never` and those in `breaks` starting a system.
+    fn kept_bars(count: usize, never: impl IntoIterator<Item = usize>, breaks: &[usize]) -> Score {
+        let bars = (0..count)
+            .map(|index| quarter_bar(index as u32 + 1, Default::default()))
+            .collect();
+        let mut score = score_of(vec![part_of("P1", vec![bars])]);
+        score.assign_ids();
+        let measures = &mut score.parts[0].staves[0].measures;
+        for index in never {
+            measures[index].system_break = Some(Break::Never);
+        }
+        for &index in breaks {
+            measures[index].system_break = Some(Break::System);
+        }
+        score
+    }
+
+    /// How many drawn measures each system holds.
+    fn bars_by_system(layout: &Layout) -> Vec<usize> {
+        layout
+            .pages
+            .iter()
+            .flat_map(|page| &page.systems)
+            .map(|system| system.staves[0].measures.len())
+            .collect()
+    }
+
+    /// The bars the first line of `kept_bars` holds by itself, so that one more
+    /// needs a factor below the floor of an ordinary line.
+    fn first_line_bars(font: &otofu_font::SmuflFont, options: &EngraveOptions) -> usize {
+        let score = kept_bars(40, [], &[]);
+        bars_by_system(&engrave(&score, font, &otofu_font::NominalText, options))[0]
+    }
+
+    /// The first system ends at the right margin, at a factor only a kept
+    /// system may go to, and no head reaches its barline.
+    fn assert_squeezed(score: &Score, font: &otofu_font::SmuflFont, options: &EngraveOptions) {
+        let text = otofu_font::NominalText;
+        let layout = engrave(score, font, &text, options);
+        let page = &layout.pages[0];
+        let system = &page.systems[0];
+        let margin_edge =
+            (options.page.size.width_mm - options.page.margins.right) / page.staff_space_mm;
+        assert!(
+            (system.right - margin_edge).abs() < 0.01,
+            "{} against {margin_edge}",
+            system.right
+        );
+        let report = spacing_report(score, font, &text, options);
+        let stretch = report.systems[0].stretch;
+        assert!((KEPT_STRETCH..0.65).contains(&stretch), "{stretch}");
+        let reported: f32 = report.systems[0]
+            .measures_detail
+            .iter()
+            .map(|measure| measure.prefix + measure.content + measure.suffix)
+            .sum();
+        assert!(
+            (reported - (system.right - system.left)).abs() < 0.01,
+            "{reported} against {}",
+            system.right - system.left
+        );
+        let metrics = Metrics::new(font, &text);
+        for measure in &system.staves[0].measures {
+            for mark in &measure.marks {
+                if mark.role() == MarkRole::Notehead {
+                    assert!(hit::bounds(mark, &metrics).right < measure.right);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_kept_stretch_goes_below_the_floor_to_stay_one_system() {
+        with_test_font(|font| {
+            let options = written_breaks();
+            let count = first_line_bars(font, &options) + 1;
+            // As the whole score, and as a stretch a break ends.
+            for score in [
+                kept_bars(count, 1..count, &[]),
+                kept_bars(count + 2, 1..count, &[count]),
+            ] {
+                assert_eq!(
+                    bars_by_system(&engrave(&score, font, &otofu_font::NominalText, &options))[0],
+                    count
+                );
+                assert_squeezed(&score, font, &options);
+            }
+        });
+    }
+
+    #[test]
+    fn a_kept_stretch_with_equal_measure_widths_goes_below_the_floor_too() {
+        with_test_font(|font| {
+            let mut options = written_breaks();
+            options.system.measure_widths = MeasureWidthMode::Equal;
+            let count = first_line_bars(font, &options) + 1;
+            let score = kept_bars(count + 2, 1..count, &[count]);
+            assert_eq!(
+                bars_by_system(&engrave(&score, font, &otofu_font::NominalText, &options)),
+                [count, 2]
+            );
+            assert_squeezed(&score, font, &options);
+        });
+    }
+
+    #[test]
+    fn never_marks_change_nothing_where_no_stretch_is_kept_or_needs_it() {
+        with_test_font(|font| {
+            let options = written_breaks();
+            let k = first_line_bars(font, &options);
+            let text = otofu_font::NominalText;
+            let cases = [
+                // Too long for one line even at the lower floor.
+                ("too long", kept_bars(k + 8, 1..k + 6, &[k + 6])),
+                ("too long, no break", kept_bars(3 * k, 1..3 * k, &[])),
+                // One line already, compressed no further than its floor.
+                ("fits", kept_bars(k + 2, 1..k, &[k])),
+                // One bar of the stretch is not marked.
+                (
+                    "one unmarked",
+                    kept_bars(k + 3, (1..k + 1).filter(|&at| at != 2), &[k + 1]),
+                ),
+            ];
+            for (name, score) in cases {
+                let mut unmarked = score.clone();
+                for measure in &mut unmarked.parts[0].staves[0].measures {
+                    measure.system_break =
+                        measure.system_break.filter(|&kind| kind != Break::Never);
+                }
+                assert!(
+                    engrave(&score, font, &text, &options)
+                        == engrave(&unmarked, font, &text, &options),
+                    "{name}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn a_gathered_rest_in_a_kept_stretch_is_asked_at_its_first_bar() {
+        with_test_font(|font| {
+            let mut options = written_breaks();
+            options.rests.consolidate = true;
+            let k = first_line_bars(font, &options);
+            let count = k + 3;
+            // Bars 2 to 4 rest; the last of them carries no mark.
+            let mut score = kept_bars(count + 2, (1..count).filter(|&at| at != 4), &[count]);
+            for measure in &mut score.parts[0].staves[0].measures[2..5] {
+                let mark = measure.system_break;
+                *measure = rest_measure(measure.number);
+                measure.system_break = mark;
+            }
+            score.assign_ids();
+            let text = otofu_font::NominalText;
+            let layout = engrave(&score, font, &text, &options);
+            assert_eq!(bars_by_system(&layout), [count - 2, 2]);
+            for measure in &mut score.parts[0].staves[0].measures[1..count] {
+                measure.system_break = None;
+            }
+            let unmarked = engrave(&score, font, &text, &options);
+            assert_eq!(
+                bars_by_system(&unmarked).len(),
+                3,
+                "premise: two lines without"
+            );
+        });
+    }
+
+    #[test]
+    fn a_part_is_kept_by_its_own_marks() {
+        with_test_font(|font| {
+            let text = otofu_font::NominalText;
+            let mut score = kept_bars(40, [], &[]);
+            let mut other = score.parts[0].clone();
+            other.source_id = "P2".into();
+            score.parts.push(other);
+            let mut score = score_of(score.parts);
+            score.assign_ids();
+            let mut options = written_breaks();
+            options.system.breaks = SystemBreaks::Part;
+            options.parts = Parts::Only(vec![score.parts[1].id]);
+            let count = bars_by_system(&engrave(&score, font, &text, &options))[0] + 1;
+            for part in &mut score.parts {
+                part.staves[0].measures.truncate(count);
+            }
+            let first = |score: &Score| bars_by_system(&engrave(score, font, &text, &options))[0];
+            for measure in &mut score.parts[1].staves[0].measures[1..] {
+                measure.system_break = Some(Break::Never);
+            }
+            assert!(
+                first(&score) < count,
+                "the score's marks are not the part's"
+            );
+            for measure in &mut score.parts[1].staves[0].measures[1..] {
+                measure.part_break = Some(Break::Never);
+            }
+            assert_eq!(first(&score), count);
+        });
+    }
+
+    #[test]
+    fn a_kept_line_needs_room_for_what_it_announces() {
+        let mut plans = vec![quarter_notes_plan(0, 4), quarter_notes_plan(1, 4)];
+        plans[1].courtesy = 2.0;
+        let options = EngraveOptions::default();
+        let indents = Indents {
+            first: 0.0,
+            rest: 0.0,
+        };
+        let music: f32 = plans
+            .iter()
+            .enumerate()
+            .map(|(index, plan)| measure_width(plan, &options.spacing, KEPT_STRETCH, index == 0))
+            .sum();
+        let lines =
+            |width: f32| break_systems(&plans, &options, &|_| width, &indents, &[], &[false, true]);
+        assert_eq!(lines(music + 2.01).len(), 1);
+        assert_eq!(lines(music + 1.99), [0..1, 1..2]);
     }
 
     /// A measure with a rolled chord at onset 0 in voice 1 (with an

@@ -73,16 +73,26 @@ systems are evened out only where the break cut the last one short: the measure
 after the break would still have fitted on it, and it fills less than 0.6 of the
 line. The systems after the last break are left as they fill.
 
+A score can also hold a measure on the system of the one before. Where every
+measure after the first is held so, between two breaks or a break and an end of
+the score, those measures are one system if they fit at 0.5 of their natural
+spacing (or at the `--least-stretch` floor, where that is lower), and are divided
+as above where they do not. A gathered multi-measure rest counts by its first
+measure. Such a mark anywhere else has no effect.
+
 A page break starts a system and a page: the page before it ends there, however
 much room it has left, and the packing and shrinking above never move a system
-across it.The music of a source with page breaks is made smaller, down to the
+across it. The music of a source with page breaks is made smaller, down to the
 style's floor, where that keeps the score on as many pages as the source had. A
 page break added in Otofu asks for a page more instead, and with no page break
-left the source's page count no longer counts. `--system-breaks own` ignores page breaks together with system
-breaks; `--system-breaks written`, the default, follows them. A saved document
-never holds `own`: `otofu save --system-breaks own` removes the breaks and page
-staff sizes from the score it writes, as `--no-source-layout` does for a source
-file. The following are also read from the source:
+left the source's page count no longer counts.
+
+`--system-breaks own` ignores page breaks together with system breaks;
+`--system-breaks written`, the default, follows them. A saved document never
+holds `own`: `otofu save --system-breaks own` removes the breaks and page staff
+sizes from the score it writes, as `--no-source-layout` does for a source file.
+
+The following are also read from the source:
 
 - page size, margins, staff size, lyric size and font, words size
 - staff and system distances, first-system indent, verse positions, line widths
