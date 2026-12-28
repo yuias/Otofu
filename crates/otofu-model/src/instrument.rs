@@ -109,6 +109,9 @@ impl NameLanguage {
     pub const ALL: [Self; 3] = [Self::English, Self::Japanese, Self::Italian];
 }
 
+/// From this many parts on, a score is ordered and bracketed as a full score.
+pub const FULL_SCORE_PARTS: usize = 10;
+
 /// One instrument of the table.
 #[derive(Debug)]
 pub struct Row {
@@ -170,6 +173,103 @@ impl Instrument {
     pub fn search(text: &str) -> Vec<Self> {
         names::search(text)
     }
+
+    /// `name` with the number that tells a player from the others of the
+    /// instrument, which is Roman for violins.
+    pub fn numbered(self, name: &str, number: usize) -> String {
+        if self != Self::Violin {
+            return format!("{name} {number}");
+        }
+        let mut roman = String::new();
+        let mut left = number;
+        for (value, sign) in [(10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")] {
+            while left >= value {
+                roman.push_str(sign);
+                left -= value;
+            }
+        }
+        format!("{name} {roman}")
+    }
+
+    /// The languages in which `text` is exactly the table's name of the
+    /// instrument, or with `short` its short name, with a player's number after
+    /// it or without; each with that name without the number. Unlike
+    /// [`Instrument::from_name`] it forgives nothing, so that what a file or a
+    /// person wrote otherwise is told apart.
+    pub fn exact_names(
+        self,
+        text: &str,
+        short: bool,
+    ) -> impl Iterator<Item = (NameLanguage, &'static str)> {
+        let row = self.row();
+        let names = if short { &row.short } else { &row.names };
+        NameLanguage::ALL
+            .into_iter()
+            .zip(names.iter().copied())
+            .filter(move |&(_, name)| {
+                row.family != Family::Staves
+                    && text.strip_prefix(name).is_some_and(|rest| {
+                        rest.is_empty()
+                            || (1..100).any(|number| self.numbered(name, number) == text)
+                    })
+            })
+    }
+
+    /// Where a part of the instrument stands among others: in chamber music
+    /// with `small`, else in a full score, which the table is in the order of.
+    fn rank(self, small: bool) -> (u8, usize) {
+        let section = match self.row().family {
+            _ if !small => 0,
+            Family::Voices => 0,
+            Family::Woodwinds => 1,
+            Family::Saxophones => 2,
+            Family::Brass => 3,
+            Family::Strings => 4,
+            Family::Plucked if self != Self::ElectricBass => 5,
+            Family::Keyboards => 6,
+            Family::Plucked => 7,
+            Family::Percussion | Family::Staves => 8,
+        };
+        (section, self as usize)
+    }
+}
+
+/// Where among parts that play `held`, from the top, one more that plays `new`
+/// goes: after the last that ranks no later, in the order the parts stand in.
+/// Parts without an instrument are passed over. Where they stand in both
+/// orders, a score that stays small is read as chamber music. `None` where they
+/// stand in neither, or where nothing tells: `new` or every part is without an
+/// instrument.
+pub fn placed(held: &[Option<Instrument>], new: Instrument) -> Option<usize> {
+    let told = |instrument: &Instrument| instrument.row().family != Family::Staves;
+    let ranked: Vec<(usize, Instrument)> = held
+        .iter()
+        .enumerate()
+        .filter_map(|(at, instrument)| Some((at, instrument.filter(told)?)))
+        .collect();
+    if !told(&new) || ranked.is_empty() && !held.is_empty() {
+        return None;
+    }
+    let stands = |small| {
+        ranked
+            .windows(2)
+            .all(|pair| pair[0].1.rank(small) <= pair[1].1.rank(small))
+    };
+    let small = match (stands(true), stands(false)) {
+        (true, true) => held.len() + 1 < FULL_SCORE_PARTS,
+        (true, false) => true,
+        (false, true) => false,
+        (false, false) => return None,
+    };
+    let rank = new.rank(small);
+    let before = ranked
+        .iter()
+        .rfind(|(_, instrument)| instrument.rank(small) <= rank);
+    Some(match before {
+        Some(&(at, _)) => at + 1,
+        // Above the first that ranks later, and below what is passed over.
+        None => ranked.first().map_or(0, |&(at, _)| at),
+    })
 }
 
 const fn transposed(chromatic: i8, diatonic: i8, octave_change: i8) -> Option<Transpose> {
