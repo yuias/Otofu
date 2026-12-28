@@ -198,13 +198,16 @@ fn number(ui: &mut Ui, text: &str, name: &str, sense: Sense, max_width: f32) -> 
     response
 }
 
-/// The view shown, which opens the menu of the full score and the parts. A
-/// score of one part has nothing to choose between, so it gets no menu.
+/// The view shown, which opens the menu of the full score and the parts, and
+/// has the panel of instruments at its foot. A score of one part has nothing to
+/// choose between, so it gets no menu.
 fn view_menu(ui: &mut Ui, editor: &Editor) -> Option<Action> {
     let doc = editor.doc();
     let session = doc.session();
     let parts = session.part_views();
-    if parts.len() < 2 {
+    // Parts taken out while one is shown can leave that view of the only
+    // part, to be left here.
+    if parts.len() < 2 && session.view() == View::Score {
         return None;
     }
     divider(ui);
@@ -238,6 +241,14 @@ fn view_menu(ui: &mut Ui, editor: &Editor) -> Option<Action> {
                 if menu_item(ui, &item).clicked() {
                     asked = Some(Action::ShowView(view));
                 }
+            }
+            menu_separator(ui);
+            let item = MenuItem {
+                label: tr(Msg::MenuInstruments),
+                ..MenuItem::default()
+            };
+            if menu_item(ui, &item).clicked() {
+                asked = Some(Action::Instruments);
             }
         });
     asked

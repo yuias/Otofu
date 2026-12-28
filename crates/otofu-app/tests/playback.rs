@@ -4591,3 +4591,68 @@ fn a_changed_instrument_stops_the_music() {
     assert_eq!(rig.playing(), Some(false));
     assert!(rig.app().line().is_some(), "the place is kept");
 }
+
+#[test]
+fn space_with_the_focus_in_the_instruments_plays_and_presses_nothing() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.perform(Action::Instruments);
+    rig.harness.step();
+    // A button the keyboard focused, which egui would click on Space.
+    let remove = trf(Msg::PartsRemove, &[("part", "Cello")]);
+    rig.harness.get_by_label(&remove).focus();
+    rig.harness.step();
+    rig.harness.step();
+    assert!(rig.ctx().egui_wants_keyboard_input(), "premise");
+    rig.space();
+    rig.harness.step();
+    assert_eq!(part_names(&rig), ["Flute", "Cello"]);
+    assert_eq!(rig.playing(), Some(true));
+    rig.space();
+    assert_eq!(rig.playing(), Some(false));
+
+    // In a name field Space is a space.
+    let name = trf(Msg::PartsName, &[("part", "Flute")]);
+    rig.harness.get_by_label(&name).focus();
+    rig.harness.step();
+    rig.harness.step();
+    rig.space();
+    assert_eq!(rig.playing(), Some(false));
+}
+
+#[test]
+fn the_sounds_panel_takes_escape_before_the_instruments() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.perform(Action::Instruments);
+    rig.harness.get_by_label(tr(Msg::SoundsButton)).click();
+    rig.harness.step();
+    rig.harness.step();
+    assert!(rig.harness.query_by_label(tr(Msg::SoundsPanel)).is_some());
+    rig.key(Key::Escape, Modifiers::NONE, false);
+    rig.harness.step();
+    rig.harness.step();
+    assert!(rig.harness.query_by_label(tr(Msg::SoundsPanel)).is_none());
+    assert!(rig.app().instruments_open());
+
+    // And a press in the instruments closes the sounds, as any press beside
+    // them does.
+    rig.harness.get_by_label(tr(Msg::SoundsButton)).click();
+    rig.harness.step();
+    rig.harness.step();
+    let heading = rig.harness.get_by_label(tr(Msg::PartsAdd)).rect().center();
+    for pressed in [true, false] {
+        rig.harness.event(Event::PointerButton {
+            pos: heading,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        rig.harness.step();
+    }
+    rig.harness.step();
+    assert!(rig.harness.query_by_label(tr(Msg::SoundsPanel)).is_none());
+    assert!(rig.app().instruments_open());
+}

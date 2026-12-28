@@ -568,6 +568,86 @@ fn japanese_sounds_list() {
 }
 
 #[test]
+fn japanese_instruments_panel() {
+    use otofu_model::Instrument::*;
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let scratch = Scratch::new("japanese-instruments");
+    let quartet = [Violin, Violin, Viola, Cello];
+    let orchestra = [
+        Flute,
+        Oboe,
+        ClarinetBFlat,
+        Bassoon,
+        Horn,
+        TrumpetBFlat,
+        Trombone,
+        Tuba,
+        Timpani,
+        Harp,
+        Violin,
+        Violin,
+        Viola,
+        Cello,
+        DoubleBass,
+    ];
+    let cases: [(&str, &[Instrument]); 5] = [
+        ("piano", &[Piano]),
+        ("quartet", &quartet),
+        ("orchestra", &orchestra),
+        ("search", &[Piano]),
+        ("drag", &quartet),
+    ];
+    let mut results = SnapshotResults::new();
+    for (theme, shade) in THEMES {
+        for (case, instruments) in cases {
+            let settings = NewDocument {
+                instruments: instruments.to_vec(),
+                names: NameLanguage::Japanese,
+                measures: 4,
+                ..NewDocument::default()
+            };
+            let path = scratch.write("score.otofu", &settings.document().to_file());
+            let mut harness = window(theme, vec2(1000.0, 640.0), &fonts, |app| {
+                app.open_path(&path).unwrap();
+            });
+            perform(&mut harness, Action::Instruments);
+            match case {
+                "search" => {
+                    click_button(&mut harness, Role::Button, tr(Msg::PartsAdd));
+                    harness.event(Event::Text("くらり".to_owned()));
+                    harness.run();
+                }
+                "drag" => {
+                    let grip = |harness: &Harness<'_, App>, label: &str| {
+                        harness
+                            .get_by_role_and_label(Role::Button, label)
+                            .rect()
+                            .center()
+                    };
+                    let from = grip(&harness, "ヴァイオリン I");
+                    let to = grip(&harness, "ヴィオラ") + vec2(0.0, 14.0);
+                    harness.event(Event::PointerMoved(from));
+                    harness.step();
+                    press(&harness, from, PointerButton::Primary, true);
+                    harness.step();
+                    for at in [from + vec2(0.0, 12.0), to] {
+                        harness.event(Event::PointerMoved(at));
+                        harness.step();
+                    }
+                }
+                _ => {}
+            }
+            snapshot(
+                &mut harness,
+                &mut results,
+                &format!("japanese_instruments_{case}_{shade}"),
+            );
+        }
+    }
+}
+
+#[test]
 fn japanese_octaves_of_a_change() {
     let _turn = turn();
     let Some(fonts) = fonts() else { return };

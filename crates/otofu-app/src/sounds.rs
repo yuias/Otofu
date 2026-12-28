@@ -269,30 +269,37 @@ fn row_ui(ui: &mut Ui, row: &Row, changes: &mut Vec<Change>) {
 }
 
 /// A column of a row: `width` wide whatever it holds, so that the rows line up.
-fn cell(ui: &mut Ui, width: f32, layout: Layout, content: impl FnOnce(&mut Ui)) {
+pub(crate) fn cell(ui: &mut Ui, width: f32, layout: Layout, content: impl FnOnce(&mut Ui)) {
     ui.allocate_ui_with_layout(vec2(width, ROW_HEIGHT), layout, |ui| {
         ui.set_min_size(vec2(width, ROW_HEIGHT));
         content(ui);
     });
 }
 
-/// The instrument of a part: the part's own, then the families.
-fn instrument_select(ui: &mut Ui, row: &Row, width: f32, changes: &mut Vec<Change>) {
-    // A field grows with its text, which would push the volume away from the
-    // other rows, so a long name is cut short to the field.
-    let mut current = program_name(row.program.unwrap_or(row.own)).to_owned();
+/// `text`, cut short with an ellipsis to the `room` a closed field has for it
+/// in `font`: a field grows with its text, which would push the columns after
+/// it away from those of the other rows.
+pub(crate) fn fitted(ui: &Ui, text: &str, font: egui::FontId, room: f32) -> String {
     let fits = |text: &str| {
         let galley =
             ui.painter()
-                .layout_no_wrap(text.to_owned(), style::medium(15.0), egui::Color32::WHITE);
-        galley.size().x <= width - FIELD_ROOM
+                .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE);
+        galley.size().x <= room
     };
-    if !fits(&current) {
-        while !current.is_empty() && !fits(&format!("{current}…")) {
-            current.pop();
+    let mut text = text.to_owned();
+    if !fits(&text) {
+        while !text.is_empty() && !fits(&format!("{text}…")) {
+            text.pop();
         }
-        current.push('…');
+        text.push('…');
     }
+    text
+}
+
+/// The instrument of a part: the part's own, then the families.
+fn instrument_select(ui: &mut Ui, row: &Row, width: f32, changes: &mut Vec<Change>) {
+    let current = program_name(row.program.unwrap_or(row.own));
+    let current = fitted(ui, current, style::medium(15.0), width - FIELD_ROOM);
     let name = trf(Msg::SoundsInstrumentOf, &[("part", &row.label)]);
     // The list is "from the instrument" and the 16 families, one of them open at a
     // time. The families open in place, not as submenus: one list, no second

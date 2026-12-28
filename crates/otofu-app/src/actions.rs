@@ -147,6 +147,8 @@ pub enum Action {
     Speed(u32),
     /// File › Page Layout…, which acts on the view shown.
     Layout,
+    /// Opens or closes the panel of instruments.
+    Instruments,
     ZoomIn,
     ZoomOut,
     ZoomTo(u32),

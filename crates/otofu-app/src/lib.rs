@@ -25,6 +25,8 @@ pub mod doc;
 pub mod editor;
 pub mod i18n;
 pub mod icons;
+pub mod instrument_list;
+pub mod instruments;
 pub mod menu;
 #[cfg(any(target_os = "macos", windows))]
 pub mod menu_native;
@@ -170,6 +172,8 @@ pub struct App {
     had_focus: bool,
     /// The panel of instruments and volumes, which has the bar's button.
     sounds: sounds::Panel,
+    /// The panel of instruments at the right of the page.
+    instruments: instruments::Panel,
     schedule: Schedule,
     /// Copies left behind, newest last, offered one at a time.
     orphans: Vec<Orphan>,
@@ -218,6 +222,7 @@ impl App {
             keyboards: None,
             had_focus: false,
             sounds: sounds::Panel::default(),
+            instruments: instruments::Panel::default(),
             schedule,
             orphans: Vec::new(),
             title: String::new(),
@@ -362,6 +367,40 @@ impl App {
         }
     }
 
+    /// With the keys the panel of instruments', only Space, Undo, Redo and
+    /// Save go on to the score, and in a text field only those that are not
+    /// its own.
+    fn keep_to_panel(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let typing = ctx.text_edit_focused();
+        // A name half typed has an Undo of its own.
+        let undo = !self.instruments.holds_typed_name(&self.editor);
+        actions.retain(|action| match action {
+            Action::Save => true,
+            Action::Undo | Action::Redo => undo,
+            Action::Play | Action::PlayFromStart => !typing,
+            _ => false,
+        });
+        let passed = actions
+            .iter()
+            .any(|action| matches!(action, Action::Undo | Action::Redo));
+        ctx.input_mut(|input| {
+            input.events.retain(|event| match event {
+                // egui would also click the focused button with Space.
+                egui::Event::Key {
+                    key: egui::Key::Space,
+                    ..
+                } => typing,
+                // What goes to the score is not the field's to undo too.
+                egui::Event::Key {
+                    key: egui::Key::Z | egui::Key::Y,
+                    modifiers,
+                    ..
+                } => !(passed && modifiers.command),
+                _ => true,
+            });
+        });
+    }
+
     /// The line the page draws, where there is one.
     pub fn line(&self) -> Option<playback::Line> {
         self.playback.as_ref()?.line(self.editor.doc().session())
@@ -444,6 +483,12 @@ impl App {
             playback.close();
         }
         self.sounds.close();
+        self.instruments.forget();
+    }
+
+    /// Whether the panel of instruments is open.
+    pub fn instruments_open(&self) -> bool {
+        self.instruments.is_open()
     }
 
     /// Whether a notice or prompt is over the page.
@@ -656,11 +701,17 @@ impl App {
         // takes it back as one step. Escape is the field's own: egui drops the
         // focus on it before this runs, and the field abandons the edit.
         if action != Action::Select {
+            self.instruments.commit(&mut self.editor);
             self.editor.commit_text();
             if self.editor.take_redraw() {
                 self.page.invalidate();
                 ctx.request_repaint();
             }
+        }
+        if action == Action::Instruments {
+            self.instruments.toggle();
+            ctx.request_repaint();
+            return;
         }
         #[cfg(feature = "midi")]
         if action == Action::Quantisation {
@@ -794,6 +845,8 @@ impl eframe::App for App {
         // Every way of closing the window arrives here, including Quit, which
         // sends the request itself.
         if ctx.input(|input| input.viewport().close_requested()) {
+            // A name still in its field is an edit to ask about too.
+            self.instruments.commit(&mut self.editor);
             if !self.closing && self.editor.doc().unsaved() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.ask.get_or_insert(Ask::Unsaved(Leave::Close));
@@ -821,8 +874,12 @@ impl eframe::App for App {
         // A menu that is open takes the keys, as in the web: Escape closes it
         // and an arrow does not move the note under it.
         let free = !asking && !ctx.egui_wants_keyboard_input();
-        if free && !self.popup_open {
+        let in_panel = !asking && self.instruments.focused();
+        if (free || in_panel) && !self.popup_open {
             let mut actions = ctx.input(|input| actions::pressed(&input.events, MAC, NATIVE_MENU));
+            if in_panel {
+                self.keep_to_panel(ctx, &mut actions);
+            }
             // The sounds panel is no menu: Space plays while it is open, but
             // Escape and the arrows are for the panel, not the score behind it.
             if self.sounds.is_open() {
@@ -835,7 +892,7 @@ impl eframe::App for App {
         // A paste the menu asked for is let through although the menu was
         // open when it was asked.
         let requested = std::mem::take(&mut self.paste_requested);
-        if free && (requested || !self.popup_open) {
+        if free && !in_panel && (requested || !self.popup_open) {
             let texts: Vec<String> = ctx.input(|input| {
                 input
                     .events
@@ -954,6 +1011,14 @@ impl eframe::App for App {
         }
         let hints = self.editor.hints(MAC);
         status::show(ui, &self.editor.status(), &hints);
+        // Before the page, which takes the room the panel leaves.
+        let takes_escape =
+            self.ask.is_none() && self.form.is_none() && !self.popup_open && !self.sounds.is_open();
+        self.instruments.show(ui, &mut self.editor, takes_escape);
+        if self.editor.take_redraw() {
+            self.page.invalidate();
+            ui.ctx().request_repaint();
+        }
         let work = style::palette_of(ui).work;
         let paper = self.prefs.paper;
         // After the bar, whose page buttons are the user's turns, and before

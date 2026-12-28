@@ -6,6 +6,7 @@
 //! build; editor state changes an item's `enabled` and `checked` alone, which
 //! is what lets the native side update items in place.
 
+use otofu_engrave::layout::MarkRole;
 use otofu_formats::Format;
 use otofu_model::{
     Arpeggio, Articulation, Barline, Clef, Duration, Key, NoteValue, NoteheadShape, OrnamentKind,
@@ -139,6 +140,7 @@ impl MenuModel {
         file.push(Entry::Separator);
         file.push(Entry::Item(item(Action::Save, Msg::AppMenuSave)));
         file.push(Entry::Item(item(Action::SaveAs, Msg::AppMenuSaveAs)));
+        file.push(Entry::Item(item(Action::Instruments, Msg::MenuInstruments)));
         file.push(Entry::Item(item(Action::FileInfo, Msg::MenuFileInfo)));
         file.push(Entry::Item(item(Action::Layout, Msg::MenuLayout)));
         file.push(Entry::Item(item(Action::Print, Msg::MenuPrint)));
@@ -702,6 +704,14 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
 
     // A line held alone has no note to stand among.
     kinds.extend(lines);
+
+    if editor
+        .picks()
+        .iter()
+        .any(|pick| pick.role == MarkRole::PartName)
+    {
+        kinds.push(plain(Action::Instruments, Msg::MenuInstruments));
+    }
 
     if let Some((_, there)) = editor.clef_here() {
         kinds.push(clefs(Some(there), Action::ClefHere));

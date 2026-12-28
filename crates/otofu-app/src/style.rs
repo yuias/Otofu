@@ -907,6 +907,8 @@ pub struct MenuItem<'a> {
     pub disabled: bool,
     /// The row opens a submenu, which a chevron on the right says.
     pub submenu: bool,
+    /// The row the arrow keys stand on, which Enter chooses.
+    pub highlighted: bool,
 }
 
 pub fn menu_item(ui: &mut Ui, item: &MenuItem) -> Response {
@@ -914,7 +916,11 @@ pub fn menu_item(ui: &mut Ui, item: &MenuItem) -> Response {
     let enabled = ui.is_enabled() && !item.disabled;
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), MENU_ITEM_HEIGHT), Sense::click());
-    named(&response, Role::MenuItem, item.label);
+    if item.highlighted {
+        response.widget_info(|| WidgetInfo::selected(Role::MenuItem, enabled, true, item.label));
+    } else {
+        named(&response, Role::MenuItem, item.label);
+    }
     let painter = opaque(ui);
     // A row stays filled while its submenu is open, though the pointer is in it.
     let open = item.submenu
@@ -923,6 +929,9 @@ pub fn menu_item(ui: &mut Ui, item: &MenuItem) -> Response {
         });
     if (response.hovered() || open) && enabled {
         painter.rect_filled(rect, MENU_ITEM_RADIUS, p.item_hover);
+    }
+    if item.highlighted {
+        painter.rect_filled(rect, MENU_ITEM_RADIUS, p.accent_soft);
     }
     let text_ink = if enabled { p.text } else { p.faint };
     let mut x = rect.left() + 10.0;
@@ -1017,14 +1026,20 @@ fn field_look(ui: &mut Ui) {
 
 /// A single-line text field, `name` being its accessible name.
 pub fn text_field(ui: &mut Ui, text: &mut String, name: &str, width: f32) -> Response {
+    let edit = egui::TextEdit::singleline(text)
+        .font(medium(15.0))
+        .margin(Margin::symmetric(10, 0))
+        .desired_width(width);
+    field(ui, edit, name, width)
+}
+
+/// [`text_field`] with what the caller set of the editor itself, such as a
+/// smaller font for a field of a row.
+pub fn field(ui: &mut Ui, edit: egui::TextEdit<'_>, name: &str, width: f32) -> Response {
     ui.scope(|ui| {
         field_look(ui);
         let response = ui.add(
-            egui::TextEdit::singleline(text)
-                .font(medium(15.0))
-                .margin(Margin::symmetric(10, 0))
-                .min_size(vec2(width, FIELD_HEIGHT))
-                .desired_width(width)
+            edit.min_size(vec2(width, FIELD_HEIGHT))
                 .align(egui::Align2::LEFT_CENTER),
         );
         response.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, name));

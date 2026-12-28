@@ -51,6 +51,8 @@ pub enum Icon {
     Play,
     Stop,
     Sounds,
+    Up,
+    Close,
 }
 
 /// One part of an icon.
@@ -67,7 +69,7 @@ enum Part {
 use Part::{Disc, Head, Stroke as Line};
 
 impl Icon {
-    pub const ALL: [Icon; 31] = [
+    pub const ALL: [Icon; 33] = [
         Icon::Undo,
         Icon::Redo,
         Icon::Left,
@@ -99,6 +101,8 @@ impl Icon {
         Icon::Play,
         Icon::Stop,
         Icon::Sounds,
+        Icon::Up,
+        Icon::Close,
     ];
 
     /// The name the web editor gives the icon.
@@ -135,6 +139,8 @@ impl Icon {
             Icon::Play => "play",
             Icon::Stop => "stop",
             Icon::Sounds => "sounds",
+            Icon::Up => "up",
+            Icon::Close => "close",
         }
     }
 
@@ -153,6 +159,8 @@ impl Icon {
             Icon::Minus => &[Line("M5 10h10", STROKE)],
             Icon::Plus => &[Line("M5 10h10M10 5v10", STROKE)],
             Icon::Down => &[Line("M6 8l4 4 4-4", STROKE)],
+            Icon::Up => &[Line("M6 12l4-4 4 4", STROKE)],
+            Icon::Close => &[Line("M6 6l8 8M14 6l-8 8", STROKE)],
             Icon::Select => &[Line("M5.5 3.5 15 9.2l-4.3 1.1-2.2 4.2z", STROKE)],
             Icon::Enter => &[
                 Line("M4 16l.9-3.6 8.3-8.3 2.7 2.7-8.3 8.3z", STROKE),

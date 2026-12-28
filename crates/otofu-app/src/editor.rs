@@ -595,6 +595,24 @@ impl Editor {
             .map(|(measure, onset)| Selected::From(Moment { measure, onset }))
     }
 
+    /// The part of the selection: that of its first pick, or of the bar the
+    /// selected bars began at.
+    pub fn selected_part(&self) -> Option<Id> {
+        let score = self.doc.session().score();
+        let pick = self.picks.first()?;
+        let at = match &pick.bars {
+            Some(bars) => bars.range.from.part,
+            None => match score.locate(pick.source.id)? {
+                Located::Part { part }
+                | Located::Staff { part, .. }
+                | Located::Measure { part, .. }
+                | Located::Spanner { part, .. } => part,
+                _ => event_of(score, pick.source.id)?.part,
+            },
+        };
+        score.parts.get(at).map(|part| part.id)
+    }
+
     /// Whether a block of bars is what is selected.
     pub fn holds_bars(&self) -> bool {
         self.bars().is_some()
