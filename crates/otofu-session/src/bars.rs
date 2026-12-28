@@ -549,14 +549,14 @@ pub(super) fn stronger(one: Option<Break>, other: Option<Break>) -> Option<Break
 
 /// Where a staff's bar is in the score.
 #[derive(Debug, Clone, Copy)]
-struct Place {
-    part: usize,
+pub(super) struct Place {
+    pub(super) part: usize,
     staff: usize,
-    measure: usize,
+    pub(super) measure: usize,
 }
 
 /// The bar that holds each chord, rest, grace and note.
-fn places(score: &Score) -> HashMap<Id, Place> {
+pub(super) fn places(score: &Score) -> HashMap<Id, Place> {
     let mut places = HashMap::new();
     for (part, held) in score.parts.iter().enumerate() {
         for (staff, held) in held.staves.iter().enumerate() {
@@ -579,7 +579,7 @@ fn places(score: &Score) -> HashMap<Id, Place> {
 /// The ties `cut` says are cut, each with the note it led to and the sign that
 /// note needs once nothing carries its alteration over: a tied note prints no
 /// accidental of its own, even where the key does not hold its alteration.
-fn cut_ties(
+pub(super) fn cut_ties(
     score: &Score,
     places: &HashMap<Id, Place>,
     cut: impl Fn(Place, Place) -> bool,

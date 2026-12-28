@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bars::plays;
 use crate::change::state_keys;
-use crate::{Changed, Session};
+use crate::{Changed, Pitches, Session};
 
 /// A part and staff, counted from 0.
 type StaffAt = (usize, usize);
@@ -263,7 +263,7 @@ impl Session {
         }
         let homeless = bar_numbers(before, homeless);
         let changed = self
-            .apply_replacing(vec![command], replaced)
+            .apply_replacing(vec![command], replaced, Pitches::Kept { taken_back: 0 })
             .expect("a plan made on the score fits it");
         Ok(Some(PartsDone {
             changed,
@@ -1834,6 +1834,20 @@ pub fn retranspose(score: &mut Score, at: usize, new: Option<Transpose>) {
     drop_unchanged(part);
 }
 
+/// `by`, taken from music written in the key `from` to music written in `to`.
+/// Where `to` is the enharmonic of the key the interval leads to, the notes are
+/// spelled as it has them.
+pub(super) fn spelled_in(mut by: Transpose, from: &Key, to: &Key) -> Transpose {
+    if let (Some(from), Some(to)) = (from.fifths(), to.fifths()) {
+        let turn = 7 * i32::from(by.chromatic) - i32::from(to) + i32::from(from);
+        // Between two concert keys there is no such spelling to follow.
+        if turn % 12 == 0 {
+            by.diatonic = i8::try_from(turn / 12).unwrap_or(by.diatonic);
+        }
+    }
+    by
+}
+
 /// Writes the notes, chord names and keys of the bars `bars` of the part at
 /// `at` for the transposition `new`, so that they sound as they did. Giving the
 /// part or its switches that transposition is left to the caller.
@@ -1898,16 +1912,10 @@ fn respell(score: &mut Score, at: usize, bars: &[Range<usize>], new: Option<Tran
                 if !mine {
                     continue;
                 }
-                let Some(mut by) = Transpose::between(from, new) else {
+                let Some(by) = Transpose::between(from, new) else {
                     continue;
                 };
-                // Where the new key is the enharmonic of the interval's, the
-                // notes are spelled as that key has them.
-                if let (Some(from), Some(to)) = (written.fifths(), key.fifths()) {
-                    let steps =
-                        (7 * i32::from(by.chromatic) - i32::from(to) + i32::from(from)) / 12;
-                    by.diatonic = i8::try_from(steps).unwrap_or(by.diatonic);
-                }
+                let by = spelled_in(by, &written, &key);
                 for event in measure
                     .voices
                     .iter_mut()

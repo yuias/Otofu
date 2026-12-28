@@ -309,8 +309,9 @@ impl KeyEntry {
         let Some(entry) = entry else {
             return Ok(Pressed::Refused);
         };
+        let taken_back = commands.len();
         commands.extend(entry.commands);
-        let changed = session.apply(commands)?;
+        let changed = session.apply_after(commands, taken_back)?;
         let old = self.trail.pop();
         self.entered(session, &entry.entered);
         if let (Some(old), Some(new)) = (old, self.trail.last_mut()) {
@@ -682,11 +683,12 @@ impl KeyEntry {
             }
         }
         let took_back = instead.is_some();
-        let entry = match instead.map_or_else(|| session.grace_toggle(ids), Ok) {
+        let toggled = || session.grace_toggle(ids).map(|entry| (entry, 0));
+        let (entry, taken_back) = match instead.map_or_else(toggled, Ok) {
             Ok(entry) => entry,
             Err(refusal) => return Ok(Graced::Refused(refusal)),
         };
-        let changed = session.apply(entry.commands)?;
+        let changed = session.apply_after(entry.commands, taken_back)?;
         self.rewritten(session, &entry.entered);
         // Undos bring back the note taken in, and then those that waited for
         // it, all entered after the one they now lead to: that one goes below.
@@ -754,14 +756,15 @@ impl KeyEntry {
     }
 
     /// The latest entry taken back and its note made a grace of `main`, so
-    /// that the rest of the music is as it was before the note went in. `None`
-    /// where undoing what was done last would not take the note out again.
+    /// that the rest of the music is as it was before the note went in, with
+    /// how many of the commands take it back. `None` where undoing what was
+    /// done last would not take the note out again.
     fn taken_back(
         &self,
         session: &mut Session,
         entered: &[(EventAt, Chord)],
         main: Id,
-    ) -> Option<Entry> {
+    ) -> Option<(Entry, usize)> {
         let (revision, records) = self.made?;
         if revision != session.revision() {
             return None;
@@ -876,12 +879,14 @@ impl KeyEntry {
                 Some((then, notes, onset))
             })
             .ok()??;
+        let back = commands.len();
         commands.extend(then);
-        Some(Entry {
+        let entry = Entry {
             onset,
             commands,
             entered: notes,
-        })
+        };
+        Some((entry, back))
     }
 
     /// [`Session::placing`], except that a note going in at the start or the

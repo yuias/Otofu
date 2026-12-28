@@ -5,8 +5,8 @@ use std::path::Path;
 use otofu_document::Document;
 use otofu_font::SmuflFont;
 use otofu_model::{
-    Accidental, Event, GlissandoLine, Id, Measure, Pitch, Score, Spanner, SpannerKind,
-    StemDirection, Step,
+    Accidental, Event, GlissandoLine, Id, Instrument, InstrumentSwitch, Measure, Pitch, Score,
+    Spanner, SpannerKind, StemDirection, Step,
 };
 use otofu_text::form::{self, Body, Statement, Token};
 use otofu_text::{Finding, Outcome, check, edit_text, from_text, show};
@@ -379,6 +379,34 @@ fn a_tie_over_the_barline_prints_no_sign() {
     );
     let findings = refused(&before, "bar 1\nP1: C4/2. G4/4~\n");
     assert_eq!(findings[0].code, "tie-pitch", "{}", said(&findings));
+}
+
+#[test]
+fn a_tie_written_over_a_change_of_instrument_keeps_the_written_notes() {
+    font_or_skip!();
+    let mut before = built("part P1\nbar 1\nP1: D5/1\nbar 2\nP1: D5/1\n");
+    let measures = &mut before.score.parts[0].staves[0].measures;
+    measures[1].attributes.switch = Some(InstrumentSwitch {
+        instrument: Some(Instrument::Piccolo),
+        transpose: Instrument::Piccolo.row().transpose,
+        short: None,
+    });
+
+    let after = edited(&before, "bar 1\nP1: C5/1~\nbar 2\nP1: C5/1\n").document;
+
+    // The script writes each note for its bar, so neither is moved to sound as
+    // the other does, and nobody holds one note over the change.
+    let written: Vec<Option<Pitch>> = after.score.parts[0].staves[0]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices[0].events)
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord.notes[0].pitch()),
+            Event::Rest(_) => None,
+        })
+        .collect();
+    assert_eq!(written, [Some(Pitch::new(Step::C, 0, 5)); 2]);
+    assert!(after.score.parts[0].spanners.is_empty());
 }
 
 #[test]

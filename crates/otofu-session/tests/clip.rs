@@ -1,13 +1,13 @@
 //! Copied bars put over other bars: what ends up in them and what is left alone.
 
-use otofu_document::Document;
+use otofu_document::{Document, lint};
 use otofu_engrave::EngraveOptions;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, ChordKind, Clef, Direction, DirectionKind, Duration,
-    Enclosure, Event, Grace, Hairpin, Harmony, HarmonyNote, Id, Key, Measure, Note, NotePlacement,
-    NoteValue, Part, Pitch, Placement, Rest, Score, Spanner, SpannerKind, Staff, Step,
-    TimeSignature, Transpose, Voice,
+    Enclosure, Event, Grace, Hairpin, Harmony, HarmonyNote, Id, Instrument, InstrumentSwitch, Key,
+    Measure, Note, NotePlacement, NoteValue, Part, Pitch, Placement, Rest, Score, Spanner,
+    SpannerKind, Staff, Step, TimeSignature, Transpose, Voice,
 };
 use otofu_session::{BarAt, BarEdit, BarRange, BarRefusal, Session, View};
 use std::collections::{BTreeSet, HashSet};
@@ -1556,4 +1556,142 @@ fn paste_moves_chord_names() {
         session.undo().expect("each paste is one step");
     }
     assert_eq!(session.score(), &before);
+}
+
+/// Six bars of a flute whose third and fourth are a B flat clarinet's, in the
+/// bass clef to tell the clef of a change from one carried by a paste. Bar `n`
+/// sounds one step above bar `n - 1`, from C.
+fn switched() -> Score {
+    let mut staff: Vec<Measure> = (0..6)
+        .map(|at| {
+            let sounds = pitch(STEPS[at]);
+            let written = match at {
+                2 | 3 => sounds.transposed(
+                    Transpose {
+                        chromatic: 2,
+                        diatonic: 1,
+                        octave_change: 0,
+                    },
+                    &Key::Fifths(2),
+                ),
+                _ => sounds,
+            };
+            quarters(at as u32 + 1, [written; 4])
+        })
+        .collect();
+    staff[0].attributes.key = Some(Key::C_MAJOR);
+    staff[2].attributes.switch = Some(InstrumentSwitch {
+        instrument: Some(Instrument::ClarinetBFlat),
+        transpose: Instrument::ClarinetBFlat.row().transpose,
+        short: None,
+    });
+    staff[2].attributes.key = Some(Key::Fifths(2));
+    staff[2].attributes.clef = Some(Clef::BASS);
+    staff[4].attributes.switch = Some(InstrumentSwitch {
+        instrument: Some(Instrument::Flute),
+        transpose: None,
+        short: None,
+    });
+    staff[4].attributes.key = Some(Key::C_MAJOR);
+    staff[4].attributes.clef = Some(Clef::TREBLE);
+    let mut score = score_of(vec![staff]);
+    score.parts[0].instrument = Some(Instrument::Flute);
+    score
+}
+
+/// The keys each bar of the first part sounds.
+fn sounding(score: &Score) -> Vec<Vec<i32>> {
+    let part = &score.parts[0];
+    part.staves[0]
+        .measures
+        .iter()
+        .zip(part.transposes())
+        .map(|(measure, transpose)| {
+            notes_in(measure)
+                .iter()
+                .filter_map(|note| note.pitch())
+                .map(|pitch| Transpose::sounding(transpose, pitch))
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn paste_over_a_switch_keeps_the_sound() {
+    assets_or_skip!();
+    let from = opened(switched());
+    let was = sounding(from.score());
+    // Bars that start inside the clarinet's and end past them, and bars that
+    // hold the change.
+    for (first, last) in [(3, 4), (1, 2)] {
+        let text = from
+            .copy_bars(&range(0, first, last))
+            .expect("bars are drawn");
+        // Over one instrument, over the other, over each change, and past the
+        // end.
+        for at in [0, 1, 2, 3, 5] {
+            let mut session = opened(switched());
+            let before = session.score().clone();
+            pasted(&mut session, &range(0, at, at), &text);
+
+            let now = sounding(session.score());
+            assert_eq!(
+                now[at..at + 2],
+                was[first..=last],
+                "{first}..={last} at {at}"
+            );
+            assert_eq!(lint(session.score()), Vec::new());
+            session.undo().expect("one step undoes it");
+            assert_eq!(session.score(), &before);
+        }
+    }
+}
+
+#[test]
+fn paste_over_a_switch_leaves_it_there() {
+    assets_or_skip!();
+    let from = opened(switched());
+    let text = from.copy_bars(&range(0, 0, 3)).expect("bars are drawn");
+    let mut session = opened(switched());
+    let measures = |score: &Score| score.parts[0].staves[0].measures.clone();
+    let before = measures(session.score());
+
+    pasted(&mut session, &range(0, 1, 1), &text);
+
+    for (at, (now, was)) in measures(session.score()).iter().zip(&before).enumerate() {
+        assert_eq!(now.attributes.switch, was.attributes.switch, "bar {at}");
+        // The clef a change states is its instrument's.
+        if was.attributes.switch.is_some() {
+            assert_eq!(now.attributes.clef, was.attributes.clef, "bar {at}");
+        }
+    }
+    let now = sounding(session.score());
+    assert_eq!(now[1..5], sounding(from.score())[0..4]);
+    assert_eq!(now[5], sounding(from.score())[5]);
+}
+
+#[test]
+fn paste_over_a_switch_drops_a_tie_a_file_had_over_it() {
+    assets_or_skip!();
+    let written = pitch(Step::C);
+    let mut score = score_of(vec![vec![
+        quarters(1, [written; 4]),
+        quarters(2, [written; 4]),
+    ]]);
+    score.parts[0].staves[0].measures[1].attributes.switch = Some(InstrumentSwitch {
+        instrument: Some(Instrument::Piccolo),
+        transpose: Instrument::Piccolo.row().transpose,
+        short: None,
+    });
+    // From the last note of the flute to the first of the piccolo, which is
+    // written alike and sounds an octave higher.
+    tie(&mut score, 0, (0, 3), (1, 0));
+    let mut session = opened(score);
+    let heard = sounding(session.score());
+    let text = session.copy_bars(&range(0, 0, 1)).expect("bars are drawn");
+
+    pasted(&mut session, &range(0, 0, 0), &text);
+
+    assert_eq!(sounding(session.score()), heard);
+    assert_eq!(session.score().parts[0].spanners, []);
 }

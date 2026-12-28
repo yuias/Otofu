@@ -4,10 +4,11 @@
 //! serialising it, its curves and `otofu_document::repair` need nothing of
 //! their own.
 
-use super::bars::separate;
+use super::bars::{places, separate};
 use super::change::needed;
 use super::keys::{notes_of, sign_context};
 use super::lines::Displacement;
+use super::switches::crosses;
 use super::{BarAt, BarRange, Mint, Session, prepend_directions, rehomed};
 use otofu_document::{VERSION, repair};
 use otofu_model::score::is_for_the_score;
@@ -226,7 +227,19 @@ impl Session {
             if staves.is_empty() {
                 continue;
             }
+            // A clip's first bar states no change of instrument: what plays
+            // there is its part's own.
+            let (transpose, instrument) = held
+                .switch_at(span.start)
+                .map_or((held.transpose, held.instrument), |switch| {
+                    (switch.transpose, switch.instrument)
+                });
+            for staff in &mut staves {
+                staff.measures[0].attributes.switch = None;
+            }
             parts.push(Part {
+                transpose,
+                instrument,
                 staves,
                 spanners: held
                     .spanners
@@ -257,9 +270,10 @@ impl Session {
     /// covers, on the staves from its top one downwards. What belongs to the
     /// place, from barlines to rehearsal marks, stays; the rest of the bars is
     /// replaced under new ids. What runs past the last bar goes in new bars,
-    /// added on every staff. Where a bar's key or its part's transposition
-    /// differs from the copy's, the notes keep their sound and the bar's
-    /// accidentals are written again under the key in force there. Each note
+    /// added on every staff. Where a bar's key or its transposition differs
+    /// from the copy's, the notes keep their sound and the bar's accidentals
+    /// are written again under the key in force there. A change of instrument
+    /// stays with the bar that states it, as that bar's clef does. Each note
     /// stands on the page as it did where it was copied, and its pitch follows
     /// the octave lines over the place it comes to.
     pub fn paste_bars(&self, range: &BarRange, text: &str) -> Result<BarEdit, BarRefusal> {
@@ -275,26 +289,28 @@ impl Session {
             stack: true,
             ..*range
         });
-        let pairs: Vec<(&Staff, Option<Transpose>, (usize, usize))> = clip
+        let pairs: Vec<(&Staff, &Part, (usize, usize))> = clip
             .score
             .parts
             .iter()
-            .flat_map(|part| part.staves.iter().map(|staff| (staff, part.transpose)))
+            .flat_map(|part| part.staves.iter().map(move |staff| (staff, part)))
             .zip(view.into_iter().skip_while(|&row| row != top))
-            .map(|((staff, transpose), row)| (staff, transpose, row))
+            .map(|((staff, part), row)| (staff, part, row))
             .collect();
         let count = pairs.first().map_or(0, |(staff, ..)| staff.measures.len());
 
         // Each bar is read under the metre and key in force where it lands;
         // bars past the end go on in the last one's. Where the key or the
-        // part's transposition differs from the copy's, the bar is written
-        // again under that key, which is what `rewrites` holds.
+        // transposition differs from the copy's, the bar is written again
+        // under that key, which is what `rewrites` holds, by the interval
+        // `moves` holds.
         let free = |time: &TimeSignature| matches!(time, TimeSignature::Free);
         let mut times = Vec::new();
         let mut rewrites: Vec<Vec<Option<Key>>> = Vec::new();
-        for &(staff, transpose, (part, row)) in &pairs {
+        let mut moves: Vec<Vec<Option<Transpose>>> = Vec::new();
+        for &(staff, from, (part, row)) in &pairs {
             let target = &self.score.parts[part].staves[row];
-            let moves = Transpose::between(transpose, self.score.parts[part].transpose).is_some();
+            let (copied, played) = (from.transposes(), self.score.parts[part].transposes());
             // Some imports write a drum staff with pitched notes, where the
             // pitch only says which line the drum is on.
             let drums = self
@@ -306,6 +322,7 @@ impl Session {
             let (mut now, mut now_key) = (entering.time, entering.key);
             let mut bars = Vec::new();
             let mut keys = Vec::new();
+            let mut intervals = Vec::new();
             for (nth, bar) in staff.measures.iter().enumerate() {
                 if let Some(stated) = &bar.attributes.time {
                     was = stated.clone();
@@ -324,10 +341,17 @@ impl Session {
                     return Err(BarRefusal::Metre);
                 }
                 bars.push(now.clone());
-                keys.push((!drums && (moves || was_key != now_key)).then(|| now_key.clone()));
+                // A bar past the end plays what the last one does.
+                let there = played.get(at + nth).or(played.last()).copied().flatten();
+                let by = Transpose::between(copied[nth], there);
+                keys.push(
+                    (!drums && (by.is_some() || was_key != now_key)).then(|| now_key.clone()),
+                );
+                intervals.push(by);
             }
             times.push(bars);
             rewrites.push(keys);
+            moves.push(intervals);
         }
 
         // A note a tie leads into prints no accidental of its own when the
@@ -368,11 +392,10 @@ impl Session {
 
         // Each old id with its new one and the part it was pasted into.
         let mut renamed: HashMap<Id, (Id, usize)> = HashMap::new();
-        for ((&(staff, transpose, (part, row)), times), rewrites) in
-            pairs.iter().zip(&times).zip(&rewrites)
+        for (((&(staff, _, (part, row)), times), rewrites), moves) in
+            pairs.iter().zip(&times).zip(&rewrites).zip(&moves)
         {
             let target = &self.score.parts[part].staves[row];
-            let by = Transpose::between(transpose, self.score.parts[part].transpose);
             let old_bars: Vec<&Measure> = block
                 .clone()
                 .map(|bar| {
@@ -423,7 +446,7 @@ impl Session {
                         .iter_mut()
                         .flat_map(|voice| &mut voice.events)
                     {
-                        if let Some(by) = by {
+                        if let Some(by) = moves[nth] {
                             for direction in event.directions_mut() {
                                 if let DirectionKind::Harmony(harmony) = &mut direction.kind {
                                     *harmony = harmony.transposed(by);
@@ -437,7 +460,7 @@ impl Session {
                         for note in graces.chain(&mut chord.notes) {
                             // An unpitched note has no pitch to move.
                             if let (Some(by), NotePlacement::Pitched(pitch)) =
-                                (by, &mut note.placement)
+                                (moves[nth], &mut note.placement)
                             {
                                 *pitch = pitch.transposed(by, key);
                             }
@@ -466,10 +489,11 @@ impl Session {
                 });
 
                 // The first bar keeps the clef it states: the one the copy
-                // opened in is not carried. A later bar takes the copy's, or
-                // states none and reads as the bar before.
+                // opened in is not carried. So does one where another
+                // instrument starts, whose clef it is. A later bar takes the
+                // copy's, or states none and reads as the bar before.
                 let mut attributes = old.attributes.clone();
-                if nth > 0 {
+                if nth > 0 && attributes.switch.is_none() {
                     attributes.clef = bar.attributes.clef;
                 }
                 if attributes != old.attributes {
@@ -505,11 +529,24 @@ impl Session {
             }
         }
 
-        // A curve needs both its ends pasted into one part.
+        // A curve needs both its ends pasted into one part. A tie the copy had
+        // over a change of instrument, as a file may, joins nothing: nobody
+        // plays one note on two.
+        let bars = places(&clip.score);
+        let over_a_change = |curve: &Spanner| {
+            curve.kind == SpannerKind::Tie
+                && bars
+                    .get(&curve.from)
+                    .zip(bars.get(&curve.to))
+                    .is_some_and(|(from, to)| {
+                        crosses(&clip.score.parts[from.part], from.measure, to.measure)
+                    })
+        };
         for curve in clip.score.parts.iter().flat_map(|part| &part.spanners) {
             if let (Some(&(from, a)), Some(&(to, b))) =
                 (renamed.get(&curve.from), renamed.get(&curve.to))
                 && a == b
+                && !over_a_change(curve)
             {
                 commands.push(Command::AddSpanner {
                     spanner: Spanner {

@@ -29,6 +29,7 @@ use crate::change::needed;
 use crate::insert::{chord_spelling, is_absorbable, parted, parts_blocks, pieces, written_rests};
 use crate::keys::{Caret, ChordAddition, History, KeyEntry, KeyEvent, sign_context};
 use crate::rebar::{Ends, Item, Source, continues, named};
+use crate::switches::crosses;
 use crate::tuplet;
 use crate::{
     BarRange, Changed, Mint, Rewritten, RhythmRefusal, Session, filled_value, is_spacer,
@@ -1772,6 +1773,22 @@ impl Session {
         chain
     }
 
+    /// The chords a key joins at `at`: those tied to it, and those of `unit`
+    /// that go on from them with another instrument, where the note is struck
+    /// again and no tie stands.
+    fn struck_chain(&self, at: EventAt, unit: &[EventAt]) -> Vec<EventAt> {
+        let mut chain = self.tied_chain(at);
+        while let Some(&end) = chain.last()
+            && let Some(next) = self.beside(end, true)
+            && unit.contains(&next)
+            && crosses(&self.score.parts[end.part], end.measure, next.measure)
+            && matches!(self.score.event(next), Some(Event::Chord(_)))
+        {
+            chain.extend(self.tied_chain(next));
+        }
+        chain
+    }
+
     /// The unit that starts at `at`, as going right reads it.
     fn unit_from(&self, at: EventAt, apart: &Apart) -> Vec<EventAt> {
         let voice = self.voice_at(at);
@@ -2912,7 +2929,7 @@ impl Lengths {
         };
         let chain = match grace {
             Some(_) => vec![first],
-            None => session.tied_chain(first),
+            None => session.struck_chain(first, &current),
         };
         let chords: Vec<Chord> = chain
             .iter()

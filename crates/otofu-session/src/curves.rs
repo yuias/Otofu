@@ -4,6 +4,7 @@ use crate::Session;
 use crate::change::needed;
 use crate::keys::{notes_of, sign_context};
 use crate::lines::has_octave_lines;
+use crate::switches::crosses;
 use otofu_drawlist::PathCommand;
 use otofu_engrave::layout::{MarkKind, Source};
 use otofu_engrave::{Layout, staffpos};
@@ -142,6 +143,9 @@ impl Session {
     /// held alone in its voice reaches to the next event, or else back to the
     /// one before.
     ///
+    /// No tie is made over a change of instrument, since nobody plays one note
+    /// on two; one that a file has there can still be taken off.
+    ///
     /// `None` where no held note has a tie or can take one.
     pub fn tie_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
         let score = &self.score;
@@ -164,7 +168,13 @@ impl Session {
         let mut claimed = HashSet::new();
         for chords in self.held_voices(ids) {
             if let [only] = &chords[..] {
-                let next = following(score, only.at).and_then(|at| chord_at(score, at));
+                let playable = |other: &EventAt| {
+                    let part = &score.parts[only.at.part];
+                    !crosses(part, only.at.measure, other.measure)
+                };
+                let next = following(score, only.at)
+                    .filter(playable)
+                    .and_then(|at| chord_at(score, at));
                 let mut found = false;
                 for &note in &only.notes {
                     if let Some(ties) = leaving.get(&note.id) {
@@ -184,7 +194,9 @@ impl Session {
                 if found {
                     continue;
                 }
-                let previous = preceding(score, only.at).and_then(|at| chord_at(score, at));
+                let previous = preceding(score, only.at)
+                    .filter(playable)
+                    .and_then(|at| chord_at(score, at));
                 for &note in &only.notes {
                     if let Some(ties) = arriving.get(&note.id) {
                         had.extend(ties);
@@ -206,6 +218,8 @@ impl Session {
                 if following(score, first.at) != Some(second.at) {
                     continue;
                 }
+                let part = &score.parts[first.at.part];
+                let over = crosses(part, first.at.measure, second.at.measure);
                 for &note in &first.notes {
                     if let Some(ties) = leaving.get(&note.id) {
                         // A tie that leads elsewhere, as to another staff, is
@@ -216,7 +230,8 @@ impl Session {
                                 .map(|&(_, tie)| tie),
                         );
                     } else if let Some(&to) = second.notes.iter().find(|to| {
-                        to.placement == note.placement
+                        !over
+                            && to.placement == note.placement
                             && !arriving.contains_key(&to.id)
                             && claimed.insert(to.id)
                     }) {

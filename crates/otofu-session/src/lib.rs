@@ -62,6 +62,7 @@ mod marks;
 pub mod parts;
 mod rebar;
 mod rewrite;
+mod switches;
 mod tuplet;
 mod typing;
 
@@ -5142,24 +5143,71 @@ impl Session {
     /// that stood so before, as an import may leave one, is left alone, and no
     /// printed sign is taken off.
     ///
+    /// A note the batch brings to a bar of another transposition, or cuts off a
+    /// longer one into such a bar, is written again to sound as it did, and a
+    /// tie it brings over a change of instrument is taken off.
+    ///
     /// A refused batch changes nothing: [`Score::apply_all`] rolls back what it
     /// had already done, so there is nothing to re-engrave and nothing to put
     /// on the undo stack.
     pub fn apply(&mut self, commands: Vec<Command>) -> Result<Changed, EditError> {
-        self.apply_replacing(commands, None)
+        self.apply_after(commands, 0)
+    }
+
+    /// [`Session::apply`] for a batch whose first `taken_back` commands undo
+    /// earlier edits: the notes are where those leave them.
+    pub(crate) fn apply_after(
+        &mut self,
+        commands: Vec<Command>,
+        taken_back: usize,
+    ) -> Result<Changed, EditError> {
+        self.apply_replacing(commands, None, Pitches::Kept { taken_back })
+    }
+
+    /// [`Session::apply`] for commands whose pitches are those of the bars they
+    /// put the notes in, as a script writes them.
+    pub fn apply_written(&mut self, commands: Vec<Command>) -> Result<Changed, EditError> {
+        self.apply_replacing(commands, None, Pitches::Written)
     }
 
     /// [`Session::apply`], where `replaced` is a part that the commands give
     /// another instrument: the program chosen for it goes in the same step.
     fn apply_replacing(
         &mut self,
-        commands: Vec<Command>,
+        mut commands: Vec<Command>,
         replaced: Option<Id>,
+        pitches: Pitches,
     ) -> Result<Changed, EditError> {
         let parts = reparts(&commands);
         let had: Vec<Id> = self.score.parts.iter().map(|part| part.id).collect();
         let lacked = lacking_signs(&mut self.score);
-        let mut inverses = self.score.apply_all(commands)?;
+        let mut before = switches::Before::of(&self.score);
+        let (taken_back, keep_sound) = match pitches {
+            Pitches::Kept { taken_back } => (taken_back, true),
+            Pitches::Written => (0, false),
+        };
+        let rest = commands.split_off(taken_back);
+        let mut first = self.score.apply_all(commands)?;
+        if let Some(before) = &mut before
+            && taken_back > 0
+        {
+            before.taken_back(&self.score);
+        }
+        let mut inverses = match self.score.apply_all(rest) {
+            Ok(inverses) => inverses,
+            Err(refused) => {
+                self.score
+                    .apply_all(first)
+                    .expect("what was just applied is taken back");
+                return Err(refused);
+            }
+        };
+        inverses.append(&mut first);
+        if let Some(before) = before {
+            let mut mended = before.mend(&mut self.score, keep_sound);
+            mended.append(&mut inverses);
+            inverses = mended;
+        }
         let signs = lacking_signs(&mut self.score)
             .into_iter()
             .filter(|(note, lack)| lacked.get(note) != Some(lack))
@@ -5466,6 +5514,15 @@ impl Session {
         };
         engrave(&score, &self.font, self.text.as_ref(), &self.engraved)
     }
+}
+
+/// What [`Session::apply_replacing`] is told about the pitches of a batch.
+enum Pitches {
+    /// A note the batch moves keeps its sound. The first `taken_back` commands
+    /// undo earlier edits, so they move nothing.
+    Kept { taken_back: usize },
+    /// Each is written for the bar it goes to.
+    Written,
 }
 
 /// Whether a batch puts another list of parts in.

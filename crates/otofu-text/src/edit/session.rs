@@ -73,7 +73,8 @@ impl<'a> Work<'a> {
         if commands.is_empty() {
             return Ok(());
         }
-        self.session().apply(commands).map_err(refused)?;
+        // A script writes each note for the bar it names.
+        self.session().apply_written(commands).map_err(refused)?;
         self.touched = true;
         Ok(())
     }
