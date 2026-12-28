@@ -8,6 +8,7 @@
   let {
     menu = false,
     current = null,
+    autofocus = true,
     onchoose,
   }: {
     /// Whether this is a menu, where one click chooses. Else it stays open for
@@ -15,6 +16,8 @@
     menu?: boolean;
     /// The instrument a menu opens on.
     current?: Instrument | null;
+    /// Whether the search field takes the focus as the list is shown.
+    autofocus?: boolean;
     onchoose: (instrument: Instrument) => void;
   } = $props();
 
@@ -39,7 +42,7 @@
     return groups;
   });
 
-  function focus() {
+  export function focus() {
     search.focus({ preventScroll: true });
     search.select();
   }
@@ -49,7 +52,7 @@
   }
 
   onMount(() => {
-    focus();
+    if (autofocus) focus();
     show(marked);
   });
 
@@ -87,7 +90,7 @@
   }
 </script>
 
-<div class="instrument-search" data-parts>
+<div class="instrument-search">
   <input
     bind:this={search}
     bind:value={text}
@@ -103,7 +106,8 @@
     oninput={typed}
     onkeydown={key}
   />
-  <div class="list" id="{id}-list" role="listbox" aria-label={m.parts_panel()}>
+  <!-- Out of the Tab order, which a scrolling box would otherwise join. -->
+  <div class="list" id="{id}-list" role="listbox" tabindex="-1" aria-label={m.parts_panel()}>
     {#each families as family, at (family.name)}
       <div role="group" aria-labelledby="{id}-family-{at}">
         <div class="menu-heading" id="{id}-family-{at}">{family.name}</div>

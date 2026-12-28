@@ -24,6 +24,7 @@
   import { durationName, headName, restName, roleName, stemName, valueName } from './lib/labels';
   import { applyPaper, recallPaper, type Paper } from './lib/paper';
   import { recallPdf, type PdfChoice } from './lib/pdf';
+  import { keepNames, nameLanguage, recallNames, type NamesChoice } from './lib/names';
   import { printPdf } from './lib/print';
   import { Autosave, claimSlot, nextOrphan, type Orphan } from './lib/recovery';
   import { focusPage } from './lib/focus';
@@ -60,7 +61,6 @@
     type Enterable,
   } from './lib/shortcuts';
   import { KEYS } from './lib/keys';
-  import { getLocale } from './paraglide/runtime.js';
   import { key, type FontSpec, type Hit, type Page, type Source } from './lib/drawlist';
   import {
     after,
@@ -184,6 +184,8 @@
   /// change. A copy, for the same reason as `caret`.
   let partRows: PartRow[] = $state([]);
   let partsOpen = $state(false);
+  /// The setting, held here too for a browser that keeps none.
+  let names: NamesChoice = $state(recallNames());
   /// The part of the row last touched in that panel.
   let touched: number | null = $state(null);
   let family = $state('serif');
@@ -1101,13 +1103,19 @@
     }
   }
 
-  /// Makes the document the dialog describes and opens it.
-  async function create(settings: NewDocument) {
+  function chooseNames(chosen: NamesChoice) {
+    names = chosen;
+    keepNames(chosen);
+  }
+
+  /// Makes the document the dialog describes and opens it. The language of
+  /// names chosen there is the setting from then on.
+  async function create(settings: NewDocument, chosen: NamesChoice) {
     entering = false;
     rests = false;
     gracing = false;
     try {
-      await began(await blank(settings), 'untitled.otofu');
+      if (await began(await blank(settings), 'untitled.otofu')) chooseNames(chosen);
     } catch (error) {
       status = `${error}`;
     }
@@ -2751,8 +2759,7 @@
     if (!engine) return;
     let answer: { Ok: PartsDone | null } | { Err: PartRefusal };
     try {
-      const names = getLocale() === 'ja' ? 'Japanese' : 'English';
-      answer = JSON.parse(engine.editParts(JSON.stringify(edit), names));
+      answer = JSON.parse(engine.editParts(JSON.stringify(edit), nameLanguage(names)));
     } catch (error) {
       status = `${error}`;
       return;
@@ -3678,6 +3685,8 @@
         paper = chosen;
         applyPaper(chosen);
       }}
+      {names}
+      onnames={chooseNames}
     />
     <div class="workspace">
       <main bind:this={workspace}>
@@ -4076,7 +4085,10 @@
     {/if}
     <StatusBar {status} {hints} />
   </div>
-  <NewScoreDialog bind:open={creating} oncreate={create} />
+  <!-- It lists what the engine offers, so it waits for the engine. -->
+  {#if formatList.length > 0}
+    <NewScoreDialog bind:open={creating} {names} oncreate={create} />
+  {/if}
   {#if editingInfo}
     <FileInfoDialog bind:open={infoOpen} info={editingInfo} oninfo={applyInfo} />
   {/if}

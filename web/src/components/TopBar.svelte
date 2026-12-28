@@ -9,6 +9,7 @@
   import { keysFor } from '../lib/shortcuts';
   import { focusPage } from '../lib/focus';
   import { PAPERS, type Paper } from '../lib/paper';
+  import { NAMES, type NamesChoice } from '../lib/names';
   import type { FormatInfo } from '../lib/commands';
   import Icon, { type IconName } from './Icon.svelte';
   import Tip from './Tip.svelte';
@@ -49,6 +50,8 @@
     onview,
     paper,
     onpaper,
+    names,
+    onnames,
   }: {
     /// The document's file name, or nothing before one is open.
     opened: string | null;
@@ -106,6 +109,9 @@
     /// The colour the page is shown on.
     paper: Paper;
     onpaper: (paper: Paper) => void;
+    /// The language the names of instruments are put into a score in.
+    names: NamesChoice;
+    onnames: (names: NamesChoice) => void;
   } = $props();
 
   const PAPER_NAMES: Record<Paper, () => string> = {
@@ -239,6 +245,23 @@
                     <span class="swatch swatch-{each}"></span>
                     {PAPER_NAMES[each]()}
                   </span>
+                  {#if checked}<Icon name="check" size={14} />{/if}
+                {/snippet}
+              </Menubar.RadioItem>
+            {/each}
+          </Menubar.RadioGroup>
+          <Menubar.Separator class="menu-separator" />
+          <Menubar.RadioGroup
+            value={names}
+            onValueChange={(chosen: string) => {
+              if (chosen) onnames(chosen as NamesChoice);
+            }}
+          >
+            <Menubar.GroupHeading class="menu-heading">{m.names_language()}</Menubar.GroupHeading>
+            {#each NAMES as [choice, label] (choice)}
+              <Menubar.RadioItem value={choice} class="menu-item">
+                {#snippet children({ checked })}
+                  <span>{label()}</span>
                   {#if checked}<Icon name="check" size={14} />{/if}
                 {/snippet}
               </Menubar.RadioItem>
