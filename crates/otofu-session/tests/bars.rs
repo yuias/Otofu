@@ -1,6 +1,6 @@
 //! Commands on selected bars: what they apply and what they leave selected.
 
-use otofu_document::Document;
+use otofu_document::{Document, Sound};
 use otofu_drawlist::Point;
 use otofu_engrave::layout::{MarkKind, MarkRole};
 use otofu_engrave::{EngraveOptions, SystemBreaks};
@@ -1608,6 +1608,28 @@ fn remove_switch_first_bars_make_it_the_parts_own() {
     let session = removed_from_doubled(0, 4, loaded());
     assert_eq!(own(&session), (Some(Instrument::Flute), None));
     assert_eq!(switches(&session), []);
+}
+
+#[test]
+fn remove_switch_first_bars_drop_the_chosen_sound() {
+    font_or_skip!();
+    // To where the clarinet leads, and to where the flute leads again.
+    for (last, kept) in [(1, None), (4, Some(12))] {
+        let mut session = opened(doubled(), font().expect("just loaded"));
+        let part = session.score().parts[0].id;
+        let chosen = Sound {
+            program: Some(12),
+            ..Sound::new(part)
+        };
+        assert!(session.set_sound(chosen));
+
+        let edit = session.remove_bars(&range(0, 0, last)).expect("removes");
+        applied(&mut session, &edit);
+
+        assert_eq!(session.sound(part).program, kept, "to {last}");
+        session.undo().expect("one step undoes it");
+        assert_eq!(session.sound(part), chosen);
+    }
 }
 
 #[test]

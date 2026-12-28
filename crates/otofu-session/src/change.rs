@@ -16,13 +16,14 @@ use super::bars::stronger;
 use super::breaks::Wanted;
 use super::insert::written_rests;
 use super::keys::{notes_of, sign_context};
+use super::parts::{drums, playing};
 use super::{
     BarEdit, BarRange, BarRefusal, EventAt, InForce, Located, Session, View, filled_value, rehomed,
 };
 use otofu_model::{
     Accidental, BarStaff, Barline, Beats, Break, Clef, ClefShape, Command, Duration, EndingStop,
-    Event, Id, Key, Measure, MeasureAttributes, NoteValue, Rest, Staff, TimeSignature, TimeSymbol,
-    Transpose, Voice, write_bar_accidentals,
+    Event, Id, Instrument, Key, Measure, MeasureAttributes, NoteValue, Rest, Staff, TimeSignature,
+    TimeSymbol, Transpose, Voice, write_bar_accidentals,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -119,6 +120,10 @@ pub struct BarMarks {
     pub takes_next: bool,
     /// Whether the selected bars are held on a system of their own.
     pub one_system: bool,
+    /// What plays the part of the top selected staff at the first bar.
+    pub instrument: Option<Instrument>,
+    /// Whether that part takes a change of instrument: not one of drums.
+    pub takes_instrument: bool,
 }
 
 /// One ending of the score as playback reads it, any staff counting.
@@ -527,7 +532,10 @@ impl Session {
         // The systems of the first and the last selected bar.
         let first_line = starts.iter().rposition(|&at| at <= span.start);
         let last_line = starts.iter().rposition(|&at| at < span.end);
+        let top = self.rows(range).first().map(|&(part, _)| part);
         BarMarks {
+            instrument: top.and_then(|part| playing(&self.score, part, span.start)),
+            takes_instrument: top.is_some_and(|part| !drums(&self.score.parts[part])),
             takes_previous: last_line.is_some_and(|nth| nth > 0),
             takes_next: first_line
                 .is_some_and(|nth| starts[nth] != span.start && nth + 1 < starts.len()),
@@ -1426,33 +1434,42 @@ impl Session {
     /// Splits in two each declared rest that runs over one of the measure
     /// indices `at`, given in ascending order.
     pub fn split_rests(&self, at: &[usize]) -> Vec<Command> {
-        let mut commands = Vec::new();
-        for staff in self.score.parts.iter().flat_map(|part| &part.staves) {
-            for (start, bar) in staff.measures.iter().enumerate() {
-                let Some(count) = bar.multiple_rest else {
-                    continue;
-                };
-                let end = start + count as usize;
-                let mut edges = vec![start];
-                edges.extend(
-                    at.iter()
-                        .copied()
-                        .filter(|&cut| start < cut && cut < end && cut < staff.measures.len()),
-                );
-                if edges.len() == 1 {
-                    continue;
-                }
-                edges.push(end);
-                // A piece of one bar keeps its count, since an empty measure is
-                // silence only under one.
-                commands.extend(edges.windows(2).map(|piece| Command::SetMultipleRest {
-                    measure: staff.measures[piece[0]].id,
-                    count: Some((piece[1] - piece[0]) as u32),
-                }));
-            }
-        }
-        commands
+        let staves = self.score.parts.iter().flat_map(|part| &part.staves);
+        split_rests_in(staves, at)
     }
+}
+
+/// [`Session::split_rests`] for the rests of `staves` alone.
+pub(crate) fn split_rests_in<'a>(
+    staves: impl Iterator<Item = &'a Staff>,
+    at: &[usize],
+) -> Vec<Command> {
+    let mut commands = Vec::new();
+    for staff in staves {
+        for (start, bar) in staff.measures.iter().enumerate() {
+            let Some(count) = bar.multiple_rest else {
+                continue;
+            };
+            let end = start + count as usize;
+            let mut edges = vec![start];
+            edges.extend(
+                at.iter()
+                    .copied()
+                    .filter(|&cut| start < cut && cut < end && cut < staff.measures.len()),
+            );
+            if edges.len() == 1 {
+                continue;
+            }
+            edges.push(end);
+            // A piece of one bar keeps its count, since an empty measure is
+            // silence only under one.
+            commands.extend(edges.windows(2).map(|piece| Command::SetMultipleRest {
+                measure: staff.measures[piece[0]].id,
+                count: Some((piece[1] - piece[0]) as u32),
+            }));
+        }
+    }
+    commands
 }
 
 /// Writes the commands that make one staff's bars `held`, the first of them the

@@ -2043,13 +2043,14 @@ mod tests {
             },
             part: Some(id(5)),
             octaves: -2,
+            instrument: None,
             parted: false,
             homeless: vec![3],
         };
         assert_eq!(
             answer(Ok(Some(done))).as_deref(),
             Some(
-                r#"{"Ok":{"changed":{"pages":1,"redraw":[0],"added":[],"parts":true},"part":5,"octaves":-2,"parted":false,"homeless":[3]}}"#
+                r#"{"Ok":{"changed":{"pages":1,"redraw":[0],"added":[],"parts":true},"part":5,"octaves":-2,"instrument":null,"parted":false,"homeless":[3]}}"#
             )
         );
         assert_eq!(answer(Ok(None)).as_deref(), Some(r#"{"Ok":null}"#));
@@ -2067,10 +2068,13 @@ mod tests {
             name: Some("Cello".to_owned()),
             short: None,
             instrument: Some(Instrument::Cello),
+            switches: vec![],
         };
         assert_eq!(
             written(row).ok().as_deref(),
-            Some(r#"{"id":5,"label":"Cello","name":"Cello","short":null,"instrument":"Cello"}"#)
+            Some(
+                r#"{"id":5,"label":"Cello","name":"Cello","short":null,"instrument":"Cello","switches":[]}"#
+            )
         );
         let held = HeldBars {
             first: 1,

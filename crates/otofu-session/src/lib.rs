@@ -82,7 +82,7 @@ pub use marks::{
 };
 // What a caller that addresses bars sets before it opens a session.
 pub use otofu_engrave::{HideEmptyStaves, Parts};
-pub use parts::{PartEdit, PartRefusal, PartRow, PartsDone, follow_parts};
+pub use parts::{PartEdit, PartRefusal, PartRow, PartsDone, SwitchRow, follow_parts};
 pub use rewrite::Rewritten;
 pub use typing::{
     Leave, TypeLine, TypePlace, TypeRefusal, TypeSpot, Typed, chord_name_paste, lyric_paste,
@@ -5181,6 +5181,22 @@ impl Session {
         let parts = reparts(&commands);
         let had: Vec<Id> = self.score.parts.iter().map(|part| part.id).collect();
         let lacked = lacking_signs(&mut self.score);
+        // Bars removed from the start make a later instrument the part's own,
+        // for which a program chosen for the one before is not.
+        let cuts = commands
+            .iter()
+            .any(|command| matches!(command, Command::RemoveMeasure { .. }));
+        let turned: Vec<(Id, Option<Instrument>)> = commands
+            .iter()
+            .filter(|_| cuts)
+            .filter_map(|command| match command {
+                Command::SetPartLabel { part, .. } | Command::SetTranspose { part, .. } => {
+                    let at = self.score.parts.iter().position(|held| held.id == *part)?;
+                    Some((*part, parts::played(&self.score, at)))
+                }
+                _ => None,
+            })
+            .collect();
         let mut before = switches::Before::of(&self.score);
         let (taken_back, keep_sound) = match pitches {
             Pitches::Kept { taken_back } => (taken_back, true),
@@ -5227,13 +5243,20 @@ impl Session {
         if parts && let Some(filter) = parts::widened(&self.options.parts, &had, &self.score) {
             aside.filter = Some(std::mem::replace(&mut self.options.parts, filter));
         }
+        let replaced: Vec<Id> = turned
+            .into_iter()
+            .filter(|&(part, was)| {
+                let at = self.score.parts.iter().position(|held| held.id == part);
+                at.is_some_and(|at| parts::played(&self.score, at) != was)
+            })
+            .map(|(part, _)| part)
+            .chain(replaced)
+            .collect();
         // The entry stays in its place, so that Undo gives back the same list.
-        if let Some(sound) = self
-            .sounds
-            .iter_mut()
-            .find(|sound| Some(sound.part) == replaced && sound.program.is_some())
-        {
-            aside.programs.push((sound.part, sound.program.take()));
+        for sound in &mut self.sounds {
+            if replaced.contains(&sound.part) && sound.program.is_some() {
+                aside.programs.push((sound.part, sound.program.take()));
+            }
         }
         // With its last page break gone the score no longer has the source's
         // pages. Kept, their count would squeeze the music at the next break.

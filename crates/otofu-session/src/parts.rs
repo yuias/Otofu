@@ -17,14 +17,16 @@ use otofu_model::score::{host_rank, is_for_the_score, is_sign_words, is_tempo_wo
 use otofu_model::{
     Accidental, Barline, BeamAction, Beats, Clef, ClefShape, Command, Direction, DirectionKind,
     Duration, Event, Id, Instrument, InstrumentSwitch, Key, Measure, MeasureAttributes,
-    NameLanguage, NotePlacement, Part, PartGroup, PartLabel, Rest, Score, Staff, StemDirection,
-    TimeSignature, Transpose, Voice,
+    NameLanguage, NotePlacement, Part, PartGroup, PartLabel, Rest, Score, SpannerKind, Staff,
+    StemDirection, TimeSignature, Transpose, Voice,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::bars::plays;
-use crate::change::state_keys;
-use crate::{Changed, Pitches, Session};
+use crate::bars::{cut_ties, places, plays};
+use crate::change::{split_rests_in, state_keys};
+use crate::keys::notes_of;
+use crate::switches::crosses;
+use crate::{BarRange, Changed, Pitches, Session};
 
 /// A part and staff, counted from 0.
 type StaffAt = (usize, usize);
@@ -129,6 +131,25 @@ pub enum PartEdit {
         part: Id,
         short: bool,
     },
+    /// The bars of `bars` are given to `instrument`, in the part of the top
+    /// selected staff, on all its staves: see [`play`]. One bar goes on to the
+    /// part's next change of instrument, or to the end.
+    PlayBars {
+        bars: BarRange,
+        instrument: Instrument,
+    },
+    /// Another instrument for the stretch that starts at `measure`, a measure of
+    /// the part's first staff that states a change.
+    PlaySwitch {
+        part: Id,
+        measure: Id,
+        instrument: Instrument,
+    },
+    /// Takes that change off: see [`drop_switch`].
+    DropSwitch {
+        part: Id,
+        measure: Id,
+    },
 }
 
 /// What a [`PartEdit`] came to.
@@ -140,6 +161,9 @@ pub struct PartsDone {
     pub part: Option<Id>,
     /// The octaves the notes of a changed part moved by.
     pub octaves: i8,
+    /// Where only some bars of the part may have changed, what plays them now,
+    /// which a message names rather than the part.
+    pub instrument: Option<Instrument>,
     /// Whether curves between staves that parted were taken away.
     pub parted: bool,
     /// The numbers of the bars whose tempo, rehearsal mark or sign found no
@@ -159,6 +183,18 @@ pub struct PartRow {
     pub name: Option<String>,
     pub short: Option<String>,
     /// The part's own, else the one it is taken to be by its name or staves.
+    pub instrument: Option<Instrument>,
+    /// Its changes of instrument inside the piece, in order.
+    pub switches: Vec<SwitchRow>,
+}
+
+/// A change of instrument as a list of parts shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchRow {
+    /// The measure of the part's first staff that states it.
+    pub measure: Id,
+    /// The printed number of that measure.
+    pub number: u32,
     pub instrument: Option<Instrument>,
 }
 
@@ -181,6 +217,19 @@ impl Session {
                     name: field(false),
                     short: field(true),
                     instrument: played(score, at),
+                    switches: part
+                        .stretches()
+                        .into_iter()
+                        .skip(1)
+                        .filter_map(|(bars, _)| {
+                            let measure = part.staves.first()?.measures.get(bars.start)?;
+                            Some(SwitchRow {
+                                measure: measure.id,
+                                number: measure.number,
+                                instrument: playing(score, at, bars.start),
+                            })
+                        })
+                        .collect(),
                 }
             })
             .collect()
@@ -202,14 +251,16 @@ impl Session {
         };
         let followed = rules::follows(before);
         let instrument = match *edit {
-            PartEdit::Add { instrument, .. } | PartEdit::Change { instrument, .. } => {
-                Some(instrument)
-            }
+            PartEdit::Add { instrument, .. }
+            | PartEdit::Change { instrument, .. }
+            | PartEdit::PlayBars { instrument, .. }
+            | PartEdit::PlaySwitch { instrument, .. } => Some(instrument),
             _ => None,
         };
         let language = rules::name_language(before, instrument, names);
         let mut after = before.clone();
         let (mut octaves, mut parted, mut replaced) = (0, false, None);
+        let mut said = None;
         let homeless;
         let selected = match *edit {
             PartEdit::Add { instrument, below } => {
@@ -246,6 +297,35 @@ impl Session {
                 ref short,
             } => return self.rename_part(part, name.as_deref(), short.as_deref()),
             PartEdit::Print { part, short } => return self.print_name(part, short),
+            PartEdit::PlayBars { .. }
+            | PartEdit::PlaySwitch { .. }
+            | PartEdit::DropSwitch { .. } => {
+                let (at, bars) = match *edit {
+                    PartEdit::PlayBars { ref bars, .. } => self.taken_to_play(bars),
+                    PartEdit::PlaySwitch { part, measure, .. }
+                    | PartEdit::DropSwitch { part, measure } => {
+                        let at = place(part)?;
+                        stretch_of(&before.parts[at], measure).map(|bars| (at, bars))
+                    }
+                    _ => None,
+                }
+                .ok_or(PartRefusal::Gone)?;
+                let start = bars.start;
+                let made = match *edit {
+                    PartEdit::PlayBars { instrument, .. }
+                    | PartEdit::PlaySwitch { instrument, .. } => {
+                        play(&mut after, at, bars, instrument, language)?
+                    }
+                    _ => drop_switch(&mut after, at, start),
+                };
+                octaves = made.octaves;
+                parted = made.parted.curves > 0;
+                homeless = made.parted.homeless;
+                said = instrument.or_else(|| playing(&after, at, start));
+                let part = before.parts[at].id;
+                replaced = (played(before, at) != played(&after, at)).then_some(part);
+                Some(part)
+            }
         };
         rules::dressed(&mut after, &followed, language);
         let command = between(before, &after);
@@ -269,9 +349,23 @@ impl Session {
             changed,
             part: selected,
             octaves,
+            instrument: said,
             parted,
             homeless,
         }))
+    }
+
+    /// The part and the bars that [`PartEdit::PlayBars`] changes for `range`.
+    fn taken_to_play(&self, range: &BarRange) -> Option<(usize, Range<usize>)> {
+        let mut bars = self.span(range)?;
+        self.even_len()?;
+        let &(at, _) = self.rows(range).first()?;
+        if bars.len() == 1 {
+            let stretches = self.score.parts[at].stretches();
+            let mut ends = stretches.iter().map(|(run, _)| run.end);
+            bars.end = ends.find(|&end| end > bars.start)?;
+        }
+        Some((at, bars))
     }
 
     /// A rename runs none of the rules of the parts, and changes no list of
@@ -319,6 +413,7 @@ impl Session {
             changed,
             part: Some(id),
             octaves: 0,
+            instrument: None,
             parted: false,
             homeless: Vec::new(),
         }
@@ -1044,7 +1139,8 @@ fn fit_bars(score: &mut Score, at: usize, bars: &[Range<usize>], range: (u8, u8)
 ///
 /// Where the part changes instrument inside the piece, the notes, clefs and
 /// keys changed are those of the bars that play its own, also where that comes
-/// back; the other stretches stay. Staves and drums are for the whole part.
+/// back; the other stretches stay. Staves and drums are for the whole part. A
+/// tie whose notes the octaves would leave at two pitches is taken off.
 ///
 /// A sound chosen for the part is the document's, and is for the caller to
 /// drop.
@@ -1054,6 +1150,18 @@ pub fn change_to(
     instrument: Instrument,
     names: NameLanguage,
 ) -> Result<InstrumentChange, PartRefusal> {
+    change_part(score, at, instrument, names, None)
+}
+
+/// [`change_to`], moving by octaves the notes of the bars `moved` where those
+/// are given, else of all that play the part's own.
+fn change_part(
+    score: &mut Score,
+    at: usize,
+    instrument: Instrument,
+    names: NameLanguage,
+    moved: Option<&[Range<usize>]>,
+) -> Result<InstrumentChange, PartRefusal> {
     let part = score.parts.get(at).ok_or(PartRefusal::Gone)?;
     if part.instrument == Some(instrument) {
         return Ok(InstrumentChange::default());
@@ -1061,18 +1169,15 @@ pub fn change_to(
     let row = instrument.row();
     // Both are asked of the part as it was.
     let old = played(score, at);
-    let name = score.part_name(at);
-    let renamed = name.is_empty()
-        || old.is_some_and(|old| {
-            let read = Instrument::from_name(&name, part.transpose);
-            // As in `played`, for a name that was stored as the string bass.
-            read == Some(old)
-                || old == Instrument::DoubleBass
-                    && read == Some(Instrument::Bass)
-                    && part.transpose.is_none()
-                    && !sung(part)
-        });
+    let renamed = renames(score, at, old);
+    let joined = split_ties(score);
     let first_clefs: Vec<Clef> = part.staves.iter().map(first_clef).collect();
+    // Read while the name and the staves tell it, and written once nothing can
+    // refuse the change. The ways back follow the part; the others do not.
+    let told = renamed.then(|| {
+        let own = own_bars(part);
+        names_read(score, at, |bar| !within(&own, bar))
+    });
 
     let parted = set_staves(score, at, row.clefs, &HashSet::new())?;
     // Asked before the part says anything else: a way back is known by saying
@@ -1081,29 +1186,36 @@ pub fn change_to(
     if Transpose::between(score.parts[at].transpose, row.transpose).is_some() {
         respell(score, at, &own, row.transpose);
     }
+    if let Some(told) = told {
+        pin_names(&mut score.parts[at], &told);
+    }
 
     let part = &mut score.parts[at];
     part.transpose = row.transpose;
     // A plain staff is a choice of a staff, not an instrument to name.
     let choice = matches!(instrument, Instrument::TrebleStaff | Instrument::BassStaff);
     if renamed {
-        part.name = (!choice).then(|| row.name(names).to_owned());
-        part.abbreviation = (!choice).then(|| row.short_name(names).to_owned());
-        part.name_display = None;
-        part.abbreviation_display = None;
-        // A name that has just been put in is printed, whatever the source
-        // said of the one before.
-        if !choice {
-            part.print_name = true;
-            part.print_abbreviation = true;
-        }
+        rename_to(part, instrument, names);
     }
     part.instrument = (!choice).then_some(instrument);
     say_own(part, &own);
+    if renamed {
+        let new = own_state(part);
+        let switches = part
+            .staves
+            .iter_mut()
+            .flat_map(|staff| &mut staff.measures)
+            .filter_map(|measure| measure.attributes.switch.as_mut());
+        for switch in switches {
+            if brings_back(switch, &new) {
+                switch.short = None;
+            }
+        }
+    }
 
     let octaves = match row.range {
         // Notes are not moved for the instrument the part plays already.
-        Some(range) if old != Some(instrument) => fit_bars(score, at, &own, range),
+        Some(range) if old != Some(instrument) => fit_bars(score, at, moved.unwrap_or(&own), range),
         _ => 0,
     };
 
@@ -1124,7 +1236,498 @@ pub fn change_to(
         }
     }
     drop_unchanged(part);
+    untie(score, at, &[], &joined);
     Ok(InstrumentChange { octaves, parted })
+}
+
+/// Whether the names of the part at `at` go with a change of its own instrument
+/// from `old`: it has none, or its name reads as `old`.
+fn renames(score: &Score, at: usize, old: Option<Instrument>) -> bool {
+    let part = &score.parts[at];
+    let name = score.part_name(at);
+    name.is_empty()
+        || old.is_some_and(|old| {
+            let read = Instrument::from_name(&name, part.transpose);
+            // As in `played`, for a name that was stored as the string bass.
+            read == Some(old)
+                || old == Instrument::DoubleBass
+                    && read == Some(Instrument::Bass)
+                    && part.transpose.is_none()
+                    && !sung(part)
+        })
+}
+
+/// Puts the table's names of `instrument` on a part; a plain staff has none.
+fn rename_to(part: &mut Part, instrument: Instrument, names: NameLanguage) {
+    let row = instrument.row();
+    let choice = matches!(instrument, Instrument::TrebleStaff | Instrument::BassStaff);
+    part.name = (!choice).then(|| row.name(names).to_owned());
+    part.abbreviation = (!choice).then(|| row.short_name(names).to_owned());
+    part.name_display = None;
+    part.abbreviation_display = None;
+    // A name that has just been put in is printed, whatever the source said of
+    // the one before.
+    if !choice {
+        part.print_name = true;
+        part.print_abbreviation = true;
+    }
+}
+
+/// Gives the bars `bars` of the part at `at`, which are not none, to
+/// `instrument`. Their notes, chord names, keys and clefs are written for it and
+/// sound as before, but move by whole octaves where it could not play them, and
+/// what played after them comes back there. From the first bar it becomes the
+/// part's own, with the names that go with it, and over every bar this is
+/// [`change_to`]. Bars that play it already are left as they are.
+pub fn play(
+    score: &mut Score,
+    at: usize,
+    bars: Range<usize>,
+    instrument: Instrument,
+    names: NameLanguage,
+) -> Result<InstrumentChange, PartRefusal> {
+    let part = score.parts.get(at).ok_or(PartRefusal::Gone)?;
+    let (a, b, len) = (bars.start, bars.end, part.measure_count());
+    // A plain staff is a choice of a new staff, not something to play.
+    let choice = matches!(instrument, Instrument::TrebleStaff | Instrument::BassStaff);
+    if a >= b || b > len || choice {
+        return Err(PartRefusal::Gone);
+    }
+    let row = instrument.row();
+    if row.clefs.iter().any(|&clef| percussion(clef)) || drums(part) {
+        return Err(PartRefusal::Drums);
+    }
+    let moved: Vec<Range<usize>> = players_in(score, at, bars.clone())
+        .into_iter()
+        .filter(|&(_, held)| held != Some(instrument))
+        .map(|(run, _)| run)
+        .collect();
+    if moved.is_empty() {
+        return Ok(InstrumentChange::default());
+    }
+    let joined = split_ties(score);
+
+    // Stored where only the name told it, so that a way back can name it, as an
+    // export has to.
+    if part.instrument.is_none() {
+        let own = own_bars(part);
+        let told = played(score, at);
+        let part = &mut score.parts[at];
+        part.instrument = told;
+        say_own(part, &own);
+    }
+
+    let part = &score.parts[at];
+    let made = if (a, b) == (0, len) {
+        // Every stretch goes back to the part's own, which then changes.
+        let own = own_state(part);
+        let told = played(score, at);
+        let others: Vec<Range<usize>> = part
+            .stretches()
+            .into_iter()
+            .filter(|&(_, switch)| plays(part, switch) != plays(part, None))
+            .map(|(run, _)| run)
+            .collect();
+        for run in others {
+            restage(score, at, run, &own, told);
+        }
+        if score.parts[at].instrument == Some(instrument) {
+            let range = row.range;
+            InstrumentChange {
+                octaves: range.map_or(0, |range| fit_bars(score, at, &moved, range)),
+                ..InstrumentChange::default()
+            }
+        } else {
+            change_part(score, at, instrument, names, Some(&moved))?
+        }
+    } else {
+        let before = a
+            .checked_sub(1)
+            .map(|bar| (playing(score, at, bar), state_at(part, bar)));
+        let new = match before {
+            // What plays before goes on, which takes a change off.
+            Some((held, state)) if held == Some(instrument) => state,
+            _ if part.instrument == Some(instrument) => own_state(part),
+            _ => InstrumentSwitch {
+                instrument: Some(instrument),
+                transpose: row.transpose,
+                short: Some(row.short_name(names).to_owned()),
+            },
+        };
+        if a == 0 {
+            lead(score, at, b, instrument, &new, names);
+        } else {
+            restage(score, at, bars, &new, Some(instrument));
+        }
+        InstrumentChange {
+            octaves: row
+                .range
+                .map_or(0, |range| fit_bars(score, at, &moved, range)),
+            ..InstrumentChange::default()
+        }
+    };
+    untie(score, at, &[a, b], &joined);
+    part_rests(score, at, &[a, b]);
+    Ok(made)
+}
+
+/// Takes off the change of instrument the measure at `measure` of the part at
+/// `at` states: what plays before it goes on, to where the stretch ended, and
+/// the music there is written for that as [`play`] writes it. Nothing where the
+/// measure states none.
+pub fn drop_switch(score: &mut Score, at: usize, measure: usize) -> InstrumentChange {
+    let stretch = score.parts.get(at).and_then(|part| {
+        let mut stretches = part.stretches().into_iter().skip(1);
+        stretches.find(|(run, _)| run.start == measure)
+    });
+    let (Some((bars, _)), Some(before)) = (stretch, measure.checked_sub(1)) else {
+        return InstrumentChange::default();
+    };
+    let end = bars.end;
+    let new = state_at(&score.parts[at], before);
+    let instrument = playing(score, at, before);
+    let held = playing(score, at, measure);
+    let joined = split_ties(score);
+    restage(score, at, bars.clone(), &new, instrument);
+    let range = instrument
+        .filter(|_| held != instrument)
+        .and_then(|instrument| instrument.row().range);
+    let octaves = range.map_or(0, |range| fit_bars(score, at, &[bars], range));
+    untie(score, at, &[measure, end], &joined);
+    part_rests(score, at, &[measure, end]);
+    InstrumentChange {
+        octaves,
+        ..InstrumentChange::default()
+    }
+}
+
+/// Writes the bars `bars` of the part at `at`, not the first among them, for
+/// `new`, which is stated there; the bar after them plays what it did.
+/// `instrument` is what `new` plays, where that is known.
+fn restage(
+    score: &mut Score,
+    at: usize,
+    bars: Range<usize>,
+    new: &InstrumentSwitch,
+    instrument: Option<Instrument>,
+) {
+    let part = &score.parts[at];
+    let after = (bars.end < part.measure_count()).then(|| state_at(part, bars.end));
+    let held = players_in(score, at, bars.clone());
+    respell_to(score, at, &bars, new.transpose);
+    switch_over(&mut score.parts[at], &bars, Some(new), after);
+    clef_over(score, at, &bars, instrument, &held);
+}
+
+/// [`restage`] from the first bar to the bar `end`, not the last: what states
+/// the change there is the part's own, and `end` states what was.
+fn lead(
+    score: &mut Score,
+    at: usize,
+    end: usize,
+    instrument: Instrument,
+    new: &InstrumentSwitch,
+    names: NameLanguage,
+) {
+    let bars = 0..end;
+    let held = players_in(score, at, bars.clone());
+    let old = played(score, at);
+    // Where what the part played is not known, no name is put on it, which the
+    // way back to that would be read by.
+    let renamed =
+        new.instrument != score.parts[at].instrument && old.is_some() && renames(score, at, old);
+    let lost = plays(&score.parts[at], None)
+        .2
+        .unwrap_or_default()
+        .to_owned();
+    if renamed {
+        let told = names_read(score, at, |_| true);
+        pin_names(&mut score.parts[at], &told);
+    }
+    let mut after = state_at(&score.parts[at], end);
+    respell_to(score, at, &bars, new.transpose);
+
+    let part = &mut score.parts[at];
+    if renamed {
+        rename_to(part, instrument, names);
+    }
+    part.transpose = new.transpose;
+    part.instrument = new.instrument;
+    let own = plays(part, None).2.map(str::to_owned);
+    // Every switch after goes on printing what it did, also the way back at
+    // `end`, which has no name of its own and so printed the one the part loses.
+    let restate = |switch: &mut InstrumentSwitch| {
+        if brings_back(switch, new) && (renamed || switch.short.is_none() || switch.short == own) {
+            switch.short = None;
+        } else if renamed && switch.short.is_none() {
+            switch.short = Some(lost.clone());
+        }
+    };
+    let measures = part.staves.iter_mut().flat_map(|staff| &mut staff.measures);
+    measures
+        .filter_map(|measure| measure.attributes.switch.as_mut())
+        .for_each(restate);
+    restate(&mut after);
+    switch_over(part, &bars, None, Some(after));
+    clef_over(score, at, &bars, Some(instrument), &held);
+}
+
+/// What the switches that start at the bars `of` picks read and print by the
+/// name of the part at `at`.
+struct Told {
+    short: String,
+    instruments: Vec<(usize, Option<Instrument>)>,
+}
+
+/// See [`Told`].
+fn names_read(score: &Score, at: usize, of: impl Fn(usize) -> bool) -> Told {
+    let part = &score.parts[at];
+    Told {
+        short: plays(part, None).2.unwrap_or_default().to_owned(),
+        instruments: part
+            .stretches()
+            .into_iter()
+            .skip(1)
+            .filter(|(bars, _)| of(bars.start))
+            .map(|(bars, _)| (bars.start, playing(score, at, bars.start)))
+            .collect(),
+    }
+}
+
+/// Writes into those switches, before that name goes, the instrument where they
+/// name none and the short name where they state none.
+fn pin_names(part: &mut Part, told: &Told) {
+    for staff in &mut part.staves {
+        for &(bar, instrument) in &told.instruments {
+            let stated = staff.measures.get_mut(bar);
+            if let Some(switch) = stated.and_then(|measure| measure.attributes.switch.as_mut()) {
+                switch.instrument = switch.instrument.or(instrument);
+                switch.short.get_or_insert_with(|| told.short.clone());
+            }
+        }
+    }
+}
+
+/// Whether `switch` plays what the part's own `own` does. Where the part is
+/// renamed for that, it is a way back whatever short name it states: one stored
+/// when another rename took it from the part cannot be told from one typed.
+fn brings_back(switch: &InstrumentSwitch, own: &InstrumentSwitch) -> bool {
+    (switch.instrument, switch.transpose) == (own.instrument, own.transpose)
+}
+
+/// States `new` at the start of `bars` on every staff and nothing else inside
+/// them, and `after` at the bar following where that states nothing. A switch
+/// that then says what is in force already goes.
+fn switch_over(
+    part: &mut Part,
+    bars: &Range<usize>,
+    new: Option<&InstrumentSwitch>,
+    after: Option<InstrumentSwitch>,
+) {
+    for staff in &mut part.staves {
+        for (index, measure) in staff.measures.iter_mut().enumerate() {
+            let stated = &mut measure.attributes.switch;
+            if bars.contains(&index) {
+                *stated = new.filter(|_| index == bars.start).cloned();
+            } else if index == bars.end && stated.is_none() {
+                stated.clone_from(&after);
+            }
+        }
+    }
+    drop_unchanged(part);
+}
+
+/// [`respell`] for those of `bars` that transpose otherwise than `new`.
+fn respell_to(score: &mut Score, at: usize, bars: &Range<usize>, new: Option<Transpose>) {
+    let transposes = score.parts[at].transposes();
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for bar in bars.clone() {
+        if Transpose::between(transposes[bar], new).is_none() {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(run) if run.end == bar => run.end += 1,
+            _ => runs.push(bar..bar + 1),
+        }
+    }
+    if !runs.is_empty() {
+        respell(score, at, &runs, new);
+    }
+}
+
+/// Gives the bars `bars` of each staff of the part at `at` the clef of
+/// `instrument`, or where that is not known the one read before them. `held` is
+/// what played them; where that reads the same clef and they open in it, all
+/// clefs stay as written.
+fn clef_over(
+    score: &mut Score,
+    at: usize,
+    bars: &Range<usize>,
+    instrument: Option<Instrument>,
+    held: &[(Range<usize>, Option<Instrument>)],
+) {
+    for (index, staff) in score.parts[at].staves.iter_mut().enumerate() {
+        let clef = match instrument {
+            // A staff the instrument has no clef for keeps its own.
+            Some(instrument) => instrument.row().clefs.get(index).copied(),
+            None => bars.start.checked_sub(1).map(|bar| clefs_at(staff, bar).1),
+        };
+        let Some(clef) = clef else {
+            continue;
+        };
+        let read = clefs_at(staff, bars.start).0;
+        // A bass instrument reads a C clef too, as in `change_to`.
+        let reads = read == clef || read.shape == ClefShape::C && clef == Clef::BASS;
+        let stays = reads
+            && held.iter().all(|&(_, held)| {
+                held.is_some_and(|held| {
+                    let other = held.row().clefs.get(index);
+                    other.is_none_or(|&other| other == clef)
+                })
+            });
+        if !stays {
+            start_in(staff, clef, true, slice::from_ref(bars));
+        }
+    }
+}
+
+/// The clefs the bar at `bar` of a staff starts and ends in.
+fn clefs_at(staff: &Staff, bar: usize) -> (Clef, Clef) {
+    let mut found = (Clef::TREBLE, Clef::TREBLE);
+    for (measure, time) in staff.measures.iter().zip(metres(staff)).take(bar + 1) {
+        let opening = measure.attributes.clef.unwrap_or(found.1);
+        let changes = measure.clef_changes(&time);
+        let start = match changes.first() {
+            Some(&(onset, clef)) if onset == Beats::from_integer(0) => clef,
+            _ => opening,
+        };
+        found = (start, changes.last().map_or(opening, |&(_, clef)| clef));
+    }
+    found
+}
+
+/// What plays the bar at `bar` of the part at `at`: [`played`] where that is the
+/// part's own.
+pub(crate) fn playing(score: &Score, at: usize, bar: usize) -> Option<Instrument> {
+    match score.parts.get(at)?.switch_at(bar) {
+        Some(_) => score.instrument_at(at, bar),
+        None => played(score, at),
+    }
+}
+
+/// The runs of `bars`, one for each stretch, and what plays each.
+fn players_in(
+    score: &Score,
+    at: usize,
+    bars: Range<usize>,
+) -> Vec<(Range<usize>, Option<Instrument>)> {
+    let stretches = score.parts[at].stretches().into_iter();
+    stretches
+        .filter_map(|(run, _)| {
+            let run = run.start.max(bars.start)..run.end.min(bars.end);
+            (!run.is_empty()).then(|| (run.clone(), playing(score, at, run.start)))
+        })
+        .collect()
+}
+
+/// The part's own as a switch that comes back to it states it.
+fn own_state(part: &Part) -> InstrumentSwitch {
+    InstrumentSwitch {
+        instrument: part.instrument,
+        transpose: part.transpose,
+        short: None,
+    }
+}
+
+/// What plays the bar at `bar`, as a switch states it.
+fn state_at(part: &Part, bar: usize) -> InstrumentSwitch {
+    let switch = part.switch_at(bar).cloned();
+    switch.unwrap_or_else(|| own_state(part))
+}
+
+/// The stretch of the part that starts at the measure `measure` of its first
+/// staff, which states a change of instrument.
+fn stretch_of(part: &Part, measure: Id) -> Option<Range<usize>> {
+    let measures = &part.staves.first()?.measures;
+    let mut stretches = part.stretches().into_iter().skip(1);
+    let (bars, _) = stretches.find(|(bars, _)| {
+        let held = measures.get(bars.start);
+        held.is_some_and(|held| held.id == measure)
+    })?;
+    Some(bars)
+}
+
+/// Whether a part has a staff of drums.
+pub(crate) fn drums(part: &Part) -> bool {
+    part.staves
+        .iter()
+        .any(|staff| percussion(first_clef(staff)))
+}
+
+/// The ties whose two notes do not sound one pitch.
+fn split_ties(score: &Score) -> HashSet<Id> {
+    let mut split = HashSet::new();
+    for part in &score.parts {
+        if !part.spanners.iter().any(|s| s.kind == SpannerKind::Tie) {
+            continue;
+        }
+        let transposes = part.transposes();
+        let heard: HashMap<Id, i32> = part
+            .staves
+            .iter()
+            .flat_map(|staff| staff.measures.iter().zip(&transposes))
+            .flat_map(|(measure, &by)| notes_of(measure).map(move |note| (note, by)))
+            .filter_map(|(note, by)| Some((note.id, Transpose::sounding(by, note.pitch()?))))
+            .collect();
+        let ties = part.spanners.iter().filter(|s| s.kind == SpannerKind::Tie);
+        split.extend(
+            ties.filter(|tie| heard.get(&tie.from) != heard.get(&tie.to))
+                .map(|tie| tie.id),
+        );
+    }
+    split
+}
+
+/// Takes off, with the sign each second note then needs, the ties that now join
+/// two pitches and are not among `split`, which did before, and those of the
+/// part at `at` that run over one of the bar lines `edges` to another
+/// instrument: nobody plays one note on two.
+fn untie(score: &mut Score, at: usize, edges: &[usize], split: &HashSet<Id>) {
+    let places = places(score);
+    let mut cut = split_ties(score);
+    cut.retain(|tie| !split.contains(tie));
+    let over = cut_ties(score, &places, |from, to| {
+        from.part == at
+            && crosses(&score.parts[at], from.measure, to.measure)
+            && edges
+                .iter()
+                .any(|&edge| from.measure < edge && edge <= to.measure)
+    });
+    cut.extend(over.into_iter().map(|(tie, ..)| tie));
+    if cut.is_empty() {
+        return;
+    }
+    let commands = cut_ties(score, &places, |_, _| true)
+        .into_iter()
+        .filter(|(tie, ..)| cut.contains(tie))
+        .flat_map(|(tie, note, sign)| {
+            let sign = sign.map(|sign| Command::SetAccidental {
+                note,
+                accidental: Some(sign),
+            });
+            std::iter::once(Command::RemoveSpanner { id: tie }).chain(sign)
+        })
+        .collect();
+    score
+        .apply_all(commands)
+        .expect("a tie and its note were just read");
+}
+
+/// Splits the declared rests of the part at `at` that run over one of the bar
+/// lines `edges`, given in ascending order.
+fn part_rests(score: &mut Score, at: usize, edges: &[usize]) {
+    let commands = split_rests_in(score.parts[at].staves.iter(), edges);
+    score.apply_all(commands).expect("a measure was just read");
 }
 
 /// The runs of bars in which the part plays its own instrument, a way back to
@@ -1141,11 +1744,7 @@ fn own_bars(part: &Part) -> Vec<Range<usize>> {
 /// say what that now is. They state no short name, so that they print the
 /// part's even where that is renamed or numbered afterwards.
 fn say_own(part: &mut Part, own: &[Range<usize>]) {
-    let back = InstrumentSwitch {
-        instrument: part.instrument,
-        transpose: part.transpose,
-        short: None,
-    };
+    let back = own_state(part);
     for staff in &mut part.staves {
         for bars in own {
             let stated = staff.measures.get_mut(bars.start);
@@ -1253,9 +1852,9 @@ fn clefs_read(staff: &Staff) -> Vec<Clef> {
     read
 }
 
-/// Writes `clef` at the start of a staff and wherever its bars `own` come
-/// again, and where `alone` says so takes out every other change in them. The
-/// other bars go on being read as they were.
+/// Writes `clef` at the start of each run of the bars `own` of a staff, and
+/// where `alone` says so takes out every other change in them. The other bars
+/// go on being read as they were.
 fn start_in(staff: &mut Staff, clef: Clef, alone: bool, own: &[Range<usize>]) {
     let read = clefs_read(staff);
     let times = metres(staff);
@@ -1275,13 +1874,15 @@ fn start_in(staff: &mut Staff, clef: Clef, alone: bool, own: &[Range<usize>]) {
         }
         for voice in &mut measure.voices {
             for (place, event) in voice.events.iter_mut().enumerate() {
-                if mine && alone || index == 0 && place == 0 {
+                if mine && (alone || index == 0 && place == 0) {
                     *event.clef_change_mut() = None;
                 }
             }
         }
         if index == 0 {
-            measure.attributes.clef = Some(clef);
+            if mine {
+                measure.attributes.clef = Some(clef);
+            }
         } else if mine != within(own, index - 1) {
             let wanted = if mine { clef } else { opening };
             measure.attributes.clef = (is != wanted).then_some(wanted);
@@ -1870,6 +2471,18 @@ fn respell(score: &mut Score, at: usize, bars: &[Range<usize>], new: Option<Tran
             if percussion(first_clef(staff)) {
                 continue;
             }
+            // The key in force in each bar, as the staff is now.
+            let mut running = Key::default();
+            let keys: Vec<Key> = staff
+                .measures
+                .iter()
+                .map(|measure| {
+                    if let Some(key) = &measure.attributes.key {
+                        running = key.clone();
+                    }
+                    running.clone()
+                })
+                .collect();
             let mut written = Key::default();
             // The key the staff states last as it will stand, and whether that
             // is printed.
@@ -1891,7 +2504,30 @@ fn respell(score: &mut Score, at: usize, bars: &[Range<usize>], new: Option<Tran
                     {
                         concert = score_key.clone();
                     }
-                    key = new.map_or_else(|| concert.clone(), |by| by.written_key(&concert));
+                    // A key signature pushed past seven accidentals comes back
+                    // the other way round. The bars beside these say which way
+                    // it was, where theirs is written as the key here: another
+                    // one would not have led to it.
+                    let beside = bars
+                        .iter()
+                        .find(|run| run.contains(&index))
+                        .filter(|_| Transpose::between(from, new).is_some())
+                        .into_iter()
+                        .flat_map(|run| [run.start.checked_sub(1), Some(run.end)])
+                        .flatten()
+                        .find_map(|bar| {
+                            let (theirs, &by) = (keys.get(bar)?, old.get(bar)?);
+                            let sounds =
+                                by.map_or_else(|| theirs.clone(), |by| by.concert_key(theirs));
+                            let here = from
+                                .map_or_else(|| sounds.clone(), |from| from.written_key(&sounds));
+                            let alike = Transpose::between(by, new).is_none();
+                            (alike && same_sound(&sounds, &concert) && here == written)
+                                .then(|| theirs.clone())
+                        });
+                    key = beside.unwrap_or_else(|| {
+                        new.map_or_else(|| concert.clone(), |by| by.written_key(&concert))
+                    });
                 }
                 // Where one transposition gives way to another, before or after
                 // this, what was not stated may have to be, and the reverse.

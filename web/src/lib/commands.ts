@@ -412,6 +412,10 @@ export type BarMarks = {
   takes_next: boolean;
   /// Whether the held bars are held on a system of their own.
   one_system: boolean;
+  /// What plays the part of the top selected staff at the first bar.
+  instrument: Instrument | null;
+  /// Whether that part takes a change of instrument: not one of drums.
+  takes_instrument: boolean;
 };
 
 /// A sign of a break, as `Otofu.breaks_on` answers them: at the right end of a
@@ -537,7 +541,13 @@ export type PartEdit =
   | { Move: { part: number; to: number } }
   | { Change: { part: number; instrument: Instrument } }
   | { Rename: { part: number; name: string | null; short: string | null } }
-  | { Print: { part: number; short: boolean } };
+  | { Print: { part: number; short: boolean } }
+  /// The bars selected, on the part of the top staff; one bar goes on to that
+  /// part's next change of instrument.
+  | { PlayBars: { bars: BarRange; instrument: Instrument } }
+  /// Another instrument for the stretch that starts at this measure.
+  | { PlaySwitch: { part: number; measure: number; instrument: Instrument } }
+  | { DropSwitch: { part: number; measure: number } };
 
 /// What a `PartEdit` came to: the part to select, the octaves a changed part's
 /// notes moved by, whether curves between parted staves were taken away, and
@@ -546,6 +556,8 @@ export type PartsDone = {
   changed: Changed;
   part: number | null;
   octaves: number;
+  /// Where only some bars of the part may have changed, what plays them now.
+  instrument: Instrument | null;
   parted: boolean;
   homeless: number[];
 };
@@ -558,6 +570,15 @@ export type PartRow = {
   label: string;
   name: string | null;
   short: string | null;
+  instrument: Instrument | null;
+  switches: SwitchRow[];
+};
+
+/// A change of instrument inside a part: the measure of its first staff that
+/// states it, and that measure's printed number.
+export type SwitchRow = {
+  measure: number;
+  number: number;
   instrument: Instrument | null;
 };
 

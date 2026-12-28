@@ -20,8 +20,8 @@ use otofu_session::{
     Changed, ChordMark, Entry, GraceRefusal, Graced, GripEnd, Held, HeldBars, KeyedEntry, Leave,
     LengthKey, LengthRefusal, LengthStep, LineGrip, LineKind, LineMove, LineStop, MarkChange,
     Marked, NewDocument, PartEdit, PartRefusal, PartRow, PartView, PartsDone, PlaceMarks, Pressed,
-    Reading, RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText, TempoText, TextKind,
-    TypeLine, TypePlace, TypeRefusal, Typed, View,
+    Reading, RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText, SwitchRow, TempoText,
+    TextKind, TypeLine, TypePlace, TypeRefusal, Typed, View,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -345,6 +345,36 @@ fn a_change_of_the_parts_and_its_answer_cross_as_serde_writes_them() {
             PartEdit::Print { part, short: true },
             r#"{"Print":{"part":0,"short":true}}"#,
         ),
+        (
+            PartEdit::PlayBars {
+                bars: BarRange::one(BarAt {
+                    part: 0,
+                    staff: 0,
+                    measure: 2,
+                }),
+                instrument: Instrument::Piccolo,
+            },
+            concat!(
+                r#"{"PlayBars":{"bars":{"from":{"part":0,"staff":0,"measure":2},"#,
+                r#""to":{"part":0,"staff":0,"measure":2},"stack":false},"#,
+                r#""instrument":"Piccolo"}}"#
+            ),
+        ),
+        (
+            PartEdit::PlaySwitch {
+                part,
+                measure: part,
+                instrument: Instrument::Flute,
+            },
+            r#"{"PlaySwitch":{"part":0,"measure":0,"instrument":"Flute"}}"#,
+        ),
+        (
+            PartEdit::DropSwitch {
+                part,
+                measure: part,
+            },
+            r#"{"DropSwitch":{"part":0,"measure":0}}"#,
+        ),
     ] {
         assert_eq!(serde_json::to_string(&edit).expect("writable"), json);
         assert_eq!(
@@ -361,6 +391,7 @@ fn a_change_of_the_parts_and_its_answer_cross_as_serde_writes_them() {
         },
         part: Some(part),
         octaves: -2,
+        instrument: Some(Instrument::Piccolo),
         parted: false,
         homeless: vec![3],
     };
@@ -368,7 +399,7 @@ fn a_change_of_the_parts_and_its_answer_cross_as_serde_writes_them() {
         serde_json::to_string(&done).expect("writable"),
         concat!(
             r#"{"changed":{"pages":1,"redraw":[0],"added":[],"parts":true},"#,
-            r#""part":0,"octaves":-2,"parted":false,"homeless":[3]}"#
+            r#""part":0,"octaves":-2,"instrument":"Piccolo","parted":false,"homeless":[3]}"#
         )
     );
     let row = PartRow {
@@ -377,10 +408,23 @@ fn a_change_of_the_parts_and_its_answer_cross_as_serde_writes_them() {
         name: Some("Cello".to_owned()),
         short: None,
         instrument: Some(Instrument::Cello),
+        switches: vec![SwitchRow {
+            measure: part,
+            number: 17,
+            instrument: Some(Instrument::Piccolo),
+        }],
     };
+    let json = serde_json::to_string(&row).expect("writable");
     assert_eq!(
-        serde_json::to_string(&row).expect("writable"),
-        r#"{"id":0,"label":"Cello","name":"Cello","short":null,"instrument":"Cello"}"#
+        json,
+        concat!(
+            r#"{"id":0,"label":"Cello","name":"Cello","short":null,"instrument":"Cello","#,
+            r#""switches":[{"measure":0,"number":17,"instrument":"Piccolo"}]}"#
+        )
+    );
+    assert_eq!(
+        serde_json::from_str::<PartRow>(&json).expect("readable"),
+        row
     );
     for (refusal, json) in [
         (PartRefusal::LastPart, r#""LastPart""#),
@@ -827,6 +871,8 @@ fn bar_marks_cross() {
         takes_previous: true,
         takes_next: false,
         one_system: true,
+        instrument: Some(Instrument::Flute),
+        takes_instrument: true,
     };
     let json = serde_json::to_string(&marks).expect("writable");
     assert_eq!(
@@ -840,7 +886,8 @@ fn bar_marks_cross() {
             r#""takes_pickup":true,"pickup":["Quarter",0],"#,
             r#""system_break":true,"page_break":false,"#,
             r#""takes_break":true,"clears_breaks":true,"#,
-            r#""takes_previous":true,"takes_next":false,"one_system":true}"#
+            r#""takes_previous":true,"takes_next":false,"one_system":true,"#,
+            r#""instrument":"Flute","takes_instrument":true}"#
         )
     );
     assert_eq!(
@@ -867,6 +914,8 @@ fn bar_marks_cross() {
         takes_previous: false,
         takes_next: false,
         one_system: false,
+        instrument: None,
+        takes_instrument: false,
     };
     assert_eq!(
         serde_json::to_string(&plain).expect("writable"),
@@ -878,7 +927,8 @@ fn bar_marks_cross() {
             r#""takes_pickup":false,"pickup":null,"#,
             r#""system_break":false,"page_break":false,"#,
             r#""takes_break":false,"clears_breaks":false,"#,
-            r#""takes_previous":false,"takes_next":false,"one_system":false}"#
+            r#""takes_previous":false,"takes_next":false,"one_system":false,"#,
+            r#""instrument":null,"takes_instrument":false}"#
         )
     );
 }
