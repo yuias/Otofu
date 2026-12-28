@@ -5,13 +5,14 @@ use eframe::egui::{
     containers::menu::SubMenu, vec2,
 };
 use otofu_drawlist::{Point, Rect as PageRect};
-use otofu_session::CaretLine;
+use otofu_session::{BreakKind, CaretLine};
 
 use crate::{
     MAC,
     actions::Action,
     editor::Editor,
     i18n::tr,
+    icons::{self, Icon},
     menu::{self, Entry, Kind},
     playback::Line,
     prefs::Paper,
@@ -39,6 +40,12 @@ const PLAYHEAD_WIDTH: f32 = 2.0;
 const CARET_WIDTH: f32 = 2.0;
 /// How much of the accent the playhead keeps while it stands still.
 const PLAYHEAD_STOPPED: f32 = 0.4;
+/// The side of a break's sign, and how far the first stands off the end of its
+/// staff, in points: the same at any zoom.
+const SIGN_SIZE: f32 = 12.0;
+const SIGN_GAP: f32 = 2.0;
+/// From a staff's top line to its middle one, in staff spaces.
+const STAFF_MIDDLE: f32 = 2.0;
 /// What is kept in view above and below a followed system, in staff spaces:
 /// the notes, dynamics and lyrics that stand outside its staves.
 const SYSTEM_MARGIN: f32 = 4.0;
@@ -93,6 +100,8 @@ pub struct PageView {
     painted_caret: Option<([Pos2; 2], Stroke)>,
     /// Where a dragged end of a line would stop, as last painted.
     painted_stop: Option<([Pos2; 2], Stroke)>,
+    /// The signs of breaks as last painted.
+    painted_signs: Vec<(BreakKind, Rect)>,
 }
 
 /// A system shown for the playhead, and what it was shown in. The page scrolls
@@ -144,6 +153,11 @@ impl PageView {
         self.painted_stop
     }
 
+    /// Where the signs of breaks were painted, in screen points.
+    pub fn painted_signs(&self) -> &[(BreakKind, Rect)] {
+        &self.painted_signs
+    }
+
     /// Fills the `Ui` with the workspace, and tells the editor how large it
     /// is so that a fitted zoom follows the window.
     ///
@@ -164,6 +178,7 @@ impl PageView {
         self.painted = None;
         self.painted_caret = None;
         self.painted_stop = None;
+        self.painted_signs.clear();
         let room = ui.available_size();
         // The web measures the content box of `main`, inside its padding, and
         // the editor's gutter comes off that again. Fitting to the same box
@@ -357,6 +372,24 @@ impl PageView {
                 reveal(ui, Rect::from_min_max(min, max));
                 moved_selection = true;
             }
+            // After a command moved systems: nothing scrolls while the window
+            // shows one of the selected bars whole, so that a long selection
+            // does not jump to its start.
+            let bars: Vec<Rect> = editor
+                .take_reveal_bars()
+                .iter()
+                .map(|bar| {
+                    let min = top_left + vec2(bar.left, bar.top) * zoom;
+                    let max = top_left + vec2(bar.right, bar.bottom) * zoom;
+                    Rect::from_min_max(min, max)
+                })
+                .collect();
+            if let Some(&first) = bars.first()
+                && !bars.iter().any(|&bar| clip.contains_rect(bar))
+            {
+                reveal(ui, first);
+                moved_selection = true;
+            }
             // Nothing moves while the system is in view.
             let following = line.filter(|line| line.follow && line.playhead.page == index);
             let follow = following.map(|line| Followed {
@@ -499,6 +532,33 @@ impl PageView {
                 painter.line_segment(ends, stroke);
                 self.painted = Some((ends, stroke));
             }
+            // Over the page and out of its scene, which is what is printed;
+            // no hit area, so a click goes to what is under them.
+            let mut last = None;
+            for sign in editor.break_signs() {
+                let icon = match sign.kind {
+                    BreakKind::System => Icon::SystemBreak,
+                    BreakKind::Page => Icon::PageBreak,
+                    BreakKind::Kept => Icon::Kept,
+                };
+                // A second sign of the same system stands beside the first.
+                let beside = match last {
+                    Some((at, right)) if at == sign.at => right,
+                    _ => top_left.x + sign.at.x * zoom + SIGN_GAP,
+                };
+                // Level with the middle of the staff.
+                let centre = Pos2::new(
+                    beside + SIGN_SIZE / 2.0,
+                    top_left.y + (sign.at.y + STAFF_MIDDLE) * zoom,
+                );
+                // The paper is light in either theme, so the accent is the light
+                // theme's: the dark one's is too faint on it for a thin line.
+                let ink = style::palette(false).accent;
+                icons::paint(ui, icon, centre, SIGN_SIZE, ink);
+                last = Some((sign.at, beside + SIGN_SIZE));
+                let rect = Rect::from_center_size(centre, egui::Vec2::splat(SIGN_SIZE));
+                self.painted_signs.push((sign.kind, rect));
+            }
             self.field.show(ui, editor, top_left, zoom, colours.paper);
         });
         // The scroll bars are known only to the area.
@@ -519,7 +579,7 @@ fn menu_rows(ui: &mut Ui, entries: &[Entry]) -> Option<Action> {
             Entry::Item(item) => {
                 let keys = item.action.keys(MAC).join(" ");
                 let row = MenuItem {
-                    label: tr(item.text),
+                    label: &item.label(),
                     shortcut: &keys,
                     checked: item.checked == Some(true),
                     ..MenuItem::default()

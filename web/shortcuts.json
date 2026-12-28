@@ -70,6 +70,7 @@
   },
   "copy": { "bindings": [{ "code": "KeyC", "primary": true }] },
   "paste": { "bindings": [{ "code": "KeyV", "primary": true }] },
+  "selectAll": { "why": "Selects every measure on every staff, so that a layout command reaches the whole score.", "bindings": [{ "code": "KeyA", "primary": true }] },
   "rest": {
     "why": "Finale's Simple Entry key for swapping a note and a rest in place.",
     "bindings": [{ "code": "KeyR" }]

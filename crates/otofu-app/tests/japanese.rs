@@ -34,7 +34,7 @@ use otofu_model::{
     Chord, Command, Duration, Event as Note, Instrument, NameLanguage, NotePlacement, NoteValue,
     Pitch, Step, Voice,
 };
-use otofu_session::{NewDocument, PartEdit, Reading};
+use otofu_session::{BarChange, NewDocument, PartEdit, Reading};
 use reference::HarnessExt;
 use support::Scratch;
 
@@ -317,6 +317,40 @@ fn japanese_status_bar() {
             &format!("japanese_status_bar_entering_{name}"),
         );
     }
+}
+
+/// The Layout submenu on bars held four to a system, with the counts open.
+#[test]
+fn japanese_layout_menu() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    let settings = NewDocument {
+        measures: 32,
+        instruments: vec![Instrument::Piano],
+        ..NewDocument::default()
+    };
+    let blank = Doc::new_blank(&settings, &fonts);
+    let mut harness = window(Theme::Light, PAGE, &fonts, |app| {
+        app.editor = Editor::new(blank);
+    });
+    perform(&mut harness, Action::SelectAll);
+    perform(&mut harness, Action::Bars(BarChange::PerSystem(4)));
+    perform(&mut harness, Action::Deselect);
+    // The second bar, on its staff line, which is neither end of its system.
+    let staff = &harness.state().editor.doc().session().layout().pages[0].systems[0].staves[0];
+    let at = screen(&harness, staff.measures[1].right - 2.5, staff.top + 3.0);
+    right_click(&mut harness, at);
+    harness
+        .get_by_role_and_label(Role::MenuItem, tr(Msg::CtxLayout))
+        .hover();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::MenuItem, tr(Msg::CtxPerSystem))
+        .hover();
+    harness.run();
+    harness.get_by_role_and_label(Role::MenuItem, "8");
+    snapshot(&mut harness, &mut results, "japanese_breaks_menu_light");
 }
 
 #[test]

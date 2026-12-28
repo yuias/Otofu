@@ -61,6 +61,8 @@ pub enum Action {
     Copy,
     /// Replaces bars from the first selected one with the copy on the clipboard.
     Paste,
+    /// Selects every bar on every staff.
+    SelectAll,
     Rest,
     Head,
     Stem,
@@ -89,8 +91,8 @@ pub enum Action {
     Print,
     Preferences,
     Quit,
-    /// A choice from the page menu for the selected bars' barlines, repeats
-    /// and endings. The table's keys reach the system and page breaks.
+    /// A choice from the page menu for the selected bars' barlines, repeats,
+    /// endings and layout. The table's keys reach the system and page breaks.
     Bars(BarChange),
 
     // Only menus and buttons reach these.
@@ -202,6 +204,7 @@ impl Action {
             "cut" => Action::Cut,
             "copy" => Action::Copy,
             "paste" => Action::Paste,
+            "selectAll" => Action::SelectAll,
             "rest" => Action::Rest,
             "head" => Action::Head,
             "stem" => Action::Stem,
@@ -242,6 +245,7 @@ impl Action {
             self,
             Action::Undo
                 | Action::Redo
+                | Action::SelectAll
                 | Action::Save
                 | Action::FileInfo
                 | Action::New
@@ -253,14 +257,23 @@ impl Action {
         )
     }
 
-    /// The keycap labels of the action's first binding, one per key, as
+    /// The binding that menus and hints show for the action: its first one.
+    /// Up and Down move selected bars, so the two moves show theirs.
+    pub fn binding(self) -> Option<&'static Binding> {
+        let keyed = match self {
+            Action::Bars(BarChange::Previous) => Action::Up,
+            Action::Bars(BarChange::Next) => Action::Down,
+            action => action,
+        };
+        table()
+            .find(|(action, _)| *action == keyed)
+            .and_then(|(_, bindings)| bindings.first())
+    }
+
+    /// The keycap labels of the action's binding, one per key, as
     /// `shortcuts.ts` draws them. Empty for an action without a key.
     pub fn keys(self, mac: bool) -> Vec<String> {
-        let Some(binding) = TABLE
-            .iter()
-            .find(|(action, _)| *action == self)
-            .and_then(|(_, bindings)| bindings.first())
-        else {
+        let Some(binding) = self.binding() else {
             return Vec::new();
         };
         let mut keys = Vec::new();

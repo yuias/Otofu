@@ -6,19 +6,23 @@
 //! build; editor state changes an item's `enabled` and `checked` alone, which
 //! is what lets the native side update items in place.
 
+use std::borrow::Cow;
+
 use otofu_engrave::layout::MarkRole;
 use otofu_formats::Format;
 use otofu_model::{
     Arpeggio, Articulation, Barline, Clef, Duration, Key, NoteValue, NoteheadShape, OrnamentKind,
     RollDirection,
 };
-use otofu_session::{BarChange, ChordMark, LineKind, RehearsalStyle, RepeatSign, TypeLine};
+use otofu_session::{
+    BarChange, BarMarks, ChordMark, LineKind, RehearsalStyle, RepeatSign, TypeLine,
+};
 
 use crate::{
-    actions::{self, Action, Binding},
+    actions::{Action, Binding},
     dialogs::new_score::KEYS,
     editor::{CLEFS, DYNAMICS, Editor, HEADS},
-    i18n::Msg,
+    i18n::{Msg, tr},
     prefs::Paper,
 };
 
@@ -79,9 +83,18 @@ fn item(action: Action, text: Msg) -> Item {
         text,
         enabled: true,
         checked: None,
-        accelerator: actions::table()
-            .find(|(candidate, _)| *candidate == action)
-            .and_then(|(_, bindings)| bindings.first()),
+        accelerator: action.binding(),
+    }
+}
+
+impl Item {
+    /// The words of the row: its message, or for a count of bars the number,
+    /// which is the same in every language.
+    pub fn label(&self) -> Cow<'static, str> {
+        match self.action {
+            Action::Bars(BarChange::PerSystem(count)) => count.to_string().into(),
+            _ => tr(self.text).into(),
+        }
     }
 }
 
@@ -163,6 +176,10 @@ impl MenuModel {
                 ..item(Action::Redo, Msg::MenuRedo)
             }),
         ];
+        // Never turned off: a disabled item still takes its key, which a
+        // text field being typed in is owed.
+        edit.push(Entry::Separator);
+        edit.push(Entry::Item(item(Action::SelectAll, Msg::MenuSelectAll)));
         // On macOS the system puts Settings in the application menu.
         if !mac {
             edit.push(Entry::Separator);
@@ -270,6 +287,74 @@ fn clefs(current: Option<Clef>, action: fn(Clef) -> Action) -> Entry {
     })
 }
 
+/// The Layout submenu: what sets where the systems and pages of the selected
+/// bars start.
+fn layout_menu(marks: &BarMarks) -> Entry {
+    let plain = |change, text| Entry::Item(item(Action::Bars(change), text));
+    let tick = |change, text, checked| {
+        Entry::Item(Item {
+            checked: Some(checked),
+            ..item(Action::Bars(change), text)
+        })
+    };
+    let breaks = [
+        marks.takes_break.then(|| {
+            tick(
+                BarChange::SystemBreak,
+                Msg::CtxSystemBreak,
+                marks.system_break,
+            )
+        }),
+        marks
+            .takes_break
+            .then(|| tick(BarChange::PageBreak, Msg::CtxPageBreak, marks.page_break)),
+    ];
+    let moves = [
+        marks
+            .takes_previous
+            .then(|| plain(BarChange::Previous, Msg::CtxMovePrevious)),
+        marks
+            .takes_next
+            .then(|| plain(BarChange::Next, Msg::CtxMoveNext)),
+    ];
+    let counts = Entry::Submenu(Menu {
+        kind: Kind::Plain(Msg::CtxPerSystem),
+        entries: (1..=8)
+            .map(|count| plain(BarChange::PerSystem(count), Msg::CtxPerSystem))
+            .collect(),
+    });
+    let kept = [
+        Some(tick(
+            BarChange::OneSystem,
+            Msg::CtxOneSystem,
+            marks.one_system,
+        )),
+        Some(counts),
+    ];
+    let cleared = [
+        marks
+            .clears_breaks
+            .then(|| plain(BarChange::ClearBreaks, Msg::CtxClearBreaks)),
+        None,
+    ];
+
+    let mut entries = Vec::new();
+    for group in [breaks, moves, kept, cleared] {
+        let mut group = group.into_iter().flatten().peekable();
+        if group.peek().is_none() {
+            continue;
+        }
+        if !entries.is_empty() {
+            entries.push(Entry::Separator);
+        }
+        entries.extend(group);
+    }
+    Entry::Submenu(Menu {
+        kind: Kind::Plain(Msg::CtxLayout),
+        entries,
+    })
+}
+
 /// The Lines submenu: hairpins where notes or rests are held, and each other
 /// line that choosing would do something about. `None` where there is none.
 fn lines(editor: &Editor, hairpins: bool) -> Option<Entry> {
@@ -362,13 +447,13 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                 Action::Bars(BarChange::Clef(clef))
             }));
         }
-        if let Some(key) = marks.key {
+        if let Some(key) = &marks.key {
             signs.push(Entry::Submenu(Menu {
                 kind: Kind::Plain(Msg::CtxKey),
                 entries: KEYS
                     .into_iter()
                     .map(|(fifths, text)| {
-                        choice(BarChange::Key(fifths), text, key == Key::Fifths(fifths))
+                        choice(BarChange::Key(fifths), text, *key == Key::Fifths(fifths))
                     })
                     .collect(),
             }));
@@ -433,6 +518,7 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                     .collect(),
             }));
         }
+        signs.push(layout_menu(&marks));
     }
 
     let mut top = Vec::new();

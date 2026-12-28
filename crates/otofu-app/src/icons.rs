@@ -1,6 +1,7 @@
 //! The icons of `web/src/components/Icon.svelte`, drawn from the same path
 //! data on the same 20-unit grid. Play, Stop and Sounds have no web counterpart,
-//! since the web editor does not play.
+//! since the web editor does not play; the three signs of breaks are drawn over
+//! the page.
 //!
 //! Each icon is rasterised by tiny-skia at device pixel size into a white
 //! coverage texture and tinted with the ink, so one texture serves every
@@ -53,6 +54,12 @@ pub enum Icon {
     Sounds,
     Up,
     Close,
+    /// A system ends here at a break.
+    SystemBreak,
+    /// The same for a page.
+    PageBreak,
+    /// A system's bars are held on it.
+    Kept,
 }
 
 /// One part of an icon.
@@ -69,7 +76,7 @@ enum Part {
 use Part::{Disc, Head, Stroke as Line};
 
 impl Icon {
-    pub const ALL: [Icon; 33] = [
+    pub const ALL: [Icon; 36] = [
         Icon::Undo,
         Icon::Redo,
         Icon::Left,
@@ -103,6 +110,9 @@ impl Icon {
         Icon::Sounds,
         Icon::Up,
         Icon::Close,
+        Icon::SystemBreak,
+        Icon::PageBreak,
+        Icon::Kept,
     ];
 
     /// The name the web editor gives the icon.
@@ -141,6 +151,9 @@ impl Icon {
             Icon::Sounds => "sounds",
             Icon::Up => "up",
             Icon::Close => "close",
+            Icon::SystemBreak => "system-break",
+            Icon::PageBreak => "page-break",
+            Icon::Kept => "kept",
         }
     }
 
@@ -161,6 +174,18 @@ impl Icon {
             Icon::Down => &[Line("M6 8l4 4 4-4", STROKE)],
             Icon::Up => &[Line("M6 12l4-4 4 4", STROKE)],
             Icon::Close => &[Line("M6 6l8 8M14 6l-8 8", STROKE)],
+            // A return arrow.
+            Icon::SystemBreak => &[Line(
+                "M16 4v5a3 3 0 0 1-3 3H4.5M8 8.5 4.5 12 8 15.5",
+                STROKE,
+            )],
+            // A return arrow in a page.
+            Icon::PageBreak => &[
+                Line("M3.5 2.5h9l4 4v11h-13z", STROKE),
+                Line("M13 8v4H7.5M9.5 10l-2 2 2 2", STROKE),
+            ],
+            // A padlock.
+            Icon::Kept => &[Line("M4.5 9h11v8h-11zM7 9V6.5a3 3 0 0 1 6 0V9", STROKE)],
             Icon::Select => &[Line("M5.5 3.5 15 9.2l-4.3 1.1-2.2 4.2z", STROKE)],
             Icon::Enter => &[
                 Line("M4 16l.9-3.6 8.3-8.3 2.7 2.7-8.3 8.3z", STROKE),

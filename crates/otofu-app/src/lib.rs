@@ -61,7 +61,7 @@ use i18n::{Msg, tr, trf};
 use menu::MenuModel;
 use otofu_audio::Output;
 use otofu_midi_input::{Heard, Input};
-use otofu_session::MarkChange;
+use otofu_session::{BarChange, MarkChange};
 use page::PageView;
 use playback::Playback;
 use prefs::Prefs;
@@ -188,6 +188,8 @@ pub struct App {
     /// The text comes back as an event in a later frame, perhaps before
     /// `popup_open` has noticed that the menu closed.
     paste_requested: bool,
+    /// Select All reached a text field: the next frame hands it the key.
+    select_field: bool,
     /// Attached once the window exists, so a test's `App` has none.
     #[cfg(any(target_os = "macos", windows))]
     menu: Option<menu_native::NativeMenu>,
@@ -224,6 +226,7 @@ impl App {
             save_panel: Box::new(system_save_panel),
             popup_open: false,
             paste_requested: false,
+            select_field: false,
             #[cfg(any(target_os = "macos", windows))]
             menu: None,
             #[cfg(any(target_os = "macos", windows))]
@@ -694,6 +697,14 @@ impl App {
     /// The one path every action takes into the editor, whether it came from a
     /// key, a menu or a button.
     pub fn perform(&mut self, ctx: &egui::Context, action: Action) {
+        // The menu bar takes the key before egui sees it, so a field being
+        // typed in is handed it in the next pass over the input, with its text
+        // left uncommitted.
+        if action == Action::SelectAll && ctx.text_edit_focused() {
+            self.select_field = true;
+            ctx.request_repaint();
+            return;
+        }
         // A menu item or accelerator can arrive while a title is being typed
         // over. The text is the document's by then, so Save writes it and Undo
         // takes it back as one step. Escape is the field's own: egui drops the
@@ -865,7 +876,8 @@ impl eframe::App for App {
             // Drained even while asking, so that clicks made before the prompt
             // do not run after it.
             for action in menu.events() {
-                if !asking {
+                // Select All is a text field's too, a dialog's included.
+                if !asking || action == Action::SelectAll && ctx.text_edit_focused() {
                     self.perform(ctx, action);
                 }
             }
@@ -886,8 +898,29 @@ impl eframe::App for App {
                 actions.retain(|action| matches!(action, Action::Play | Action::PlayFromStart));
             }
             for action in actions {
+                // Enter is struck too easily while entering to set a break
+                // there; the page menu's items still do.
+                if self.editor.entering()
+                    && matches!(
+                        action,
+                        Action::Bars(BarChange::SystemBreak | BarChange::PageBreak)
+                    )
+                {
+                    continue;
+                }
                 self.perform(ctx, action);
             }
+        }
+        if std::mem::take(&mut self.select_field) {
+            ctx.input_mut(|input| {
+                input.events.push(egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: Some(egui::Key::A),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                });
+            });
         }
         // A paste the menu asked for is let through although the menu was
         // open when it was asked.

@@ -15,8 +15,8 @@ use otofu_model::{
 };
 use otofu_playback::Moment;
 use otofu_session::{
-    Bar, BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, EntryMode,
-    GraceRefusal, Graced, HeldBars, KeyEntry, KeyEvent, Leave as TypeLeave, LengthKey,
+    Bar, BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, BreakSign, CaretLine, Changed,
+    EntryMode, GraceRefusal, Graced, HeldBars, KeyEntry, KeyEvent, Leave as TypeLeave, LengthKey,
     LengthRefusal, LengthStep, Lengths, LineGrip, LineKind, LineStop, MarkChange, Marked, PartEdit,
     PartRefusal, PartsDone, PlaceMarks, Pressed, Reading, RhythmRefusal, StaffText, TempoText,
     TextKind, Toward, TypeLine, TypePlace, TypeSpot, With,
@@ -405,6 +405,9 @@ pub struct Editor {
     /// Where the page should scroll to once it is next drawn, in staff
     /// spaces: the entry that navigation moved the selection to.
     reveal: Option<Rect>,
+    /// The selected bars on the page shown, after a command that moved
+    /// systems: the page scrolls where the window holds none of them.
+    reveal_bars: Vec<Rect>,
     /// Whether a click puts a note in rather than selecting.
     entering: bool,
     /// Whether a click pushes what is there along or writes over it.
@@ -481,6 +484,7 @@ impl Editor {
             hovered_bar: None,
             status,
             reveal: None,
+            reveal_bars: Vec::new(),
             entering: false,
             mode: EntryMode::Insert,
             value: NoteValue::Quarter,
@@ -2665,6 +2669,60 @@ impl Editor {
         self.refit();
     }
 
+    /// Selects every bar on every staff shown.
+    fn select_all(&mut self) {
+        let session = self.doc.session();
+        let Some(range) = session.all_bars() else {
+            return;
+        };
+        let Some(held) = session.bars_held(&range) else {
+            return;
+        };
+        self.touched();
+        // As a click on the top staff's line would pick them.
+        let staff = Source::new(held.staves.0);
+        self.picks = vec![Pick {
+            bars: Some(PickedBars { range, held }),
+            ..self.pick(staff, MarkRole::StaffLine)
+        }];
+        self.describe();
+    }
+
+    /// After a command that moved systems: turns to the selected bars where the
+    /// page shown has none of them left, and has them scrolled into view where
+    /// the window shows none.
+    fn follow_bars(&mut self) {
+        let Some(range) = self.bars().map(|bars| bars.range) else {
+            return;
+        };
+        if self.picked_bars().is_empty() {
+            let session = self.doc.session();
+            let page =
+                (0..session.page_count()).find(|&page| !session.bars_in(page, &range).is_empty());
+            let Some(page) = page else { return };
+            self.show(page);
+        }
+        self.reveal_bars = self
+            .picked_bars()
+            .iter()
+            .map(|bar| Rect::new(bar.left, bar.top, bar.right, bar.bottom))
+            .collect();
+    }
+
+    /// The bars to keep in view once the page is next drawn, in staff spaces.
+    pub fn take_reveal_bars(&mut self) -> Vec<Rect> {
+        std::mem::take(&mut self.reveal_bars)
+    }
+
+    /// The signs of the breaks on the page shown, which show while bars are
+    /// selected.
+    pub fn break_signs(&self) -> Vec<BreakSign> {
+        match self.bars() {
+            Some(_) => self.doc.session().breaks_on(self.index),
+            None => Vec::new(),
+        }
+    }
+
     /// Applies what a command on bars made and selects the bars it names, or
     /// says why there was nothing to apply.
     fn apply_bars(&mut self, edit: Result<BarEdit, BarRefusal>) -> Option<Changed> {
@@ -3063,12 +3121,33 @@ impl Editor {
                 };
                 self.apply_bars(edit)
             }
-            // As in the web, entry takes no break.
-            Action::Bars(BarChange::SystemBreak | BarChange::PageBreak) if self.entering => None,
             Action::Bars(change) if self.bars().is_some() => {
                 let range = self.bars().expect("guarded").range;
                 let edit = self.doc.session().change_bars(&range, change);
-                self.apply_bars(edit)
+                let changed = self.apply_bars(edit);
+                let moves = matches!(
+                    change,
+                    BarChange::SystemBreak
+                        | BarChange::PageBreak
+                        | BarChange::Previous
+                        | BarChange::Next
+                        | BarChange::OneSystem
+                        | BarChange::PerSystem(_)
+                        | BarChange::ClearBreaks
+                );
+                if moves && let Some(changed) = changed {
+                    // Settled first, so that the bars are looked for on the
+                    // pages the command made.
+                    let redraw = self.settle(&changed);
+                    self.follow_bars();
+                    return if redraw { Effect::Redraw } else { Effect::None };
+                }
+                changed
+            }
+            // Entry has no selection of bars of its own, as a sweep there has none.
+            Action::SelectAll if !self.entering => {
+                self.select_all();
+                None
             }
             Action::TimeSignature if self.bars().is_some() => return Effect::TimeSignature,
             Action::ClefHere(clef) => {

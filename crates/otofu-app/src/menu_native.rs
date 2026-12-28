@@ -92,7 +92,7 @@ fn submenu(menu: &menu::Menu, native: &mut NativeMenu) -> Submenu {
                     Some(checked) => {
                         let built_item = CheckMenuItem::with_id(
                             id,
-                            tr(item.text),
+                            item.label(),
                             item.enabled,
                             checked,
                             accelerator,
@@ -102,7 +102,7 @@ fn submenu(menu: &menu::Menu, native: &mut NativeMenu) -> Submenu {
                     }
                     None => {
                         let built_item =
-                            MenuItem::with_id(id, tr(item.text), item.enabled, accelerator);
+                            MenuItem::with_id(id, item.label(), item.enabled, accelerator);
                         native.handles.push(Handle::Plain(built_item.clone()));
                         built.append(&built_item)
                     }
@@ -206,8 +206,8 @@ impl NativeMenu {
     pub fn relabel(&self, model: &MenuModel) {
         for (item, handle) in model.items().iter().zip(&self.handles) {
             match handle {
-                Handle::Plain(native) => native.set_text(tr(item.text)),
-                Handle::Check(native) => native.set_text(tr(item.text)),
+                Handle::Plain(native) => native.set_text(item.label()),
+                Handle::Check(native) => native.set_text(item.label()),
             }
         }
         for (native, text) in &self.titled {
