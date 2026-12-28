@@ -16863,3 +16863,236 @@ fn a_part_follows_its_own_breaks_and_no_one_else_does() {
     never.parts[0].staves[0].measures[2].system_break = Some(Break::Never);
     assert_eq!(bars_drawn(&never, &font, &opts), one_line);
 }
+
+/// A piano and a cello over eight bars, two to a system. Each of `switches` is
+/// a bar of the piano, counted from 0, that states a change of instrument, with
+/// that short name.
+fn switched_score(switches: &[(usize, Option<&str>)]) -> Score {
+    let staff = || {
+        let measures = (1..=8).map(|number| {
+            let mut measure = Measure::new(number);
+            if number == 1 {
+                measure.attributes.clef = Some(Clef::TREBLE);
+                measure.attributes.time = Some(TimeSignature::new(4, 4));
+            } else if number % 2 == 1 {
+                measure.system_break = Some(Break::System);
+            }
+            let mut voice = Voice::new(1);
+            voice.events.push(note(Step::B, 4, NoteValue::Whole));
+            measure.voices.push(voice);
+            measure
+        });
+        Staff::new(measures.collect())
+    };
+    let named = |name: &str, short: &str, staves: Vec<Staff>| Part {
+        source_id: name.into(),
+        name: Some(name.into()),
+        abbreviation: Some(short.into()),
+        staves,
+        ..Part::default()
+    };
+    let mut score = Score {
+        parts: vec![
+            named("Piano", "Pno.", vec![staff(), staff()]),
+            named("Cello", "Vc.", vec![staff()]),
+        ],
+        ..Score::default()
+    };
+    for staff in &mut score.parts[0].staves {
+        for &(bar, short) in switches {
+            staff.measures[bar].attributes.switch = Some(otofu_model::InstrumentSwitch {
+                short: short.map(str::to_owned),
+                ..Default::default()
+            });
+        }
+    }
+    score.assign_ids();
+    score
+}
+
+fn switch_options() -> EngraveOptions {
+    let mut opts = options();
+    opts.part_names.show = PartNames::Always;
+    opts
+}
+
+/// The part names beside each system, with what each names.
+fn names_by_system(score: &Score, font: &SmuflFont) -> Vec<Vec<(Source, String)>> {
+    engrave(score, font, &NominalText, &switch_options())
+        .pages
+        .iter()
+        .flat_map(|page| &page.systems)
+        .map(|system| {
+            system
+                .marks()
+                .filter_map(|mark| match (&mark.kind, mark.source) {
+                    (MarkKind::Text(text), Some(source)) if text.role == MarkRole::PartName => {
+                        Some((source, text.content.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn switch_names_the_systems_under_it() {
+    let font = font_or_skip!();
+    // One change inside the second system, which keeps the name it opened
+    // under, and one at the head of the fourth.
+    let score = switched_score(&[(3, Some("Cel.")), (6, Some("Hpd."))]);
+    let (piano, cello) = (score.parts[0].id, score.parts[1].id);
+    let stated = |bar: usize| score.parts[0].staves[0].measures[bar].id;
+    let short = |id: Id, text: &str| (Source::nth(id, Part::ABBREVIATION), text.to_owned());
+
+    assert_eq!(
+        names_by_system(&score, &font),
+        [
+            vec![
+                (Source::nth(piano, Part::NAME), "Piano".to_owned()),
+                (Source::nth(cello, Part::NAME), "Cello".to_owned()),
+            ],
+            vec![short(piano, "Pno."), short(cello, "Vc.")],
+            // The two staves of the piano share the one name, which is that of
+            // the first staff's measure.
+            vec![short(stated(3), "Cel."), short(cello, "Vc.")],
+            vec![short(stated(6), "Hpd."), short(cello, "Vc.")],
+        ]
+    );
+}
+
+#[test]
+fn switch_widens_the_indent_for_its_name() {
+    let font = font_or_skip!();
+    let lefts = |score: &Score| -> Vec<f32> {
+        engrave(score, &font, &NominalText, &switch_options())
+            .pages
+            .iter()
+            .flat_map(|page| &page.systems)
+            .map(|system| system.left)
+            .collect()
+    };
+    let long = "Contrabass Clarinet";
+    let plain = lefts(&switched_score(&[]));
+    let switched = lefts(&switched_score(&[(6, Some(long))]));
+    let mut renamed = switched_score(&[]);
+    renamed.parts[0].abbreviation = Some(long.into());
+
+    // Every later system makes the room, those before the change included,
+    // as it would for a part that had the long name from the start.
+    assert!(switched[1] > plain[1], "{switched:?} {plain:?}");
+    assert_eq!(switched, lefts(&renamed));
+    // The widest name counts, not the last one.
+    assert_eq!(lefts(&switched_score(&[(2, Some("P."))])), plain);
+    assert_eq!(
+        lefts(&switched_score(&[(2, Some(long)), (6, Some("P."))])),
+        switched
+    );
+
+    // A name that is not printed takes no room.
+    let mut hidden = switched_score(&[]);
+    hidden.parts[0].print_abbreviation = false;
+    let mut hidden_switched = switched_score(&[(6, Some(long))]);
+    hidden_switched.parts[0].print_abbreviation = false;
+    assert_eq!(lefts(&hidden_switched), lefts(&hidden));
+}
+
+#[test]
+fn switch_without_a_short_name_keeps_the_parts() {
+    let font = font_or_skip!();
+    // What stands beside the piano on each system after the first.
+    let later = |score: &Score| -> Vec<Vec<(Source, String)>> {
+        names_by_system(score, &font)[1..]
+            .iter()
+            .map(|names| {
+                let mut names = names.clone();
+                names.retain(|(_, text)| text != "Vc.");
+                names
+            })
+            .collect()
+    };
+    let score = switched_score(&[(2, Some("Cel.")), (4, None), (6, Some(""))]);
+    let piano = score.parts[0].id;
+    let stated = |bar: usize| score.parts[0].staves[0].measures[bar].id;
+    let short = |id: Id, text: &str| vec![(Source::nth(id, Part::ABBREVIATION), text.to_owned())];
+    // The part's own name under a change is still that change's to retype.
+    assert_eq!(
+        later(&score),
+        [
+            short(stated(2), "Cel."),
+            short(stated(4), "Pno."),
+            Vec::new()
+        ]
+    );
+
+    // A part that prints no short name prints none under a change either.
+    let mut unnamed = switched_score(&[(2, Some("Cel."))]);
+    unnamed.parts[0].abbreviation = None;
+    assert_eq!(later(&unnamed), vec![Vec::new(); 3]);
+    let mut hidden = switched_score(&[(2, Some("Cel."))]);
+    hidden.parts[0].print_abbreviation = false;
+    assert_eq!(later(&hidden), vec![Vec::new(); 3]);
+
+    // A part view prints no names beside its systems, a change or not.
+    let view = switch_options().for_part(piano);
+    let layout = engrave(&score, &font, &NominalText, &view);
+    assert!(
+        layout
+            .pages
+            .iter()
+            .flat_map(|page| &page.systems)
+            .flat_map(|system| system.marks())
+            .all(|mark| mark.role() != MarkRole::PartName)
+    );
+}
+
+#[test]
+fn switch_parts_a_gathered_rest() {
+    let font = font_or_skip!();
+    let mut score = switched_score(&[(4, None)]);
+    let staves = score.parts.iter_mut().flat_map(|part| &mut part.staves);
+    for measure in staves.flat_map(|staff| &mut staff.measures) {
+        measure.system_break = None;
+        measure.voices[0].events = vec![Event::Rest(Rest::new(Duration::Measure))];
+    }
+    score.assign_ids();
+    let opts = switch_options();
+    assert!(opts.rests.consolidate, "premise: rests are gathered");
+    // The first measure of each bar or gathered rest that is drawn.
+    let drawn = |opts: &EngraveOptions| -> Vec<usize> {
+        engrave(&score, &font, &NominalText, opts)
+            .pages
+            .iter()
+            .flat_map(|page| &page.systems)
+            .flat_map(|system| &system.staves[0].measures)
+            .map(|measure| measure.index)
+            .collect()
+    };
+
+    assert_eq!(drawn(&opts), [0, 4]);
+    // A view of the other part has no change to show.
+    assert_eq!(drawn(&opts.for_part(score.parts[1].id)), [0]);
+}
+
+#[test]
+fn switch_key_is_announced_at_a_break() {
+    let font = font_or_skip!();
+    let mut score = switched_score(&[(2, Some("Cel."))]);
+    for staff in &mut score.parts[0].staves {
+        staff.measures[2].attributes.key = Some(Key::Fifths(2));
+    }
+    let stated = score.parts[0].staves[0].measures[2].id;
+    let layout = engrave(&score, &font, &NominalText, &switch_options());
+    let first = &layout.pages[0].systems[0];
+
+    // The sharps at the end of the system before belong to the bar they
+    // announce.
+    let sharps = first
+        .marks()
+        .filter(|mark| {
+            mark.role() == MarkRole::KeySignature && mark.source == Some(Source::new(stated))
+        })
+        .count();
+    assert_eq!(sharps, 2);
+}

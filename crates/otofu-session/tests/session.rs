@@ -8,13 +8,14 @@ use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{Clearance, EngraveOptions, HideEmptyStaves, Layout, Parts, SystemBreaks};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, BreathShape,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, Break, BreathShape,
     CaesuraShape, Chord, ChordKind, Clef, Command, Direction, DirectionKind, Duration, Enclosure,
     Ensemble, Event, Fermata, FermataShape, Fingering, Grace, GroupSymbol, Hairpin, Harmony,
-    HarmonyNote, Id, Instrument, Key, Located, Lyric, LyricAlign, Measure, NameLanguage, Note,
-    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch,
-    Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
-    TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
+    HarmonyNote, Id, Instrument, InstrumentSwitch, Key, Located, Lyric, LyricAlign, Measure,
+    NameLanguage, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part,
+    PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff,
+    StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
+    VoiceRef,
 };
 use otofu_session::parts::rules;
 use otofu_session::{
@@ -12162,4 +12163,148 @@ fn new_names_come_in_the_language_asked() {
         };
         assert_eq!(part_names(&settings.document().score), expected);
     }
+}
+
+#[test]
+fn a_switchs_short_name_is_retyped_alone() {
+    let font = font_or_skip!();
+    let mut score = two_parts();
+    score.parts[0].abbreviation = Some("Cl.".to_owned());
+    score.parts[1].abbreviation = Some("Vc.".to_owned());
+    // Three bars, a system to each, and a second staff for the first part.
+    let resting = |number: u32| {
+        let mut measure = Measure::new(number);
+        measure.system_break = (number > 1).then_some(Break::System);
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Rest(Rest::new(Duration::Measure)));
+        measure.voices.push(voice);
+        measure
+    };
+    for staff in score.parts.iter_mut().flat_map(|part| &mut part.staves) {
+        staff.measures.extend((2..=3).map(resting));
+    }
+    score.parts[0]
+        .staves
+        .push(Staff::new((1..=3).map(resting).collect()));
+    // Another instrument from the second bar, and one without a short name of
+    // its own from the third.
+    for staff in &mut score.parts[0].staves {
+        for (bar, short) in [(1, Some("A Cl.")), (2, None)] {
+            staff.measures[bar].attributes.switch = Some(InstrumentSwitch {
+                short: short.map(str::to_owned),
+                ..InstrumentSwitch::default()
+            });
+        }
+    }
+    score.parts[0].staves[1].measures[1].attributes.clef = Some(Clef::BASS);
+    score.assign_ids();
+    let clarinet = score.parts[0].id;
+    let stated = score.parts[0].staves[0].measures[1].id;
+    let unnamed = score.parts[0].staves[0].measures[2].id;
+    let mut session = opened(score, font);
+    let before = serde_json::to_string(session.score()).unwrap();
+
+    // The names beside each system.
+    let names = |session: &Session| -> Vec<Vec<String>> {
+        session
+            .layout()
+            .pages
+            .iter()
+            .flat_map(|page| &page.systems)
+            .map(|system| {
+                system
+                    .marks
+                    .iter()
+                    .filter_map(|mark| match &mark.kind {
+                        MarkKind::Text(text) if text.role == MarkRole::PartName => {
+                            Some(text.content.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let later = |session: &Session| names(session)[1..].concat();
+    assert_eq!(later(&session), ["A Cl.", "Vc.", "Cl.", "Vc."]);
+
+    // A click on the name answers for the measure that states the change.
+    let (mark, text) = session.layout().pages[0].systems[1]
+        .marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.content == "A Cl." => Some((mark, text)),
+            _ => None,
+        })
+        .expect("the name is drawn");
+    let source = Source::nth(stated, Part::ABBREVIATION);
+    assert_eq!(mark.source, Some(source));
+    let inside = Point::new(text.position.x - 0.5, text.position.y - 0.5);
+    let target = session.hit(0, inside, 1.0).expect("the name is clickable");
+    assert_eq!((target.source, target.role), (source, MarkRole::PartName));
+    // It is a name, not the bar it belongs to.
+    assert_eq!(session.type_at(source, MarkRole::PartName), None);
+    assert_eq!(session.held(&[stated]), Default::default());
+    assert!(
+        session
+            .erasure(&[(source, MarkRole::PartName)])
+            .is_none_or(|erasure| erasure.commands.is_empty())
+    );
+
+    let wording = |session: &Session, id| {
+        let held = session.wording(id, Part::ABBREVIATION, MarkRole::PartName);
+        held.map(str::to_owned)
+    };
+    let retype = |session: &Session, id, text| {
+        session
+            .rewording(id, Part::ABBREVIATION, MarkRole::PartName, text)
+            .expect("a name is text")
+    };
+    assert_eq!(wording(&session, stated).as_deref(), Some("A Cl."));
+    assert_eq!(retype(&session, stated, "A Cl."), Vec::new());
+    // Without a name of its own, the part's is what stands there.
+    let third = session.layout().pages[0].systems[2]
+        .marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.content == "Cl." => mark.source,
+            _ => None,
+        });
+    assert_eq!(third, Some(Source::nth(unnamed, Part::ABBREVIATION)));
+    assert_eq!(wording(&session, unnamed).as_deref(), Some("Cl."));
+    assert_eq!(retype(&session, unnamed, "Cl."), Vec::new());
+    let commands = retype(&session, unnamed, "C.");
+    session.apply(commands).expect("accepted");
+    assert_eq!(later(&session), ["A Cl.", "Vc.", "C.", "Vc."]);
+    assert_eq!(
+        session.score().parts[0].abbreviation.as_deref(),
+        Some("Cl.")
+    );
+    session.undo().expect("one step");
+    assert_eq!(serde_json::to_string(session.score()).unwrap(), before);
+
+    let commands = retype(&session, stated, "Basset");
+    session.apply(commands).expect("accepted");
+    assert_eq!(later(&session), ["Basset", "Vc.", "Cl.", "Vc."]);
+    let part = &session.score().parts[0];
+    assert_eq!(part.abbreviation.as_deref(), Some("Cl."));
+    for staff in &part.staves {
+        let shorts: Vec<_> = staff.measures[1..]
+            .iter()
+            .map(|measure| measure.attributes.switch.as_ref().unwrap().short.as_deref())
+            .collect();
+        assert_eq!(shorts, [Some("Basset"), None]);
+    }
+    assert_eq!(part.staves[1].measures[1].attributes.clef, Some(Clef::BASS));
+    assert_eq!(part.staves[0].measures[1].attributes.clef, None);
+    assert_eq!(part.id, clarinet);
+    session.undo().expect("one step");
+    assert_eq!(serde_json::to_string(session.score()).unwrap(), before);
+
+    // Emptied, it is no longer drawn, as with the part's own.
+    let commands = retype(&session, stated, "");
+    session.apply(commands).expect("accepted");
+    assert_eq!(later(&session), ["Vc.", "Cl.", "Vc."]);
+    session.undo().expect("one step");
+    assert_eq!(serde_json::to_string(session.score()).unwrap(), before);
 }

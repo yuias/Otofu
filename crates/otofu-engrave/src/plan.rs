@@ -4982,11 +4982,12 @@ fn plan_measures(
 /// written as a whole rest, and drawing a bar over one measure says less than
 /// the rest it would replace.
 ///
-/// The run stops at anything a reader has to be shown — a change of clef, key
-/// or metre, a barline that is not a plain one, an ending, a direction — since
-/// a gathered rest has nowhere to put it. That holds even where the source
-/// declared the length itself: a key change inside a declared run is a source
-/// contradicting itself, and the change is the half a reader cannot do without.
+/// The run stops at anything a reader has to be shown — a change of clef, key,
+/// metre or instrument, a barline that is not a plain one, an ending, a
+/// direction — since a gathered rest has nowhere to put it. That holds even
+/// where the source declared the length itself: a key change inside a
+/// declared run is a source contradicting itself, and the change is the half a
+/// reader cannot do without.
 ///
 /// The exception is the run's first measure, whose directions (tempo, a
 /// dynamic, a rehearsal mark) are drawn at the start of the gathered rest; a
@@ -5026,11 +5027,12 @@ fn silent_run(score: &Score, staves: &[StaffKey], index: usize, forced: &[bool])
                         time,
                         key_hidden: _,
                         time_hidden: _,
-                        switch: _,
+                        switch,
                     } = &measure.attributes;
                     clef.is_none()
                         && key.is_none()
                         && time.is_none()
+                        && switch.is_none()
                         && measure.left_barline.is_none()
                 })
             }) && staves.iter().all(|key| {
@@ -8076,9 +8078,9 @@ fn plan_indents(
     // that a name beside a deeply nested staff is what widens the indent.
     // Furniture alone does not: a bracket stands left of the systemic barline
     // and into the margin, which is where a reader expects it.
-    let room = |is_first: bool| {
+    let room = |is_first: bool, first: usize| {
         let (labels, reach) = plan_labels(
-            score, staves, staves, offsets, metrics, options, is_first, several,
+            score, staves, staves, offsets, metrics, options, is_first, first, several,
         );
         if labels.is_empty() {
             0.0
@@ -8086,9 +8088,23 @@ fn plan_indents(
             reach.into_iter().fold(0.0f32, f32::max) + options.part_names.gap
         }
     };
+    // The breaks are not known yet, so later systems get room for the widest
+    // names any of them can open with. Names change only where a stretch of
+    // one instrument starts.
+    let mut starts: Vec<usize> = staves
+        .iter()
+        .filter_map(|key| score.parts.get(key.part))
+        .flat_map(|part| part.stretches())
+        .map(|(measures, _)| measures.start)
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
     Indents {
-        first: room(true).max(options.part_names.first_indent),
-        rest: room(false),
+        first: room(true, 0).max(options.part_names.first_indent),
+        rest: starts
+            .into_iter()
+            .map(|first| room(false, first))
+            .fold(0.0, f32::max),
     }
 }
 
@@ -9238,6 +9254,7 @@ fn emit_system(
         options,
         top,
         is_first,
+        plans.first().map_or(0, |plan| plan.index),
         several,
     );
     emit_measure_numbers(
@@ -9370,6 +9387,9 @@ struct Label {
 /// still names it where the score as a whole has more than one part, the
 /// same way a lone visible instrument in a full orchestra score keeps its
 /// name.
+///
+/// `first` is the measure the system opens with: past the first system, a part
+/// that another instrument takes there prints that switch's short name.
 #[allow(clippy::too_many_arguments)]
 fn plan_labels(
     score: &Score,
@@ -9379,6 +9399,7 @@ fn plan_labels(
     metrics: &Metrics,
     options: &EngraveOptions,
     is_first: bool,
+    first: usize,
     several: bool,
 ) -> (Vec<Label>, Vec<f32>) {
     let style = options.part_names;
@@ -9433,8 +9454,8 @@ fn plan_labels(
         let named = score.parts.get(part);
         // A name the source does not print counts as absent; `written` never
         // falls back to the other name, so a hidden one cannot leak through.
-        let text = named.and_then(|part| {
-            written(
+        let label = named.and_then(|part| {
+            let own = written(
                 &part
                     .name_display
                     .clone()
@@ -9445,7 +9466,22 @@ fn plan_labels(
                     .clone()
                     .or_else(|| part.abbreviation.clone())
                     .filter(|_| part.print_abbreviation),
-            )
+            )?;
+            // A switch's name stands only where the part prints a short one.
+            // What stands under a switch belongs to the measure that states
+            // it, also where that is the part's own name, so that retyping it
+            // leaves the systems of the other instruments alone.
+            if !is_first
+                && let Some((measures, Some(switch))) = part
+                    .stretches()
+                    .into_iter()
+                    .rfind(|(measures, _)| measures.start <= first)
+            {
+                let stated = part.staves.first()?.measures.get(measures.start)?.id;
+                let short = switch.short.clone().unwrap_or(own);
+                return (!short.is_empty()).then_some((stated, short));
+            }
+            Some((part.id, own))
         });
         // A group of this part alone only tells apart the players who share
         // its staff, so its label stands beside the part's name, nearer the
@@ -9482,7 +9518,7 @@ fn plan_labels(
             );
             out += width + metrics.text.width(" ", false, false) * style.size;
         }
-        if let (Some(text), Some(owner)) = (text, named.map(|part| part.id)) {
+        if let Some((owner, text)) = label {
             write(
                 &mut labels,
                 &mut reach,
@@ -9678,13 +9714,14 @@ fn emit_labels(
     options: &EngraveOptions,
     top: f32,
     is_first: bool,
+    first: usize,
     several: bool,
 ) {
     let size = options.part_names.size;
     let left = system.left;
     let mut marks = Marks::new(&mut system.marks);
     for label in plan_labels(
-        score, staves, unfiltered, offsets, metrics, options, is_first, several,
+        score, staves, unfiltered, offsets, metrics, options, is_first, first, several,
     )
     .0
     {

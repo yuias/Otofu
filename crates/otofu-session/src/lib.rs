@@ -1648,6 +1648,8 @@ impl Session {
     /// a part's name that the source hides, which is printed. A part's name set
     /// to anything else is printed as typed, and the part keeps the instrument
     /// that its names said, see [`Score::instrument_of`].
+    /// The short name under a change of instrument is retyped alone; empty
+    /// text prints none there, not the part's own.
     /// Blank words or rehearsal mark take the direction off, since kept they
     /// would be a mark nobody can see or click. A rehearsal mark goes as
     /// [`Session::erasure`] takes it off.
@@ -1683,6 +1685,25 @@ impl Session {
                         part: part.id,
                         label,
                     }
+                }
+                Located::Measure { part, measure, .. } => {
+                    if text == self.wording(id, nth, role).unwrap_or_default() {
+                        return Some(Vec::new());
+                    }
+                    // Every staff states the switch, beside a clef and a key
+                    // of its own. Empty text is kept, since `None` would
+                    // bring back the part's name.
+                    let staves = &self.score.parts.get(part)?.staves;
+                    let commands = staves.iter().filter_map(|staff| {
+                        let held = staff.measures.get(measure)?;
+                        let mut attributes = held.attributes.clone();
+                        attributes.switch.as_mut()?.short = Some(text.to_owned());
+                        Some(Command::SetAttributes {
+                            measure: held.id,
+                            attributes,
+                        })
+                    });
+                    return Some(commands.collect());
                 }
                 Located::Group { group } => {
                     let group = self.score.groups.get(group)?;
@@ -3015,6 +3036,21 @@ impl Session {
                 Located::Group { group } => {
                     let group = self.score.groups.get(group)?;
                     Written::Label(label(&group.name, &group.abbreviation, nth))
+                }
+                // A short name printed under a change of instrument.
+                Located::Measure {
+                    part,
+                    staff,
+                    measure,
+                } if role == MarkRole::PartName && nth == Part::ABBREVIATION => {
+                    let part = self.score.parts.get(part)?;
+                    let held = part.staves.get(staff)?.measures.get(measure)?;
+                    let switch = held.attributes.switch.as_ref()?;
+                    // Without one of its own, the part's is what is printed.
+                    Written::Label(match switch.short {
+                        Some(_) => &switch.short,
+                        None => parts::field_text(part, true),
+                    })
                 }
                 _ => return None,
             },

@@ -1979,7 +1979,8 @@ pub struct InstrumentSwitch {
     /// From written to sounding; `None` at concert pitch, not "as before".
     #[serde(default)]
     pub transpose: Option<Transpose>,
-    /// Beside the systems that start under it; `None`: the part's own short name.
+    /// Beside the systems that start under it; `None`: the part's own short
+    /// name. Empty: none.
     #[serde(default)]
     pub short: Option<String>,
 }
