@@ -31,7 +31,8 @@ caches it under `project.inlang/`.
 | `pnpm run wasm` | Build the engine bindings (`../scripts/build-wasm.sh`) |
 | `pnpm run deploy` | `wasm`, `build`, then `wrangler deploy` |
 
-Deployment is described in the [top-level README](../README.md#deploy).
+Deployment is described in
+[docs/development.md](../docs/development.md#deploy).
 
 ## Layout
 

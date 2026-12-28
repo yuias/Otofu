@@ -340,4 +340,4 @@ parts share one instrument, each on a MIDI channel of its own, and their drums
 share channel 10.
 
 Every Cargo build of the workspace needs access to the `nod` repository; see
-the requirements in the [README](../README.md).
+[Access to nod](development.md#access-to-nod).
