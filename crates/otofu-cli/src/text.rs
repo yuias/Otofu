@@ -21,7 +21,7 @@ use crate::{
 const ERRORS_AT_ONCE: usize = 20;
 
 /// Printed by `guide`; built in, so that it cannot differ from the program.
-const GUIDE: &str = include_str!("../../../docs/text-form.md");
+const GUIDE: &str = include_str!("../../../docs/skills/otofu-score/text-form.md");
 
 /// How many bars `show` prints when none are asked for, so that a long score
 /// is not read in one go by accident.

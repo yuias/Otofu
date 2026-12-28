@@ -102,7 +102,7 @@ cargo run -p otofu-cli -- save score.musicxml -o score.otofu
 
 `new` makes a piano, or one plain staff with `--instrument treble` or `bass`.
 Other instruments are written in a script for `new --from`; see
-[text-form.md](text-form.md).
+[text-form.md](skills/otofu-score/text-form.md).
 
 ## Instruments
 
