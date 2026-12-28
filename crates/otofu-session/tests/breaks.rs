@@ -1,15 +1,15 @@
 //! System and page breaks put on and taken off selected bars, in the score and
-//! in a part of its own.
+//! in a part of its own, and what other edits make of them.
 
 use otofu_document::Document;
 use otofu_engrave::layout::SystemLayout;
 use otofu_engrave::{EngraveOptions, Parts};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Break, Chord, Command, Duration, Event, Measure, NoteValue, Part, Pitch, Rest, Score, Staff,
-    Step, Voice,
+    Break, Chord, Command, Duration, Event, Id, Instrument, Measure, NameLanguage, NoteValue, Part,
+    Pitch, Rest, Score, Staff, Step, Voice,
 };
-use otofu_session::{BarAt, BarChange, BarMarks, BarRange, Session, View};
+use otofu_session::{BarAt, BarChange, BarMarks, BarRange, PartEdit, Session, View};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -79,22 +79,24 @@ impl Setting {
 /// System break, part break and staff size of one bar.
 type Held = (Option<Break>, Option<Break>, Option<u16>);
 
+/// The bars of one staff, a whole note in each.
+fn measures() -> Vec<Measure> {
+    (1..=BARS as u32)
+        .map(|number| {
+            let mut measure = Measure::new(number);
+            let mut voice = Voice::new(1);
+            voice.events.push(Event::Chord(Chord::single(
+                Pitch::new(Step::C, 0, 5),
+                Duration::new(NoteValue::Whole),
+            )));
+            measure.voices.push(voice);
+            measure
+        })
+        .collect()
+}
+
 /// Two parts of one staff each, a whole note in every bar.
 fn piece() -> Score {
-    let measures = || {
-        (1..=BARS as u32)
-            .map(|number| {
-                let mut measure = Measure::new(number);
-                let mut voice = Voice::new(1);
-                voice.events.push(Event::Chord(Chord::single(
-                    Pitch::new(Step::C, 0, 5),
-                    Duration::new(NoteValue::Whole),
-                )));
-                measure.voices.push(voice);
-                measure
-            })
-            .collect()
-    };
     let mut score = Score {
         parts: (1..=2)
             .map(|at| Part {
@@ -518,5 +520,395 @@ fn a_gathered_rest_counts_as_all_its_bars() {
     assert!(step(&mut session, inside, BarChange::ClearBreaks));
     for bar in [4, 7] {
         assert_eq!(held(&session, bar), setting.written(None), "bar {bar}");
+    }
+}
+
+/// The two fields a break is kept in, each as the view that reads it.
+const FIELDS: [Setting; 2] = [Setting::Unbroken, Setting::Part];
+
+/// Breaks by the bar that holds them.
+type Marks = &'static [(usize, Break)];
+
+/// A session on a score holding `marks` in the field of `setting`.
+fn marked(setting: Setting, font: SmuflFont, marks: Marks) -> Session {
+    opened(setting, font, |score| {
+        for &(bar, kind) in marks {
+            setting.mark_all(score, bar, kind);
+        }
+    })
+}
+
+/// Checks that the score has `len` bars, which hold `marks` in the field of
+/// `setting` and no other break.
+fn assert_breaks(session: &Session, setting: Setting, len: usize, marks: Marks) {
+    assert_eq!(session.score().measure_count(), len);
+    for bar in 0..len {
+        let kind = marks
+            .iter()
+            .find(|&&(at, _)| at == bar)
+            .map(|&(_, kind)| kind);
+        let found = held(session, bar).map(|(system, part, _)| (system, part));
+        let expected = setting
+            .written(kind)
+            .map(|(system, part, _)| (system, part));
+        assert_eq!(found, expected, "{setting:?} bar {bar} of {marks:?}");
+    }
+}
+
+/// Checks that one Undo takes back all that was done since the score read
+/// `before`, and leaves it done.
+fn undoes(session: &mut Session, before: &str) {
+    let after = json(session);
+    assert_ne!(after, before);
+    session.undo().expect("a step to undo");
+    assert_eq!(json(session), before);
+    session.redo().expect("a step to redo");
+    assert_eq!(json(session), after);
+}
+
+fn applied(session: &mut Session, commands: Vec<Command>) {
+    let before = json(session);
+    session.apply(commands).expect("the batch applies");
+    undoes(session, &before);
+}
+
+#[test]
+fn removing_bars_gives_the_bar_after_the_strongest_break() {
+    use Break::{Never, Page, System};
+    // The breaks held, the first and last bar removed, the breaks left.
+    let cases: [(Marks, usize, usize, Marks); 6] = [
+        // Over a `Never` of the bar after.
+        (&[(4, System), (5, Never)], 4, 4, &[(4, System)]),
+        // A page break before the system break of the bar after.
+        (&[(4, Page), (5, System)], 4, 4, &[(4, Page)]),
+        // The strongest of those that go, not the last.
+        (&[(4, Page), (5, System)], 4, 5, &[(4, Page)]),
+        // `Never` is not handed on, and stays where no break lands.
+        (
+            &[(4, System), (5, Never), (6, Never), (7, Never)],
+            5,
+            5,
+            &[(4, System), (5, Never), (6, Never)],
+        ),
+        // The bar that becomes the first holds neither.
+        (&[(1, Page), (2, Never)], 0, 1, &[]),
+        (&[(1, Page)], 0, 0, &[]),
+    ];
+    for setting in FIELDS {
+        for (marks, first, last, left) in cases {
+            let mut session = marked(setting, font_or_skip!(), marks);
+            let chosen = range(setting.part(), first, last);
+            let edit = session.remove_bars(&chosen).expect("some bars stay");
+            applied(&mut session, edit.commands);
+            assert_breaks(&session, setting, BARS - (last + 1 - first), left);
+        }
+    }
+}
+
+/// A kept system from the fifth bar to the seventh, and a line after it.
+const KEPT: Marks = &[
+    (4, Break::System),
+    (5, Break::Never),
+    (6, Break::Never),
+    (7, Break::Page),
+];
+
+fn inserted(setting: Setting, font: SmuflFont, chosen: (usize, usize), after: bool) -> Session {
+    let mut session = marked(setting, font, KEPT);
+    let chosen = range(setting.part(), chosen.0, chosen.1);
+    let edit = session.insert_bars(&chosen, after).expect("drawn");
+    applied(&mut session, edit.commands);
+    session
+}
+
+#[test]
+fn a_bar_put_into_a_kept_system_stays_on_it() {
+    use Break::{Never, Page, System};
+    for setting in FIELDS {
+        let session = inserted(setting, font_or_skip!(), (5, 5), false);
+        let left: Marks = &[(4, System), (5, Never), (6, Never), (7, Never), (8, Page)];
+        assert_breaks(&session, setting, BARS + 1, left);
+
+        let session = inserted(setting, font_or_skip!(), (4, 5), true);
+        let left: Marks = &[
+            (4, System),
+            (5, Never),
+            (6, Never),
+            (7, Never),
+            (8, Never),
+            (9, Page),
+        ];
+        assert_breaks(&session, setting, BARS + 2, left);
+    }
+}
+
+#[test]
+fn bars_put_before_a_line_leave_the_break_where_it_is() {
+    use Break::{Never, Page, System};
+    for setting in FIELDS {
+        // Before the page break, at the end of the kept system.
+        let session = inserted(setting, font_or_skip!(), (6, 6), true);
+        let left: Marks = &[(4, System), (5, Never), (6, Never), (8, Page)];
+        assert_breaks(&session, setting, BARS + 1, left);
+
+        // Before the system break that starts it.
+        let session = inserted(setting, font_or_skip!(), (4, 4), false);
+        let left: Marks = &[(5, System), (6, Never), (7, Never), (8, Page)];
+        assert_breaks(&session, setting, BARS + 1, left);
+    }
+}
+
+#[test]
+fn bars_put_before_the_first_give_it_no_break() {
+    use Break::{Never, System};
+    for setting in FIELDS {
+        let mut session = opened(setting, font_or_skip!(), |score| {
+            setting.mark_all(score, 1, Never);
+            setting.mark_all(score, 2, System);
+            // Moves to the new first bar, by a command of its own.
+            for part in &mut score.parts {
+                part.staves[0].measures[0].staff_size = Some(9000);
+            }
+        });
+        let chosen = range(setting.part(), 0, 1);
+        let edit = session.insert_bars(&chosen, false).expect("drawn");
+        applied(&mut session, edit.commands);
+        assert_breaks(&session, setting, BARS + 2, &[(3, Never), (4, System)]);
+        assert_eq!(held(&session, 0)[0].2, Some(9000));
+        assert_eq!(held(&session, 2)[0].2, None);
+    }
+}
+
+/// Cut is a copy and then Delete, which empties the bars.
+#[test]
+fn a_cut_leaves_every_break_where_it_was() {
+    use Break::{Never, Page, System};
+    const MARKS: Marks = &[(4, Page), (5, Never), (6, System)];
+    for setting in FIELDS {
+        let mut session = marked(setting, font_or_skip!(), MARKS);
+        let chosen = range(setting.part(), 4, 6);
+        session.copy_bars(&chosen).expect("drawn");
+        let ids: Vec<Id> = session.score().parts[setting.part()].staves[0].measures[4..=6]
+            .iter()
+            .flat_map(|bar| &bar.voices[0].events)
+            .map(Event::id)
+            .collect();
+        let commands = session.deletion(&ids).expect("something to delete");
+        applied(&mut session, commands);
+        let emptied = &session.score().parts[setting.part()].staves[0].measures[5];
+        assert!(matches!(emptied.voices[0].events[..], [Event::Rest(_)]));
+        assert_breaks(&session, setting, BARS, MARKS);
+    }
+}
+
+#[test]
+fn pasted_bars_bring_no_break_and_leave_those_of_their_place() {
+    use Break::{Never, Page, System};
+    const SOURCE: Marks = &[(1, Page), (2, Never), (3, System), (6, System), (7, Never)];
+    const OTHER: Marks = &[(5, Page), (6, Never)];
+    const END: Marks = &[(10, System), (11, Never)];
+    for setting in FIELDS {
+        let part = setting.part();
+        let mut session = opened(setting, font_or_skip!(), |score| {
+            for &(bar, kind) in SOURCE {
+                setting.mark_all(score, bar, kind);
+            }
+            for held in &mut score.parts {
+                held.staves[0].measures[2].staff_size = Some(9000);
+            }
+        });
+        let copied = session.copy_bars(&range(part, 1, 3)).expect("drawn");
+        let paste = |session: &mut Session, at: usize| {
+            let chosen = range(part, at, at);
+            let edit = session
+                .paste_bars(&chosen, &copied)
+                .expect("the metre fits");
+            applied(session, edit.commands);
+        };
+
+        paste(&mut session, 5);
+        assert_breaks(&session, setting, BARS, SOURCE);
+        assert_eq!(held(&session, 6)[part].2, None);
+
+        let mut other = marked(setting, font_or_skip!(), OTHER);
+        paste(&mut other, 5);
+        assert_breaks(&other, setting, BARS, OTHER);
+
+        // Two of the three bars are new ones.
+        let mut ending = marked(setting, font_or_skip!(), END);
+        paste(&mut ending, BARS - 1);
+        assert_breaks(&ending, setting, BARS + 2, END);
+    }
+}
+
+#[test]
+fn dividing_bars_anew_drops_never_and_carries_the_breaks() {
+    use Break::{Never, Page, System};
+    // Bars 1 to 6 counted from 0 become three bars of 8/4, so that two old
+    // ones meet on a new one and the last goes to the bar after them.
+    let cases: [(Marks, Marks); 4] = [
+        (
+            &[
+                (1, Never),
+                (2, Page),
+                (3, Never),
+                (4, System),
+                (5, Never),
+                (6, System),
+                (7, Never),
+            ],
+            &[(2, Page), (3, System), (4, System)],
+        ),
+        (&[(2, Never), (3, Page), (6, Never)], &[(2, Page)]),
+        (&[(6, Page), (7, System)], &[(4, Page)]),
+        // The bar after is not divided, and keeps its own.
+        (&[(7, Never)], &[(4, Never)]),
+    ];
+    let metre = BarChange::Time { beats: 8, unit: 4 };
+    for setting in FIELDS {
+        for (marks, left) in cases {
+            let mut session = marked(setting, font_or_skip!(), marks);
+            let chosen = range(setting.part(), 1, 6);
+            let edit = session.change_bars(&chosen, metre).expect("it divides");
+            applied(&mut session, edit.commands);
+            assert_breaks(&session, setting, BARS - 3, left);
+        }
+    }
+}
+
+/// The breaks one staff holds: the score's, then its part's.
+fn breaks_of(session: &Session, part: usize, staff: usize) -> [Vec<(usize, Break)>; 2] {
+    let measures = &session.score().parts[part].staves[staff].measures;
+    let read = |field: fn(&Measure) -> Option<Break>| {
+        let bars = measures.iter().enumerate();
+        bars.filter_map(|(at, bar)| Some((at, field(bar)?)))
+            .collect()
+    };
+    [read(|bar| bar.system_break), read(|bar| bar.part_break)]
+}
+
+const SCORE_BREAKS: Marks = &[(7, Break::Page), (8, Break::Never), (9, Break::System)];
+const FIRST_BREAKS: Marks = &[(1, Break::Page), (2, Break::Never)];
+const SECOND_BREAKS: Marks = &[(4, Break::System), (5, Break::Never)];
+
+/// Gives every staff the score's breaks and each of the two parts its own.
+fn mark_parts(score: &mut Score) {
+    for (part, own) in score.parts.iter_mut().zip([FIRST_BREAKS, SECOND_BREAKS]) {
+        for staff in &mut part.staves {
+            for &(bar, kind) in SCORE_BREAKS {
+                staff.measures[bar].system_break = Some(kind);
+            }
+            for &(bar, kind) in own {
+                staff.measures[bar].part_break = Some(kind);
+            }
+        }
+    }
+}
+
+fn edit_parts(session: &mut Session, edit: PartEdit) {
+    let before = json(session);
+    let done = session.edit_parts(&edit, NameLanguage::English);
+    done.expect("the edit is taken").expect("something changes");
+    undoes(session, &before);
+}
+
+fn expected(score: Marks, own: Marks) -> [Vec<(usize, Break)>; 2] {
+    [score.to_vec(), own.to_vec()]
+}
+
+#[test]
+fn a_new_part_takes_the_scores_breaks_and_no_parts_own() {
+    let mut session = opened(Setting::Unbroken, font_or_skip!(), |score| {
+        mark_parts(score);
+        score.parts[0].staves[0].measures[7].staff_size = Some(9000);
+    });
+    let add = PartEdit::Add {
+        instrument: Instrument::Cello,
+        below: None,
+    };
+    let held: Vec<Id> = session.score().parts.iter().map(|part| part.id).collect();
+    edit_parts(&mut session, add);
+
+    let parts = &session.score().parts;
+    let added = parts.iter().position(|part| !held.contains(&part.id));
+    let added = added.expect("a new part");
+    assert_eq!(breaks_of(&session, added, 0), expected(SCORE_BREAKS, &[]));
+    assert_eq!(parts[added].staves[0].measures[7].staff_size, Some(9000));
+}
+
+#[test]
+fn a_staff_added_to_a_part_takes_that_parts_breaks() {
+    let mut session = opened(Setting::Unbroken, font_or_skip!(), mark_parts);
+    let part = session.score().parts[1].id;
+    let instrument = Instrument::Piano;
+    edit_parts(&mut session, PartEdit::Change { part, instrument });
+
+    assert_eq!(session.score().parts[1].staves.len(), 2);
+    assert_eq!(
+        breaks_of(&session, 1, 1),
+        expected(SCORE_BREAKS, SECOND_BREAKS)
+    );
+}
+
+/// The second part on two staves, made a flute's one. The lower staff goes
+/// to a part of its own where it has notes, and goes away where it rests.
+fn made_one_staff(font: SmuflFont, lower_rests: bool) -> Session {
+    let mut session = opened(Setting::Unbroken, font, |score| {
+        let mut lower = measures();
+        if lower_rests {
+            for bar in &mut lower {
+                bar.voices[0].events = vec![Event::Rest(Rest::new(Duration::Measure))];
+            }
+        }
+        score.parts[1].staves.push(Staff::new(lower));
+        score.assign_ids();
+        mark_parts(score);
+    });
+    let part = session.score().parts[1].id;
+    let instrument = Instrument::Flute;
+    edit_parts(&mut session, PartEdit::Change { part, instrument });
+    assert_eq!(session.score().parts[1].staves.len(), 1);
+    session
+}
+
+#[test]
+fn two_staves_made_one_keep_the_parts_breaks() {
+    let session = made_one_staff(font_or_skip!(), true);
+    assert_eq!(session.score().parts.len(), 2);
+    assert_eq!(
+        breaks_of(&session, 1, 0),
+        expected(SCORE_BREAKS, SECOND_BREAKS)
+    );
+}
+
+#[test]
+fn a_staff_made_a_part_drops_the_breaks_of_the_part_it_left() {
+    let session = made_one_staff(font_or_skip!(), false);
+    assert_eq!(session.score().parts.len(), 3);
+    assert_eq!(
+        breaks_of(&session, 1, 0),
+        expected(SCORE_BREAKS, SECOND_BREAKS)
+    );
+    assert_eq!(breaks_of(&session, 2, 0), expected(SCORE_BREAKS, &[]));
+}
+
+#[test]
+fn a_part_that_comes_to_head_the_score_takes_no_other_parts_breaks() {
+    for remove in [true, false] {
+        let mut session = opened(Setting::Unbroken, font_or_skip!(), mark_parts);
+        let [top, second] = [0, 1].map(|part| session.score().parts[part].id);
+        let edit = match remove {
+            true => PartEdit::Remove { part: top },
+            false => PartEdit::Move {
+                part: second,
+                to: 0,
+            },
+        };
+        edit_parts(&mut session, edit);
+        assert_eq!(session.score().parts[0].id, second);
+        assert_eq!(
+            breaks_of(&session, 0, 0),
+            expected(SCORE_BREAKS, SECOND_BREAKS)
+        );
     }
 }

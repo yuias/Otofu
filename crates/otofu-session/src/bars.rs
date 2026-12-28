@@ -8,7 +8,7 @@
 use super::{BarAt, BarRange, Mint, Session};
 use crate::lines::paired_pedals;
 use otofu_model::{
-    Accidental, Barline, Beats, Command, Direction, DirectionKind, Duration, Event, Id, Key,
+    Accidental, Barline, Beats, Break, Command, Direction, DirectionKind, Duration, Event, Id, Key,
     Measure, Placement, Rest, Score, SpannerKind, TimeSignature, Voice,
 };
 use serde::Serialize;
@@ -249,21 +249,28 @@ impl Session {
                     });
                 }
 
-                // The first bar never starts with a break of its own.
                 if let Some(next) = next {
-                    let system_break = next.system_break.or(if before.is_some() {
-                        gone.iter().rev().find_map(|bar| bar.system_break)
-                    } else {
-                        None
-                    });
+                    // The bar after takes the strongest break of the bars that
+                    // go and its own, keeping a `Never` only where there is
+                    // none. The first bar of the score holds neither.
+                    let carried = |field: fn(&Measure) -> Option<Break>| {
+                        before.and_then(|_| {
+                            let bars = gone.iter().chain([next]);
+                            bars.map(field).fold(None, stronger).or(field(next))
+                        })
+                    };
+                    let system_break = carried(|bar| bar.system_break);
+                    let part_break = carried(|bar| bar.part_break);
                     let staff_size = next
                         .staff_size
                         .or_else(|| gone.iter().rev().find_map(|bar| bar.staff_size));
-                    if (system_break, staff_size) != (next.system_break, next.staff_size) {
+                    if (system_break, part_break, staff_size)
+                        != (next.system_break, next.part_break, next.staff_size)
+                    {
                         commands.push(Command::SetMeasureLayout {
                             measure: next.id,
                             system_break,
-                            part_break: next.part_break,
+                            part_break,
                             staff_size,
                         });
                     }
@@ -424,6 +431,13 @@ impl Session {
                                 number: number.unwrap_or(1),
                                 events: vec![whole],
                             });
+                            // Put between two bars of a kept system, it stays
+                            // on that system.
+                            if let Some(follower) = staff.measures.get(at).filter(|_| at > 0) {
+                                let never = |held: &Break| *held == Break::Never;
+                                measure.system_break = follower.system_break.filter(never);
+                                measure.part_break = follower.part_break.filter(never);
+                            }
 
                             if step == 0 && at == 0 {
                                 // The old first bar is where a page starts at a
@@ -464,6 +478,17 @@ impl Session {
         }
         commands.extend(moved);
         commands
+    }
+}
+
+/// The break of a bar where two meet: a page break if either is, else a system
+/// break if either is. `Never` speaks only of the bar that has it, so it is
+/// never handed on.
+pub(super) fn stronger(one: Option<Break>, other: Option<Break>) -> Option<Break> {
+    match (one, other) {
+        (Some(Break::Page), _) | (_, Some(Break::Page)) => Some(Break::Page),
+        (Some(Break::System), _) | (_, Some(Break::System)) => Some(Break::System),
+        _ => None,
     }
 }
 

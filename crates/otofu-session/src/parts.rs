@@ -634,13 +634,14 @@ pub fn set_staves(
             return Ok(parted);
         };
         let (mut added, short) = resting(score, top, &clefs[held..], transpose, faulty);
-        // The part's own key may be written otherwise than the score's, and
-        // its staff may be of its own size.
+        // The part's own key may be written otherwise than the score's, its
+        // staff may be of its own size, and its breaks are its own.
         if let Some(own) = score.parts[at].staves.first() {
             let pitched = !percussion(first_clef(own));
             for (staff, &clef) in added.iter_mut().zip(&clefs[held..]) {
                 for (measure, own) in staff.measures.iter_mut().zip(&own.measures) {
                     measure.staff_size = own.staff_size;
+                    measure.part_break = own.part_break;
                     if pitched && !percussion(clef) {
                         measure.attributes.key.clone_from(&own.attributes.key);
                         measure.attributes.key_hidden = own.attributes.key_hidden;
@@ -884,6 +885,10 @@ fn part_off(score: &mut Score, at: usize, kept: usize, parted: &mut Parted) {
                 .collect();
             numbers.sort_unstable();
             numbers.dedup();
+            // The breaks of the part it leaves are not those of its own.
+            for measure in &mut staff.measures {
+                measure.part_break = None;
+            }
             if numbers.first().is_some_and(|&first| first > 1) {
                 for voice in staff.measures.iter_mut().flat_map(|bar| &mut bar.voices) {
                     let rank = numbers.binary_search(&voice.number).unwrap_or_default();
@@ -1220,7 +1225,7 @@ fn without(group: &mut PartGroup, at: usize) -> bool {
 }
 
 /// What some files write on the top staff alone goes to the staff `to`, where
-/// that has none.
+/// that has none. `to` is of another part, so `part_break` stays behind.
 fn hand_bar_lines(score: &mut Score, from: StaffAt, to: StaffAt) {
     let from = score.parts[from.0].staves[from.1].measures.clone();
     for (held, from) in score.parts[to.0].staves[to.1].measures.iter_mut().zip(from) {

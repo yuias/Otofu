@@ -17,6 +17,7 @@
 //! Bars without a note stay one for one and take the new length where they end
 //! the score, or where none of the run has a note.
 
+use super::bars::stronger;
 use super::change::{needed, range_end, resign, restate};
 use super::insert::{
     chord_spelling, compound_beat, is_absorbable, parts_blocks, pieces, written_rests,
@@ -27,8 +28,8 @@ use super::{
     is_tuplet_member, rehomed,
 };
 use otofu_model::{
-    Barline, Beats, Break, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Key,
-    Measure, MeasureAttributes, Rest, Spanner, SpannerKind, TimeSignature, Voice,
+    Barline, Beats, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Key, Measure,
+    MeasureAttributes, Rest, Spanner, SpannerKind, TimeSignature, Voice,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
@@ -343,7 +344,12 @@ impl Session {
                         .zip(&grid.starts)
                         .filter(|&(_, &at)| at > last)
                     {
-                        next.system_break = page_over(next.system_break, old.system_break);
+                        // This bar is not divided anew, so its own `Never`
+                        // stays unless a break lands on it.
+                        next.system_break =
+                            stronger(next.system_break, old.system_break).or(next.system_break);
+                        next.part_break =
+                            stronger(next.part_break, old.part_break).or(next.part_break);
                         next.staff_size = next.staff_size.or(old.staff_size);
                     }
                     for (start, bar) in held[..b].iter().enumerate() {
@@ -1662,10 +1668,12 @@ fn assemble(
     new[0].attributes.time_hidden = old[0].attributes.time_hidden;
 
     // A break or a change of size goes to the first new bar at or after it.
+    // A `Never` goes, as the bars it held together are others now.
     for (held, &at) in old.iter().zip(&grid.starts) {
         let bar = grid.edges[..grid.bars()].partition_point(|&edge| edge < at);
         if let Some(measure) = new.get_mut(bar) {
-            measure.system_break = page_over(measure.system_break, held.system_break);
+            measure.system_break = stronger(measure.system_break, held.system_break);
+            measure.part_break = stronger(measure.part_break, held.part_break);
             measure.staff_size = held.staff_size.or(measure.staff_size);
         }
     }
@@ -1673,13 +1681,4 @@ fn assemble(
         last.closing_clef = old.last().and_then(|bar| bar.closing_clef);
     }
     new
-}
-
-/// Two breaks that fall on one bar are a page break if either is.
-fn page_over(held: Option<Break>, other: Option<Break>) -> Option<Break> {
-    if held == Some(Break::Page) {
-        held
-    } else {
-        other.or(held)
-    }
 }
