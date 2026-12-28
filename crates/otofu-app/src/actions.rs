@@ -70,6 +70,9 @@ pub enum Action {
     Head,
     Stem,
     StemAuto,
+    /// Breaks the beam before the held notes, or joins them under one.
+    Beam,
+    BeamAuto,
     Dot,
     /// Enters a rest at the caret; only while entering.
     EnterRest,
@@ -214,6 +217,8 @@ impl Action {
             "head" => Action::Head,
             "stem" => Action::Stem,
             "stemAuto" => Action::StemAuto,
+            "beam" => Action::Beam,
+            "beamAuto" => Action::BeamAuto,
             "dot" => Action::Dot,
             "enterRest" => Action::EnterRest,
             "tuplet" => Action::Tuplet,
@@ -370,8 +375,8 @@ pub fn table() -> impl Iterator<Item = (Action, &'static [Binding])> {
 /// Holding Space sends repeats, which would toggle playback every few
 /// milliseconds, so a repeated key gives neither play action. Nor does it give:
 /// a value, which would run down the melody in the lengths mode; a rest, which a
-/// key held a moment too long would enter several of; a dot, a tie, a tuplet or
-/// a grace note, which it would make and take off in turn; a system or page
+/// key held a moment too long would enter several of; a dot, a tie, a beam, a
+/// tuplet or a grace note, which it would make and take off in turn; a system or page
 /// break, for the same reason and because the Enter that answered a dialog is
 /// still down once the dialog has gone; the lengths mode; the
 /// Tuplet, Text or Tempo Mark dialog, which would open again once dismissed; or
@@ -440,6 +445,7 @@ pub fn pressed(events: &[egui::Event], mac: bool, native_menu: bool) -> Vec<Acti
                         | Action::Value(_)
                         | Action::Dot
                         | Action::Tie
+                        | Action::Beam
                         | Action::Lengths
                         | Action::EnterRest
                         | Action::Tuplet
@@ -466,6 +472,7 @@ fn label(code: &str) -> String {
         "ArrowLeft" => "←".to_owned(),
         "Comma" => ",".to_owned(),
         "Period" => ".".to_owned(),
+        "Slash" => "/".to_owned(),
         "Backspace" => "⌫".to_owned(),
         "Delete" => "⌦".to_owned(),
         "Escape" => "Esc".to_owned(),

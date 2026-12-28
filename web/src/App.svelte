@@ -3321,6 +3321,13 @@
       return;
     }
 
+    if (chords.length > 0 && (action === 'beam' || action === 'beamAuto')) {
+      event.preventDefault();
+      if (action === 'beam') beam();
+      else autoBeam();
+      return;
+    }
+
     if (chords.length > 0 && (action === 'tie' || action === 'slur')) {
       event.preventDefault();
       if (action === 'tie') tie();
@@ -3498,6 +3505,16 @@
   function autoStem() {
     if (chords.length > 0) carryOut(engine?.stemAuto(pickedIds));
     else remark(engine?.curveAuto(pickedIds));
+  }
+
+  /// Joins the selected notes under one beam, or breaks it where they are under
+  /// one. A single note is joined to the one before it, or parted from it.
+  function beam() {
+    carryOut(engine?.beamToggle(pickedIds));
+  }
+
+  function autoBeam() {
+    carryOut(engine?.beamAuto(pickedIds));
   }
 
   /// Ties the selected notes, or takes the ties off where all are there.
@@ -3968,6 +3985,14 @@
                   {#if chords.length > 0}
                     {@render menuItem(m.ctx_stem_flip(), turn, keysFor('stem'))}
                     {@render menuItem(m.ctx_stem_auto(), autoStem, keysFor('stemAuto'))}
+                    <!-- The menu is long already, so these stand only where
+                         they do something. -->
+                    {#if engine?.beamToggle(pickedIds)}
+                      {@render menuItem(m.ctx_beam(), beam, keysFor('beam'))}
+                    {/if}
+                    {#if engine?.beamAuto(pickedIds)}
+                      {@render menuItem(m.ctx_beam_auto(), autoBeam, keysFor('beamAuto'))}
+                    {/if}
                     {@render menuItem(m.ctx_tie(), tie, keysFor('tie'))}
                     {@render menuItem(m.ctx_slur(), slur, keysFor('slur'))}
                   {/if}

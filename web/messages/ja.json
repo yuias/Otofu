@@ -190,6 +190,8 @@
   "ctx_curve_flip": "向きを反転",
   "ctx_curve_auto": "向きを自動に",
   "ctx_stem_auto": "符幹を自動に",
+  "ctx_beam": "連桁を切る・つなぐ",
+  "ctx_beam_auto": "連桁を自動に",
   "ctx_tie": "タイ",
   "ctx_slur": "スラー",
   "ctx_notehead": "符頭",

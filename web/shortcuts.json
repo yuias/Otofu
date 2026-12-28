@@ -83,6 +83,11 @@
   },
   "stem": { "bindings": [{ "code": "KeyL" }] },
   "stemAuto": { "bindings": [{ "code": "KeyL", "shift": true }] },
+  "beam": {
+    "why": "Finale's Simple Entry key for breaking a beam before a note or joining the note to the one before it. With Shift the beams are the default again.",
+    "bindings": [{ "code": "Slash" }]
+  },
+  "beamAuto": { "bindings": [{ "code": "Slash", "shift": true }] },
   "dot": { "bindings": [{ "code": "Period" }, { "code": "NumpadDecimal" }] },
   "enterRest": {
     "why": "A digit that picks no value, for an entry without a pitch. It acts at the caret, so only while entering.",

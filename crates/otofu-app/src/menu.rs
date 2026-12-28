@@ -591,6 +591,14 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
     if chords {
         kinds.push(plain(Action::Stem, Msg::CtxStemFlip));
         kinds.push(plain(Action::StemAuto, Msg::CtxStemAuto));
+        // The menu is long already, so these stand only where they do something.
+        let (session, ids) = (editor.doc().session(), editor.ids());
+        if session.beam_toggle(&ids).is_some() {
+            kinds.push(plain(Action::Beam, Msg::CtxBeam));
+        }
+        if session.beam_auto(&ids).is_some() {
+            kinds.push(plain(Action::BeamAuto, Msg::CtxBeamAuto));
+        }
         kinds.push(plain(Action::Tie, Msg::CtxTie));
         kinds.push(plain(Action::Slur, Msg::CtxSlur));
     }

@@ -190,6 +190,8 @@
   "ctx_curve_flip": "Flip",
   "ctx_curve_auto": "Automatic Side",
   "ctx_stem_auto": "Automatic Stem",
+  "ctx_beam": "Break or Join Beam",
+  "ctx_beam_auto": "Automatic Beams",
   "ctx_tie": "Tie",
   "ctx_slur": "Slur",
   "ctx_notehead": "Notehead",

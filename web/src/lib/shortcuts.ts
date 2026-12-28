@@ -40,6 +40,8 @@ export type Action =
   | 'head'
   | 'stem'
   | 'stemAuto'
+  | 'beam'
+  | 'beamAuto'
   | 'dot'
   | 'enterRest'
   | 'tuplet'
@@ -80,7 +82,7 @@ export const ALTERNATE_KEY = MAC ? '⌥' : 'Alt';
 /// arrives as `key: "Process"`.
 ///
 /// A held key gives no value, which would run down the melody in the lengths
-/// mode, no dot, tie or break, which it would make and take off in turn, and not
+/// mode, no dot, tie, beam or break, which it would make and take off in turn, and not
 /// the lengths mode. The Enter that answered a dialog is also still down once
 /// the dialog has gone.
 export function actionFor(event: KeyboardEvent): Action | undefined {
@@ -97,6 +99,7 @@ export function actionFor(event: KeyboardEvent): Action | undefined {
           action.startsWith('value:') ||
           action === 'dot' ||
           action === 'tie' ||
+          action === 'beam' ||
           action === 'lengths' ||
           action === 'systemBreak' ||
           action === 'pageBreak';
@@ -121,6 +124,7 @@ const LABELS: Record<string, string> = {
   ArrowLeft: '←',
   Comma: ',',
   Period: '.',
+  Slash: '/',
   Backspace: '⌫',
   Delete: '⌦',
   Escape: 'Esc',

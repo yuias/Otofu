@@ -615,6 +615,14 @@ and a change without room is refused. Neither command works on selected bars.
 The written beams of the measure are cleared, so the time signature beams it
 again, except in free time, where they are kept.
 
+`/` breaks the beam between the selected note and the one before it, or joins the
+two, as in Finale. With notes selected that follow each other it joins them all
+under one beam, or breaks every beam between them where they are joined already.
+A beam goes over no rest and no barline. `Shift+/` takes the written beams off
+the bars of the selected notes, in their voices, and the time signature beams
+them again. A note entered later in a bar with written beams joins its
+neighbours by the time signature.
+
 Delete takes the selected notes and rests out of the bar; what follows them in
 the bar moves earlier and rests fill the bar up again at its end. A rest
 already at the end of a bar is that fill, so deleting it changes nothing. In a
@@ -877,7 +885,8 @@ same staff later by its length:
   taken out to be moved, so everything on them, chord names and whole-score
   marks included, goes with them.
 - Written beams in the bars the move touches are cleared, and the notes are
-  beamed by the time signature. A bar in free time keeps its written beams,
+  beamed by the time signature. They stay where the note only takes the place
+  of a rest, so that no other note moves. A bar in free time keeps its written beams,
   since nothing beams it otherwise; a group the move splits or leaves with
   one note is rewritten so that every group still has a start and an end.
 - A tuplet or a two-chord tremolo moves whole. A move that would carry one

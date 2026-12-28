@@ -1447,7 +1447,7 @@ impl Editor {
     /// The ids of what is picked, each once: a note's notehead and its
     /// accidental are separate picks of one id. Selected bars are the notes
     /// and rests in them.
-    fn ids(&self) -> Vec<Id> {
+    pub(crate) fn ids(&self) -> Vec<Id> {
         if let Some(bars) = self.bars() {
             return bars.held.ids.clone();
         }
@@ -3001,6 +3001,14 @@ impl Editor {
                     };
                     self.carry_out(commands)
                 }
+            }
+            Action::Beam | Action::BeamAuto => {
+                let (session, ids) = (self.doc.session(), self.ids());
+                let commands = match action {
+                    Action::Beam => session.beam_toggle(&ids),
+                    _ => session.beam_auto(&ids),
+                };
+                self.carry_out(commands)
             }
             Action::Head => {
                 let next = self.head().map(|head| {

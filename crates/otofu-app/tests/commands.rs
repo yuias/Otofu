@@ -549,6 +549,58 @@ fn stem_flips_away_from_the_drawn_direction() {
 }
 
 #[test]
+fn slash_parts_two_notes_and_shift_slash_gives_them_back() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    select(&mut editor, notes[0], false);
+    editor.perform(Action::Value(NoteValue::Eighth));
+    let second = enter(&mut editor, 0, 0.45, 2.0);
+    select(&mut editor, second, false);
+    editor.perform(Action::Value(NoteValue::Eighth));
+
+    let beamed = |editor: &Editor| {
+        let score = editor.doc().session().score();
+        let voice = &score.parts[0].staves[0].measures[0].voices[0];
+        assert!(matches!(
+            voice.events[..2],
+            [Sounding::Chord(_), Sounding::Chord(_)]
+        ));
+        !otofu_engrave::beam::groups(voice, &TimeSignature::new(4, 4)).is_empty()
+    };
+    let press = |shift: bool| {
+        let event = Event::Key {
+            key: Key::Slash,
+            physical_key: Some(Key::Slash),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::NONE
+            },
+        };
+        pressed(&[event], false, false)
+    };
+    assert_eq!(press(false), [Action::Beam]);
+    assert_eq!(press(true), [Action::BeamAuto]);
+
+    let offered = |editor: &Editor| {
+        [Action::Beam, Action::BeamAuto].map(|action| {
+            context(editor)
+                .iter()
+                .any(|entry| matches!(entry, Entry::Item(item) if item.action == action))
+        })
+    };
+    assert!(beamed(&editor));
+    assert_eq!(offered(&editor), [true, false]);
+    assert_eq!(editor.perform(Action::Beam), Effect::Redraw);
+    assert!(!beamed(&editor));
+    assert_eq!(offered(&editor), [true, true]);
+    assert_eq!(editor.perform(Action::BeamAuto), Effect::Redraw);
+    assert!(beamed(&editor));
+}
+
+#[test]
 fn a_key_with_nothing_to_act_on_does_nothing() {
     let Some(Setup { mut editor, .. }) = setup(&[2.0]) else {
         return;
@@ -559,6 +611,8 @@ fn a_key_with_nothing_to_act_on_does_nothing() {
         Action::Sharp,
         Action::Dot,
         Action::Stem,
+        Action::Beam,
+        Action::BeamAuto,
         Action::Delete,
         Action::Rest,
         Action::Value(NoteValue::Half),

@@ -2863,6 +2863,140 @@ mod written_beams {
         vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]]
     }
 
+    /// Runs `/` on the events at `indices`, checking that one undo takes it back.
+    fn beam(session: &mut Session, indices: &[usize]) {
+        let ids: Vec<Id> = indices
+            .iter()
+            .map(|&index| events(session, 0)[index].id())
+            .collect();
+        let before = session.score().clone();
+        let commands = session.beam_toggle(&ids).expect("a beam can go there");
+        session.apply(commands.clone()).expect("applies");
+        session.undo().expect("undoes");
+        assert_eq!(session.score(), &before);
+        session.apply(commands).expect("applies");
+    }
+
+    /// Eighths beamed by the metre alone.
+    fn plain(count: usize) -> Score {
+        let mut events: Vec<Event> = (0..count)
+            .map(|_| note(Step::B, NoteValue::Eighth))
+            .collect();
+        for _ in count..8 {
+            events.push(Event::Rest(Rest::new(Duration::new(NoteValue::Eighth))));
+        }
+        scored(vec![events, vec![whole_rest()]])
+    }
+
+    #[test]
+    fn a_beam_is_broken_before_a_note_and_joined_again() {
+        let mut session = opened(plain(8), font_or_skip!());
+        assert_eq!(drawn(&session), [[0, 1], [2, 3], [4, 5], [6, 7]]);
+        beam(&mut session, &[1]);
+        assert_eq!(drawn(&session), [[2, 3], [4, 5], [6, 7]]);
+        beam(&mut session, &[1]);
+        assert_eq!(drawn(&session), [[0, 1], [2, 3], [4, 5], [6, 7]]);
+        // Over the middle of the bar, which the metre never does.
+        beam(&mut session, &[4]);
+        assert_eq!(drawn(&session), [vec![0, 1], vec![2, 3, 4, 5], vec![6, 7]]);
+
+        let first = [events(&session, 0)[0].id()];
+        assert_eq!(session.beam_toggle(&first), None, "nothing before it");
+        let commands = session.beam_auto(&first).expect("beams are written");
+        session.apply(commands).expect("applies");
+        assert_eq!(markers(&session), [None; 8]);
+        assert_eq!(session.beam_auto(&first), None);
+    }
+
+    #[test]
+    fn notes_held_together_are_joined_or_all_parted() {
+        let mut session = opened(plain(4), font_or_skip!());
+        // They are under two beams, so they are joined first.
+        beam(&mut session, &[1, 2, 3]);
+        assert_eq!(drawn(&session), [[0, 1, 2, 3]]);
+        beam(&mut session, &[1, 2, 3]);
+        assert_eq!(drawn(&session), [[0, 1]]);
+        // With the last beam broken the metre must not put it back.
+        beam(&mut session, &[0, 1]);
+        assert!(drawn(&session).is_empty());
+        beam(&mut session, &[1]);
+        assert_eq!(drawn(&session), [[0, 1]]);
+    }
+
+    #[test]
+    fn a_beam_goes_over_no_rest_or_quarter() {
+        let score = scored(vec![
+            vec![
+                note(Step::B, NoteValue::Eighth),
+                Event::Rest(Rest::new(Duration::new(NoteValue::Eighth))),
+                note(Step::B, NoteValue::Eighth),
+                note(Step::B, NoteValue::Quarter),
+                note(Step::B, NoteValue::Eighth),
+                note(Step::B, NoteValue::Quarter),
+            ],
+            vec![whole_rest()],
+        ]);
+        let session = opened(score, font_or_skip!());
+        let ids: Vec<Id> = events(&session, 0).iter().map(Event::id).collect();
+        assert_eq!(session.beam_toggle(&ids), None);
+    }
+
+    #[test]
+    fn joined_sixteenths_carry_a_marker_for_each_beam() {
+        let mut bar = vec![note(Step::B, NoteValue::Eighth)];
+        bar.extend((0..2).map(|_| note(Step::B, NoteValue::Sixteenth)));
+        bar.extend((0..3).map(|_| note(Step::B, NoteValue::Quarter)));
+        let mut session = opened(scored(vec![bar, vec![whole_rest()]]), font_or_skip!());
+        beam(&mut session, &[1]);
+        let written = |session: &Session| -> Vec<Vec<BeamAction>> {
+            events(session, 0)[..3]
+                .iter()
+                .map(|event| match event {
+                    Event::Chord(chord) => chord.beams.clone(),
+                    Event::Rest(_) => Vec::new(),
+                })
+                .collect()
+        };
+        use BeamAction::{Begin, Continue, End};
+        assert_eq!(
+            written(&session),
+            [vec![], vec![Begin, Begin], vec![End, End]]
+        );
+        beam(&mut session, &[1]);
+        assert_eq!(
+            written(&session),
+            [vec![Begin], vec![Continue, Begin], vec![End, End]]
+        );
+    }
+
+    #[test]
+    fn notes_entered_after_a_broken_beam_are_beamed_by_the_metre() {
+        for mode in [EntryMode::Insert, EntryMode::Overwrite] {
+            let mut session = opened(plain(4), font_or_skip!());
+            beam(&mut session, &[1]);
+            for eighths in 4..8 {
+                let entry = session
+                    .entry(
+                        at(0, Beats::new(eighths, 8)),
+                        None,
+                        note(Step::A, NoteValue::Eighth),
+                        mode,
+                    )
+                    .expect("the rest takes it");
+                session.apply(entry.commands).expect("applies");
+            }
+            assert_eq!(drawn(&session), [[2, 3], [4, 5], [6, 7]], "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_note_written_over_keeps_the_broken_beam_before_it() {
+        let mut session = opened(plain(4), font_or_skip!());
+        beam(&mut session, &[1]);
+        overwrite(&mut session, Beats::new(1, 8), NoteValue::Eighth);
+        assert_eq!(drawn(&session), [[2, 3]]);
+    }
+
     #[test]
     fn a_rest_made_a_chord_again_rejoins_the_group_it_was_in() {
         let _ = font_or_skip!();

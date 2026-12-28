@@ -26,7 +26,7 @@
 
 use super::{
     Entry, Landing, Mint, Session, as_length, filled_value, is_plain_rest, is_spacer,
-    is_tuplet_member, mended_beams, rehomed, silence_rest,
+    is_tuplet_member, mended_beams, rehomed, rejoined_beams, silence_rest,
 };
 use otofu_engrave::place::Spot;
 use otofu_model::score::is_for_the_score;
@@ -795,6 +795,8 @@ impl Session {
         // piece in each bar it runs through.
         let last = bars.len() - 1;
         let mut laid: Vec<Vec<(Beats, Event)>> = bars.iter().map(|_| Vec::new()).collect();
+        // The bars that take in a chord from before the entry.
+        let mut pushed: BTreeSet<usize> = BTreeSet::new();
         let mut entered: Vec<Id> = Vec::new();
         // Where each note and chord that was split ends up, for the curves
         // that have to leave from the last piece, and the notes that the
@@ -894,6 +896,9 @@ impl Session {
                 vec![(shares[0].0, shares[0].1, held)]
             };
             for (bar, start, mut piece) in written {
+                if index > entered_at && matches!(piece, Event::Chord(_)) {
+                    pushed.insert(bar);
+                }
                 // Explicit beaming does not survive a rhythmic shift, except in
                 // a free bar, where nothing would beam the chord again.
                 if index > entered_at
@@ -1019,18 +1024,46 @@ impl Session {
             .copied()
             .collect();
 
+        // Where the entry only took the place of rests no chord has moved, so the
+        // written beams still stand and the new chord goes in among them.
+        let mut rebeamed = Vec::new();
+        for (at, (bar, laid)) in bars.iter().zip(&mut laid).enumerate() {
+            if bar.free || pushed.contains(&at) || at < skipped {
+                continue;
+            }
+            let mut standing: Vec<Event> = bar.events[..bar.first].to_vec();
+            standing.extend(laid.iter().map(|(_, held)| held.clone()));
+            standing.extend_from_slice(&bar.events[bar.end..]);
+            let fresh: Vec<usize> = (bar.first..bar.first + laid.len())
+                .filter(|&index| matches!(standing[index], Event::Chord(_)))
+                .collect();
+            for (index, beams) in rejoined_beams(&bar.time, bar.events, &mut standing, &fresh) {
+                rebeamed.push(Command::SetBeams {
+                    chord: standing[index].id(),
+                    beams,
+                });
+            }
+            for ((_, held), rejoined) in laid.iter_mut().zip(&standing[bar.first..]) {
+                if let (Event::Chord(held), Event::Chord(rejoined)) = (held, rejoined) {
+                    held.beams.clone_from(&rejoined.beams);
+                }
+            }
+        }
+
         let mut commands: Vec<Command> = curves
             .iter()
             .map(|spanner| Command::RemoveSpanner { id: spanner.id })
             .collect();
+        commands.extend(rebeamed);
         // A free bar that ends the push keeps its beams: its own events do not
         // move relative to each other, and nothing beams by the metre there.
         // Only the markers the pushed chords break are mended, above.
         commands.extend(
-            bars[skipped..]
-                .iter()
-                .filter(|bar| !bar.free)
-                .flat_map(|bar| {
+            bars.iter()
+                .enumerate()
+                .skip(skipped)
+                .filter(|(at, bar)| !bar.free && pushed.contains(at))
+                .flat_map(|(_, bar)| {
                     bar.events[..bar.first]
                         .iter()
                         .chain(&bar.events[bar.end..])

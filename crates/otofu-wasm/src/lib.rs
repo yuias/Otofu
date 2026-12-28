@@ -875,6 +875,31 @@ impl Otofu {
             .transpose()
     }
 
+    /// What joining the held notes under one beam takes, or breaking the beam
+    /// where they are under one, as one batch for `apply`. Answers nothing
+    /// where no beam can go.
+    #[wasm_bindgen(js_name = beamToggle)]
+    pub fn beam_toggle(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .beam_toggle(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What giving the held notes' voices back to the metre to beam takes, in
+    /// the bars those notes are in. Answers nothing where no beam is written.
+    #[wasm_bindgen(js_name = beamAuto)]
+    pub fn beam_auto(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .beam_auto(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
     /// What turning the held slurs and ties to the side opposite the first
     /// one's takes, as one batch for `apply`.
     ///

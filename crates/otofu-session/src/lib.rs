@@ -45,6 +45,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem::discriminant;
 
 mod bars;
+mod beaming;
 mod breaks;
 mod change;
 mod clip;
@@ -5643,6 +5644,87 @@ fn mended_beams(events: &[&Event]) -> Vec<Option<Vec<BeamAction>>> {
     mended
 }
 
+/// Joins each of the `fresh` chords that is under no beam yet, and stands where
+/// no chord of `before` began, to the chords beside it that the metre beams it
+/// with. Answers whether any was; the markers are still to be mended.
+fn join_by_metre(
+    time: &TimeSignature,
+    before: &[Event],
+    standing: &mut [Event],
+    fresh: &[usize],
+) -> bool {
+    let onsets = |events: &[Event]| {
+        let mut at = Beats::default();
+        events
+            .iter()
+            .map(|event| {
+                let onset = at;
+                at += event.whole_notes(time);
+                onset
+            })
+            .collect::<Vec<_>>()
+    };
+    let taken: HashSet<Beats> = onsets(before)
+        .into_iter()
+        .zip(before)
+        .filter_map(|(at, event)| matches!(event, Event::Chord(_)).then_some(at))
+        .collect();
+    let starts = onsets(standing);
+    let mut plain = otofu_model::Voice::new(1);
+    plain.events = standing.to_vec();
+    for event in &mut plain.events {
+        if let Event::Chord(chord) = event {
+            chord.beams.clear();
+        }
+    }
+    let groups = beam::groups(&plain, time);
+
+    let mut joined = false;
+    for &index in fresh {
+        let bare = matches!(&standing[index], Event::Chord(chord) if chord.beams.is_empty());
+        if !bare || taken.contains(&starts[index]) {
+            continue;
+        }
+        let Some(group) = groups.iter().find(|group| group.events.contains(&index)) else {
+            continue;
+        };
+        let (behind, ahead) = (
+            index.checked_sub(1).filter(|at| group.events.contains(at)),
+            Some(index + 1).filter(|at| group.events.contains(at)),
+        );
+        let marker = |event: &Event| match event {
+            Event::Chord(chord) => chord.beams.first().copied(),
+            Event::Rest(_) => None,
+        };
+        // What a neighbour is to its other side stays.
+        let marks = [
+            behind.map(|at| match marker(&standing[at]) {
+                Some(BeamAction::Continue | BeamAction::End) => (at, BeamAction::Continue),
+                _ => (at, BeamAction::Begin),
+            }),
+            ahead.map(|at| match marker(&standing[at]) {
+                Some(BeamAction::Begin | BeamAction::Continue) => (at, BeamAction::Continue),
+                _ => (at, BeamAction::End),
+            }),
+            Some((
+                index,
+                match (behind, ahead) {
+                    (None, _) => BeamAction::Begin,
+                    (_, None) => BeamAction::End,
+                    _ => BeamAction::Continue,
+                },
+            )),
+        ];
+        for (at, action) in marks.into_iter().flatten() {
+            if let Event::Chord(chord) = &mut standing[at] {
+                chord.beams = vec![action];
+            }
+        }
+        joined = true;
+    }
+    joined
+}
+
 /// Puts chords written into a metred bar back into the group they stand in.
 ///
 /// A bar with written beams is grouped by them alone, so a chord written in
@@ -5652,6 +5734,8 @@ fn mended_beams(events: &[&Event]) -> Vec<Option<Vec<BeamAction>>> {
 /// stands next to a group that ran across its spot is given a marker, and
 /// every marker the bar then needs is mended: the fresh chords are rewritten in
 /// `standing`, and the markers of any other chord that change are returned.
+/// A chord written where none began joins its neighbours by the metre as well,
+/// so that entry goes on beaming in a bar with one beam set by hand.
 ///
 /// Nothing changes, and nothing is returned, in a bar in free time (a split is
 /// what is written there), in a voice with no written beam, or when no fresh
@@ -5694,6 +5778,14 @@ fn rejoined_beams(
             joined = true;
         }
     }
+    let was: Vec<Vec<BeamAction>> = standing
+        .iter()
+        .map(|event| match event {
+            Event::Chord(chord) => chord.beams.clone(),
+            Event::Rest(_) => Vec::new(),
+        })
+        .collect();
+    joined |= join_by_metre(time, before, standing, fresh);
     if !joined {
         return Vec::new();
     }
@@ -5714,13 +5806,15 @@ fn rejoined_beams(
     }
 
     let mut changed = Vec::new();
-    for (index, beams) in mended.into_iter().enumerate() {
-        let Some(beams) = beams else {
+    for ((index, event), beams) in standing.iter_mut().enumerate().zip(mended) {
+        let Event::Chord(chord) = event else {
             continue;
         };
-        match &mut standing[index] {
-            Event::Chord(chord) if fresh.contains(&index) => chord.beams = beams,
-            _ => changed.push((index, beams)),
+        if let Some(beams) = beams {
+            chord.beams = beams;
+        }
+        if !fresh.contains(&index) && chord.beams != was[index] {
+            changed.push((index, chord.beams.clone()));
         }
     }
     changed
