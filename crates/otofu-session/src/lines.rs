@@ -1835,8 +1835,9 @@ impl Session {
                         voice: end.voice,
                         moment: end.at,
                     };
-                    // A part of a wedge past a system break is named by its
-                    // stop.
+                    // Ink is named by the start, also past a system break; the
+                    // stop names only the ink of a stop the engraver found no
+                    // start for.
                     let names = [wedge.start, stop]
                         .map(|end| Source::attached(end.event, Attached::Direction, end.index));
                     return Some(Gripped {

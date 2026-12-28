@@ -39,7 +39,8 @@ What the engraver draws today.
   staff (between the hands on a grand staff, where the dynamics and hairpins
   written under the upper staff and over the lower one share one row unless a
   cross-staff beam or the staves' notes leave no common height); hairpins that
-  meet leave a gap,
+  meet leave a gap, one over a system break is drawn again on each system it
+  passes,
   a dynamic written at a bar's end stands before the barline, and nothing on
   the row runs past the system's right edge where the last bar has room for
   it; what it cannot hold may stand in up to half the right margin (the

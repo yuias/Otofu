@@ -984,7 +984,7 @@ const PART_NAME_LINE_STEP: f32 = 1.146;
 /// How far a hairpin opens at its wide end.
 const HAIRPIN_SPREAD: f32 = 1.5;
 
-/// How far a hairpin reaches when its partner is on another system.
+/// How far back a hairpin's stop reaches where the score holds no start for it.
 const HAIRPIN_STUB: f32 = 4.0;
 
 /// Space between two hairpins on one row where one ends as the next begins:
@@ -992,9 +992,9 @@ const HAIRPIN_STUB: f32 = 4.0;
 /// crescendo (the first ends 28 EVPU early, the next starts 11 late: 39 EVPU).
 const HAIRPIN_PAIR_GAP: f32 = 1.6;
 
-/// Space kept between a hairpin and a dynamic mark beside it, and between a
-/// stub and the system's edges. Elsewhere a hairpin end stands at its moment,
-/// as the source's engraving draws it.
+/// Space kept between a hairpin and a dynamic mark beside it, and between the
+/// system's edges and a hairpin that is cut there. Elsewhere a hairpin end
+/// stands at its moment, as the source's engraving draws it.
 const HAIRPIN_GAP: f32 = 0.6;
 
 /// How far below the dynamics the pedal marks run.
@@ -4239,8 +4239,8 @@ fn ornament_goes_below(
         })
 }
 
-/// One line of dashes or line bracket by measure range, for drawing it on the
-/// systems that do not hold its start.
+/// One hairpin, line of dashes or line bracket by measure range, for drawing it
+/// on the systems that do not hold its start.
 ///
 /// A line is paired within one system by [`pair_line_ends`], which cannot see
 /// a start on an earlier system. This list is what lets `emit_system` carry
@@ -4255,17 +4255,34 @@ struct LineSpan {
     opens: DirectionKind,
     /// The start direction, which every mark of the line names.
     source: Source,
-    /// The side the start was placed on; no placement is above, as for words.
+    /// The side the start is drawn on, as `collect_directions` decides it.
     below: bool,
     /// Index, within the score, of the measure holding the start.
     start: usize,
     /// The measure holding the stop, or `None` where the score never closes
     /// the line.
     end: Option<usize>,
+    /// The stop of a hairpin that closes on the first moment of its measure.
+    /// Where that measure opens a system, the hairpin ends with the system
+    /// before it: nothing of it is left to draw.
+    downbeat_stop: Option<Source>,
 }
 
-/// Every line of dashes and line bracket of every staff: each start takes the
-/// first unused stop of its kind and number after it, in the order the
+impl LineSpan {
+    /// Whether the line is still open where a system starting on measure
+    /// `first` begins. A hairpin nothing closes is not: its source left a stop
+    /// out, and it would otherwise fill every system to the end of the score.
+    fn enters(&self, first: usize) -> bool {
+        self.start < first
+            && match self.end {
+                Some(end) => end > first || (end == first && self.downbeat_stop.is_none()),
+                None => !matches!(self.opens, DirectionKind::HairpinStart { .. }),
+            }
+    }
+}
+
+/// Every hairpin, line of dashes and line bracket of every staff: each start
+/// takes the first unused stop of its kind and number after it, in the order the
 /// directions sound. [`pair_line_ends`] pairs within a system in the order the
 /// anchors were collected (voice by voice), which only differs when two voices
 /// of one measure hold a start and an earlier-sounding stop of the same number.
@@ -4280,8 +4297,9 @@ fn line_spans(
         moment: Beats,
         line: DirectionLine,
         number: u8,
-        /// The start's source, side and carried form; `None` for a stop.
-        start: Option<(Source, bool, DirectionKind)>,
+        source: Source,
+        /// The start's side and carried form; `None` for a stop.
+        start: Option<(bool, DirectionKind)>,
     }
 
     let mut spans = Vec::new();
@@ -4296,6 +4314,7 @@ fn line_spans(
         else {
             continue;
         };
+        let sung = staff_is_sung(score, *key);
         for (measure_index, measure) in staff.measures.iter().enumerate() {
             let Some(time) = attributes[staff_index]
                 .get(measure_index)
@@ -4314,14 +4333,12 @@ fn line_spans(
                         let Some((line, number, opens)) = line_end(&direction.kind) else {
                             continue;
                         };
-                        if line == DirectionLine::Hairpin {
-                            continue;
-                        }
                         ends.push(End {
                             measure: measure_index,
                             moment: onset + direction.offset,
                             line,
                             number,
+                            source: Source::attached(id, Attached::Direction, index),
                             start: opens.then(|| {
                                 let carried = match direction.kind {
                                     DirectionKind::BracketStart { number, .. } => {
@@ -4332,11 +4349,11 @@ fn line_spans(
                                     }
                                     _ => direction.kind.clone(),
                                 };
-                                (
-                                    Source::attached(id, Attached::Direction, index),
-                                    direction.placement == Some(Placement::Below),
-                                    carried,
-                                )
+                                let below = match direction.placement {
+                                    Some(placement) => placement == Placement::Below,
+                                    None => line == DirectionLine::Hairpin && !sung,
+                                };
+                                (below, carried)
                             }),
                         });
                     }
@@ -4347,7 +4364,7 @@ fn line_spans(
         ends.sort_by_key(|end| (end.measure, end.moment));
         let mut used = vec![false; ends.len()];
         for (index, end) in ends.iter().enumerate() {
-            let Some((source, below, opens)) = end.start.clone() else {
+            let Some((below, opens)) = end.start.clone() else {
                 continue;
             };
             let stop = (index + 1..ends.len()).find(|&other| {
@@ -4362,10 +4379,16 @@ fn line_spans(
             spans.push(LineSpan {
                 staff: *key,
                 opens,
-                source,
+                source: end.source,
                 below,
                 start: end.measure,
                 end: stop.map(|stop| ends[stop].measure),
+                downbeat_stop: stop
+                    .map(|stop| &ends[stop])
+                    .filter(|stop| {
+                        stop.line == DirectionLine::Hairpin && stop.moment <= Beats::from_integer(0)
+                    })
+                    .map(|stop| stop.source),
             });
         }
     }
@@ -8776,17 +8799,16 @@ fn emit_system(
             sung: staff_is_sung(score, *key),
             ..Spans::default()
         };
-        // A line of dashes or a bracket opened on an earlier system and not
-        // yet closed starts here as a start of its own at the music's left, so that it
-        // pairs with this system's stop, or runs to the right edge where
-        // there is none. Pushed before any measure so that a stop without a
+        // A hairpin, line of dashes or bracket opened on an earlier system and
+        // not yet closed starts here as a start of its own at the music's
+        // left, so that it pairs with this system's stop, or runs to the right
+        // edge where there is none. Pushed before any measure so that a stop without a
         // placement finds the side the line opened on.
         let first_measure = plans.first().map_or(0, |plan| plan.index);
-        for span in line_spans.iter().filter(|span| {
-            span.staff == *key
-                && span.start < first_measure
-                && span.end.is_none_or(|end| end >= first_measure)
-        }) {
+        for span in line_spans
+            .iter()
+            .filter(|span| span.staff == *key && span.enters(first_measure))
+        {
             spans.directions.push(DirectionAnchor {
                 source: span.source,
                 kind: span.opens.clone(),
@@ -8815,6 +8837,13 @@ fn emit_system(
                 stretches[index],
                 &mut spans,
             ));
+        }
+        for stop in line_spans
+            .iter()
+            .filter(|span| span.start < first_measure && span.end == Some(first_measure))
+            .filter_map(|span| span.downbeat_stop)
+        {
+            spans.directions.retain(|anchor| anchor.source != stop);
         }
         if let Some(last) = plans.last() {
             let form = right_barline_form(score, *key, last.index + last.span - 1, true);
@@ -17012,8 +17041,8 @@ const MARGIN_SHARE: f32 = 0.5;
 /// beyond the wedge as if the wedge were an item already placed on the row.
 /// Dynamics do not: a hairpin trims itself around the dynamic on its own end,
 /// and lifting that dynamic would break the one line of instruction they read
-/// as. A hairpin whose partner is on another system runs to the system's edge
-/// as a stub and is not an obstacle.
+/// as. A hairpin that stops on another system runs to the system's edge, and is
+/// an obstacle as far as that.
 ///
 /// A metronome that follows its words (`followed`, from [`follow_words`]) is
 /// not tiered on its own: its words' box grows to cover it, so that the whole
@@ -17141,11 +17170,11 @@ fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor], followed: &[
         let wedges: Vec<(f32, f32)> = pairs
             .iter()
             .filter_map(|&(start, stop)| {
-                let (start, stop) = (&anchors[start], &anchors[stop?]);
-                let end = if stop.position() <= start.position() {
-                    stop.end
-                } else {
-                    stop.position()
+                let start = &anchors[start];
+                let end = match stop.map(|stop| &anchors[stop]) {
+                    None => f32::INFINITY,
+                    Some(stop) if stop.position() <= start.position() => stop.end,
+                    Some(stop) => stop.position(),
                 };
                 (start.below == below).then_some((start.position(), end))
             })
@@ -18001,8 +18030,9 @@ fn push_pedal(
 ///
 /// A hairpin shares the row its dynamics are on and is centred on their
 /// letters, so that a `p` opening into an `f` reads as one line of instruction
-/// rather than three. One whose partner is on another system runs to the edge,
-/// as a tie does.
+/// rather than three. One that stops on another system runs to the system's
+/// edge, and `emit_system` gives each later system a start of its own at the
+/// music's left. Each part is drawn as a whole wedge.
 ///
 /// [`dodge_directions`] leaves a wedge alone: it names a span of beats, not a
 /// box that may slide. In a gap that holds a cross-staff beam
@@ -18204,10 +18234,7 @@ fn emit_hairpins(
                     (own_start, own_stop)
                 }
             }
-            None => (
-                trimmed_start,
-                (trimmed_start + HAIRPIN_STUB).min(right - HAIRPIN_GAP),
-            ),
+            None => (trimmed_start, right - HAIRPIN_GAP),
         };
         wedges.push(WedgeSpan {
             source: anchor.source,
@@ -18218,7 +18245,9 @@ fn emit_hairpins(
         });
     }
 
-    // Whatever closed without opening began on the previous system.
+    // A start on an earlier system was carried here, so a stop still without
+    // one has none in the score. A short wedge keeps it visible, to be taken
+    // off; which way it should open is not known.
     for (index, anchor) in anchors.iter().enumerate() {
         if used[index] || !matches!(anchor.kind, DirectionKind::HairpinStop { .. }) {
             continue;
@@ -18231,11 +18260,6 @@ fn emit_hairpins(
         } else {
             own_stop
         };
-        // Which way it opened is only known where it opened, and that is on
-        // another system; a hairpin arriving from off the page is read as
-        // still doing whatever it was doing, so it keeps widening.
-        // Named by its closing mark, since the opening one that a span is
-        // otherwise named by is on another system.
         wedges.push(WedgeSpan {
             source: anchor.source,
             shape: Hairpin::Crescendo,
@@ -19744,9 +19768,8 @@ fn collect_directions(
         // A hairpin, line of dashes or bracket is drawn on the side it opened on, so
         // its closing mark belongs there too whatever the source says: taking
         // that mark at its word reserves room on a row nothing is ever drawn
-        // on. One closing with nothing open began on an earlier system and
-        // keeps its own side, which for a hairpin is the side the stub drawn
-        // for it takes.
+        // on. One closing with nothing open has no start in the score and
+        // keeps its own side.
         let below = match direction.kind {
             DirectionKind::HairpinStop { number } => {
                 opening_side(&curves.spans.directions, DirectionLine::Hairpin, number)
@@ -24535,21 +24558,25 @@ mod tests {
         assert_eq!(announced(system, 0), ["timeSig3", "timeSig4"]);
         let font = spacing_test_font().unwrap();
         let metrics = Metrics::new(&font, &otofu_font::NominalText);
-        // Curves and a wedge carried over are short stubs; an extender and an
-        // ending run on to the end, which is the barline and not the staff's.
-        for role in [MarkRole::Lyric, MarkRole::Ending] {
+        // Curves carried over are short stubs; an extender, an ending and a
+        // wedge run on to the end, which is the barline and not the staff's.
+        for (role, short) in [
+            (MarkRole::Lyric, 0.5),
+            (MarkRole::Ending, 0.5),
+            (MarkRole::Hairpin, HAIRPIN_GAP + 0.1),
+        ] {
             let reach = system
                 .marks()
                 .filter(|mark| mark.role() == role)
                 .map(|mark| crate::hit::bounds(mark, &metrics).right)
                 .fold(f32::MIN, f32::max);
             assert!(
-                (reach - system.right).abs() < 0.5,
+                (reach - system.right).abs() < short,
                 "{role:?} reaches {reach}, the barline is at {}",
                 system.right
             );
         }
-        for role in [MarkRole::Tie, MarkRole::Slur, MarkRole::Hairpin] {
+        for role in [MarkRole::Tie, MarkRole::Slur] {
             assert!(
                 system.marks().any(|mark| mark.role() == role),
                 "premise: a {role:?} crosses the break"
@@ -39015,7 +39042,7 @@ mod tests {
     }
 
     #[test]
-    fn words_over_a_hairpin_stub_keep_the_row() {
+    fn words_over_a_hairpin_that_runs_on_past_the_system_stand_beyond_it() {
         let Some(font) = spacing_test_font() else {
             eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
             return;
@@ -39026,7 +39053,7 @@ mod tests {
         words.moment = 1.0;
         let mut anchors = [start, words];
         assign_tiers(&metrics, &mut anchors, &[]);
-        assert_eq!(anchors[1].lift, 0.0, "the partner is on another system");
+        assert!(anchors[1].lift > 0.0, "the wedge runs to the system's edge");
     }
 
     #[test]
@@ -39395,6 +39422,99 @@ mod tests {
         let mut options = EngraveOptions::default();
         options.system.breaks = SystemBreaks::Written;
         engrave(&score, font, &otofu_font::NominalText, &options)
+    }
+
+    /// The x of the point and of the opening of each wedge in a system.
+    type Wedges = Vec<(f32, f32)>;
+
+    /// One bar to a system, with a diminuendo no side is asked for from the
+    /// second beat of the first bar to `stop`, a bar and a beat, and the
+    /// wedges of each system.
+    fn diminuendo_over_systems(stop: Option<(usize, usize)>) -> Option<(Layout, Vec<Wedges>)> {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return None;
+        };
+        let unplaced = |kind| Direction {
+            placement: None,
+            ..direction(kind, Placement::Below)
+        };
+        let bars = (0..3)
+            .map(|bar| {
+                let mut directions: [Vec<Direction>; 4] = Default::default();
+                if bar == 0 {
+                    directions[1].push(unplaced(DirectionKind::HairpinStart {
+                        number: 1,
+                        shape: Hairpin::Diminuendo,
+                    }));
+                }
+                if let Some((_, beat)) = stop.filter(|&(at, _)| at == bar) {
+                    directions[beat].push(unplaced(DirectionKind::HairpinStop { number: 1 }));
+                }
+                let mut measure = quarter_bar(bar as u32 + 1, directions);
+                measure.system_break = (bar > 0).then_some(Break::System);
+                measure
+            })
+            .collect();
+        let layout = engrave_bars(&font, bars);
+        let wedges = layout.pages[0]
+            .systems
+            .iter()
+            .map(|system| {
+                let floor = system.staves[0].top + STAFF_SPAN;
+                let lines: Vec<&LineMark> = system
+                    .marks()
+                    .filter_map(|mark| match &mark.kind {
+                        MarkKind::Line(line) if line.role == MarkRole::Hairpin => Some(line),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(lines.iter().all(|line| line.from.y > floor), "{lines:?}");
+                lines
+                    .chunks(2)
+                    .map(|pair| (pair[0].from.x, pair[0].to.x))
+                    .collect()
+            })
+            .collect();
+        Some((layout, wedges))
+    }
+
+    #[test]
+    fn a_diminuendo_over_system_breaks_closes_on_every_system() {
+        let Some((layout, wedges)) = diminuendo_over_systems(Some((2, 2))) else {
+            return;
+        };
+        let systems = &layout.pages[0].systems;
+        assert_eq!(wedges.len(), 3, "premise: one bar to a system");
+        for (system, wedges) in systems.iter().zip(&wedges) {
+            let [(point, open)] = wedges[..] else {
+                panic!("one wedge to a system, got {wedges:?}");
+            };
+            assert!(open < point, "it opens at {open} and closes at {point}");
+            assert!(open > system.left, "it starts past the clef");
+        }
+        for index in [0, 1] {
+            let edge = systems[index].right - HAIRPIN_GAP;
+            assert!((wedges[index][0].0 - edge).abs() < 1e-3, "{wedges:?}");
+        }
+        let start = |index: usize| wedges[index][0].1 - systems[index].left;
+        assert!((start(1) - start(2)).abs() < 1e-3, "{wedges:?}");
+    }
+
+    #[test]
+    fn a_hairpin_to_the_first_beat_of_a_system_ends_with_the_one_before() {
+        let Some((_, wedges)) = diminuendo_over_systems(Some((1, 0))) else {
+            return;
+        };
+        assert_eq!(wedges.iter().map(Vec::len).collect::<Vec<_>>(), [1, 0, 0]);
+    }
+
+    #[test]
+    fn a_hairpin_nothing_closes_stays_on_its_system() {
+        let Some((_, wedges)) = diminuendo_over_systems(None) else {
+            return;
+        };
+        assert_eq!(wedges.iter().map(Vec::len).collect::<Vec<_>>(), [1, 0, 0]);
     }
 
     /// The findings of rows that stand on one another.
