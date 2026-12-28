@@ -6,8 +6,8 @@ use otofu_engrave::EngraveOptions;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, Clef, ClefShape, Duration, EndingStop, Event, Grace, Id,
-    Key, Measure, Note, NotePlacement, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind,
-    Staff, Step, TimeSignature, Transpose, Voice,
+    InstrumentSwitch, Key, Measure, Note, NotePlacement, NoteValue, Part, Pitch, Rest, Score,
+    Spanner, SpannerKind, Staff, Step, TimeSignature, Transpose, Voice,
 };
 use otofu_playback::{perform, played_order};
 use otofu_session::{BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, Session, View};
@@ -2100,5 +2100,177 @@ fn key_undoes_exactly() {
     for expected in &steps[1..] {
         session.redo().expect("there is a step to redo");
         assert_eq!(&json(&session), expected);
+    }
+}
+
+/// Eight bars of a flute that takes a B flat clarinet in the third and comes
+/// back in the sixth, beside a part that stays. Each states the concert key of
+/// C as its instrument writes it.
+fn switched() -> Score {
+    let played = || -> Vec<Measure> {
+        (1..=8)
+            .map(|number| quarters(number, &[F_SHARP, F, G, C]))
+            .collect()
+    };
+    let mut score = piece([played(), played()]);
+    let flute = &mut score.parts[0].staves[0].measures;
+    flute[0].attributes.key = Some(Key::C_MAJOR);
+    flute[2].attributes.switch = Some(InstrumentSwitch {
+        transpose: Some(B_FLAT),
+        ..InstrumentSwitch::default()
+    });
+    flute[2].attributes.key = Some(Key::Fifths(2));
+    flute[5].attributes.switch = Some(InstrumentSwitch::default());
+    flute[5].attributes.key = Some(Key::C_MAJOR);
+    score.parts[1].staves[0].measures[0].attributes.key = Some(Key::C_MAJOR);
+    write_signs(&mut score);
+    score
+}
+
+/// Writes the key of `fifths` on the bar at `at` of the top staff of `part`.
+fn state_key(score: &mut Score, part: usize, at: usize, fifths: i8) {
+    score.parts[part].staves[0].measures[at].attributes.key = Some(Key::Fifths(fifths));
+}
+
+/// The bars of `part` that state a key, with its fifths.
+fn stated_keys(session: &Session, part: usize) -> Vec<(usize, i8)> {
+    bars(session, part)
+        .iter()
+        .enumerate()
+        .filter_map(|(at, bar)| Some((at, bar.attributes.key.as_ref()?.fifths()?)))
+        .collect()
+}
+
+/// The concert key of each bar of `part`, counted round the circle of fifths so
+/// that enharmonic keys are one.
+fn sounding_keys(session: &Session, part: usize) -> Vec<i8> {
+    let mut written = Key::C_MAJOR;
+    bars(session, part)
+        .iter()
+        .zip(session.score().parts[part].transposes())
+        .map(|(bar, by)| {
+            if let Some(key) = &bar.attributes.key {
+                written = key.clone();
+            }
+            let concert = by.unwrap_or_default().concert_key(&written);
+            concert.fifths().expect("no custom key here").rem_euclid(12)
+        })
+        .collect()
+}
+
+#[test]
+fn key_over_a_switch_is_written_for_each_side() {
+    let mut session = open(switched(), font_or_skip!());
+    let before = json(&session);
+
+    change(&mut session, 0, 6, BarChange::Key(2));
+
+    assert_eq!(stated_keys(&session, 0), [(0, 2), (2, 4), (5, 2), (7, 0)]);
+    assert_eq!(stated_keys(&session, 1), [(0, 2), (7, 0)]);
+    for part in 0..2 {
+        assert_eq!(sounding_keys(&session, part), [2, 2, 2, 2, 2, 2, 2, 0]);
+    }
+    undone(&mut session, 1, &before);
+
+    // Chosen on the clarinet, whose other bars take it as it is: by way of the
+    // concert key its six flats would come back as six sharps.
+    change(&mut session, 3, 5, BarChange::Key(-6));
+
+    assert_eq!(
+        stated_keys(&session, 0),
+        [(0, 0), (2, 2), (3, -6), (5, 4), (6, 0)]
+    );
+    assert_eq!(stated_keys(&session, 1), [(0, 0), (3, 4), (6, 0)]);
+    for part in 0..2 {
+        assert_eq!(sounding_keys(&session, part), [0, 0, 0, 4, 4, 4, 0, 0]);
+    }
+    undone(&mut session, 1, &before);
+}
+
+#[test]
+fn key_over_a_switch_does_not_end_there() {
+    let font = font_or_skip!();
+    let mut session = open(switched(), font);
+
+    change(&mut session, 1, 1, BarChange::Key(2));
+
+    assert_eq!(stated_keys(&session, 0), [(0, 0), (1, 2), (2, 4), (5, 2)]);
+    assert_eq!(stated_keys(&session, 1), [(0, 0), (1, 2)]);
+    for part in 0..2 {
+        assert_eq!(sounding_keys(&session, part), [0, 2, 2, 2, 2, 2, 2, 2]);
+    }
+
+    // The clarinet writing C where the flute did is another key, and ends it.
+    let mut score = switched();
+    state_key(&mut score, 0, 4, 0);
+    state_key(&mut score, 0, 5, -2);
+    let mut session = open(score, font_or_skip!());
+
+    change(&mut session, 1, 1, BarChange::Key(2));
+
+    assert_eq!(
+        stated_keys(&session, 0),
+        [(0, 0), (1, 2), (2, 4), (4, 0), (5, -2)]
+    );
+    assert_eq!(sounding_keys(&session, 0), [0, 2, 2, 2, 10, 10, 10, 10]);
+}
+
+#[test]
+fn key_over_a_switch_as_before_takes_it_off() {
+    // A concert F from the fourth bar, inside the clarinet's.
+    let mut score = switched();
+    state_key(&mut score, 0, 3, 1);
+    state_key(&mut score, 0, 5, -1);
+    state_key(&mut score, 1, 3, -1);
+    let mut session = open(score, font_or_skip!());
+    let before = json(&session);
+
+    // C as the clarinet writes it.
+    change(&mut session, 3, 3, BarChange::Key(2));
+
+    assert_eq!(stated_keys(&session, 0), [(0, 0), (2, 2), (5, 0)]);
+    assert_eq!(stated_keys(&session, 1), [(0, 0)]);
+    for part in 0..2 {
+        assert_eq!(sounding_keys(&session, part), [0; 8]);
+    }
+    undone(&mut session, 1, &before);
+}
+
+#[test]
+fn key_over_a_switch_keeps_the_sound() {
+    let mut session = open(switched(), font_or_skip!());
+    let before = json(&session);
+    let heard = |session: &Session| perform(session.score(), &played_order(session.score()));
+    let sound = heard(&session);
+
+    for key in -7..=7 {
+        for (first, last) in [(0, 0), (1, 3), (2, 2), (3, 6), (5, 5)] {
+            let case = format!("{key} over {first}..={last}");
+            // What the chosen key sounds, on the instrument of the first bar.
+            let by = session.score().parts[0].transpose_at(first);
+            let concert = by.unwrap_or_default().concert_key(&Key::Fifths(key));
+            let concert = concert.fifths().expect("fifths stay fifths").rem_euclid(12);
+            let end = if first == last { 8 } else { last + 1 };
+            let expected: Vec<i8> = (0..8)
+                .map(|at| {
+                    if (first..end).contains(&at) {
+                        concert
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+
+            let edit = change(&mut session, first, last, BarChange::Key(key));
+
+            assert_eq!(heard(&session), sound, "{case}");
+            for part in 0..2 {
+                assert_eq!(sounding_keys(&session, part), expected, "{case}");
+            }
+            assert!(signs_are_as_needed(&session), "{case}");
+            if !edit.commands.is_empty() {
+                undone(&mut session, 1, &before);
+            }
+        }
     }
 }

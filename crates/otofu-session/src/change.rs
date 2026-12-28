@@ -22,7 +22,7 @@ use super::{
 use otofu_model::{
     Accidental, BarStaff, Barline, Beats, Break, Clef, ClefShape, Command, Duration, EndingStop,
     Event, Id, Key, Measure, MeasureAttributes, NoteValue, Rest, Staff, TimeSignature, TimeSymbol,
-    Voice, write_bar_accidentals,
+    Transpose, Voice, write_bar_accidentals,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1133,9 +1133,11 @@ impl Session {
     }
 
     /// Writes what makes the key of `fifths`, as the staff it is chosen for
-    /// writes it, hold over the bars of `span`, or from its one bar up to the
-    /// next key change. Every pitch stays, so the signs are written again.
-    /// `cuts` takes the measures a key is newly written in.
+    /// writes it in the first bar of `span`, hold over those bars, or from its
+    /// one bar up to the next key change. What sounds there is one concert key,
+    /// which each bar states as its instrument writes it. Every pitch stays, so
+    /// the signs are written again. `cuts` takes the measures a key is newly
+    /// written in.
     fn write_key(
         &self,
         range: &BarRange,
@@ -1150,11 +1152,20 @@ impl Session {
             return;
         };
         let rows = self.key_rows(a);
-        let transpose = |part: usize| self.score.parts[part].transpose.unwrap_or_default();
+        // What each bar of each part transposes by.
+        let transposes: Vec<Vec<Transpose>> = self
+            .score
+            .parts
+            .iter()
+            .map(|part| {
+                let all = part.transposes().into_iter();
+                all.map(Option::unwrap_or_default).collect()
+            })
+            .collect();
         // Only the distance within the octave moves a key.
-        let class = |part| transpose(part).chromatic.rem_euclid(12);
+        let class = |part: usize, at: usize| transposes[part][at].chromatic.rem_euclid(12);
         let chosen = Key::Fifths(fifths);
-        let concert = transpose(reference).concert_key(&chosen);
+        let concert = transposes[reference][a].concert_key(&chosen);
         // As for a clef: what each staff has in force after the first bar.
         let running: Vec<_> = rows
             .iter()
@@ -1165,10 +1176,19 @@ impl Session {
                 .zip(&running)
                 .any(|(&(part, staff), force)| {
                     let bar = &self.score.parts[part].staves[staff].measures[at];
-                    bar.attributes
-                        .key
-                        .as_ref()
-                        .is_some_and(|stated| stated != force)
+                    bar.attributes.key.as_ref().is_some_and(|stated| {
+                        if class(part, at) == class(part, a) {
+                            return stated != force;
+                        }
+                        // Another instrument writes the same key otherwise,
+                        // which is no change of it.
+                        let now = transposes[part][at].concert_key(stated);
+                        let was = transposes[part][a].concert_key(force);
+                        match (now.fifths(), was.fifths()) {
+                            (Some(now), Some(was)) => (now - was).rem_euclid(12) != 0,
+                            _ => now != was,
+                        }
+                    })
                 })
                 .then_some(Beats::default())
         });
@@ -1190,24 +1210,30 @@ impl Session {
         // The key of each bar of each staff that gets one, as it will stand.
         let mut keys: HashMap<(usize, usize), Vec<Key>> = HashMap::new();
         for &(part, staff) in &rows {
-            let (Some(before), Some(after)) = (
-                self.entering(part, staff, a),
-                self.entering(part, staff, end),
-            ) else {
+            let Some(before) = self.entering(part, staff, a) else {
                 continue;
             };
-            // Parts that transpose alike get the chosen key itself, which going
-            // through the concert key could turn into its enharmonic twin.
-            let value = if class(part) == class(reference) {
-                chosen.clone()
-            } else {
-                transpose(part).written_key(&concert)
-            };
+            // A bar that transposes as the reference did gets the chosen key
+            // itself, which going through the concert key could turn into its
+            // enharmonic twin.
+            let mut wanted: Vec<Key> = (a..end)
+                .map(|at| {
+                    if class(part, at) == class(reference, a) {
+                        chosen.clone()
+                    } else {
+                        transposes[part][at].written_key(&concert)
+                    }
+                })
+                .collect();
+            // The bar after the range keeps the key it had.
+            if end < len {
+                let Some(had) = self.in_force(part, staff, end) else {
+                    continue;
+                };
+                wanted.push(had.key);
+            }
             let new = &mut bars[part][staff];
-            let field: fn(&mut MeasureAttributes) -> &mut Option<Key> =
-                |attributes| &mut attributes.key;
-            let opening = (a > 0).then_some(&before.key);
-            restate(new, end - a, &value, opening, Some(&after.key), field);
+            state_keys(new, (a > 0).then_some(&before.key), &wanted);
 
             let (_, measures) = sign_context(&self.score, part, staff);
             let mut new_key = before.key;
@@ -1535,6 +1561,18 @@ pub(super) fn restate<T: Clone + PartialEq>(
             Some(_) => {}
             None => *stated = after.filter(|&after| after != value).cloned(),
         }
+    }
+}
+
+/// Rewrites the key statements of one staff's `bars` so that each reads in its
+/// key of `wanted`. A bar states its key where that differs from the one wanted
+/// in the bar before, which for the first is `before`: `None` on the first bar
+/// of the score, which states its own.
+pub(super) fn state_keys(bars: &mut [Measure], before: Option<&Key>, wanted: &[Key]) {
+    let mut running = before;
+    for (bar, key) in bars.iter_mut().zip(wanted) {
+        bar.attributes.key = (running != Some(key)).then(|| key.clone());
+        running = Some(key);
     }
 }
 

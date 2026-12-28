@@ -12,8 +12,9 @@
 //! its notes in the pieces the other one made.
 //!
 //! The division starts afresh with each stretch: at what has to stay on a
-//! barline, such as a repeat sign or a change of key. A pickup is left as it
-//! is. Within a stretch every moment keeps its distance from where it starts.
+//! barline, such as a repeat sign or a change of key or instrument. A pickup is
+//! left as it is. Within a stretch every moment keeps its distance from where it
+//! starts.
 //! Bars without a note stay one for one and take the new length where they end
 //! the score, or where none of the run has a note.
 
@@ -747,7 +748,7 @@ impl Session {
 
     /// The measures inside `a..b` that a division has to start afresh at,
     /// counted from `a`: a repeat sign, an ending, a barline that is not single
-    /// or a change of key has to stay on a barline.
+    /// or a change of key or instrument has to stay on a barline.
     fn boundaries(&self, a: usize, b: usize) -> BTreeSet<usize> {
         let mut found = BTreeSet::new();
         for (part, held) in self.score.parts.iter().enumerate() {
@@ -765,6 +766,7 @@ impl Session {
                         || bar.ending_start.is_some()
                         || before.right_barline != Barline::Regular
                         || before.ending_stop.is_some()
+                        || bar.attributes.switch.is_some()
                     {
                         found.insert(at - a);
                     }
@@ -1661,6 +1663,7 @@ fn assemble(
         first.ending_start = opening.ending_start.clone();
         first.attributes.key = opening.attributes.key.clone();
         first.attributes.key_hidden = opening.attributes.key_hidden;
+        first.attributes.switch = opening.attributes.switch.clone();
         let last = &mut new[into.end - 1];
         last.right_barline = closing.right_barline;
         last.ending_stop = closing.ending_stop;

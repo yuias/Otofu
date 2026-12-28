@@ -7,9 +7,9 @@ use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Break, BreathShape, Chord, Clef,
     ClefShape, Command, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
-    FermataShape, Fingering, Grace, Hairpin, Id, Key, Lyric, LyricAlign, Measure, Note, NoteValue,
-    Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, Syllabic, TimeSignature,
-    TimeSymbol, TupletRatio, Voice,
+    FermataShape, Fingering, Grace, Hairpin, Id, InstrumentSwitch, Key, Lyric, LyricAlign, Measure,
+    Note, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, Syllabic,
+    TimeSignature, TimeSymbol, Transpose, TupletRatio, Voice,
 };
 use otofu_playback::{PPQ, bar_lengths, perform, played_order};
 use otofu_session::{BarAt, BarChange, BarEdit, BarRange, BarRefusal, Session, View};
@@ -2146,4 +2146,140 @@ fn divide_keeps_cross_staff_voices_through_musicxml() {
             .any(|&(.., shift)| shift != 0)
     );
     assert_eq!(voices(&back), voices(session.score()));
+}
+
+/// As a B flat clarinet transposes.
+const B_FLAT: Transpose = Transpose {
+    chromatic: -2,
+    diatonic: -1,
+    octave_change: 0,
+};
+
+/// A part of two staves, each the bars of `held`, beside a part of one that
+/// plays them too.
+fn three_staves(held: impl Fn() -> Vec<Measure>) -> Score {
+    let mut score = score(vec![held(), held(), held()]);
+    let lower = score.parts.remove(1).staves.remove(0);
+    score.parts[0].staves.push(lower);
+    score
+}
+
+/// Gives the first part another instrument from the measure `at`, on every
+/// staff, with the concert key of C as that instrument writes it.
+fn switch(score: &mut Score, at: usize, transpose: Option<Transpose>) {
+    let key = transpose.map_or(Key::C_MAJOR, |by| by.written_key(&Key::C_MAJOR));
+    for staff in &mut score.parts[0].staves {
+        staff.measures[at].attributes.switch = Some(InstrumentSwitch {
+            transpose,
+            ..InstrumentSwitch::default()
+        });
+        staff.measures[at].attributes.key = Some(key.clone());
+    }
+}
+
+/// The measures of the first part that state another instrument, with its
+/// transposition, which its staves have to agree on.
+fn switched_at(session: &Session) -> Vec<(usize, Option<Transpose>)> {
+    let stated: Vec<Vec<_>> = session.score().parts[0]
+        .staves
+        .iter()
+        .map(|staff| {
+            let bars = staff.measures.iter().enumerate();
+            bars.filter_map(|(at, bar)| Some((at, bar.attributes.switch.as_ref()?.transpose)))
+                .collect()
+        })
+        .collect();
+    assert!(stated.windows(2).all(|pair| pair[0] == pair[1]));
+    stated[0].clone()
+}
+
+/// The concert key of each bar of every staff, counted round the circle of
+/// fifths so that enharmonic keys are one.
+fn sounding_keys(session: &Session) -> Vec<Vec<i8>> {
+    session
+        .score()
+        .parts
+        .iter()
+        .flat_map(|part| {
+            part.staves.iter().map(|staff| {
+                let mut written = Key::C_MAJOR;
+                let bars = staff.measures.iter().zip(part.transposes());
+                bars.map(|(bar, by)| {
+                    if let Some(key) = &bar.attributes.key {
+                        written = key.clone();
+                    }
+                    let concert = by.unwrap_or_default().concert_key(&written);
+                    concert.fifths().expect("no custom key here").rem_euclid(12)
+                })
+                .collect()
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn divide_starts_afresh_at_a_switch() {
+    let mut score = three_staves(|| {
+        (1..=4)
+            .map(|number| bar(number, (0..4).map(|_| c(value(QUARTER))).collect()))
+            .collect()
+    });
+    switch(&mut score, 1, Some(B_FLAT));
+    switch(&mut score, 3, None);
+    let mut session = open(score, font_or_skip!());
+    let sound = |session: &Session| -> Vec<(Id, String)> {
+        starts(session)
+            .into_iter()
+            .map(|(id, _, key)| (id, key))
+            .collect()
+    };
+    let heard = sound(&session);
+
+    change(&mut session, 0, 0, metre(3, 4));
+
+    // Each side is cut by itself, so the bar before a change comes out short.
+    let notes = |bar: &Measure| {
+        let held = events(bar, 1).iter();
+        held.filter(|event| matches!(event, Event::Chord(_)))
+            .count()
+    };
+    let cut: Vec<usize> = bars(&session, 0).iter().map(notes).collect();
+    assert_eq!(cut, [3, 1, 3, 3, 2, 3, 1]);
+    assert_eq!(switched_at(&session), [(2, Some(B_FLAT)), (5, None)]);
+    assert_eq!(sounding_keys(&session), vec![vec![0; 7]; 3]);
+    assert_eq!(sound(&session), heard);
+}
+
+#[test]
+fn divide_keeps_a_switch_on_bars_without_a_note() {
+    let font = font_or_skip!();
+    let empty = |number| bar(number, vec![rest(Duration::Measure)]);
+
+    // No note anywhere: the bars stay one for one.
+    let mut score = three_staves(|| (1..=4).map(empty).collect());
+    switch(&mut score, 2, Some(B_FLAT));
+    let mut session = open(score, font);
+    change(&mut session, 0, 0, metre(3, 4));
+    assert_eq!(switched_at(&session), [(2, Some(B_FLAT))]);
+    assert_eq!(sounding_keys(&session), vec![vec![0; 4]; 3]);
+
+    // Music before the empty bars is filled out, but not up to a change.
+    for (at, short) in [(1, true), (2, false)] {
+        let mut score = three_staves(|| {
+            let held = vec![c(value(WHOLE))];
+            std::iter::once(bar(1, held))
+                .chain((2..=4).map(empty))
+                .collect()
+        });
+        switch(&mut score, at, Some(B_FLAT));
+        let mut session = open(score, font_or_skip!());
+
+        change(&mut session, 0, 0, metre(3, 4));
+
+        // The whole note takes two bars of the new metre.
+        assert_eq!(switched_at(&session), [(at + 1, Some(B_FLAT))], "{at}");
+        assert_eq!(sounding_keys(&session), vec![vec![0; 5]; 3], "{at}");
+        let lengths = bar_lengths(session.score());
+        assert_eq!(lengths[1] < lengths[0], short, "{at}");
+    }
 }

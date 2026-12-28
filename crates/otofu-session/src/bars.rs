@@ -8,8 +8,9 @@
 use super::{BarAt, BarRange, Mint, Session};
 use crate::lines::paired_pedals;
 use otofu_model::{
-    Accidental, Barline, Beats, Break, Command, Direction, DirectionKind, Duration, Event, Id, Key,
-    Measure, Placement, Rest, Score, SpannerKind, TimeSignature, Voice,
+    Accidental, Barline, Beats, Break, Command, Direction, DirectionKind, Duration, Event, Id,
+    Instrument, InstrumentSwitch, Key, Measure, Part, PartLabel, Placement, Rest, Score,
+    SpannerKind, TimeSignature, Transpose, Voice,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -131,9 +132,11 @@ impl Session {
     }
 
     /// Takes the bars `range` covers out of every staff of the score, leaving
-    /// the bar after them reading as it did. An octave or trill line that
-    /// loses one end with them stays over the notes left, and no note moves on
-    /// the page against its staff.
+    /// the bar after them reading and sounding as it did. Where the first bars
+    /// go and another instrument then leads, it becomes the part's own, under
+    /// the part's names. An octave or trill line that loses one end with them
+    /// stays over the notes left, and no note moves on the page against its
+    /// staff.
     pub fn remove_bars(&self, range: &BarRange) -> Result<BarEdit, BarRefusal> {
         let span = self.span(range).ok_or(BarRefusal::Gone)?;
         let len = self.even_len().ok_or(BarRefusal::Uneven)?;
@@ -146,8 +149,37 @@ impl Session {
         let separated = separate(&self.score, |_, _, measure| !span.contains(&measure));
         let mut commands = separated.into_commands();
 
-        for (part, held) in self.score.parts.iter().enumerate() {
-            for (staff, held) in held.staves.iter().enumerate() {
+        for (part, whole) in self.score.parts.iter().enumerate() {
+            // The change of instrument the bar after the block has to state.
+            let mut switch = None;
+            if b < len {
+                let playing = whole.switch_at(b);
+                if a > 0 {
+                    switch = playing
+                        .filter(|_| plays(whole, playing) != plays(whole, whole.switch_at(a - 1)))
+                        .cloned();
+                } else if let Some(leading) = playing {
+                    // The first bar states none: what plays there is the part's
+                    // own.
+                    if leading.transpose != whole.transpose {
+                        commands.push(Command::SetTranspose {
+                            part: whole.id,
+                            transpose: leading.transpose,
+                        });
+                    }
+                    if leading.instrument != whole.instrument {
+                        commands.push(Command::SetPartLabel {
+                            part: whole.id,
+                            label: PartLabel {
+                                instrument: leading.instrument,
+                                ..PartLabel::of(whole)
+                            },
+                        });
+                    }
+                }
+            }
+
+            for (staff, held) in whole.staves.iter().enumerate() {
                 // The bar that follows inherited its clef, key and metre from
                 // the bars that go, and the first bar has nothing to inherit
                 // from but the defaults.
@@ -156,6 +188,7 @@ impl Session {
                     && let Some(before) = self.entering(part, staff, a)
                 {
                     let mut attributes = next.attributes.clone();
+                    attributes.switch = switch.clone();
                     let moved = |differs: bool| a == 0 || differs;
                     if attributes.clef.is_none() && moved(after.clef != before.clef) {
                         attributes.clef = Some(after.clef);
@@ -480,6 +513,26 @@ impl Session {
         }
         commands.extend(moved);
         commands
+    }
+}
+
+/// What `part` plays under `switch`: the instrument, its transposition and the
+/// short name printed. A switch back to the part's own thus equals no switch.
+fn plays<'a>(
+    part: &'a Part,
+    switch: Option<&'a InstrumentSwitch>,
+) -> (Option<Instrument>, Option<Transpose>, Option<&'a str>) {
+    let own = part
+        .abbreviation_display
+        .as_deref()
+        .or(part.abbreviation.as_deref());
+    match switch {
+        Some(switch) => (
+            switch.instrument,
+            switch.transpose,
+            switch.short.as_deref().or(own),
+        ),
+        None => (part.instrument, part.transpose, own),
     }
 }
 

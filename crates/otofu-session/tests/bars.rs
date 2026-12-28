@@ -6,15 +6,17 @@ use otofu_engrave::layout::{MarkKind, MarkRole};
 use otofu_engrave::{EngraveOptions, SystemBreaks};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Barline, Break, Chord, Clef, Duration, EndingStop, Event, Id, Key, Measure, Note,
-    NoteValue, Part, Pitch, Score, Spanner, SpannerKind, Staff, Step, TimeSignature, Voice,
+    Accidental, Barline, Break, Chord, Clef, Duration, EndingStop, Event, Id, Instrument,
+    InstrumentSwitch, Key, Measure, Note, NoteValue, Part, Pitch, Score, Spanner, SpannerKind,
+    Staff, Step, TimeSignature, Transpose, Voice,
 };
 use otofu_model::{Beats, Blank, Direction, DirectionKind};
+use otofu_playback::{perform, played_order};
 use otofu_session::{
     BarAt, BarChange, BarEdit, BarRange, BarRefusal, EntryMode, KeyEntry, KeyEvent, Session, View,
     With,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -1441,5 +1443,219 @@ fn pickup_reads_back_from_musicxml() {
         let events = &staff.measures[0].voices[0].events;
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].duration(), Duration::new(NoteValue::Quarter));
+    }
+}
+
+/// As a B flat clarinet transposes.
+const B_FLAT: Transpose = Transpose {
+    chromatic: -2,
+    diatonic: -1,
+    octave_change: 0,
+};
+
+fn clarinet() -> InstrumentSwitch {
+    InstrumentSwitch {
+        instrument: Some(Instrument::ClarinetBFlat),
+        transpose: Some(B_FLAT),
+        short: Some("Cl.".to_owned()),
+    }
+}
+
+/// The way back, which states the flute's own in full.
+fn flute() -> InstrumentSwitch {
+    InstrumentSwitch {
+        instrument: Some(Instrument::Flute),
+        transpose: None,
+        short: Some("Fl.".to_owned()),
+    }
+}
+
+/// Eight bars of a flute on two staves that takes a B flat clarinet in the
+/// third and comes back in the sixth, beside a part that stays. Each states the
+/// concert key of C as its instrument writes it.
+fn doubled() -> Score {
+    let mut score = score_of(vec![numbered(8), numbered(8), numbered(8)]);
+    let lower = score.parts.remove(1).staves.remove(0);
+    let part = &mut score.parts[0];
+    part.staves.push(lower);
+    part.name = Some("Flute".to_owned());
+    part.abbreviation = Some("Fl.".to_owned());
+    part.instrument = Some(Instrument::Flute);
+    for staff in &mut part.staves {
+        staff.measures[0].attributes.key = Some(Key::C_MAJOR);
+        staff.measures[2].attributes.switch = Some(clarinet());
+        staff.measures[2].attributes.key = Some(Key::Fifths(2));
+        staff.measures[5].attributes.switch = Some(flute());
+        staff.measures[5].attributes.key = Some(Key::C_MAJOR);
+    }
+    score.parts[1].staves[0].measures[0].attributes.key = Some(Key::C_MAJOR);
+    score
+}
+
+/// The changes of instrument the first part states, which its staves have to
+/// agree on.
+fn switches(session: &Session) -> Vec<(usize, InstrumentSwitch)> {
+    let stated: Vec<Vec<_>> = session.score().parts[0]
+        .staves
+        .iter()
+        .map(|staff| {
+            let bars = staff.measures.iter().enumerate();
+            bars.filter_map(|(at, bar)| Some((at, bar.attributes.switch.clone()?)))
+                .collect()
+        })
+        .collect();
+    assert!(stated.windows(2).all(|pair| pair[0] == pair[1]));
+    stated[0].clone()
+}
+
+/// The concert key of each bar of every staff, counted round the circle of
+/// fifths so that enharmonic keys are one.
+fn sounding_keys(session: &Session) -> Vec<Vec<i8>> {
+    session
+        .score()
+        .parts
+        .iter()
+        .flat_map(|part| {
+            part.staves.iter().map(|staff| {
+                let mut written = Key::C_MAJOR;
+                let bars = staff.measures.iter().zip(part.transposes());
+                bars.map(|(bar, by)| {
+                    if let Some(key) = &bar.attributes.key {
+                        written = key.clone();
+                    }
+                    let concert = by.unwrap_or_default().concert_key(&written);
+                    concert.fifths().expect("no custom key here").rem_euclid(12)
+                })
+                .collect()
+            })
+        })
+        .collect()
+}
+
+/// What each note sounds.
+fn heard(session: &Session) -> HashMap<Id, String> {
+    let score = session.score();
+    perform(score, &played_order(score))
+        .notes
+        .into_iter()
+        .map(|note| (note.id, format!("{:?}", note.key)))
+        .collect()
+}
+
+/// Removes `first..=last` of [`doubled`] and checks that what stays sounds as
+/// it did, in the keys it did.
+fn removed_from_doubled(first: usize, last: usize, font: SmuflFont) -> Session {
+    let mut session = opened(doubled(), font);
+    let sound = heard(&session);
+    let edit = session
+        .remove_bars(&range(0, first, last))
+        .expect("bars are selected");
+    applied(&mut session, &edit);
+    let now = heard(&session);
+    assert_eq!(now.len(), 3 * (8 - (last - first + 1)));
+    assert!(now.iter().all(|(id, key)| sound.get(id) == Some(key)));
+    let left = 8 - (last - first + 1);
+    assert_eq!(sounding_keys(&session), vec![vec![0; left]; 3]);
+    assert_eq!(otofu_document::lint(session.score()), Vec::new());
+    session
+}
+
+#[test]
+fn remove_switch_bar_keeps_the_rest_of_its_stretch() {
+    let font = font_or_skip!();
+
+    let session = removed_from_doubled(2, 2, font);
+
+    assert_eq!(switches(&session), [(2, clarinet()), (4, flute())]);
+    let upper = &session.score().parts[0].staves[0].measures;
+    assert_eq!(upper[2].attributes.key, Some(Key::Fifths(2)));
+
+    // The bar with the way back goes, and the one after it states it.
+    let session = removed_from_doubled(5, 5, self::font().expect("just loaded"));
+    assert_eq!(switches(&session), [(2, clarinet()), (5, flute())]);
+}
+
+#[test]
+fn remove_a_whole_switched_stretch_drops_the_way_back() {
+    let session = removed_from_doubled(2, 4, font_or_skip!());
+
+    assert_eq!(switches(&session), []);
+}
+
+#[test]
+fn remove_switch_first_bars_make_it_the_parts_own() {
+    font_or_skip!();
+    let loaded = || font().expect("just loaded");
+    let own = |session: &Session| {
+        let part = &session.score().parts[0];
+        assert_eq!(part.name.as_deref(), Some("Flute"));
+        assert_eq!(part.abbreviation.as_deref(), Some("Fl."));
+        (part.instrument, part.transpose)
+    };
+
+    // The switch bar becomes the first, or a bar inside the stretch does.
+    for (last, back) in [(1, 3), (2, 2)] {
+        let session = removed_from_doubled(0, last, loaded());
+
+        assert_eq!(
+            own(&session),
+            (Some(Instrument::ClarinetBFlat), Some(B_FLAT))
+        );
+        assert_eq!(switches(&session), [(back, flute())]);
+    }
+
+    // What leads is the flute again, which needs no statement.
+    let session = removed_from_doubled(0, 4, loaded());
+    assert_eq!(own(&session), (Some(Instrument::Flute), None));
+    assert_eq!(switches(&session), []);
+}
+
+#[test]
+fn remove_switch_undoes_exactly() {
+    font_or_skip!();
+    let json = |session: &Session| serde_json::to_string(session.score()).expect("writable");
+    for (first, last) in [(0, 1), (0, 2), (0, 4), (2, 2), (2, 4), (5, 5), (1, 6)] {
+        let mut session = removed_from_doubled(first, last, font().expect("just loaded"));
+        let after = json(&session);
+
+        session.undo().expect("one step undoes it");
+
+        assert_eq!(
+            json(&session),
+            json(&opened(doubled(), font().expect("just loaded"))),
+            "{first}..={last}"
+        );
+        session.redo().expect("and one redoes it");
+        assert_eq!(json(&session), after, "{first}..={last}");
+    }
+}
+
+#[test]
+fn insert_beside_a_switch_states_no_second_one() {
+    font_or_skip!();
+    // The bar chosen, the side, where the new one lands, where the two changes
+    // stand then and what the new bar transposes by.
+    for (chosen, after, new, stated, by) in [
+        (0, false, 0, [3, 6], None),
+        (2, false, 2, [3, 6], None),
+        (2, true, 3, [2, 6], Some(B_FLAT)),
+        (5, false, 5, [2, 6], Some(B_FLAT)),
+        (5, true, 6, [2, 5], None),
+    ] {
+        let mut session = opened(doubled(), font().expect("just loaded"));
+        let case = format!("{chosen} {after}");
+
+        let edit = session
+            .insert_bars(&range(0, chosen, chosen), after)
+            .expect("a bar is selected");
+        applied(&mut session, &edit);
+
+        assert_eq!(
+            switches(&session),
+            [(stated[0], clarinet()), (stated[1], flute())],
+            "{case}"
+        );
+        assert_eq!(session.score().parts[0].transpose_at(new), by, "{case}");
+        assert_eq!(sounding_keys(&session), vec![vec![0; 9]; 3], "{case}");
     }
 }
