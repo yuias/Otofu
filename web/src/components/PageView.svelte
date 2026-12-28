@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Icon, { type IconName } from './Icon.svelte';
+  import type { BreakSign } from '../lib/commands';
   import {
     cap,
     colour,
@@ -18,6 +20,7 @@
     hovered = undefined,
     hoveredBar = undefined,
     pickedBars = [],
+    breaks = [],
     caret = null,
     endStop = null,
     resizing = false,
@@ -51,6 +54,8 @@
     /// the staff lines are drawn over the lines, which run the whole system.
     hoveredBar?: BarBox;
     pickedBars?: BarBox[];
+    /// The signs of the page's breaks and kept systems.
+    breaks?: BreakSign[];
     /// Where a MIDI keyboard's next note goes, on this page.
     caret?: { x: number; top: number; bottom: number } | null;
     /// Where a dragged end of a line would stop, on this page.
@@ -109,6 +114,12 @@
   }
 
   const anchor = { Start: 'start', Center: 'middle', End: 'end' } as const;
+
+  const SIGNS: Record<BreakSign['kind'], IconName> = {
+    System: 'system-break',
+    Page: 'page-break',
+    Kept: 'kept',
+  };
 
   // The drawing list names a text font as the generic `serif`, which the two
   // native backends resolve against the faces they hold. In a browser that
@@ -253,6 +264,7 @@
 <svg
   bind:this={svg}
   class:resizing
+  class:signed={breaks.length > 0}
   viewBox="0 0 {width} {height}"
   width={width * zoom}
   height={height * zoom}
@@ -362,6 +374,25 @@
     />
     {@render barLines(bar, 'picked')}
   {/each}
+  {#if breaks.length > 0}
+    <g class="signs" aria-hidden="true">
+      {#each breaks as sign, n (n)}
+        <!-- A system with two signs has them side by side. -->
+        {@const before = breaks
+          .slice(0, n)
+          .filter(({ at }) => at.x === sign.at.x && at.y === sign.at.y).length}
+        <!-- Screen pixels from here on, so a sign has one size at any zoom:
+             a box of 12 two off the staff's end, level with its middle, as the
+             desktop app draws it. -->
+        <g
+          transform="translate({sign.at.x} {sign.at.y + 2}) scale({1 / zoom}) translate({2 +
+            before * 12} -6)"
+        >
+          <Icon name={SIGNS[sign.kind]} size={12} />
+        </g>
+      {/each}
+    </g>
+  {/if}
   {#if caret}
     <!-- Two screen pixels wide at any zoom. -->
     <line
@@ -443,8 +474,28 @@
   .bar,
   .bar-line,
   .caret,
-  .end-stop {
+  .end-stop,
+  .signs {
     pointer-events: none;
+  }
+
+  /* A narrow margin does not hold the signs at a small zoom: they go past the
+     paper's edge rather than over the music. */
+  .signed {
+    overflow: visible;
+  }
+
+  /* The light theme's accent in both themes: the paper is light in both, and
+     the dark theme's accent is too faint on it for a thin line. */
+  .signs {
+    color: oklch(0.56 0.12 190);
+  }
+
+  /* The signs are for the editor, not for the sheet. */
+  @media print {
+    .signs {
+      display: none;
+    }
   }
 
   .caret,

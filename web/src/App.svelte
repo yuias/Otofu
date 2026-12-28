@@ -75,6 +75,7 @@
     type Duration,
     type BarlineStyle,
     type BarMarks,
+    type BreakSign,
     type Clef,
     type BarRange,
     type Changed,
@@ -600,6 +601,12 @@
     if (!heldBars || !engine || !page) return [];
     return JSON.parse(engine.bars_in(index, JSON.stringify(heldBars.range)));
   });
+  /// The signs of the breaks on the page shown, only while bars are selected.
+  /// Read again as their bars are: a break can leave the page drawn the same.
+  const breakSigns: BreakSign[] = $derived.by(() => {
+    if (!heldBars || !engine || !page) return [];
+    return JSON.parse(engine.breaks_on(index));
+  });
   // Every gesture below takes the ids of what is picked and lets the engine
   // resolve them. Selected bars are the notes and rests in them.
   const ids = $derived(heldBars?.ids ?? [...new Set(picks.map((pick) => pick.id))]);
@@ -734,6 +741,7 @@
     ['Double', m.barline_double()],
     ['Final', m.barline_final()],
   ]);
+  const perSystemChoices: [number, string][] = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, `${n}`]);
   const timesChoices: [number, string][] = $derived([
     [2, m.times_2()],
     [3, m.times_3()],
@@ -2478,9 +2486,62 @@
     );
   }
 
-  function changeBars(change: BarChange) {
-    if (!engine || !heldBars || entering) return;
-    barsDone(JSON.parse(engine.change_bars(JSON.stringify(heldBars.range), JSON.stringify(change))));
+  /// Whether the change was not refused.
+  function changeBars(change: BarChange): boolean {
+    if (!engine || !heldBars || entering) return false;
+    const range = JSON.stringify(heldBars.range);
+    const answer: BarAnswer = JSON.parse(engine.change_bars(range, JSON.stringify(change)));
+    barsDone(answer);
+    return 'Ok' in answer;
+  }
+
+  /// A command of the Layout submenu or its keys, which can take the held bars
+  /// off the page or out of the window.
+  function layOut(change: BarChange) {
+    if (changeBars(change)) showHeld();
+  }
+
+  /// Turns to the held bars where the page shown has none of them, and scrolls
+  /// to the first where none is whole in the window.
+  function showHeld() {
+    if (!engine || !heldBars) return;
+    if (pickedBars.length === 0) {
+      const range = JSON.stringify(heldBars.range);
+      for (let at = 0; at < pages; at++) {
+        if (JSON.parse(engine.bars_in(at, range)).length === 0) continue;
+        show(at);
+        break;
+      }
+    }
+    tick().then(() => {
+      if (!workspace) return;
+      const room = workspace.getBoundingClientRect();
+      const bars = [...document.querySelectorAll('svg rect.bar')];
+      const seen = bars.some((bar) => {
+        const box = bar.getBoundingClientRect();
+        return (
+          box.top >= room.top &&
+          box.bottom <= room.bottom &&
+          box.left >= room.left &&
+          box.right <= room.right
+        );
+      });
+      if (!seen) bars[0]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+  }
+
+  /// Selects every bar on every staff of the view shown. No gesture selects
+  /// while entering, and neither does this.
+  function selectAll() {
+    if (!engine || entering) return;
+    const all = engine.all_bars();
+    const answer = all && engine.bars_held(all);
+    if (!all || !answer) return;
+    engine.lengthsTouched();
+    // A pick of bars comes from no ink, so it names no source.
+    const bars = { range: JSON.parse(all), ...JSON.parse(answer) };
+    picks = [{ key: 'bars', id: 0, nth: 0, role: 'StaffLine', reading: null, bars }];
+    describe();
   }
 
   /// Opens the Time Signature dialog for the held bars.
@@ -3121,6 +3182,12 @@
       openInfo();
       return;
     }
+    if (action === 'selectAll') {
+      // Or the browser selects the text of the page.
+      event.preventDefault();
+      selectAll();
+      return;
+    }
     if (action === 'deselect') {
       event.preventDefault();
       engine?.lengthsTouched();
@@ -3199,13 +3266,13 @@
       // without bars.
       if (!heldBars || entering || target?.closest('button, a[href], summary, [role="button"]')) return;
       event.preventDefault();
-      changeBars(action === 'systemBreak' ? 'SystemBreak' : 'PageBreak');
+      layOut(action === 'systemBreak' ? 'SystemBreak' : 'PageBreak');
       return;
     }
     if (action === 'up' || action === 'down') {
       if (heldBars && !entering) {
         event.preventDefault();
-        changeBars(action === 'up' ? 'Previous' : 'Next');
+        layOut(action === 'up' ? 'Previous' : 'Next');
         return;
       }
       // With nothing to walk from, the arrows are left to scroll the page.
@@ -3726,6 +3793,8 @@
       onprint={print}
       onundo={undo}
       onredo={redo}
+      selectable={engine !== null && !entering}
+      onselectall={selectAll}
       onimportmidi={() => importingMidi?.click()}
       onquantisation={openQuantisation}
       {keyboardOffered}
@@ -3760,6 +3829,7 @@
                   {hovered}
                   {hoveredBar}
                   {pickedBars}
+                  breaks={breakSigns}
                   caret={caret?.page === index ? caret : null}
                   endStop={endDrag?.stop?.page === index ? endDrag.stop : null}
                   resizing={overEnd || endDrag?.moved === true}
@@ -3823,6 +3893,36 @@
                           changeBars({ Times: times }),
                         )}
                       {/if}
+                      <ContextMenu.Sub>
+                        <ContextMenu.SubTrigger class="menu-item">
+                          <span>{m.ctx_layout()}</span>
+                          <Icon name="right" size={14} />
+                        </ContextMenu.SubTrigger>
+                        <ContextMenu.SubContent class="menu holds-menu">
+                          {#if barMarks.takes_break}
+                            {@render menuToggle(m.ctx_system_break(), () => layOut('SystemBreak'), barMarks.system_break, keysFor('systemBreak'))}
+                            {@render menuToggle(m.ctx_page_break(), () => layOut('PageBreak'), barMarks.page_break, keysFor('pageBreak'))}
+                            <ContextMenu.Separator class="menu-separator" />
+                          {/if}
+                          {#if barMarks.takes_previous}
+                            {@render menuItem(m.ctx_move_previous(), () => layOut('Previous'), keysFor('up'))}
+                          {/if}
+                          {#if barMarks.takes_next}
+                            {@render menuItem(m.ctx_move_next(), () => layOut('Next'), keysFor('down'))}
+                          {/if}
+                          {#if barMarks.takes_previous || barMarks.takes_next}
+                            <ContextMenu.Separator class="menu-separator" />
+                          {/if}
+                          {@render menuToggle(m.ctx_one_system(), () => layOut('OneSystem'), barMarks.one_system)}
+                          {@render menuChoices(m.ctx_per_system(), perSystemChoices, null, (count) =>
+                            layOut({ PerSystem: count }),
+                          )}
+                          {#if barMarks.clears_breaks}
+                            <ContextMenu.Separator class="menu-separator" />
+                            {@render menuItem(m.ctx_clear_breaks(), () => layOut('ClearBreaks'))}
+                          {/if}
+                        </ContextMenu.SubContent>
+                      </ContextMenu.Sub>
                       <ContextMenu.Separator class="menu-separator" />
                     {/if}
                   {/if}

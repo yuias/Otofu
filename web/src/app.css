@@ -44,6 +44,12 @@ button {
   outline: none;
 }
 
+/* A submenu holding another would clip it, since bits-ui contains a submenu's
+   layout. Such a one is short enough never to scroll. */
+.menu.holds-menu {
+  overflow: visible;
+}
+
 .menu-item {
   display: flex;
   flex: none;

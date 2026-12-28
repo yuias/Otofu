@@ -37,6 +37,8 @@
     onprint,
     onundo,
     onredo,
+    selectable,
+    onselectall,
     onimportmidi,
     onquantisation,
     keyboardOffered,
@@ -84,6 +86,9 @@
     onprint: () => void;
     onundo: () => void;
     onredo: () => void;
+    /// Whether bars can be selected: not while entering.
+    selectable: boolean;
+    onselectall: () => void;
     /// Opens a file picker limited to MIDI, always showing the Import MIDI
     /// File Options dialog even when "Don't show this during File Open" is
     /// on — the one path back to that checkbox once it is ticked.
@@ -195,6 +200,8 @@
         <Menubar.Content class="menu" align="start" sideOffset={6} onCloseAutoFocus={focusPage}>
           {@render item(m.menu_undo(), !undoable, onundo, keysFor('undo'))}
           {@render item(m.menu_redo(), !redoable, onredo, keysFor('redo'))}
+          <Menubar.Separator class="menu-separator" />
+          {@render item(m.menu_select_all(), !selectable, onselectall, keysFor('selectAll'))}
         </Menubar.Content>
       </Menubar.Portal>
     </Menubar.Menu>

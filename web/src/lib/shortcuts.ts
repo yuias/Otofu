@@ -33,6 +33,7 @@ export type Action =
   | 'cut'
   | 'copy'
   | 'paste'
+  | 'selectAll'
   | 'rest'
   | 'head'
   | 'stem'

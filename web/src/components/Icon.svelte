@@ -29,7 +29,10 @@
     | 'Sixteenth'
     | 'ThirtySecond'
     | 'rest'
-    | 'grace';
+    | 'grace'
+    | 'system-break'
+    | 'page-break'
+    | 'kept';
 </script>
 
 <script lang="ts">
@@ -129,6 +132,16 @@
     <path d="M10.5 13V4.5" />
     <path d="M10.5 4.5c.2 2.2 3.4 2.8 3.2 5.6" />
     <path d="M7.2 10.8l7.4-5" stroke-width="1.2" />
+  {:else if name === 'system-break'}
+    <!-- A return arrow. -->
+    <path d="M16 4v5a3 3 0 0 1-3 3H4.5M8 8.5 4.5 12 8 15.5" />
+  {:else if name === 'page-break'}
+    <!-- A return arrow in a page. -->
+    <path d="M3.5 2.5h9l4 4v11h-13z" />
+    <path d="M13 8v4H7.5M9.5 10l-2 2 2 2" />
+  {:else if name === 'kept'}
+    <!-- A padlock. -->
+    <path d="M4.5 9h11v8h-11zM7 9V6.5a3 3 0 0 1 6 0V9" />
   {:else if name === 'Whole'}
     <ellipse cx="10" cy="10" rx="4.6" ry="3.1" transform="rotate(-20 10 10)" stroke-width="1.7" />
   {:else}
