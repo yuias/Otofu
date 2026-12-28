@@ -61,7 +61,7 @@ use i18n::{Msg, tr, trf};
 use menu::MenuModel;
 use otofu_audio::Output;
 use otofu_midi_input::{Heard, Input};
-use otofu_session::{MarkChange, NewDocument};
+use otofu_session::MarkChange;
 use page::PageView;
 use playback::Playback;
 use prefs::Prefs;
@@ -199,12 +199,7 @@ pub struct App {
 
 impl App {
     pub fn new(fonts: Fonts, prefs: Prefs) -> Self {
-        // Its name is what later ones follow.
-        let blank = NewDocument {
-            names: prefs.names.language(),
-            ..NewDocument::default()
-        };
-        let editor = Editor::new(Doc::new_blank(&blank, &fonts));
+        let editor = Editor::new(Doc::startup(prefs.names.language(), &fonts));
         let schedule = Schedule::new(editor.doc().session().revision());
         Self {
             fonts,
@@ -1207,6 +1202,13 @@ impl eframe::App for App {
         };
         if closed {
             self.form = None;
+            ctx.request_repaint();
+        }
+        // After the dialogs, where the setting and the window's language
+        // change.
+        let names = self.prefs.names.language();
+        if self.editor.doc_mut().follow_names(names, &self.fonts) {
+            self.page.invalidate();
             ctx.request_repaint();
         }
         let name = self.editor.doc().name();

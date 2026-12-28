@@ -11,7 +11,10 @@ use otofu_session::BarChange;
 use super::new_score::clamp;
 use crate::{
     i18n::{Msg, tr},
-    style::{self, MenuItem, Sheet, SheetText, menu_item, palette_of, select, text_field, well},
+    style::{
+        self, MenuItem, Sheet, SheetText, keep_enter, menu_item, palette_of, select, text_field,
+        well,
+    },
 };
 
 /// A beat is a note value, so no other number can be chosen.
@@ -87,7 +90,7 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
                     state.store(ctx, beats.id);
                 }
                 ui.label(RichText::new("/").color(p.muted));
-                select(
+                let response = select(
                     ui,
                     "time-unit",
                     tr(Msg::NewUnit),
@@ -107,6 +110,7 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
                         }
                     },
                 );
+                keep_enter(ui, &response);
             });
         });
     });

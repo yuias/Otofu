@@ -4,7 +4,10 @@
 mod reference;
 mod ui_font;
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::{
+    fs,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 use eframe::egui::{self, Theme, accesskit::Role, vec2};
 use egui_kittest::{
@@ -15,10 +18,13 @@ use otofu_app::{
     App,
     actions::Action,
     assets::Fonts,
-    i18n::{Locale, Msg, tr},
+    doc::Doc,
+    i18n::{Locale, Msg, tr, trf},
     prefs::{FontChoice, InstrumentNames, Language, Prefs, Theme as ThemeChoice},
     style,
 };
+use otofu_model::Command;
+use otofu_session::{NewDocument, View};
 use reference::HarnessExt;
 
 const WINDOW: egui::Vec2 = vec2(900.0, 640.0);
@@ -260,6 +266,177 @@ fn the_score_the_app_starts_with_is_named_by_the_setting() {
     );
     let score = app.editor.doc().session().score();
     assert_eq!(score.part_name(0), "Pianoforte");
+}
+
+fn perform(harness: &mut Harness<'_, App>, action: Action) {
+    let ctx = harness.ctx.clone();
+    harness.state_mut().perform(&ctx, action);
+    harness.run();
+}
+
+fn click(harness: &mut Harness<'_, App>, role: Role, name: &str) {
+    harness.get_by_role_and_label(role, name).click();
+    harness.run();
+}
+
+fn part_names(harness: &Harness<'_, App>) -> Vec<String> {
+    let score = harness.state().editor.doc().session().score();
+    (0..score.parts.len())
+        .map(|at| score.part_name(at))
+        .collect()
+}
+
+/// Whether nothing has made the document one to keep.
+fn untouched(harness: &Harness<'_, App>) -> bool {
+    let doc = harness.state().editor.doc();
+    !doc.unsaved() && !doc.session().can_undo() && !doc.session().can_redo()
+}
+
+#[test]
+fn the_untouched_first_score_is_made_again_in_the_language_chosen() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut harness = window(Theme::Light, Language::English, &fonts);
+    click(&mut harness, Role::Button, tr(Msg::InfoCancel));
+
+    // A view someone has set up, which is no edit.
+    perform(&mut harness, Action::ZoomIn);
+    perform(&mut harness, Action::Enter);
+    let editor = &mut harness.state_mut().editor;
+    let part = editor.doc().session().part_views()[0].id;
+    editor.doc_mut().show_view(View::Part(part));
+    perform(&mut harness, Action::Instruments);
+    let field = trf(Msg::PartsName, &[("part", "Piano")]);
+    click(&mut harness, Role::TextInput, &field);
+    let percent = harness.state().editor.percent();
+
+    perform(&mut harness, Action::Preferences);
+    choose_names(&mut harness, "Italiano");
+    assert_eq!(part_names(&harness), ["Pianoforte"]);
+    assert!(untouched(&harness));
+
+    // Cancel puts the setting back, and the score with it.
+    click(&mut harness, Role::Button, tr(Msg::InfoCancel));
+    assert_eq!(part_names(&harness), ["Piano"]);
+    assert!(untouched(&harness));
+
+    perform(&mut harness, Action::Preferences);
+    choose_names(&mut harness, "Italiano");
+    click(&mut harness, Role::Button, tr(Msg::InfoOk));
+    assert_eq!(part_names(&harness), ["Pianoforte"]);
+    assert!(untouched(&harness));
+    let editor = &harness.state().editor;
+    assert_eq!(editor.percent(), percent);
+    assert!(editor.entering());
+    assert_eq!(editor.doc().session().view(), View::Part(part));
+    assert!(harness.state().instruments_open());
+    let field = trf(Msg::PartsName, &[("part", "Pianoforte")]);
+    let shown = harness.get_by_role_and_label(Role::TextInput, &field);
+    assert_eq!(shown.value().unwrap(), "Pianoforte");
+
+    // What is added now follows a score named in Italian.
+    click(&mut harness, Role::Button, tr(Msg::PartsAdd));
+    harness.event(egui::Event::Text("flute".to_owned()));
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(part_names(&harness), ["Flauto", "Pianoforte"]);
+}
+
+/// "Same as the interface" is followed when the interface's own changes.
+#[test]
+fn the_untouched_first_score_follows_the_interface_language() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut harness = window(Theme::Light, Language::English, &fonts);
+    assert_eq!(part_names(&harness), ["Piano"]);
+
+    choose(&mut harness, "日本語");
+    assert_eq!(part_names(&harness), ["ピアノ"]);
+    assert!(untouched(&harness));
+
+    choose(&mut harness, "English");
+    assert_eq!(part_names(&harness), ["Piano"]);
+    assert!(untouched(&harness));
+}
+
+/// Sets the language of names to Italian, as someone does in Preferences.
+fn choose_italian(harness: &mut Harness<'_, App>) {
+    perform(harness, Action::Preferences);
+    choose_names(harness, "Italiano");
+    click(harness, Role::Button, tr(Msg::InfoOk));
+    assert_eq!(harness.state().prefs.names, InstrumentNames::Italian);
+}
+
+fn edit(harness: &mut Harness<'_, App>) {
+    let doc = harness.state_mut().editor.doc_mut();
+    let info = doc.session().score().info.clone();
+    doc.apply(vec![Command::SetInfo { info }]).unwrap();
+}
+
+#[test]
+fn a_score_that_was_worked_on_keeps_its_names() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let started = || {
+        let mut harness = window(Theme::Light, Language::English, &fonts);
+        click(&mut harness, Role::Button, tr(Msg::InfoCancel));
+        harness
+    };
+
+    let mut edited = started();
+    edit(&mut edited);
+    choose_italian(&mut edited);
+    assert_eq!(part_names(&edited), ["Piano"]);
+    assert!(edited.state().editor.doc().session().can_undo());
+
+    let mut undone = started();
+    edit(&mut undone);
+    perform(&mut undone, Action::Undo);
+    assert!(undone.state().editor.doc().session().can_redo());
+    choose_italian(&mut undone);
+    assert_eq!(part_names(&undone), ["Piano"]);
+    assert!(undone.state().editor.doc().session().can_redo());
+
+    let mut made = started();
+    perform(&mut made, Action::New);
+    click(&mut made, Role::Button, tr(Msg::NewCreate));
+    assert!(!made.state().dialog_open());
+    assert!(untouched(&made));
+    choose_italian(&mut made);
+    assert_eq!(part_names(&made), ["Piano"]);
+
+    // An imported file has no file to save to and nothing to undo, as the
+    // score the app starts with.
+    let path = std::env::temp_dir().join(format!(
+        "otofu-app-preferences-{}.musicxml",
+        std::process::id()
+    ));
+    Doc::new_blank(&NewDocument::default(), &fonts)
+        .write_export(&path)
+        .unwrap();
+    let mut opened = started();
+    opened.state_mut().open_path(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    opened.run();
+    assert!(untouched(&opened));
+    choose_italian(&mut opened);
+    assert_eq!(part_names(&opened), ["Piano"]);
+}
+
+#[test]
+fn enter_on_the_choice_of_font_opens_it_and_answers_nothing() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut harness = window(Theme::Light, Language::English, &fonts);
+    harness
+        .get_by_role_and_label(Role::ComboBox, tr(Msg::AppPrefsFont))
+        .focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.state().dialog_open());
+    harness.get_by_role_and_label(Role::MenuItem, tr(Msg::AppPrefsFontSystem));
 }
 
 #[test]

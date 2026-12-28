@@ -15,7 +15,8 @@ use crate::{
     i18n::{Msg, tr},
     status::duration_name,
     style::{
-        self, MenuItem, Sheet, SheetText, checkbox, menu_item, palette_of, select, text_field, well,
+        self, MenuItem, Sheet, SheetText, checkbox, keep_enter, menu_item, palette_of, select,
+        text_field, well,
     },
 };
 
@@ -124,7 +125,7 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let half = (across - 28.0 - 12.0 - 7.0) / 2.0;
-                select(
+                let response = select(
                     ui,
                     "tempo-beat",
                     tr(Msg::TempoBeat),
@@ -145,6 +146,7 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
                         }
                     },
                 );
+                keep_enter(ui, &response);
                 ui.label(RichText::new("=").color(p.muted));
                 text_field(ui, &mut wanted.per_minute, tr(Msg::TempoRate), half);
             });

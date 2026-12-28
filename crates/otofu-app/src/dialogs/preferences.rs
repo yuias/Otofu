@@ -114,7 +114,7 @@ pub fn show(ctx: &Context, wanted: &Wanted, prefs: &mut Prefs) -> bool {
                 .family()
                 .unwrap_or(tr(Msg::AppPrefsFontSystem))
                 .to_owned();
-            select(
+            let response = select(
                 ui,
                 "preferences-font",
                 tr(Msg::AppPrefsFont),
@@ -143,6 +143,7 @@ pub fn show(ctx: &Context, wanted: &Wanted, prefs: &mut Prefs) -> bool {
                     }
                 },
             );
+            keep_enter(ui, &response);
         });
         // The gap after the last well is the dialog's own.
         ui.spacing_mut().item_spacing.y = 16.0;

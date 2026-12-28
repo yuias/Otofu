@@ -8,8 +8,8 @@ use crate::{
     i18n::{Msg, tr, trf},
     midi::{CLEFS, Row, SplitKind, TRANSPOSITIONS},
     style::{
-        self, MenuItem, Sheet, SheetText, checkbox, menu_heading_style, menu_item, palette_of,
-        select, semibold, sm, text_button, text_field, well,
+        self, MenuItem, Sheet, SheetText, checkbox, keep_enter, menu_heading_style, menu_item,
+        palette_of, select, semibold, sm, text_button, text_field, well,
     },
 };
 
@@ -143,7 +143,7 @@ fn row(ui: &mut Ui, number: usize, row: &mut Row, across: f32) -> bool {
             labelled(ui, column, tr(Msg::MapSplit), |ui| {
                 let current = SPLITS.iter().find(|(kind, _)| *kind == row.split);
                 let name = current.map_or("", |(_, name)| tr(*name));
-                select(ui, "split", tr(Msg::MapSplit), name, column, |ui| {
+                let response = select(ui, "split", tr(Msg::MapSplit), name, column, |ui| {
                     for (kind, name) in SPLITS {
                         let item = MenuItem {
                             label: tr(name),
@@ -156,13 +156,14 @@ fn row(ui: &mut Ui, number: usize, row: &mut Row, across: f32) -> bool {
                         }
                     }
                 });
+                keep_enter(ui, &response);
             });
             // A percussion staff has neither a transposition nor a clef to
             // choose.
             ui.add_enabled_ui(!row.percussion, |ui| {
                 labelled(ui, column, tr(Msg::MapTrans), |ui| {
                     let name = tr(TRANSPOSITIONS[row.transpose].0);
-                    select(ui, "transpose", tr(Msg::MapTrans), name, column, |ui| {
+                    let response = select(ui, "transpose", tr(Msg::MapTrans), name, column, |ui| {
                         for (index, (name, _)) in TRANSPOSITIONS.iter().enumerate() {
                             let item = MenuItem {
                                 label: tr(*name),
@@ -175,6 +176,7 @@ fn row(ui: &mut Ui, number: usize, row: &mut Row, across: f32) -> bool {
                             }
                         }
                     });
+                    keep_enter(ui, &response);
                 });
             });
         });
@@ -184,7 +186,7 @@ fn row(ui: &mut Ui, number: usize, row: &mut Row, across: f32) -> bool {
             ui.add_enabled_ui(!row.percussion, |ui| {
                 labelled(ui, column, tr(Msg::MapClef), |ui| {
                     let name = tr(CLEFS[row.clef].0);
-                    select(ui, "clef", tr(Msg::MapClef), name, column, |ui| {
+                    let response = select(ui, "clef", tr(Msg::MapClef), name, column, |ui| {
                         for (index, (name, _)) in CLEFS.iter().enumerate() {
                             let item = MenuItem {
                                 label: tr(*name),
@@ -197,6 +199,7 @@ fn row(ui: &mut Ui, number: usize, row: &mut Row, across: f32) -> bool {
                             }
                         }
                     });
+                    keep_enter(ui, &response);
                 });
             });
             // Level with the bottom of the select beside it.

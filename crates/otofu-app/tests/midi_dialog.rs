@@ -590,3 +590,56 @@ fn mapping_dialog_looks_right() {
         results.extend(harness.take_snapshot_results());
     }
 }
+
+/// Enter on the first select called `name` opens its list and is no answer to
+/// the dialog, which Escape then leaves open.
+fn enter_opens(harness: &mut Harness<'_, App>, name: &str) {
+    let select = harness
+        .query_all_by_role_and_label(Role::ComboBox, name)
+        .next()
+        .unwrap();
+    let current = select.value().unwrap();
+    select.focus();
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(harness.state().dialog_open(), "{name}");
+    harness.get_by_role_and_label(Role::MenuItem, &current);
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.state().dialog_open(), "{name}");
+}
+
+#[test]
+fn enter_on_a_quantisation_select_opens_it_and_answers_nothing() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = plain(Theme::Light, &fonts);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().perform(&ctx, Action::Quantisation);
+    harness.run();
+    for name in [Msg::QuantSmallest, Msg::QuantRemove, Msg::QuantSensitivity] {
+        enter_opens(&mut harness, tr(name));
+    }
+}
+
+#[test]
+fn enter_on_a_mapping_select_opens_it_and_answers_nothing() {
+    let Some(fonts) = fonts() else { return };
+    let dir = Scratch::new("mapping-enter");
+    let path = dir.write("two.mid", &TWO_TRACKS);
+    let mut harness = mapping_harness(Theme::Light, &fonts, &path);
+    for name in [Msg::MapSplit, Msg::MapTrans, Msg::MapClef] {
+        enter_opens(&mut harness, tr(name));
+        harness.get_by_label(tr(Msg::MapTitle));
+    }
+}
+
+#[test]
+fn enter_on_the_import_key_opens_it_and_answers_nothing() {
+    let Some(fonts) = fonts() else { return };
+    let dir = Scratch::new("key-enter");
+    let path = dir.song("song.mid");
+    let mut harness = harness(Theme::Light, &fonts, &path);
+    click(&mut harness, Role::RadioButton, tr(Msg::MidiKeySet));
+    enter_opens(&mut harness, tr(Msg::MidiKeySet));
+}

@@ -2477,3 +2477,43 @@ fn dynamic_dialog_looks_right() {
         results.extend(harness.take_snapshot_results());
     }
 }
+
+/// Enter on the focused select `name` opens its list and is no answer to the
+/// dialog, which Escape then leaves open.
+fn enter_opens(harness: &mut Harness<'_, App>, name: &str) {
+    let select = harness.get_by_role_and_label(Role::ComboBox, name);
+    let current = select.value().unwrap();
+    select.focus();
+    harness.run();
+    press(harness, Key::Enter);
+    assert!(harness.state().dialog_open(), "{name}");
+    harness.get_by_role_and_label(Role::MenuItem, &current);
+    press(harness, Key::Escape);
+    assert!(harness.state().dialog_open(), "{name}");
+}
+
+#[test]
+fn enter_on_the_tempo_beat_opens_it_and_answers_nothing() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    strike_eighth(&mut harness);
+    open(&mut harness, Action::Tempo);
+    enter_opens(&mut harness, tr(Msg::TempoBeat));
+}
+
+#[test]
+fn enter_on_the_time_unit_opens_it_and_answers_nothing() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    hold_bars(&mut harness, 0, 0);
+    open(&mut harness, Action::TimeSignature);
+    enter_opens(&mut harness, tr(Msg::NewUnit));
+}
+
+#[test]
+fn enter_on_the_layout_paper_opens_it_and_answers_nothing() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    open(&mut harness, Action::Layout);
+    enter_opens(&mut harness, tr(Msg::LayoutPaper));
+}

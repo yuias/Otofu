@@ -12,8 +12,8 @@ use crate::{
     i18n::{Msg, tr},
     prefs::{KeyFrom, Layout, MidiImport, TimeFrom},
     style::{
-        self, MenuItem, Sheet, SheetText, checkbox, menu_heading_style, menu_item, options,
-        palette_of, radio, select, text_button, text_field, well,
+        self, MenuItem, Sheet, SheetText, checkbox, keep_enter, menu_heading_style, menu_item,
+        options, palette_of, radio, select, text_button, text_field, well,
     },
 };
 
@@ -142,7 +142,7 @@ pub fn show(
                     }
                 });
                 ui.add_enabled_ui(stored.key == KeyFrom::Set, |ui| {
-                    select(
+                    let response = select(
                         ui,
                         "midi-key",
                         tr(Msg::MidiKeySet),
@@ -162,6 +162,7 @@ pub fn show(
                             }
                         },
                     );
+                    keep_enter(ui, &response);
                 });
             });
 

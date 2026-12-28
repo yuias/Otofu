@@ -9,8 +9,8 @@ use super::new_score::PAPERS;
 use crate::{
     i18n::{Msg, tr, trf},
     style::{
-        self, MenuItem, Sheet, SheetText, menu_item, options, palette_of, select, sm, text_field,
-        well,
+        self, MenuItem, Sheet, SheetText, keep_enter, menu_item, options, palette_of, select, sm,
+        text_field, well,
     },
 };
 
@@ -175,7 +175,7 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
                 Some(index) => PAPERS[index].0,
                 None => custom.as_deref().unwrap_or_default(),
             };
-            select(
+            let response = select(
                 ui,
                 "layout-paper",
                 tr(Msg::LayoutPaper),
@@ -206,6 +206,7 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
                     }
                 },
             );
+            keep_enter(ui, &response);
             options(
                 ui,
                 &mut wanted.landscape,

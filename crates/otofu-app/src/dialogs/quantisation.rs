@@ -7,7 +7,9 @@ use otofu_quantise::{GraceNotes, Rhythm, Settings};
 use crate::{
     i18n::{Msg, tr},
     status::value_name,
-    style::{self, MenuItem, Sheet, SheetText, checkbox, menu_item, options, select, well},
+    style::{
+        self, MenuItem, Sheet, SheetText, checkbox, keep_enter, menu_item, options, select, well,
+    },
 };
 
 /// The values the smallest note and the sensitivity can be set to.
@@ -67,7 +69,7 @@ impl Wanted {
 
 /// A select over [`SMALLEST`].
 fn value_select(ui: &mut Ui, id: &'static str, name: Msg, current: &mut NoteValue, width: f32) {
-    select(ui, id, tr(name), &value_name(*current), width, |ui| {
+    let response = select(ui, id, tr(name), &value_name(*current), width, |ui| {
         for value in SMALLEST {
             let row = MenuItem {
                 label: &value_name(value),
@@ -80,6 +82,7 @@ fn value_select(ui: &mut Ui, id: &'static str, name: Msg, current: &mut NoteValu
             }
         }
     });
+    keep_enter(ui, &response);
 }
 
 /// Shows the dialog over the window until it is answered.
@@ -109,7 +112,7 @@ pub fn show(ctx: &Context, wanted: &mut Wanted) -> Option<Outcome> {
                 let name = REMOVE[wanted.remove]
                     .0
                     .map_or_else(|| tr(Msg::QuantRemoveOff).to_owned(), value_name);
-                select(
+                let response = select(
                     ui,
                     "quant-remove",
                     tr(Msg::QuantRemove),
@@ -131,6 +134,7 @@ pub fn show(ctx: &Context, wanted: &mut Wanted) -> Option<Outcome> {
                         }
                     },
                 );
+                keep_enter(ui, &response);
             });
         });
         well(ui, column, tr(Msg::QuantSensitivity), |ui| {

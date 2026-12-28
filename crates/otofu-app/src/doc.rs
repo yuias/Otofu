@@ -86,6 +86,9 @@ pub struct Doc {
     file: Option<OnDisk>,
     name: String,
     unsaved: bool,
+    /// The language of the names in the score the app starts with, which
+    /// [`Doc::follow_names`] keeps with the setting; `None` for any other.
+    started: Option<NameLanguage>,
 }
 
 /// The file a document is saved to, and what it held when this app last read
@@ -111,6 +114,7 @@ impl Doc {
             file,
             name,
             unsaved: false,
+            started: None,
         }
     }
 
@@ -201,6 +205,35 @@ impl Doc {
             "untitled.otofu".to_owned(),
             fonts,
         )
+    }
+
+    /// The score a window starts with, its names in `names`.
+    pub fn startup(names: NameLanguage, fonts: &Fonts) -> Doc {
+        let settings = NewDocument {
+            names,
+            ..NewDocument::default()
+        };
+        let mut doc = Doc::new_blank(&settings, fonts);
+        doc.started = Some(names);
+        doc
+    }
+
+    /// Makes the score the app started with again, its names in `names`, while
+    /// nothing has been done to it, and says whether it did. With one part the
+    /// name is not printed, yet what is added later follows it. The same ids
+    /// come out, so what the window holds by id stays good.
+    pub fn follow_names(&mut self, names: NameLanguage, fonts: &Fonts) -> bool {
+        let untouched = !self.unsaved
+            && self.file.is_none()
+            && !self.session.can_undo()
+            && !self.session.can_redo();
+        if !untouched || self.started.is_none_or(|held| held == names) {
+            return false;
+        }
+        let view = self.session.view();
+        *self = Doc::startup(names, fonts);
+        self.session.set_view(view);
+        true
     }
 
     pub fn session(&self) -> &Session {
