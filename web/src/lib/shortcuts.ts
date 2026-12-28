@@ -40,6 +40,8 @@ export type Action =
   | 'head'
   | 'stem'
   | 'stemAuto'
+  | 'staffUp'
+  | 'staffDown'
   | 'beam'
   | 'beamAuto'
   | 'dot'

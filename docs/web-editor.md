@@ -623,6 +623,12 @@ the bars of the selected notes, in their voices, and the time signature beams
 them again. A note entered later in a bar with written beams joins its
 neighbours by the time signature.
 
+`Alt+Shift+Down` and `Alt+Shift+Up` (Option on macOS) draw the selected notes on
+the staff below or above, within the part, as in Finale: a chord goes as a
+whole. The notes stay in their voice, so a beam runs on between the staves and
+the other key brings them back. Accidentals are written again for the staff they
+are read on. Nothing moves onto a percussion staff.
+
 Delete takes the selected notes and rests out of the bar; what follows them in
 the bar moves earlier and rests fill the bar up again at its end. A rest
 already at the end of a bar is that fill, so deleting it changes nothing. In a

@@ -192,6 +192,8 @@
   "ctx_stem_auto": "Automatic Stem",
   "ctx_beam": "Break or Join Beam",
   "ctx_beam_auto": "Automatic Beams",
+  "ctx_staff_up": "Move to Staff Above",
+  "ctx_staff_down": "Move to Staff Below",
   "ctx_tie": "Tie",
   "ctx_slur": "Slur",
   "ctx_notehead": "Notehead",

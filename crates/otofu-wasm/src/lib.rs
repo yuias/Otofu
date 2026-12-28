@@ -875,6 +875,26 @@ impl Otofu {
             .transpose()
     }
 
+    /// What drawing the held notes on the staff below their own takes, or on
+    /// the one above, as one batch for `apply`. Answers nothing where none can
+    /// go.
+    #[wasm_bindgen(js_name = crossStaff)]
+    pub fn cross_staff(&self, ids: &str, down: bool) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .cross_staff(&ids, down)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// Whether [`Otofu::cross_staff`] would move a note.
+    #[wasm_bindgen(js_name = crossesStaff)]
+    pub fn crosses_staff(&self, ids: &str, down: bool) -> Result<bool, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        Ok(self.session.crosses_staff(&ids, down))
+    }
+
     /// What joining the held notes under one beam takes, or breaking the beam
     /// where they are under one, as one batch for `apply`. Answers nothing
     /// where no beam can go.

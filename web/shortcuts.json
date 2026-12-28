@@ -24,6 +24,11 @@
     "bindings": [{ "code": "ArrowUp", "alt": true }]
   },
   "pitchDown": { "bindings": [{ "code": "ArrowDown", "alt": true }] },
+  "staffUp": {
+    "why": "Finale's keys for drawing the selected notes on the staff above or below.",
+    "bindings": [{ "code": "ArrowUp", "shift": true, "alt": true }]
+  },
+  "staffDown": { "bindings": [{ "code": "ArrowDown", "shift": true, "alt": true }] },
   "next": {
     "why": "Finale-style entry navigation: left and right step to the next or previous entry, Ctrl to the next or previous measure, and Ctrl+up/down walks a chord and crosses to the staff above or below.",
     "bindings": [{ "code": "ArrowRight" }]

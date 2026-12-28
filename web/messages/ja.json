@@ -192,6 +192,8 @@
   "ctx_stem_auto": "符幹を自動に",
   "ctx_beam": "連桁を切る・つなぐ",
   "ctx_beam_auto": "連桁を自動に",
+  "ctx_staff_up": "上の譜表へ移す",
+  "ctx_staff_down": "下の譜表へ移す",
   "ctx_tie": "タイ",
   "ctx_slur": "スラー",
   "ctx_notehead": "符頭",

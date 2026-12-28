@@ -49,6 +49,7 @@ mod beaming;
 mod breaks;
 mod change;
 mod clip;
+mod crossing;
 mod curves;
 mod grace;
 mod hairpins;

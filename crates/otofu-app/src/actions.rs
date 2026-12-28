@@ -70,6 +70,9 @@ pub enum Action {
     Head,
     Stem,
     StemAuto,
+    /// Draws the held notes on the staff above or below.
+    StaffUp,
+    StaffDown,
     /// Breaks the beam before the held notes, or joins them under one.
     Beam,
     BeamAuto,
@@ -217,6 +220,8 @@ impl Action {
             "head" => Action::Head,
             "stem" => Action::Stem,
             "stemAuto" => Action::StemAuto,
+            "staffUp" => Action::StaffUp,
+            "staffDown" => Action::StaffDown,
             "beam" => Action::Beam,
             "beamAuto" => Action::BeamAuto,
             "dot" => Action::Dot,

@@ -3140,7 +3140,9 @@
       action === 'pitchUp' ||
       action === 'pitchDown' ||
       action === 'octaveUp' ||
-      action === 'octaveDown';
+      action === 'octaveDown' ||
+      action === 'staffUp' ||
+      action === 'staffDown';
     if (
       roving &&
       (vertical ||
@@ -3318,6 +3320,12 @@
       event.preventDefault();
       if (action === 'stem') turn();
       else autoStem();
+      return;
+    }
+
+    if (chords.length > 0 && (action === 'staffUp' || action === 'staffDown')) {
+      event.preventDefault();
+      crossStaff(action === 'staffDown');
       return;
     }
 
@@ -3505,6 +3513,11 @@
   function autoStem() {
     if (chords.length > 0) carryOut(engine?.stemAuto(pickedIds));
     else remark(engine?.curveAuto(pickedIds));
+  }
+
+  /// Draws the selected notes on the staff below, or above.
+  function crossStaff(down: boolean) {
+    carryOut(engine?.crossStaff(pickedIds, down));
   }
 
   /// Joins the selected notes under one beam, or breaks it where they are under
@@ -3992,6 +4005,12 @@
                     {/if}
                     {#if engine?.beamAuto(pickedIds)}
                       {@render menuItem(m.ctx_beam_auto(), autoBeam, keysFor('beamAuto'))}
+                    {/if}
+                    {#if engine?.crossesStaff(pickedIds, false)}
+                      {@render menuItem(m.ctx_staff_up(), () => crossStaff(false), keysFor('staffUp'))}
+                    {/if}
+                    {#if engine?.crossesStaff(pickedIds, true)}
+                      {@render menuItem(m.ctx_staff_down(), () => crossStaff(true), keysFor('staffDown'))}
                     {/if}
                     {@render menuItem(m.ctx_tie(), tie, keysFor('tie'))}
                     {@render menuItem(m.ctx_slur(), slur, keysFor('slur'))}

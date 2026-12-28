@@ -259,3 +259,55 @@ fn a_bar_pasted_into_another_key_reads_the_crossed_note_on_its_drawn_staff() {
 
     assert_eq!((sign(&session, 1, 1), sign(&session, 0, 1)), (SHARP, None));
 }
+
+#[test]
+fn a_note_goes_down_a_staff_and_back_with_the_signs_it_needs() {
+    use NoteValue::{Half, Quarter};
+    let font = font_or_skip!();
+    let score = piano(
+        0,
+        4,
+        vec![[
+            vec![rest(Quarter), fis(Quarter, SHARP), rest(Half)],
+            vec![fis(Quarter, SHARP), rest(Quarter), rest(Half)],
+        ]],
+    );
+    let mut session = opened(score, font);
+    let before = session.score().clone();
+    let id = chord(session.score(), 0, 0).id;
+
+    assert_eq!(session.cross_staff(&[id], false), None, "no staff above");
+    let commands = session.cross_staff(&[id], true).expect("a staff below");
+    apply(&mut session, commands);
+    let moved = chord(session.score(), 0, 0);
+    assert_eq!((moved.id, moved.staff_shift), (id, 1));
+    // The lower staff has said the sharp already.
+    assert_eq!((sign(&session, 1, 0), sign(&session, 0, 0)), (SHARP, None));
+    let after = session.score().clone();
+    session.undo().expect("one step");
+    assert_eq!(session.score(), &before);
+    session.redo().expect("one step");
+    assert_eq!(session.score(), &after);
+
+    assert_eq!(session.cross_staff(&[id], true), None, "no staff below");
+    let commands = session.cross_staff(&[id], false).expect("its own staff");
+    apply(&mut session, commands);
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn no_note_goes_onto_a_percussion_staff() {
+    use NoteValue::Whole;
+    let font = font_or_skip!();
+    let mut score = piano(0, 4, vec![[vec![fis(Whole, SHARP)], vec![rest(Whole)]]]);
+    let clef = &mut score.parts[0].staves[1].measures[0].attributes.clef;
+    *clef = Some(Clef {
+        shape: otofu_model::ClefShape::Percussion,
+        line: 3,
+        octave_change: 0,
+    });
+    let session = opened(score, font);
+    let id = chord(session.score(), 0, 0).id;
+    assert_eq!(session.cross_staff(&[id], true), None);
+    assert!(!session.crosses_staff(&[id], true));
+}

@@ -599,6 +599,12 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
         if session.beam_auto(&ids).is_some() {
             kinds.push(plain(Action::BeamAuto, Msg::CtxBeamAuto));
         }
+        if session.crosses_staff(&ids, false) {
+            kinds.push(plain(Action::StaffUp, Msg::CtxStaffUp));
+        }
+        if session.crosses_staff(&ids, true) {
+            kinds.push(plain(Action::StaffDown, Msg::CtxStaffDown));
+        }
         kinds.push(plain(Action::Tie, Msg::CtxTie));
         kinds.push(plain(Action::Slur, Msg::CtxSlur));
     }

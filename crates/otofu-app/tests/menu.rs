@@ -412,6 +412,8 @@ fn the_page_menu_offers_marks_for_what_is_held() {
             })
             .skip_while(|action| *action != Action::StemAuto)
             .skip(1)
+            // There is a staff below to go to.
+            .skip_while(|action| *action == Action::StaffDown)
             .take(2)
             .collect::<Vec<_>>()
     };

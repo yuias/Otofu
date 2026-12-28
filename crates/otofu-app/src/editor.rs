@@ -3002,6 +3002,11 @@ impl Editor {
                     self.carry_out(commands)
                 }
             }
+            Action::StaffUp | Action::StaffDown => {
+                let down = action == Action::StaffDown;
+                let commands = self.doc.session().cross_staff(&self.ids(), down);
+                self.carry_out(commands)
+            }
             Action::Beam | Action::BeamAuto => {
                 let (session, ids) = (self.doc.session(), self.ids());
                 let commands = match action {
