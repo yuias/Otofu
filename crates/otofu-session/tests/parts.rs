@@ -784,7 +784,7 @@ fn change_drops_old_clef_changes_only_for_another_clef() {
     assert_eq!(clefs(&score), clefs(&before));
     assert!(positioned(&score));
 
-    // Nor is an opening in another clef than the instrument's own.
+    // Nor is an opening in another C clef.
     let mut score = before.clone();
     score.parts[0].staves[0].measures[0].attributes.clef = Some(Clef::ALTO);
     let opened = clefs(&score);
@@ -804,6 +804,64 @@ fn change_drops_old_clef_changes_only_for_another_clef() {
     );
     // The height was a pitch read in the treble clef, which is gone.
     assert!(!positioned(&score));
+}
+
+#[test]
+fn change_writes_over_an_opening_clef_the_new_instrument_does_not_read() {
+    let _font = font_or_skip!();
+    let treble_down = Clef {
+        octave_change: -1,
+        ..Clef::TREBLE
+    };
+    let tenor = Clef {
+        line: 4,
+        ..Clef::ALTO
+    };
+    // A part that opens in `opening` and goes to the treble clef in bar 2.
+    let opening_in = |name: &str, opening: Clef| {
+        let bars = vec![whole(Step::C, 4), whole(Step::E, 4)];
+        let mut score = scored(vec![part(Some(name), vec![staff(opening, 1, bars)])]);
+        score.parts[0].staves[0].measures[1].attributes.clef = Some(Clef::TREBLE);
+        score
+    };
+    let clefs = |score: &Score| -> Vec<Option<Clef>> {
+        score.parts[0].staves[0]
+            .measures
+            .iter()
+            .map(|measure| measure.attributes.clef)
+            .collect()
+    };
+    for (name, opening, instrument, new) in [
+        ("Guitar", treble_down, Instrument::Violin, Clef::TREBLE),
+        ("Guitar", treble_down, Instrument::Soprano, Clef::TREBLE),
+        ("Guitar", treble_down, Instrument::TenorSax, Clef::TREBLE),
+        ("Piano", Clef::BASS, Instrument::Flute, Clef::TREBLE),
+        ("Cello", Clef::TREBLE, Instrument::Bassoon, Clef::BASS),
+        ("Cello", treble_down, Instrument::Trombone, Clef::BASS),
+        // The viola's own clef is none of the cello's.
+        ("Viola", Clef::ALTO, Instrument::Cello, Clef::BASS),
+    ] {
+        let mut score = opening_in(name, opening);
+        changed(&mut score, 0, instrument).expect("a change");
+        assert_eq!(clefs(&score), [Some(new), None], "{name} to {instrument:?}");
+    }
+    // A C clef is read by the instrument that starts in the bass clef.
+    let mut score = opening_in("Cello", tenor);
+    changed(&mut score, 0, Instrument::Bassoon).expect("a bassoon");
+    assert_eq!(clefs(&score), [Some(tenor), Some(Clef::TREBLE)]);
+    // And not by one that starts in another.
+    let mut score = opening_in("Violin", tenor);
+    changed(&mut score, 0, Instrument::Flute).expect("a flute");
+    assert_eq!(clefs(&score), [Some(Clef::TREBLE), None]);
+    // Where the part opens in the new clef already, later changes stay.
+    let mut score = opening_in("Flute", Clef::TREBLE);
+    score.parts[0].staves[0].measures[1].attributes.clef = Some(Clef::BASS);
+    changed(&mut score, 0, Instrument::Oboe).expect("an oboe");
+    assert_eq!(clefs(&score), [Some(Clef::TREBLE), Some(Clef::BASS)]);
+    // Choosing what the part plays already, by its name, is no other clef.
+    let mut score = opening_in("Viola", Clef::TREBLE);
+    changed(&mut score, 0, Instrument::Viola).expect("a viola");
+    assert_eq!(clefs(&score), [Some(Clef::TREBLE), Some(Clef::TREBLE)]);
 }
 
 #[test]

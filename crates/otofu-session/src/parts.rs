@@ -974,12 +974,19 @@ pub fn change_to(
 
     let part = &mut score.parts[at];
     for (index, (staff, &clef)) in part.staves.iter_mut().zip(row.clefs).enumerate() {
+        let opening = first_clefs.get(index);
         let before = old
             .and_then(|old| old.row().clefs.get(index))
-            .or_else(|| first_clefs.get(index));
-        // One the old instrument starts in too is left as it is written, such as
-        // a cello part that opens in the tenor clef.
-        if before != Some(&clef) {
+            .or(opening);
+        // Where both instruments start in one clef, the clefs stay as written:
+        // unless the part opens in another, which the new instrument is not
+        // known to read. Only a C clef on a bass instrument is, such as the
+        // tenor clef of a cello part that goes to a bassoon.
+        let unread = old != Some(instrument)
+            && opening.is_some_and(|&opening| {
+                opening != clef && !(opening.shape == ClefShape::C && clef == Clef::BASS)
+            });
+        if before != Some(&clef) || unread {
             start_in(staff, clef, before.is_some());
         }
     }

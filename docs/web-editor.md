@@ -235,8 +235,10 @@ from octaves:
   2". Nothing moves for Percussion, Drum Set or Synthesizer, or where the part
   already played the instrument chosen.
 - **Clef.** The new instrument's clef stands at the start, and later clef changes
-  of the part go. Where the old and the new instrument start in the same clef,
-  the clefs stay as written, so a part that opens in another one keeps it.
+  of the part go. Where the old and the new instrument start in the same clef and
+  the part opens in it, the clefs stay as written. So they do where it opens in
+  a C clef and the new instrument starts in the bass clef, as for a cello part
+  that opens in the tenor clef and goes to a bassoon.
 - **Name.** A name that is empty or that reads as the old instrument ("Flutes"
   too) is replaced, with the short name. Any other name stays, with its short
   name.
