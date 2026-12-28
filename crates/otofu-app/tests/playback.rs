@@ -31,8 +31,8 @@ use otofu_drawlist::Point;
 use otofu_engrave::{EngraveOptions, layout::MarkRole};
 use otofu_model::{
     Barline, Beats, Chord, Command, Direction, DirectionKind, Duration as Length, Event as Note,
-    Grace, Id, Lyric, LyricAlign, Measure, NotePlacement, NoteValue, Part, Pitch, Rest, Score,
-    Spanner, SpannerKind, Staff, Step, Syllabic, Voice,
+    Grace, Id, Instrument, Lyric, LyricAlign, Measure, NotePlacement, NoteValue, Part, Pitch, Rest,
+    Score, Spanner, SpannerKind, Staff, Step, Syllabic, Voice,
 };
 use otofu_session::{Reading, View};
 use reference::HarnessExt;
@@ -3767,6 +3767,21 @@ impl Rig {
 }
 
 #[test]
+fn sounds_offer_the_program_of_the_part_s_instrument() {
+    let mut score = duet();
+    score.parts[0].instrument = Some(Instrument::Tuba);
+    let Some(mut rig) = rig(score, true) else {
+        return;
+    };
+    rig.open_sounds();
+    rig.tap("Instrument of Flute");
+    rig.harness.get_by_label(&trf(
+        Msg::SoundsFromInstrument,
+        &[("instrument", tr(Msg::GmProgram058))],
+    ));
+}
+
+#[test]
 fn sounds_choose_an_instrument() {
     let Some(mut rig) = rig(duet(), true) else {
         return;
@@ -3777,11 +3792,11 @@ fn sounds_choose_an_instrument() {
     rig.harness.get_by_label("Instrument of Flute");
     rig.harness.get_by_label("Instrument of Cello");
 
-    // The list is "from the name" and the families, and the choice closes it
+    // The list is "from the instrument" and the families, and the choice closes it
     // and not the panel.
     rig.tap("Instrument of Flute");
     rig.harness.get_by_label(&trf(
-        Msg::SoundsFromName,
+        Msg::SoundsFromInstrument,
         &[("instrument", tr(Msg::GmProgram073))],
     ));
     for family in 0..16 {
@@ -3823,12 +3838,12 @@ fn sounds_choose_an_instrument() {
     assert_eq!(rig.programs(), [40, 56]);
     assert_eq!(rig.notes.programs().len(), 2);
 
-    // Back to the name's own choice. The list opens at the family chosen.
+    // Back to the part's own choice. The list opens at the family chosen.
     rig.space();
     rig.tap("Instrument of Flute");
     rig.harness.get_by_label(tr(Msg::GmProgram041));
     rig.tap(&trf(
-        Msg::SoundsFromName,
+        Msg::SoundsFromInstrument,
         &[("instrument", tr(Msg::GmProgram073))],
     ));
     assert_eq!(rig.sounds_of(0).program, None);

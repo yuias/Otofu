@@ -2233,6 +2233,10 @@ pub struct Part {
     /// it is asked for when something needs to know what the part sounds.
     #[serde(default)]
     pub transpose: Option<Transpose>,
+    /// What plays the part, where the source or the user said so. `None`: its
+    /// name tells, see [`Score::instrument_of`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<Instrument>,
 }
 
 fn printed() -> bool {
@@ -2255,6 +2259,7 @@ impl Default for Part {
             staves: Vec::new(),
             spanners: Vec::new(),
             transpose: None,
+            instrument: None,
         }
     }
 }
@@ -2565,6 +2570,7 @@ eq_ignoring_id!(Part, |a, b| a.source_id == b.source_id
     && a.print_abbreviation == b.print_abbreviation
     && a.staves == b.staves
     && a.transpose == b.transpose
+    && a.instrument == b.instrument
     && a.spanning() == b.spanning());
 
 eq_ignoring_id!(Score, |a, b| a.info == b.info
@@ -3224,10 +3230,13 @@ impl Score {
             .unwrap_or_else(|| name.to_owned())
     }
 
-    /// The instrument of the part at `part`: the one its name says, else a
-    /// piano for a nameless part of two staves.
+    /// The instrument of the part at `part`: its own, else the one its name
+    /// says, else a piano for a nameless part of two staves.
     pub fn instrument_of(&self, part: usize) -> Option<Instrument> {
         let held = self.parts.get(part)?;
+        if held.instrument.is_some() {
+            return held.instrument;
+        }
         let name = self.part_name(part);
         if name.is_empty() {
             return (held.staves.len() == 2).then_some(Instrument::Piano);

@@ -78,10 +78,11 @@ app on other systems have no playback and show no control for it.
   keys that the window handles, such as Delete and the arrows, wait until it
   is closed (the shortcuts of the menu bar are not held back).
   Many parts (30 and more) scroll, and the panel fits a small window.
-  - The instrument is "from the name" (the one the name gives, which the entry
-    shows) or one of the 128 General MIDI programs, in their 16 families. A
-    list shows the families, and the one of the instrument chosen is open. The
-    names are in English and in Japanese.
+  - The instrument is "from the instrument" (the one the part's instrument, or
+    else its name, gives, which the entry shows) or one of the 128 General
+    MIDI programs, in their 16 families. A list shows the families, and the one
+    of the instrument chosen is open. The names are in English and in
+    Japanese.
   - The volume is a slider from -60 dB to +4 dB in steps of 1 dB, with the
     number beside it. The arrow keys move it by a step when it has the
     keyboard, and a double click puts it back to 0 dB. A part cannot go
@@ -233,8 +234,9 @@ error output, and no note tries the device again for five seconds.
   largest divisor. A hold that ends at a beat that grace notes lead to is over
   when they start, unless another goes on past the beat. The tempo does not go
   under 5.
-- An instrument for each part: the one chosen in the sounds panel, or else the
-  one its name gives, or its group's name where the part is only numbered. The
+- An instrument for each part: the one chosen in the sounds panel, or else that
+  of the instrument the part holds (`instrument` in the file), or else the one
+  its name gives, or its group's name where the part is only numbered. The
   names are recognised in English, Italian, German and Japanese; a name that is
   not recognised is a piano. "Bass" is a voice in a part with lyrics.
 - Drums, by the line and the head they are drawn with, as the MIDI import draws

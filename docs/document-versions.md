@@ -124,10 +124,11 @@ a list of `{ "part": id, "program": 0-127 or null, "gain_db": number }`. Older
 files have none, and the step from 14 does nothing, since no choice is what
 they always meant. Mute, solo and the speed are not in the file.
 
-- **Only a choice is stored.** A part with no entry sounds as its name says,
-  at 0 dB. An entry with no program and 0 dB is the same thing, so it is not
-  kept, and a document nobody touched has an empty list. A program the name
-  would give is a choice once it is made, and stays when the part is renamed.
+- **Only a choice is stored.** A part with no entry sounds as its instrument or
+  else its name says, at 0 dB. An entry with no program and 0 dB is the same
+  thing, so it is not kept, and a document nobody touched has an empty list. A
+  program they would give is a choice once it is made, and stays when the part
+  is renamed.
 - **One entry per part, named by id.** The first of two entries for a part
   counts. Reordering or adding parts leaves the others where they are, because
   an entry follows an id.
@@ -168,6 +169,16 @@ key it sounds as: `{ "Unpitched": { "display": ["C", 5], "sound": 76 } }`. It is
 written only where the source gave one, and the step from 15 does nothing, since
 a note without it keeps meaning what its place and head suggest. Playback ignores
 a key outside General MIDI 2's drums, 27 to 87.
+
+## Instruments
+
+Version 17 adds `instrument` to a part, what plays it: one of the names of
+`Instrument` in `otofu-model`, such as `"ClarinetA"`. It is written only where
+the source or the user said so, and the step from 16 does nothing: a part without
+it goes by its name, as every part did before. A part that has it sounds as that
+instrument and is checked against that instrument's range, whatever it is called.
+An instrument this build does not know is dropped with the warning a newer file
+gives, and the part goes by its name.
 
 ## Changing the format
 

@@ -203,6 +203,7 @@ fn declared_parts(root: &Element) -> Vec<Part> {
             staves: Vec::new(),
             spanners: Vec::new(),
             transpose: None,
+            instrument: None,
         })
         .collect()
 }

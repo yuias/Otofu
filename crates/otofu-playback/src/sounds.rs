@@ -392,12 +392,16 @@ const DRUMS: &[(u8, &[&str])] = &[
     (76, &["wood block", "woodblock", "ウッドブロック"]),
 ];
 
-/// The program of the part at `part`, from its name, or from its group's name
-/// where the name is only its players' numbers. Piano where nothing matches.
+/// The program of the part at `part`: its instrument's where it has one, else
+/// from its name, or from its group's name where the name is only its players'
+/// numbers. Piano where nothing matches.
 pub fn part_sound(score: &Score, part: usize) -> PartSound {
     let Some(found) = score.parts.get(part) else {
         return PartSound { program: 0 };
     };
+    if let Some(program) = found.instrument.and_then(|own| own.row().program) {
+        return PartSound { program };
+    }
     let words = name_words(&part_name(score, part));
     let program = longest(&words, PROGRAMS).unwrap_or_else(|| {
         if has_lyrics(found) && VOICES.iter().any(|term| has(&words, term)) {

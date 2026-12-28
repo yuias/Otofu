@@ -325,6 +325,7 @@ fn score_part(xml: &mut Xml, part: &Part, id: &str) {
         staves,
         spanners: _,
         transpose: _,
+        instrument: _,
     } = part;
     xml.open("score-part", &[("id", id)]);
     // The schema requires `part-name`; an empty one reads back as no name.
@@ -503,6 +504,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
         // Resolved by `Spans::of`.
         spanners: _,
         transpose,
+        instrument: _,
     } = part;
     let count = part.measure_count();
     // The schema wants a measure in every `part`, so a part with none (a

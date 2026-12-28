@@ -1,11 +1,11 @@
-//! The range of a part's instrument, as far as its name tells it.
+//! The range of a part's instrument, as far as the part or its name tells it.
 //!
 //! The ranges and the reader of names are in `otofu_model::instrument::names`.
 //! A row of words without a range is passed over as if it were not there, so
 //! that the hint is not wrong.
 
 use otofu_model::instrument::names::{self, TermRow, leading, note_number as number, segments};
-use otofu_model::{DirectionKind, Event, Score};
+use otofu_model::{DirectionKind, Event, NameLanguage, Score};
 use otofu_playback::part_name;
 
 fn ranged(row: &TermRow) -> bool {
@@ -20,18 +20,22 @@ fn high(row: &TermRow) -> Option<&'static str> {
     row.range.expect("only rows with a range are read").1
 }
 
-/// The instruments the part at a time plays, by its name.
+/// The instruments the part at a time plays, by its instrument or its name.
 pub(crate) struct Range {
-    /// The part's name, on one line.
+    /// The instrument's name, else the part's, on one line.
     name: String,
     instruments: Vec<&'static TermRow>,
 }
 
 impl Range {
-    /// `None` where the name does not say for certain what the part can play,
+    /// `None` where that does not say for certain what the part can play,
     /// or the part changes to something else on the way.
     pub(crate) fn of(score: &Score, part: usize) -> Option<Self> {
-        let name = part_name(score, part);
+        // What was said to play the part goes before what the part is called.
+        let name = match score.parts.get(part)?.instrument {
+            Some(own) => own.row().name(NameLanguage::English).to_owned(),
+            None => part_name(score, part),
+        };
         let instruments = instruments(&name)?;
         let events = || {
             score.parts[part]

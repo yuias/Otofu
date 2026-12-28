@@ -81,7 +81,7 @@
   "sounds_volume_of": "Volume of {part}",
   "sounds_mute_of": "Mute {part}",
   "sounds_solo_of": "Solo {part}",
-  "sounds_from_name": "From the name ({instrument})",
+  "sounds_from_instrument": "From the instrument ({instrument})",
   "sounds_drums": "Drums",
   "view_score": "Full score",
   "view_part_unnamed": "Part {number}",

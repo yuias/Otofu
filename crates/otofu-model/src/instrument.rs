@@ -1113,4 +1113,23 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn instrument_of_a_part_that_states_one() {
+        let part = Part {
+            name: Some("Flute".to_owned()),
+            instrument: Some(Instrument::Tuba),
+            ..Part::default()
+        };
+        let score = Score {
+            parts: vec![part.clone()],
+            ..Score::default()
+        };
+        assert_eq!(score.instrument_of(0), Some(Instrument::Tuba));
+        let unsaid = Part {
+            instrument: None,
+            ..part.clone()
+        };
+        assert_ne!(part, unsaid);
+    }
 }

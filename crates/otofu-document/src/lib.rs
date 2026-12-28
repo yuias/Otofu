@@ -69,7 +69,7 @@ pub use source::{apply_source_layout, source_layout_of};
 ///
 /// A file of an older version is migrated step by step when it is read, and one
 /// of a newer version is read as far as this build can.
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 
 /// `STEPS[n - 1]` rewrites a version-`n` document into version `n + 1`'s shape.
 ///
@@ -90,6 +90,7 @@ const STEPS: [fn(&mut serde_json::Value); (VERSION - 1) as usize] = [
     unchanged,
     unchanged,
     list_verse_baselines,
+    unchanged,
     unchanged,
     unchanged,
 ];
@@ -140,15 +141,16 @@ pub struct Document {
 
 /// What the user chose for a part's sound.
 ///
-/// Only a choice is stored: a part without an entry sounds as its name says
-/// (the General MIDI program the player picks from it) at 0 dB. An entry
-/// follows the part by its id, so it survives the parts being reordered.
+/// Only a choice is stored: a part without an entry sounds as its instrument
+/// or else its name says (the General MIDI program the player picks from
+/// them) at 0 dB. An entry follows the part by its id, so it survives the
+/// parts being reordered.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Sound {
     pub part: Id,
-    /// A General MIDI program, 0 to 127. `None` leaves it to the part's name,
-    /// which is not the same as choosing the program the name would give: that
-    /// choice stays when the part is renamed.
+    /// A General MIDI program, 0 to 127. `None` leaves it to the part's
+    /// instrument or name, which is not the same as choosing the program they
+    /// would give: that choice stays when the part is renamed.
     pub program: Option<u8>,
     /// The volume against the default, in decibels, from [`Sound::MIN_GAIN_DB`]
     /// to [`Sound::MAX_GAIN_DB`].

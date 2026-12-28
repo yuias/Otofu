@@ -81,7 +81,7 @@
   "sounds_volume_of": "{part}の音量",
   "sounds_mute_of": "{part}をミュート",
   "sounds_solo_of": "{part}をソロ",
-  "sounds_from_name": "名前から（{instrument}）",
+  "sounds_from_instrument": "楽器から（{instrument}）",
   "sounds_drums": "ドラム",
   "view_score": "フルスコア",
   "view_part_unnamed": "パート {number}",

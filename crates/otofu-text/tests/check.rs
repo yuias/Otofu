@@ -2,9 +2,10 @@
 //! says nothing about.
 
 use otofu_model::{
-    Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Duration, Event, Hairpin,
-    Key, Lyric, LyricAlign, Measure, NoteValue, NoteheadShape, Part, Pitch, Rest, Score, Spanner,
-    SpannerKind, Staff, Step, Syllabic, TimeSignature, Transpose, TupletRatio, Voice,
+    Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Duration, Event, Family,
+    Hairpin, Instrument, Key, Lyric, LyricAlign, Measure, NoteValue, NoteheadShape, Part, Pitch,
+    Rest, Score, Spanner, SpannerKind, Staff, Step, Syllabic, TimeSignature, Transpose,
+    TupletRatio, Voice,
 };
 use otofu_text::{Finding, Severity, check, place};
 
@@ -993,6 +994,51 @@ fn range_says_nothing_for_an_unknown_name() {
     ] {
         assert!(!lacks(name, low), "{name:?}");
     }
+}
+
+#[test]
+fn the_range_is_the_instruments() {
+    let of = |name: &str, instrument, pitch| {
+        let mut score = named(name, &[pitch]);
+        score.parts[0].instrument = Some(instrument);
+        ranges(&score)
+    };
+    assert_eq!(
+        of("Melody", Instrument::Flute, natural(Step::G, 3))[0].message,
+        "G3 is below the range of Flute (B3 to D7)"
+    );
+    assert!(of("Flute", Instrument::Tuba, natural(Step::G, 3)).is_empty());
+    assert!(of("Flute", Instrument::Flugelhorn, natural(Step::C, 1)).is_empty());
+
+    // Every instrument the words read have a range for is read by its English
+    // name, and no other is.
+    let without: Vec<Instrument> = Instrument::all()
+        .iter()
+        .filter(|row| row.family != Family::Staves)
+        .filter(|row| {
+            let mut score = named("", &[natural(Step::C, 0)]);
+            score.parts[0].instrument = Some(row.instrument);
+            sing(&mut score, 0, 0, "la", Syllabic::Single);
+            ranges(&score).is_empty()
+        })
+        .map(|row| row.instrument)
+        .collect();
+    use Instrument::*;
+    assert_eq!(
+        without,
+        [
+            Flugelhorn,
+            Percussion,
+            DrumSet,
+            Organ,
+            ElectricPiano,
+            Synthesizer,
+            ElectricGuitar,
+            Voice,
+            MezzoSoprano,
+            Baritone
+        ]
+    );
 }
 
 #[test]

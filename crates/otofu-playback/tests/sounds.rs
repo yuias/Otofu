@@ -1,6 +1,6 @@
 use otofu_model::{
-    Chord, Duration, Event, Lyric, Measure, NoteValue, NoteheadShape, Part, PartGroup, Pitch,
-    Score, Staff, Step, Syllabic, Voice,
+    Chord, Duration, Event, Instrument, Lyric, Measure, NoteValue, NoteheadShape, Part, PartGroup,
+    Pitch, Score, Staff, Step, Syllabic, Voice,
 };
 use otofu_playback::{drum_key, part_sound};
 
@@ -311,6 +311,24 @@ fn a_part_without_a_name_or_a_match_is_a_piano() {
     assert_eq!(program("MusicXML Part"), 0);
     assert_eq!(program(""), 0);
     assert_eq!(part_sound(&score_of(vec![named("Flute")]), 7).program, 0);
+}
+
+#[test]
+fn the_instrument_goes_before_the_name() {
+    let sound = |name: &str, instrument| {
+        let part = Part {
+            instrument: Some(instrument),
+            ..named(name)
+        };
+        part_sound(&score_of(vec![part]), 0).program
+    };
+    assert_eq!(sound("Melody", Instrument::Flute), 73);
+    assert_eq!(sound("Flute", Instrument::Tuba), 58);
+    // A singer's bass is no string bass, with lyrics or without.
+    assert_eq!(sound("Bass", Instrument::Bass), 52);
+    assert_eq!(sound("Violin", Instrument::Piano), 0);
+    // Drums have no program, so the name is all there is.
+    assert_eq!(sound("Xylophone", Instrument::Percussion), 13);
 }
 
 #[test]

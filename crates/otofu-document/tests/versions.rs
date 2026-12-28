@@ -5,7 +5,7 @@ use std::path::Path;
 
 use otofu_document::{Document, DocumentError, Opened, Origin, VERSION};
 use otofu_engrave::{EngraveOptions, HideEmptyStaves, Parts};
-use otofu_model::{Beats, Chord, DirectionKind, Enclosure, Event, Score};
+use otofu_model::{Beats, Chord, DirectionKind, Enclosure, Event, Instrument, Score};
 use serde_json::{Value, json};
 
 /// A real score, read from the importer's own fixture rather than built by
@@ -149,6 +149,31 @@ fn sounds_are_empty_in_version_14() {
 }
 
 #[test]
+fn an_instrument_is_kept_and_an_older_file_has_none() {
+    // A part with no instrument is written as version 16 wrote it.
+    let json = saved_as_version(16);
+    assert!(!json.contains("\"instrument\""));
+    let older = Document::open(&json).expect("a version 16 document");
+    assert_eq!(older.origin, Origin::Older { version: 16 });
+    let mut document = older.document;
+    assert!(
+        document
+            .score
+            .parts
+            .iter()
+            .all(|part| part.instrument.is_none())
+    );
+
+    document.score.parts[0].instrument = Some(Instrument::Flute);
+    let read = Document::open(&document.to_json()).expect("a current document");
+    assert_eq!(read.origin, Origin::Current);
+    assert_eq!(
+        read.document.score.parts[0].instrument,
+        Some(Instrument::Flute)
+    );
+}
+
+#[test]
 fn a_current_document_opens_as_current() {
     let read = Document::open(&saved_as_version(VERSION)).expect("a current document");
     assert_eq!(read.origin, Origin::Current);
@@ -240,6 +265,18 @@ fn a_newer_document_drops_a_direction_it_cannot_read() {
         chord.directions[0].kind,
         DirectionKind::Dynamic(_)
     ));
+}
+
+#[test]
+fn an_unknown_instrument_of_a_newer_file_is_dropped() {
+    let opened = open_newer("directions", |value| {
+        value["score"]["parts"][0]["instrument"] = json!("Theremin");
+    })
+    .expect("a newer document opens");
+
+    let part = &opened.document.score.parts[0];
+    assert_eq!(part.instrument, None);
+    assert!(!part.staves[0].measures.is_empty(), "the music stays");
 }
 
 #[test]

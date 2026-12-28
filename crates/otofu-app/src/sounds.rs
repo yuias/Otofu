@@ -39,7 +39,7 @@ const READOUT_WIDTH: f32 = 50.0;
 /// arrow.
 const FIELD_ROOM: f32 = 44.0;
 /// The width of the instrument list: the first entry, which names the
-/// instrument that the name gives, is the longest line.
+/// instrument sounded where none is chosen, is the longest line.
 const LIST_WIDTH: f32 = 360.0;
 /// The first message of the instruments and of the families, as the catalogue
 /// sorts them, which puts the 128 programs and the 16 families in order.
@@ -66,7 +66,7 @@ fn family_name(family: usize) -> &'static str {
 /// What the user asked of a part.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Change {
-    /// `None` leaves the instrument to the part's name.
+    /// `None` leaves the instrument to the part.
     Program(PartId, Option<u8>),
     Gain(PartId, f32),
     Mute(PartId, bool),
@@ -77,8 +77,8 @@ pub enum Change {
 struct Row {
     id: PartId,
     label: String,
-    /// The program the part's name gives.
-    from_name: u8,
+    /// The program the part's instrument or name gives.
+    own: u8,
     drums: bool,
     program: Option<u8>,
     gain_db: f32,
@@ -154,7 +154,7 @@ impl Panel {
                 Row {
                     id: part.id,
                     label: doc.view_label(View::Part(part.id)),
-                    from_name: part_sound(score, index).program,
+                    own: part_sound(score, index).program,
                     drums: drums[index],
                     program: sound.program,
                     gain_db: sound.gain_db,
@@ -276,11 +276,11 @@ fn cell(ui: &mut Ui, width: f32, layout: Layout, content: impl FnOnce(&mut Ui)) 
     });
 }
 
-/// The instrument of a part: the name's own, then the families.
+/// The instrument of a part: the part's own, then the families.
 fn instrument_select(ui: &mut Ui, row: &Row, width: f32, changes: &mut Vec<Change>) {
     // A field grows with its text, which would push the volume away from the
     // other rows, so a long name is cut short to the field.
-    let mut current = program_name(row.program.unwrap_or(row.from_name)).to_owned();
+    let mut current = program_name(row.program.unwrap_or(row.own)).to_owned();
     let fits = |text: &str| {
         let galley =
             ui.painter()
@@ -294,7 +294,7 @@ fn instrument_select(ui: &mut Ui, row: &Row, width: f32, changes: &mut Vec<Chang
         current.push('…');
     }
     let name = trf(Msg::SoundsInstrumentOf, &[("part", &row.label)]);
-    // The list is "from the name" and the 16 families, one of them open at a
+    // The list is "from the instrument" and the 16 families, one of them open at a
     // time. The families open in place, not as submenus: one list, no second
     // popup to place and close, and a family opens by a click as well as by
     // hovering. Its rows only fold and open, so the list stays until a choice
@@ -309,12 +309,12 @@ fn instrument_select(ui: &mut Ui, row: &Row, width: f32, changes: &mut Vec<Chang
         PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
             ui.set_width(LIST_WIDTH);
-            let from_name = trf(
-                Msg::SoundsFromName,
-                &[("instrument", program_name(row.from_name))],
+            let unchosen = trf(
+                Msg::SoundsFromInstrument,
+                &[("instrument", program_name(row.own))],
             );
             let item = MenuItem {
-                label: &from_name,
+                label: &unchosen,
                 checked: row.program.is_none(),
                 ..MenuItem::default()
             };
