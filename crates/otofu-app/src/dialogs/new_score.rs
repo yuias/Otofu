@@ -6,11 +6,11 @@ use eframe::egui::{
     accesskit::Role, epaint::CubicBezierShape, pos2, vec2,
 };
 use otofu_drawlist::PageSize;
-use otofu_model::Instrument;
+use otofu_model::{Instrument, NameLanguage};
 use otofu_session::NewDocument;
 
 use crate::{
-    i18n::{Msg, tr},
+    i18n::{Locale, Msg, tr},
     style::{
         self, MenuItem, Sheet, SheetText, menu_item, on_hover_tip, palette_of, select, text_field,
         well,
@@ -92,13 +92,22 @@ pub(crate) fn clamp(text: &str, least: f64, most: f64) -> f64 {
         .map_or(least, |number| number.round().clamp(least, most))
 }
 
+/// The language names are put into a new score in: that of the interface.
+pub(crate) fn interface_names() -> NameLanguage {
+    match Locale::current() {
+        Locale::En => NameLanguage::English,
+        Locale::Ja => NameLanguage::Japanese,
+    }
+}
+
 impl Wanted {
     /// The score these choices ask for.
     pub fn settings(&self) -> NewDocument {
         let (_, width, height) = PAPERS[self.paper];
         let page = PageSize::new(width, height);
         NewDocument {
-            instrument: self.instrument,
+            instruments: vec![self.instrument],
+            names: interface_names(),
             fifths: self.fifths,
             time: (
                 clamp(&self.beats, 1.0, 32.0) as u8,

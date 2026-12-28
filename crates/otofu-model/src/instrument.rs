@@ -234,6 +234,142 @@ impl Instrument {
     }
 }
 
+/// Players that a new score can be made for.
+#[derive(Debug)]
+pub struct Ensemble {
+    /// In English and Japanese, the languages of the interface.
+    pub names: [&'static str; 2],
+    /// From the top, in the order they are printed in.
+    pub instruments: &'static [Instrument],
+}
+
+impl Ensemble {
+    /// Every ensemble offered, the one a new score starts as first.
+    pub fn all() -> &'static [Ensemble] {
+        &ENSEMBLES
+    }
+}
+
+static ENSEMBLES: [Ensemble; 13] = {
+    use Instrument::*;
+    const fn of(names: [&'static str; 2], instruments: &'static [Instrument]) -> Ensemble {
+        Ensemble { names, instruments }
+    }
+    [
+        of(["Piano", "ピアノ"], &[Piano]),
+        of(["Voice and Piano", "歌とピアノ"], &[Voice, Piano]),
+        of(["Flute and Piano", "フルートとピアノ"], &[Flute, Piano]),
+        of(
+            ["String Quartet", "弦楽四重奏"],
+            &[Violin, Violin, Viola, Cello],
+        ),
+        of(["Piano Trio", "ピアノ三重奏"], &[Violin, Cello, Piano]),
+        of(
+            ["Wind Quintet", "木管五重奏"],
+            &[Flute, Oboe, ClarinetBFlat, Horn, Bassoon],
+        ),
+        of(
+            ["Brass Quintet", "金管五重奏"],
+            &[TrumpetBFlat, TrumpetBFlat, Horn, Trombone, Tuba],
+        ),
+        of(
+            ["Choir (SATB)", "混声四部合唱"],
+            &[Soprano, Alto, Tenor, Bass],
+        ),
+        of(
+            ["Choir and Piano", "合唱とピアノ"],
+            &[Soprano, Alto, Tenor, Bass, Piano],
+        ),
+        of(
+            ["Pop Band", "ポップバンド"],
+            &[Voice, ElectricGuitar, Piano, ElectricBass, DrumSet],
+        ),
+        of(
+            ["Jazz Band", "ジャズバンド"],
+            &[
+                AltoSax,
+                AltoSax,
+                TenorSax,
+                TenorSax,
+                BaritoneSax,
+                TrumpetBFlat,
+                TrumpetBFlat,
+                TrumpetBFlat,
+                TrumpetBFlat,
+                Trombone,
+                Trombone,
+                Trombone,
+                Trombone,
+                Guitar,
+                Piano,
+                DoubleBass,
+                DrumSet,
+            ],
+        ),
+        of(
+            ["Concert Band", "吹奏楽"],
+            &[
+                Piccolo,
+                Flute,
+                Flute,
+                Oboe,
+                Bassoon,
+                ClarinetBFlat,
+                ClarinetBFlat,
+                ClarinetBFlat,
+                BassClarinet,
+                AltoSax,
+                AltoSax,
+                TenorSax,
+                BaritoneSax,
+                TrumpetBFlat,
+                TrumpetBFlat,
+                TrumpetBFlat,
+                Horn,
+                Horn,
+                Trombone,
+                Trombone,
+                Trombone,
+                Euphonium,
+                Tuba,
+                Timpani,
+                Glockenspiel,
+                Instrument::Percussion,
+                Instrument::Percussion,
+            ],
+        ),
+        of(
+            ["Orchestra", "オーケストラ"],
+            &[
+                Flute,
+                Flute,
+                Oboe,
+                Oboe,
+                ClarinetBFlat,
+                ClarinetBFlat,
+                Bassoon,
+                Bassoon,
+                Horn,
+                Horn,
+                TrumpetBFlat,
+                TrumpetBFlat,
+                Trombone,
+                Trombone,
+                BassTrombone,
+                Tuba,
+                Timpani,
+                Instrument::Percussion,
+                Harp,
+                Violin,
+                Violin,
+                Viola,
+                Cello,
+                DoubleBass,
+            ],
+        ),
+    ]
+};
+
 /// Where among parts that play `held`, from the top, one more that plays `new`
 /// goes: after the last that ranks no later, in the order the parts stand in.
 /// Parts without an instrument are passed over. Where they stand in both

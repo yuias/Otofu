@@ -411,10 +411,102 @@ export type EntryMode = 'Insert' | 'Overwrite';
 /// which is several commands and one thing the user did.
 export type Entry = { onset: Beats; commands: Command[]; entered: number[] };
 
+/// What plays a part, in the order of a full score. The two plain staves are
+/// choices only, which no part holds.
+export type Instrument =
+  | 'Piccolo'
+  | 'Flute'
+  | 'AltoFlute'
+  | 'SopranoRecorder'
+  | 'AltoRecorder'
+  | 'Oboe'
+  | 'EnglishHorn'
+  | 'ClarinetEFlat'
+  | 'ClarinetBFlat'
+  | 'ClarinetA'
+  | 'BassClarinet'
+  | 'Bassoon'
+  | 'Contrabassoon'
+  | 'SopranoSax'
+  | 'AltoSax'
+  | 'TenorSax'
+  | 'BaritoneSax'
+  | 'Horn'
+  | 'TrumpetBFlat'
+  | 'TrumpetC'
+  | 'Cornet'
+  | 'Flugelhorn'
+  | 'Trombone'
+  | 'BassTrombone'
+  | 'Euphonium'
+  | 'Tuba'
+  | 'Timpani'
+  | 'Glockenspiel'
+  | 'Xylophone'
+  | 'Vibraphone'
+  | 'Marimba'
+  | 'TubularBells'
+  | 'Percussion'
+  | 'DrumSet'
+  | 'Harp'
+  | 'Piano'
+  | 'Celesta'
+  | 'Harpsichord'
+  | 'Organ'
+  | 'ElectricPiano'
+  | 'Synthesizer'
+  | 'Guitar'
+  | 'ElectricGuitar'
+  | 'ElectricBass'
+  | 'Ukulele'
+  | 'Mandolin'
+  | 'Voice'
+  | 'Soprano'
+  | 'MezzoSoprano'
+  | 'Alto'
+  | 'Tenor'
+  | 'Baritone'
+  | 'Bass'
+  | 'Violin'
+  | 'Viola'
+  | 'Cello'
+  | 'DoubleBass'
+  | 'TrebleStaff'
+  | 'BassStaff';
+
+/// A language names are put into a score in, whatever that of the interface.
+export type NameLanguage = 'English' | 'Japanese' | 'Italian';
+
+/// One change of the parts, as the engine plans and applies it. `to` counts
+/// from 0; `below` is the part a new one goes under where the score's order
+/// does not tell. Both fields of a rename are what they read afterwards.
+export type PartEdit =
+  | { Add: { instrument: Instrument; below: number | null } }
+  | { Remove: { part: number } }
+  | { Move: { part: number; to: number } }
+  | { Change: { part: number; instrument: Instrument } }
+  | { Rename: { part: number; name: string | null; short: string | null } };
+
+/// What a `PartEdit` came to: the part to select, the octaves a changed part's
+/// notes moved by, and whether curves between parted staves were taken away.
+export type PartsDone = { changed: Changed; part: number | null; octaves: number; parted: boolean };
+
+export type PartRefusal = 'LastPart' | 'Drums' | 'Gone';
+
+/// A part as a list of them shows it. `label` is empty where it has no name.
+export type PartRow = {
+  id: number;
+  label: string;
+  name: string | null;
+  short: string | null;
+  instrument: Instrument | null;
+};
+
 /// What a new document is made of, as `blankDocument` asks for it. The page is
 /// in millimetres, turned the way it is to be read.
 export type NewDocument = {
-  instrument: 'Piano' | 'TrebleStaff' | 'BassStaff';
+  instruments: Instrument[];
+  names: NameLanguage;
   fifths: number;
   time: [number, number];
   measures: number;
@@ -596,7 +688,7 @@ export type PlaceMarks = {
 /// What an edit did: how many pages there now are, which of them to draw
 /// again, and what the edit brought into being — the engine mints those ids,
 /// so an insertion is the only way to learn them.
-export type Changed = { pages: number; redraw: number[]; added: number[] };
+export type Changed = { pages: number; redraw: number[]; added: number[]; parts: boolean };
 
 /// A key of the lengths mode (`LengthKey`), as `lengthsAct` reads it.
 export type LengthKey =

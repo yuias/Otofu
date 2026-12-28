@@ -195,7 +195,12 @@ pub struct App {
 
 impl App {
     pub fn new(fonts: Fonts, prefs: Prefs) -> Self {
-        let editor = Editor::new(Doc::new_blank(&NewDocument::default(), &fonts));
+        // Its name is what later ones follow, so it is in the interface's language.
+        let blank = NewDocument {
+            names: new_score::interface_names(),
+            ..NewDocument::default()
+        };
+        let editor = Editor::new(Doc::new_blank(&blank, &fonts));
         let schedule = Schedule::new(editor.doc().session().revision());
         Self {
             fonts,

@@ -12,7 +12,7 @@ use otofu_model::{
     Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature, Voice,
 };
 use otofu_session::parts::{self, InstrumentChange, NewPart, PartRefusal};
-use otofu_session::{BarAt, BarRange, PartEdit, PartsDone, Session, View};
+use otofu_session::{BarAt, BarRange, NewDocument, PartEdit, PartsDone, Session, View};
 
 macro_rules! font_or_skip {
     () => {
@@ -1563,4 +1563,27 @@ fn edit_names_follow_the_score_else_the_setting() {
         .expect("a part more");
     // Nothing tells the order about "Melody", so the flute goes last.
     assert_eq!(names(session.score()), ["Melody", "フルート"]);
+}
+
+#[test]
+fn edit_names_of_a_new_score_are_followed() {
+    let mut font = font_or_skip!();
+    // "Piano" is the table's name in English alone, so a score made with it
+    // stays English whatever the setting says; one made in Japanese stays so.
+    for (made, expected) in [
+        (NameLanguage::English, ["Cello", "Piano"]),
+        (NameLanguage::Japanese, ["チェロ", "ピアノ"]),
+    ] {
+        let settings = NewDocument {
+            names: made,
+            ..NewDocument::default()
+        };
+        let mut session = Session::open(settings.document(), font, Box::new(NominalText));
+        session
+            .edit_parts(&add_of(Instrument::Cello), NameLanguage::Japanese)
+            .expect("taken")
+            .expect("a part more");
+        assert_eq!(names(session.score()), expected);
+        font = session.into_font();
+    }
 }

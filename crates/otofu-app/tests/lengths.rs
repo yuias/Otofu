@@ -45,7 +45,7 @@ fn blank(time: (u8, u8), measures: u32) -> Option<Editor> {
     let settings = NewDocument {
         time,
         measures,
-        instrument: Instrument::TrebleStaff,
+        instruments: vec![Instrument::TrebleStaff],
         ..NewDocument::default()
     };
     Some(Editor::new(Doc::new_blank(&settings, &fonts)))

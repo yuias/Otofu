@@ -34,10 +34,10 @@ use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, BeamAction, Beats, Blank, BreathShape, CaesuraShape, Chord,
     Clef, ClefShape, Command, Direction, DirectionKind, Duration, EditError, Event, EventAt,
-    Fermata, Fingering, Grace, Id, Instrument, Key, Located, Measure, MeasureAttributes, Note,
-    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, PartLabel, Pitch, Rest,
-    RollDirection, Score, ScoreInfo, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
-    TimeSignature, Tremolo, TupletRatio, VoiceRef, read_bar_through,
+    Fermata, Fingering, Grace, Id, Instrument, Key, Located, Measure, MeasureAttributes,
+    NameLanguage, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part,
+    PartLabel, Pitch, Rest, RollDirection, Score, ScoreInfo, SpannerKind, StemDirection, Step,
+    TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, VoiceRef, read_bar_through,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -234,9 +234,12 @@ pub struct Changed {
 /// [`NewDocument::document`] is the answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewDocument {
-    pub instrument: Instrument,
-    /// The key signature, as the number of sharps or a negative number of
-    /// flats.
+    /// The parts, from the top. None at all is a piano.
+    pub instruments: Vec<Instrument>,
+    /// The language of the names put into the score.
+    pub names: NameLanguage,
+    /// The key signature as it sounds, as the number of sharps or a negative
+    /// number of flats.
     pub fifths: i8,
     /// The time signature, as it is printed: four over four is `[4, 4]`.
     pub time: (u8, u8),
@@ -247,7 +250,8 @@ pub struct NewDocument {
 impl Default for NewDocument {
     fn default() -> Self {
         Self {
-            instrument: Instrument::default(),
+            instruments: vec![Instrument::default()],
+            names: NameLanguage::English,
             fifths: 0,
             time: (4, 4),
             measures: 8,
@@ -259,12 +263,33 @@ impl Default for NewDocument {
 impl NewDocument {
     /// The document these settings describe, ready to open or to save.
     pub fn document(&self) -> Document {
-        let score = Score::blank(&Blank {
+        // The parts are put in under a plain staff, from which each reads the
+        // key and the bar lines as its own, also where the first is a drum or
+        // transposes. That staff then goes.
+        let mut score = Score::blank(&Blank {
+            clefs: vec![Clef::TREBLE],
             key: Key::Fifths(self.fifths),
             time: TimeSignature::new(self.time.0.max(1), self.time.1.max(1)),
             measures: self.measures,
-            ..Blank::of(self.instrument)
         });
+        let piano = [Instrument::Piano];
+        let instruments = match self.instruments.is_empty() {
+            true => &piano[..],
+            false => &self.instruments[..],
+        };
+        for (number, &instrument) in (1..).zip(instruments) {
+            let mut part = parts::NewPart::of(instrument, self.names);
+            part.source_id = format!("P{number}");
+            parts::put_in(&mut score, number, part, &HashSet::new());
+        }
+        parts::take_out(&mut score, 0).expect("a part was put in under it");
+        // Names, numbers and brackets as they come to a score of one part that
+        // gets the others.
+        let mut first = score.clone();
+        first.parts.truncate(1);
+        first.groups.clear();
+        parts::rules::dressed(&mut score, &parts::rules::follows(&first), self.names);
+
         let defaults = EngraveOptions::default();
         Document::new(
             score,

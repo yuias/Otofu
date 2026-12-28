@@ -13,7 +13,8 @@
 <script lang="ts">
   import { Dialog, RadioGroup, Select, ToggleGroup } from 'bits-ui';
   import { m } from '../paraglide/messages.js';
-  import type { NewDocument } from '../lib/commands';
+  import { getLocale } from '../paraglide/runtime.js';
+  import type { Instrument, NewDocument } from '../lib/commands';
   import { focusPage } from '../lib/focus';
   import { KEYS } from '../lib/keys';
   import Icon from './Icon.svelte';
@@ -27,7 +28,7 @@
     oncreate: (settings: NewDocument) => void;
   } = $props();
 
-  const INSTRUMENTS: [NewDocument['instrument'], () => string, number][] = [
+  const INSTRUMENTS: [Instrument, () => string, number][] = [
     ['Piano', m.instrument_piano, 2],
     ['TrebleStaff', m.instrument_treble, 1],
     ['BassStaff', m.instrument_bass, 1],
@@ -37,7 +38,7 @@
   // nothing behind, and so that the two halves of a time signature can be
   // edited one at a time.
   let wanted = $state({
-    instrument: 'Piano' as NewDocument['instrument'],
+    instrument: 'Piano' as Instrument,
     fifths: '0',
     beats: 4,
     unit: 4,
@@ -58,7 +59,8 @@
     const landscape = wanted.orientation === 'landscape';
     open = false;
     oncreate({
-      instrument: wanted.instrument,
+      instruments: [wanted.instrument],
+      names: getLocale() === 'ja' ? 'Japanese' : 'English',
       fifths: Number(wanted.fifths),
       time: [clamp(wanted.beats, 1, 32), clamp(wanted.unit, 1, 64)],
       measures: clamp(wanted.measures, 1, 999),
@@ -80,7 +82,7 @@
         <RadioGroup.Root
           class="instruments"
           bind:value={
-            () => wanted.instrument, (chosen) => (wanted.instrument = chosen as NewDocument['instrument'])
+            () => wanted.instrument, (chosen) => (wanted.instrument = chosen as Instrument)
           }
           aria-label={m.new_staves()}
         >

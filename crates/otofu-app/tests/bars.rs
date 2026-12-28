@@ -74,7 +74,7 @@ fn window() -> Option<Harness<'static, App>> {
         .build_eframe(move |_| {
             let settings = NewDocument {
                 measures: 4,
-                instrument: Instrument::Piano,
+                instruments: vec![Instrument::Piano],
                 ..NewDocument::default()
             };
             let mut app = App::new(Fonts::load().expect("loaded above"), Prefs::default());

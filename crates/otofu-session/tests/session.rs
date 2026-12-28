@@ -10,15 +10,16 @@ use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, BreathShape,
     CaesuraShape, Chord, ChordKind, Clef, Command, Direction, DirectionKind, Duration, Enclosure,
-    Event, Fermata, FermataShape, Fingering, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id,
-    Instrument, Key, Located, Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue,
-    NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, Score,
-    ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO,
-    TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
+    Ensemble, Event, Fermata, FermataShape, Fingering, Grace, GroupSymbol, Hairpin, Harmony,
+    HarmonyNote, Id, Instrument, Key, Located, Lyric, LyricAlign, Measure, NameLanguage, Note,
+    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch,
+    Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
+    TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
 };
+use otofu_session::parts::rules;
 use otofu_session::{
-    BarAt, BarRange, BarsTaken, Caret, Changed, Entry, EntryMode, Erasure, Marked, PartView,
-    Reading, RhythmRefusal, Session, Toward, View,
+    BarAt, BarRange, BarsTaken, Caret, Changed, Entry, EntryMode, Erasure, Marked, NewDocument,
+    PartView, Reading, RhythmRefusal, Session, Toward, View,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11962,4 +11963,204 @@ fn digit_on_a_rest_of_a_whole_bar_does_nothing() {
         session.revaluing(&[held], NoteValue::Quarter),
         Ok(Vec::new())
     );
+}
+
+/// A new score of the instruments, opened as the front ends open it: from the
+/// text of its file, which is checked on the way.
+fn new_session(settings: &NewDocument, font: SmuflFont) -> Session {
+    let written = settings.document().to_json();
+    let read = Document::from_json(&written).expect("a new document is a readable one");
+    Session::open(read, font, Box::new(NominalText))
+}
+
+fn part_names(score: &Score) -> Vec<&str> {
+    score
+        .parts
+        .iter()
+        .map(|part| part.name.as_deref().unwrap_or("?"))
+        .collect()
+}
+
+#[test]
+fn new_ensembles_open_and_draw() {
+    let mut font = font_or_skip!();
+    assert_eq!(Ensemble::all().len(), 13);
+    assert_eq!(Ensemble::all()[0].instruments, [Instrument::Piano]);
+    for ensemble in Ensemble::all() {
+        for names in NameLanguage::ALL {
+            let settings = NewDocument {
+                instruments: ensemble.instruments.to_vec(),
+                names,
+                fifths: -3,
+                ..NewDocument::default()
+            };
+            let session = new_session(&settings, font);
+            let what = format!("{} {names:?}", ensemble.names[0]);
+            assert!(session.page_count() >= 1, "{what}");
+            let parts = &session.score().parts;
+            assert_eq!(parts.len(), ensemble.instruments.len(), "{what}");
+            for (at, (part, &instrument)) in parts.iter().zip(ensemble.instruments).enumerate() {
+                assert_eq!(part.instrument, Some(instrument), "{what}");
+                assert_eq!(part.source_id, format!("P{}", at + 1), "{what}");
+                let row = instrument.row();
+                assert_eq!(part.transpose, row.transpose, "{what}");
+                let players: Vec<usize> = (0..parts.len())
+                    .filter(|&other| ensemble.instruments[other] == instrument)
+                    .collect();
+                let number = players.iter().position(|&other| other == at).unwrap() + 1;
+                let named = |text: &str| match players.len() {
+                    1 => text.to_owned(),
+                    _ => instrument.numbered(text, number),
+                };
+                assert_eq!(part.name, Some(named(row.name(names))), "{what}");
+                assert_eq!(
+                    part.abbreviation,
+                    Some(named(row.short_name(names))),
+                    "{what}"
+                );
+            }
+            font = session.into_font();
+        }
+    }
+
+    // A drum first, a transposing part first and no list at all: every part
+    // reads the key as its own.
+    use Instrument::*;
+    for instruments in [
+        vec![DrumSet, ClarinetBFlat, AltoSax, Piano],
+        vec![TrumpetBFlat, Horn, Tuba],
+        vec![TrebleStaff, BassStaff, Horn],
+        Vec::new(),
+    ] {
+        let settings = NewDocument {
+            instruments: instruments.clone(),
+            fifths: -3,
+            ..NewDocument::default()
+        };
+        let session = new_session(&settings, font);
+        let parts = &session.score().parts;
+        assert_eq!(parts.len(), instruments.len().max(1));
+        for part in parts {
+            let written = part.staves[0].measures[0].attributes.key.clone();
+            let concert = written.map(|key| {
+                part.transpose
+                    .map_or_else(|| key.clone(), |by| by.concert_key(&key))
+            });
+            let drum = part.instrument == Some(DrumSet);
+            let expected = (!drum).then_some(Key::Fifths(-3));
+            assert_eq!(concert, expected, "{instruments:?} {:?}", part.instrument);
+        }
+        font = session.into_font();
+    }
+}
+
+#[test]
+fn new_ensembles_have_the_rules_brackets() {
+    for ensemble in Ensemble::all() {
+        let settings = NewDocument {
+            instruments: ensemble.instruments.to_vec(),
+            ..NewDocument::default()
+        };
+        let score = settings.document().score;
+        let shape = |groups: &[PartGroup]| -> Vec<(usize, usize, bool)> {
+            groups
+                .iter()
+                .map(|group| (group.first, group.end, group.barline))
+                .collect()
+        };
+        assert_eq!(
+            shape(&score.groups),
+            shape(&rules::brackets(&score)),
+            "{}",
+            ensemble.names[0]
+        );
+        let expected: Option<&[(usize, usize, bool)]> = match ensemble.names[0] {
+            "Piano" | "Voice and Piano" | "Flute and Piano" | "Pop Band" => Some(&[]),
+            "String Quartet" => Some(&[(0, 4, true), (0, 2, true)]),
+            "Choir and Piano" => Some(&[(0, 4, false)]),
+            _ => None,
+        };
+        if let Some(expected) = expected {
+            assert_eq!(shape(&score.groups), expected, "{}", ensemble.names[0]);
+        }
+    }
+}
+
+#[test]
+fn new_orchestra_fits_its_page() {
+    let orchestra = Ensemble::all()
+        .iter()
+        .find(|ensemble| ensemble.names[0] == "Orchestra")
+        .expect("there is one");
+    let settings = NewDocument {
+        instruments: orchestra.instruments.to_vec(),
+        ..NewDocument::default()
+    };
+    let session = new_session(&settings, font_or_skip!());
+    let page = &session.layout().pages[0];
+    let height = page.size.height_mm / page.staff_space_mm;
+    // All the staves of a system, on one page of those that hold the bars.
+    let staves: usize = orchestra
+        .instruments
+        .iter()
+        .map(|instrument| instrument.row().clefs.len())
+        .sum();
+    for system in &page.systems {
+        assert_eq!(system.staves.len(), staves);
+        for staff in &system.staves {
+            assert!(staff.top > 0.0 && staff.top + 4.0 < height, "{}", staff.top);
+        }
+    }
+    assert_eq!(session.page_count(), 1);
+}
+
+#[test]
+fn new_default_draws_as_a_nameless_piano() {
+    let settings = NewDocument::default();
+    let made = settings.document();
+    assert_eq!(part_names(&made.score), ["Piano"]);
+    let nameless = Document::new(
+        Score::blank(&Blank::of(Instrument::Piano)),
+        made.options.clone(),
+    );
+    let mut font = font_or_skip!();
+    let mut drawn = Vec::new();
+    for document in [made, nameless] {
+        let session = Session::open(document, font, Box::new(NominalText));
+        // What is painted, without the ids it is drawn from.
+        let pages: Vec<_> = session
+            .drawing()
+            .pages
+            .iter()
+            .map(|page| {
+                let painted: Vec<_> = page.items.iter().map(|item| item.draw.clone()).collect();
+                (page.size, page.staff_space_mm, painted)
+            })
+            .collect();
+        drawn.push(pages);
+        font = session.into_font();
+    }
+    assert_eq!(drawn[0], drawn[1]);
+}
+
+#[test]
+fn new_names_come_in_the_language_asked() {
+    for (names, expected) in [
+        (NameLanguage::English, ["Violin I", "Violin II", "Cello"]),
+        (
+            NameLanguage::Japanese,
+            ["ヴァイオリン I", "ヴァイオリン II", "チェロ"],
+        ),
+        (
+            NameLanguage::Italian,
+            ["Violino I", "Violino II", "Violoncello"],
+        ),
+    ] {
+        let settings = NewDocument {
+            instruments: vec![Instrument::Violin, Instrument::Violin, Instrument::Cello],
+            names,
+            ..NewDocument::default()
+        };
+        assert_eq!(part_names(&settings.document().score), expected);
+    }
 }

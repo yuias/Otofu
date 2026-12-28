@@ -3215,7 +3215,7 @@ mod tests {
         crate::i18n::Locale::En.set();
         let settings = NewDocument {
             measures: 4,
-            instrument: Instrument::Piano,
+            instruments: vec![Instrument::Piano],
             ..NewDocument::default()
         };
         let mut editor = Editor::new(Doc::new_blank(&settings, &fonts));

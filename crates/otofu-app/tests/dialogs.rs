@@ -32,8 +32,8 @@ use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_model::{
     Beats, Chord, Command, Direction, DirectionAlign, DirectionKind, Duration, Event as Music,
-    Instrument, MeasureAttributes, NoteValue, Pitch, Placement, Step, TimeSignature, TimeSymbol,
-    TupletRatio,
+    Instrument, MeasureAttributes, NameLanguage, NoteValue, Pitch, Placement, Step, TimeSignature,
+    TimeSymbol, TupletRatio,
 };
 use otofu_session::{KeyEvent, NewDocument};
 use reference::HarnessExt;
@@ -167,7 +167,8 @@ fn new_score_clamps_and_builds_the_document() {
 
     assert!(!harness.state().dialog_open());
     let wanted = NewDocument {
-        instrument: Instrument::TrebleStaff,
+        instruments: vec![Instrument::TrebleStaff],
+        names: NameLanguage::English,
         fifths: -3,
         time: (32, 8),
         measures: 12,

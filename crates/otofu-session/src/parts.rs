@@ -372,7 +372,7 @@ pub fn follow_parts(document: &mut Document, before: &Score) {
 impl NewPart {
     /// A part of `instrument` as the table has it, named in `names`. A plain
     /// staff has no name.
-    fn of(instrument: Instrument, names: NameLanguage) -> Self {
+    pub fn of(instrument: Instrument, names: NameLanguage) -> Self {
         let row = instrument.row();
         let choice = matches!(instrument, Instrument::TrebleStaff | Instrument::BassStaff);
         Self {
