@@ -16,12 +16,12 @@ use otofu_model::{
     Score, Staff, Step, TimeSignature, Voice,
 };
 use otofu_session::{
-    BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, CaretLine, Changed, ChordMark,
-    Entry, GraceRefusal, Graced, GripEnd, Held, HeldBars, KeyedEntry, Leave, LengthKey,
-    LengthRefusal, LengthStep, LineGrip, LineKind, LineMove, LineStop, MarkChange, Marked,
-    NewDocument, PartEdit, PartRefusal, PartRow, PartView, PartsDone, PlaceMarks, Pressed, Reading,
-    RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText, TempoText, TextKind, TypeLine,
-    TypePlace, TypeRefusal, Typed, View,
+    BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, BreakKind, BreakSign, CaretLine,
+    Changed, ChordMark, Entry, GraceRefusal, Graced, GripEnd, Held, HeldBars, KeyedEntry, Leave,
+    LengthKey, LengthRefusal, LengthStep, LineGrip, LineKind, LineMove, LineStop, MarkChange,
+    Marked, NewDocument, PartEdit, PartRefusal, PartRow, PartView, PartsDone, PlaceMarks, Pressed,
+    Reading, RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText, TempoText, TextKind,
+    TypeLine, TypePlace, TypeRefusal, Typed, View,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -739,6 +739,25 @@ fn a_bar_refusal_crosses_as_err() {
     let crosses = BarRefusal::Crosses { number: 12 };
     let json = serde_json::to_string(&Err::<BarEdit, _>(crosses)).expect("writable");
     assert_eq!(json, r#"{"Err":{"Crosses":{"number":12}}}"#);
+    let no_room = BarRefusal::NoRoom { number: 9 };
+    let json = serde_json::to_string(&Err::<BarEdit, _>(no_room)).expect("writable");
+    assert_eq!(json, r#"{"Err":{"NoRoom":{"number":9}}}"#);
+}
+
+#[test]
+fn a_break_sign_crosses() {
+    for (kind, name) in [
+        (BreakKind::System, "System"),
+        (BreakKind::Page, "Page"),
+        (BreakKind::Kept, "Kept"),
+    ] {
+        let at = Point::new(1.5, 2.0);
+        let json = serde_json::to_string(&BreakSign { kind, at }).expect("writable");
+        assert_eq!(
+            json,
+            format!(r#"{{"kind":"{name}","at":{{"x":1.5,"y":2.0}}}}"#)
+        );
+    }
 }
 
 #[test]
@@ -769,6 +788,10 @@ fn a_bar_change_crosses() {
         (BarChange::SystemBreak, r#""SystemBreak""#),
         (BarChange::PageBreak, r#""PageBreak""#),
         (BarChange::ClearBreaks, r#""ClearBreaks""#),
+        (BarChange::Previous, r#""Previous""#),
+        (BarChange::Next, r#""Next""#),
+        (BarChange::OneSystem, r#""OneSystem""#),
+        (BarChange::PerSystem(4), r#"{"PerSystem":4}"#),
     ] {
         assert_eq!(serde_json::to_string(&change).expect("writable"), written);
         assert_eq!(
@@ -796,6 +819,9 @@ fn bar_marks_cross() {
         page_break: false,
         takes_break: true,
         clears_breaks: true,
+        takes_previous: true,
+        takes_next: false,
+        one_system: true,
     };
     let json = serde_json::to_string(&marks).expect("writable");
     assert_eq!(
@@ -808,7 +834,8 @@ fn bar_marks_cross() {
             r#""time":{"Measured":{"groups":[3],"beat_type":4,"symbol":"Numeric"}},"#,
             r#""takes_pickup":true,"pickup":["Quarter",0],"#,
             r#""system_break":true,"page_break":false,"#,
-            r#""takes_break":true,"clears_breaks":true}"#
+            r#""takes_break":true,"clears_breaks":true,"#,
+            r#""takes_previous":true,"takes_next":false,"one_system":true}"#
         )
     );
     assert_eq!(
@@ -831,6 +858,9 @@ fn bar_marks_cross() {
         page_break: false,
         takes_break: false,
         clears_breaks: false,
+        takes_previous: false,
+        takes_next: false,
+        one_system: false,
     };
     assert_eq!(
         serde_json::to_string(&plain).expect("writable"),
@@ -841,7 +871,8 @@ fn bar_marks_cross() {
             r#""time":{"Measured":{"groups":[4],"beat_type":4,"symbol":"Numeric"}},"#,
             r#""takes_pickup":false,"pickup":null,"#,
             r#""system_break":false,"page_break":false,"#,
-            r#""takes_break":false,"clears_breaks":false}"#
+            r#""takes_break":false,"clears_breaks":false,"#,
+            r#""takes_previous":false,"takes_next":false,"one_system":false}"#
         )
     );
 }

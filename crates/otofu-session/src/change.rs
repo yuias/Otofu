@@ -3,13 +3,17 @@
 //! breaks. Barlines, repeats, endings, metres and a pickup reach every staff of
 //! the score, as the other commands on bars do; a key every staff but a
 //! percussion one; a clef the selected staves alone; a break every staff in the
-//! score view, and in a part view the part's own breaks on its staves. The
-//! range stays selected, but for a metre that divides the music again.
+//! score view, and in a part view the part's own breaks on its staves; moving
+//! bars between systems or holding them on one writes those breaks too, as
+//! planned in `breaks`. The range stays selected, but for a metre that divides
+//! the music again.
 //!
 //! A clef, key or metre holds over several selected bars, or from a single one
 //! up to where the music next changes it. A clef can also be chosen at a note,
 //! and holds from there up to the next change.
 
+use super::bars::stronger;
+use super::breaks::Wanted;
 use super::insert::written_rests;
 use super::keys::{notes_of, sign_context};
 use super::{
@@ -21,7 +25,7 @@ use otofu_model::{
     write_bar_accidentals,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 /// A change of what stands on the selected bars.
@@ -56,6 +60,17 @@ pub enum BarChange {
     PageBreak,
     /// Takes every break off the selected bars.
     ClearBreaks,
+    /// Moves the bars from their system's start to the last selected one onto
+    /// the system before.
+    Previous,
+    /// Moves the bars from the first selected one to their system's end onto
+    /// the system after.
+    Next,
+    /// Holds the selected bars on a system of their own, or takes that off.
+    OneSystem,
+    /// Holds every so many bars from the first selected one on a system of
+    /// their own.
+    PerSystem(u8),
 }
 
 /// What the page menu ticks for selected bars.
@@ -89,6 +104,13 @@ pub struct BarMarks {
     pub takes_break: bool,
     /// Whether [`BarChange::ClearBreaks`] would change anything.
     pub clears_breaks: bool,
+    /// Whether the system of the last bar has one before it.
+    pub takes_previous: bool,
+    /// Whether the first bar is past the start of its system, and a system
+    /// follows that one.
+    pub takes_next: bool,
+    /// Whether the selected bars are held on a system of their own.
+    pub one_system: bool,
 }
 
 /// One ending of the score as playback reads it, any staff counting.
@@ -108,8 +130,9 @@ impl Session {
     /// percussion staves do not take, and breaks, which in a part view are
     /// that part's alone. No commands where the bars already are
     /// that way or cannot take it. A second ending with no first one before it
-    /// is refused, and so are a metre the music cannot be divided by and a
-    /// pickup shorter than the notes of the first bar.
+    /// is refused, and so are a metre the music cannot be divided by, a pickup
+    /// shorter than the notes of the first bar and bars that do not fit on the
+    /// system they are to share.
     pub fn change_bars(&self, range: &BarRange, change: BarChange) -> Result<BarEdit, BarRefusal> {
         let span = self.span(range).ok_or(BarRefusal::Gone)?;
         let len = self.even_len().ok_or(BarRefusal::Uneven)?;
@@ -324,6 +347,35 @@ impl Session {
                     select: Some(*range),
                 });
             }
+            BarChange::Previous => {
+                return Ok(BarEdit {
+                    commands: self.move_back(&span)?,
+                    select: Some(*range),
+                });
+            }
+            BarChange::Next => {
+                return Ok(BarEdit {
+                    commands: self.move_on(&span),
+                    select: Some(*range),
+                });
+            }
+            BarChange::OneSystem => {
+                let commands = if marks.one_system {
+                    self.release(&span)
+                } else {
+                    self.group(std::slice::from_ref(&span))?
+                };
+                return Ok(BarEdit {
+                    commands,
+                    select: Some(*range),
+                });
+            }
+            BarChange::PerSystem(count) => {
+                return Ok(BarEdit {
+                    commands: self.per_system(&span, count)?,
+                    select: Some(*range),
+                });
+            }
         }
         // An ending left following one that goes would never be played.
         for next in 1..endings.len() {
@@ -409,7 +461,16 @@ impl Session {
         });
         let metre = (*span == (0..1)).then(|| self.first_metre()).flatten();
         let opening = self.break_at(span.start);
+        let starts = self.system_starts();
+        // The systems of the first and the last selected bar.
+        let first_line = starts.iter().rposition(|&at| at <= span.start);
+        let last_line = starts.iter().rposition(|&at| at < span.end);
         BarMarks {
+            takes_previous: last_line.is_some_and(|nth| nth > 0),
+            takes_next: first_line
+                .is_some_and(|nth| starts[nth] != span.start && nth + 1 < starts.len()),
+            // Not between two page breaks alone, where nothing could be taken off.
+            one_system: self.stands_apart(span) && !self.release(span).is_empty(),
             system_break: opening == Some(Break::System),
             page_break: opening == Some(Break::Page),
             takes_break: span.start > 0,
@@ -444,7 +505,7 @@ impl Session {
 
     /// The staves whose breaks the shown view writes and reads: in the score
     /// view every one, also of a part its list leaves out.
-    fn break_staves(&self) -> impl Iterator<Item = &Staff> {
+    pub(super) fn break_staves(&self) -> impl Iterator<Item = &Staff> {
         self.score
             .parts
             .iter()
@@ -455,44 +516,52 @@ impl Session {
             .flat_map(|part| &part.staves)
     }
 
-    /// The break the measure `at` starts with in the shown view, any staff
-    /// counting and a page before a system, as the engraver reads it. `at` must
-    /// be within every staff.
-    fn break_at(&self, at: usize) -> Option<Break> {
-        let mut found = None;
-        for staff in self.break_staves() {
-            let bar = &staff.measures[at];
-            let held = match self.view {
-                // The range the engraver takes a size from; a size starts a page.
-                View::Score
-                    if bar
-                        .staff_size
-                        .is_some_and(|size| (1000..=40000).contains(&size)) =>
-                {
-                    Some(Break::Page)
-                }
-                View::Score => bar.system_break,
-                View::Part(_) => bar.part_break,
-            };
-            match held {
-                Some(Break::Page) => return held,
-                Some(Break::System) => found = held,
-                Some(Break::Never) | None => {}
-            }
+    /// The field of `bar` the shown view keeps its break in.
+    pub(super) fn break_field(&self, bar: &Measure) -> Option<Break> {
+        match self.view {
+            View::Score => bar.system_break,
+            View::Part(_) => bar.part_break,
         }
-        found
     }
 
-    /// What makes the shown view's break of each measure of `span` read `kind`.
-    /// In the score view a staff size goes too, since it would still start a
-    /// page, but for the first bar's, which is the opening page's.
-    fn write_breaks(&self, span: Range<usize>, kind: Option<Break>) -> Vec<Command> {
+    /// The staff size that starts a page at the measure `at` in the shown view:
+    /// the first one in the range the engraver takes, in score order. Only the
+    /// score view reads sizes.
+    pub(super) fn size_at(&self, at: usize) -> Option<u16> {
+        if self.view != View::Score {
+            return None;
+        }
+        self.break_staves()
+            .filter_map(|staff| staff.measures.get(at)?.staff_size)
+            .find(|size| (1000..=40000).contains(size))
+    }
+
+    /// The break the measure `at` starts with in the shown view, any staff
+    /// counting and a page before a system, as the engraver reads it.
+    pub(super) fn break_at(&self, at: usize) -> Option<Break> {
+        if self.size_at(at).is_some() {
+            return Some(Break::Page);
+        }
+        self.break_staves()
+            .filter_map(|staff| staff.measures.get(at))
+            .map(|bar| self.break_field(bar))
+            .fold(None, stronger)
+    }
+
+    /// What makes the shown view hold what `plan` says of each measure it
+    /// names, which must be within every staff.
+    pub(super) fn write_layouts(&self, plan: &BTreeMap<usize, Wanted>) -> Vec<Command> {
         let mut commands = Vec::new();
         for staff in self.break_staves() {
-            for (at, bar) in span.clone().zip(&staff.measures[span.clone()]) {
+            for (&at, wanted) in plan {
+                let bar = &staff.measures[at];
                 let (system_break, part_break, staff_size) = match self.view {
-                    View::Score => (kind, bar.part_break, bar.staff_size.filter(|_| at == 0)),
-                    View::Part(_) => (bar.system_break, kind, bar.staff_size),
+                    View::Score => (
+                        wanted.kind,
+                        bar.part_break,
+                        wanted.size.unwrap_or(bar.staff_size),
+                    ),
+                    View::Part(_) => (bar.system_break, wanted.kind, bar.staff_size),
                 };
                 if (system_break, part_break, staff_size)
                     != (bar.system_break, bar.part_break, bar.staff_size)
@@ -507,6 +576,19 @@ impl Session {
             }
         }
         commands
+    }
+
+    /// What makes the shown view's break of each measure of `span` read `kind`.
+    /// In the score view a staff size goes too, since it would still start a
+    /// page, but for the first bar's, which is the opening page's.
+    fn write_breaks(&self, span: Range<usize>, kind: Option<Break>) -> Vec<Command> {
+        let plan = span
+            .map(|at| {
+                let size = (at > 0).then_some(None);
+                (at, Wanted { kind, size })
+            })
+            .collect();
+        self.write_layouts(&plan)
     }
 
     /// The shortest metre of the first bar on any staff, which a pickup has to

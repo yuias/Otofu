@@ -371,6 +371,18 @@ impl Otofu {
         written(self.session.bars_in(page, &range))
     }
 
+    /// The signs of the breaks and kept systems of `page`, as
+    /// `[{"kind", "at": {x, y}}]`; `kind` is `"System"`, `"Page"` or `"Kept"`.
+    pub fn breaks_on(&self, page: usize) -> Result<String, JsError> {
+        written(self.session.breaks_on(page))
+    }
+
+    /// Every bar on every staff of the view shown, as a range. Answers nothing
+    /// where it has none.
+    pub fn all_bars(&self) -> Result<Option<String>, JsError> {
+        self.session.all_bars().as_ref().map(written).transpose()
+    }
+
     /// What a range of bars holds: `{first, last, ids}`, its first and last
     /// printed numbers and the notes and rests in it. Answers nothing where
     /// the pages no longer draw any of it.

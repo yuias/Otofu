@@ -350,7 +350,18 @@ export type BarChange =
   /// The same for a page.
   | 'PageBreak'
   /// Takes every break off the held bars.
-  | 'ClearBreaks';
+  | 'ClearBreaks'
+  /// Moves the bars from their system's start to the last held one onto the
+  /// system before.
+  | 'Previous'
+  /// Moves the bars from the first held one to their system's end onto the
+  /// system after.
+  | 'Next'
+  /// Holds the held bars on a system of their own, or takes that off.
+  | 'OneSystem'
+  /// Holds every so many bars from the first held one on a system of their
+  /// own.
+  | { PerSystem: number };
 
 /// A metre as the engine holds it: `groups` has one entry for each addend of
 /// an additive one.
@@ -384,6 +395,21 @@ export type BarMarks = {
   takes_break: boolean;
   /// Whether `ClearBreaks` would change anything.
   clears_breaks: boolean;
+  /// Whether the system of the last bar has one before it.
+  takes_previous: boolean;
+  /// Whether the first bar is past the start of its system, and a system
+  /// follows that one.
+  takes_next: boolean;
+  /// Whether the held bars are held on a system of their own.
+  one_system: boolean;
+};
+
+/// A sign of a break, as `Otofu.breaks_on` answers them: at the right end of a
+/// system's top staff line, in staff spaces. It is not part of the page's
+/// drawing.
+export type BreakSign = {
+  kind: 'System' | 'Page' | 'Kept';
+  at: { x: number; y: number };
 };
 
 /// What a command on bars sends, and the range to select once it is applied:
@@ -402,7 +428,8 @@ export type BarRefusal =
   | 'NoFirstEnding'
   | { Crosses: { number: number } }
   | 'FreeTime'
-  | 'HasNotes';
+  | 'HasNotes'
+  | { NoRoom: { number: number } };
 
 /// What `Otofu.insert_bars`, `Otofu.remove_bars`, `Otofu.paste_bars` and
 /// `Otofu.change_bars` answer.

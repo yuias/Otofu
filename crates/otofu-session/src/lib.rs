@@ -45,6 +45,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem::discriminant;
 
 mod bars;
+mod breaks;
 mod change;
 mod clip;
 mod curves;
@@ -62,6 +63,7 @@ mod tuplet;
 mod typing;
 
 pub use bars::{BarEdit, BarRefusal};
+pub use breaks::{BreakKind, BreakSign};
 pub use change::{BarChange, BarMarks};
 use change::{bar_staves, needed};
 use curves::places;
@@ -611,7 +613,7 @@ impl Session {
     pub fn open(document: Document, font: SmuflFont, text: Box<dyn TextMetrics>) -> Self {
         let mut session = Self::unengraved(document, font, text);
         session.drawn = true;
-        session.layout = session.engrave();
+        session.layout = session.engrave(&session.score);
         session.drawing = to_drawlist(&session.layout, &session.font);
         session
     }
@@ -5387,7 +5389,7 @@ impl Session {
             return Changed::default();
         }
         let before = std::mem::take(&mut self.layout);
-        self.layout = self.engrave();
+        self.layout = self.engrave(&self.score);
         self.drawing = to_drawlist(&self.layout, &self.font);
         Changed {
             pages: self.layout.pages.len(),
@@ -5402,12 +5404,14 @@ impl Session {
         }
     }
 
-    fn engrave(&self) -> Layout {
+    /// Engraves `score`, the session's own or a copy tried out, as the shown
+    /// view does.
+    fn engrave(&self, score: &Score) -> Layout {
         // The marks a part view repeats are only drawn: the score never holds
         // them, so a source naming one points past the end of its list.
         let score = match self.view {
-            View::Score => Cow::Borrowed(&self.score),
-            View::Part(id) => Cow::Owned(self.score.with_shared_marks(id)),
+            View::Score => Cow::Borrowed(score),
+            View::Part(id) => Cow::Owned(score.with_shared_marks(id)),
         };
         engrave(&score, &self.font, self.text.as_ref(), &self.engraved)
     }

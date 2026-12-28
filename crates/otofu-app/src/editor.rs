@@ -723,6 +723,9 @@ impl Editor {
                     }
                     BarRefusal::FreeTime => Msg::StatusFreeTime,
                     BarRefusal::HasNotes => Msg::StatusHasNotes,
+                    BarRefusal::NoRoom { number } => {
+                        return trf(Msg::StatusBarsNoRoom, &[("number", &number.to_string())]);
+                    }
                 };
                 tr(message).to_owned()
             }

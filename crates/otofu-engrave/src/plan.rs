@@ -8084,20 +8084,55 @@ fn never_breaks(score: &Score, options: &EngraveOptions) -> Vec<bool> {
     })
 }
 
-/// Whether `line` is the whole of a stretch between forced breaks that the
-/// score holds on one system: two measures or more, each after the first marked
-/// [`Break::Never`]. A gathered rest is asked at its first measure only.
+/// Whether bars are the whole of a stretch between forced breaks that the
+/// score holds on one system: two or more, each after the first marked
+/// [`Break::Never`]. `bars` is the first measure of each, so a gathered rest is
+/// asked there only, and `next` the measure after them, `None` at the end of
+/// the score.
+fn holds_together(
+    mut bars: impl Iterator<Item = usize>,
+    next: Option<usize>,
+    forced: &[bool],
+    never: &[bool],
+) -> bool {
+    let marked = |marks: &[bool], at: usize| marks.get(at).copied().unwrap_or(false);
+    let opens = bars
+        .next()
+        .is_some_and(|first| first == 0 || marked(forced, first));
+    let mut inside = bars.peekable();
+    opens
+        && inside.peek().is_some()
+        && next.is_none_or(|next| marked(forced, next))
+        && inside.all(|at| marked(never, at) && !marked(forced, at))
+}
+
+/// [`holds_together`] for the measure plans of `line`.
 fn is_kept(
     plans: &[MeasurePlan],
     line: &std::ops::Range<usize>,
     forced: &[bool],
     never: &[bool],
 ) -> bool {
-    let marked = |marks: &[bool], at: usize| marks.get(plans[at].index).copied().unwrap_or(false);
-    line.len() > 1
-        && (line.start == 0 || marked(forced, line.start))
-        && (line.end == plans.len() || marked(forced, line.end))
-        && (line.start + 1..line.end).all(|at| marked(never, at) && !marked(forced, at))
+    let next = plans.get(line.end).map(|plan| plan.index);
+    let bars = plans[line.clone()].iter().map(|plan| plan.index);
+    holds_together(bars, next, forced, never)
+}
+
+/// Which of `systems` the score's [`Break::Never`] marks hold together, for an
+/// editor to mark: nothing drawn shows it. `systems` is every system of a
+/// layout of `score` under `options`, in order, each as the first measure of
+/// every bar it draws.
+pub fn kept_systems(score: &Score, options: &EngraveOptions, systems: &[Vec<usize>]) -> Vec<bool> {
+    let forced = forced_breaks(score, options);
+    let never = never_breaks(score, options);
+    systems
+        .iter()
+        .enumerate()
+        .map(|(nth, bars)| {
+            let next = systems.get(nth + 1).and_then(|next| next.first().copied());
+            holds_together(bars.iter().copied(), next, &forced, &never)
+        })
+        .collect()
 }
 
 /// The floor of a kept system, see [`KEPT_STRETCH`].

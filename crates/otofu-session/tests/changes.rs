@@ -159,6 +159,9 @@ fn repeat_marks_every_staff_and_undoes() {
         page_break: false,
         takes_break: true,
         clears_breaks: false,
+        takes_previous: false,
+        takes_next: false,
+        one_system: false,
     };
     assert_eq!(session.bar_marks(&range(1, 2)), Some(off));
 
@@ -183,6 +186,9 @@ fn repeat_marks_every_staff_and_undoes() {
         page_break: false,
         takes_break: true,
         clears_breaks: false,
+        takes_previous: false,
+        takes_next: false,
+        one_system: false,
     };
     assert_eq!(session.bar_marks(&range(1, 2)), Some(on));
 

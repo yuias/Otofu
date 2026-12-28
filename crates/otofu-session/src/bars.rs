@@ -44,6 +44,8 @@ pub enum BarRefusal {
     FreeTime,
     /// The bar has notes, so it cannot be made shorter.
     HasNotes,
+    /// The bars from the one with this number do not fit on one system.
+    NoRoom { number: u32 },
 }
 
 impl Session {

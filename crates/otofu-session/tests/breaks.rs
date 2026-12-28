@@ -1,15 +1,19 @@
 //! System and page breaks put on and taken off selected bars, in the score and
-//! in a part of its own, and what other edits make of them.
+//! in a part of its own, what other edits make of them, bars moved between
+//! systems or held on one, and the signs shown for all that.
 
 use otofu_document::Document;
 use otofu_engrave::layout::SystemLayout;
-use otofu_engrave::{EngraveOptions, Parts};
+use otofu_engrave::layout::{MarkKind, MarkRole};
+use otofu_engrave::{EngraveOptions, HideEmptyStaves, Parts};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Break, Chord, Command, Duration, Event, Id, Instrument, Measure, NameLanguage, NoteValue, Part,
-    Pitch, Rest, Score, Staff, Step, Voice,
+    Break, Chord, Command, Duration, Event, Id, Instrument, Key, Measure, NameLanguage, NoteValue,
+    Part, Pitch, Rest, Score, Staff, Step, Voice,
 };
-use otofu_session::{BarAt, BarChange, BarMarks, BarRange, PartEdit, Session, View};
+use otofu_session::{
+    BarAt, BarChange, BarMarks, BarRange, BarRefusal, BreakKind, PartEdit, Session, View,
+};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -80,8 +84,8 @@ impl Setting {
 type Held = (Option<Break>, Option<Break>, Option<u16>);
 
 /// The bars of one staff, a whole note in each.
-fn measures() -> Vec<Measure> {
-    (1..=BARS as u32)
+fn measures(len: usize) -> Vec<Measure> {
+    (1..=len as u32)
         .map(|number| {
             let mut measure = Measure::new(number);
             let mut voice = Voice::new(1);
@@ -97,11 +101,15 @@ fn measures() -> Vec<Measure> {
 
 /// Two parts of one staff each, a whole note in every bar.
 fn piece() -> Score {
+    piece_of(BARS)
+}
+
+fn piece_of(len: usize) -> Score {
     let mut score = Score {
         parts: (1..=2)
             .map(|at| Part {
                 source_id: format!("P{at}"),
-                staves: vec![Staff::new(measures())],
+                staves: vec![Staff::new(measures(len))],
                 ..Part::default()
             })
             .collect(),
@@ -114,9 +122,19 @@ fn piece() -> Score {
 /// A session showing what `setting` says, `prepare` having had its say on the
 /// score first.
 fn opened(setting: Setting, font: SmuflFont, prepare: impl FnOnce(&mut Score)) -> Session {
-    let mut score = piece();
+    opened_at(setting, BARS, font, prepare)
+}
+
+/// [`opened`] over `len` bars.
+fn opened_at(
+    setting: Setting,
+    len: usize,
+    font: SmuflFont,
+    prepare: impl FnOnce(&mut Score),
+) -> Session {
+    let mut score = piece_of(len);
     if setting == Setting::Marked {
-        for bar in (MARKED..BARS).step_by(MARKED) {
+        for bar in (MARKED..len).step_by(MARKED) {
             setting.mark_all(&mut score, bar, Break::System);
         }
     }
@@ -854,7 +872,7 @@ fn a_staff_added_to_a_part_takes_that_parts_breaks() {
 /// to a part of its own where it has notes, and goes away where it rests.
 fn made_one_staff(font: SmuflFont, lower_rests: bool) -> Session {
     let mut session = opened(Setting::Unbroken, font, |score| {
-        let mut lower = measures();
+        let mut lower = measures(BARS);
         if lower_rests {
             for bar in &mut lower {
                 bar.voices[0].events = vec![Event::Rest(Rest::new(Duration::Measure))];
@@ -911,4 +929,555 @@ fn a_part_that_comes_to_head_the_score_takes_no_other_parts_breaks() {
             expected(SCORE_BREAKS, SECOND_BREAKS)
         );
     }
+}
+
+/// Bars enough for four lines of an unbroken score: a line takes a dozen of
+/// them, and a kept one up to sixteen.
+const LONG: usize = 40;
+
+/// Every part's bar `at` read through `held`, for the bars of `bars`.
+fn assert_held(session: &Session, bars: std::ops::Range<usize>, expected: [Held; 2]) {
+    for bar in bars {
+        assert_eq!(held(session, bar), expected, "bar {bar}");
+    }
+}
+
+/// Makes every bar of `bars` in both parts too wide to share a line with many.
+fn crowd(score: &mut Score, bars: std::ops::Range<usize>) {
+    for part in &mut score.parts {
+        for measure in &mut part.staves[0].measures[bars.clone()] {
+            measure.voices[0].events = (0..16)
+                .map(|_| {
+                    Event::Chord(Chord::single(
+                        Pitch::new(Step::C, 0, 5),
+                        Duration::new(NoteValue::Sixteenth),
+                    ))
+                })
+                .collect();
+        }
+    }
+    score.assign_ids();
+}
+
+/// Makes `change` once, and checks that one Undo takes it back, one Redo makes
+/// it again and choosing it again changes nothing more.
+fn once(session: &mut Session, chosen: BarRange, change: BarChange) {
+    assert!(step(session, chosen, change), "{change:?}");
+    assert!(!step(session, chosen, change), "{change:?} again");
+}
+
+/// Checks that `change` is refused for the bar numbered `number`, and leaves
+/// the score, the revision, Undo and Redo as they were.
+fn refused(session: &mut Session, chosen: BarRange, change: BarChange, number: u32) {
+    // Something to undo and something to redo.
+    let last = session.score().measure_count() - 1;
+    let part = chosen.from.part;
+    for bar in [last, last - 1] {
+        let edit = session
+            .change_bars(&range(part, bar, bar), BarChange::PageBreak)
+            .expect("drawn");
+        session.apply(edit.commands).expect("the batch applies");
+    }
+    session.undo().expect("a step to undo");
+    let before = (json(session), session.revision(), lines(session));
+
+    let answer = session.change_bars(&chosen, change);
+    assert_eq!(answer, Err(BarRefusal::NoRoom { number }), "{change:?}");
+    assert_eq!((json(session), session.revision(), lines(session)), before);
+    assert!(session.can_undo());
+    session.redo().expect("the step still to redo");
+    assert!(!session.can_redo());
+}
+
+#[test]
+fn previous_moves_bars_onto_the_system_before() {
+    for setting in SETTINGS {
+        let mut session = opened_at(setting, LONG, font_or_skip!(), |_| {});
+        let part = setting.part();
+        let start = lines(&session);
+        assert!(start.len() > 3, "{setting:?} {start:?}");
+
+        let first = range(part, 0, 1);
+        assert!(!marks(&session, first).takes_previous);
+        assert!(!step(&mut session, first, BarChange::Previous));
+
+        // From the third system, so that the one taking the bar has to be
+        // given its own break.
+        let (p, s) = (start[1], start[2]);
+        let one = range(part, s, s);
+        assert!(marks(&session, one).takes_previous);
+        assert!(step(&mut session, one, BarChange::Previous));
+        assert_eq!(held(&session, p), setting.written(Some(Break::System)));
+        assert_held(&session, p + 1..s + 1, setting.written(Some(Break::Never)));
+        assert_eq!(held(&session, s + 1), setting.written(Some(Break::System)));
+        let now = lines(&session);
+        assert_eq!(now[..2], start[..2], "{setting:?}");
+        assert_eq!(now[2], s + 1, "{setting:?} {now:?}");
+        if setting == Setting::Marked {
+            let mut moved = start.clone();
+            moved[2] = s + 1;
+            assert_eq!(now, moved);
+        }
+    }
+}
+
+#[test]
+fn previous_holds_a_system_that_fits_only_below_the_usual_floor() {
+    let setting = Setting::Unbroken;
+    let mut session = opened_at(setting, LONG, font_or_skip!(), |_| {});
+    let s = lines(&session)[1];
+    // The break alone leaves the bars before it too many for one line.
+    let control = opened_at(setting, LONG, font_or_skip!(), |score| {
+        setting.mark_all(score, s + 1, Break::System);
+    });
+    let divided = lines(&control);
+    assert!(divided[1] <= s, "{divided:?}");
+
+    assert!(step(&mut session, range(0, s, s), BarChange::Previous));
+    assert_eq!(lines(&session)[..2], [0, s + 1]);
+}
+
+#[test]
+fn previous_goes_by_the_system_of_the_last_selected_bar() {
+    let mut session = opened(Setting::Marked, font_or_skip!(), |_| {});
+    // From the first system into the third: the third's bars up to the last
+    // selected one join the second.
+    assert!(step(&mut session, range(0, 2, 8), BarChange::Previous));
+    assert_eq!(lines(&session), [0, 4, 9]);
+}
+
+#[test]
+fn next_moves_bars_onto_the_system_after() {
+    for setting in SETTINGS {
+        let mut session = opened_at(setting, LONG, font_or_skip!(), |_| {});
+        let part = setting.part();
+        let start = lines(&session);
+
+        let (s, n) = (start[1], start[2]);
+        for chosen in [range(part, s, s + 1), range(part, LONG - 1, LONG - 1)] {
+            assert!(!marks(&session, chosen).takes_next, "{setting:?}");
+            assert!(!step(&mut session, chosen, BarChange::Next));
+        }
+
+        // Several systems selected: the first bar's system is the one.
+        let a = n - 2;
+        let chosen = range(part, a, start[3]);
+        assert!(marks(&session, chosen).takes_next);
+        assert!(step(&mut session, chosen, BarChange::Next));
+        assert_eq!(held(&session, a), setting.written(Some(Break::System)));
+        let now = lines(&session);
+        assert_eq!(now[..3], [0, s, a], "{setting:?} {now:?}");
+        assert!(!now.contains(&n));
+        if setting == Setting::Marked {
+            // Written after the next system, so the two are held together.
+            let after = start[3];
+            assert_held(&session, a + 1..after, setting.written(Some(Break::Never)));
+            assert_eq!(now[3], after);
+        } else {
+            // Nothing is written after, so the music flows on.
+            assert_eq!(held(&session, n), setting.written(None));
+            assert_held(&session, a + 1..LONG, setting.written(None));
+        }
+    }
+}
+
+#[test]
+fn next_holds_bars_that_reach_the_end_of_the_score() {
+    let mut session = opened(Setting::Marked, font_or_skip!(), |_| {});
+    assert!(step(&mut session, range(0, 6, 6), BarChange::Next));
+    assert_eq!(lines(&session), [0, 4, 6]);
+    assert_held(
+        &session,
+        7..BARS,
+        Setting::Marked.written(Some(Break::Never)),
+    );
+}
+
+#[test]
+fn next_leaves_bars_that_cannot_share_a_line_to_divide() {
+    for setting in FIELDS {
+        let mut session = opened_at(setting, LONG, font_or_skip!(), |score| {
+            for bar in [12, 24, 36] {
+                setting.mark_all(score, bar, Break::System);
+            }
+        });
+        let part = setting.part();
+        assert_eq!(lines(&session), [0, 12, 24, 36]);
+        assert!(step(&mut session, range(part, 14, 14), BarChange::Next));
+        assert_eq!(held(&session, 14), setting.written(Some(Break::System)));
+        assert_held(&session, 15..36, setting.written(None));
+        let now = lines(&session);
+        assert_eq!(now[..3], [0, 12, 14], "{now:?}");
+        assert_eq!(*now.last().expect("systems"), 36);
+        assert!(now.len() > 4, "{now:?}");
+    }
+}
+
+#[test]
+fn a_page_break_moves_with_its_staff_size() {
+    for setting in SETTINGS {
+        let prepare = |score: &mut Score| {
+            setting.mark_all(score, 4, Break::Page);
+            setting.mark_all(score, 8, Break::System);
+            for part in &mut score.parts {
+                part.staves[0].measures[4].staff_size = Some(9000);
+            }
+        };
+        // Sizes are read by the score view alone, and the part view leaves
+        // them where they are.
+        let part_view = setting == Setting::Part;
+        let part = setting.part();
+        let expected = |kind: Option<Break>, size: Option<u16>| {
+            let mut held = setting.written(kind);
+            for (_, _, staff_size) in &mut held {
+                *staff_size = size;
+            }
+            held
+        };
+        let (stays, moved) = if part_view {
+            (Some(9000), None)
+        } else {
+            (None, Some(9000))
+        };
+
+        let mut session = opened(setting, font_or_skip!(), prepare);
+        assert!(step(&mut session, range(part, 4, 4), BarChange::Previous));
+        assert_eq!(held(&session, 4), expected(Some(Break::Never), stays));
+        assert_eq!(held(&session, 5), expected(Some(Break::Page), moved));
+        assert!(opens_page(&session, 5), "{setting:?}");
+        assert!(!opens_system(&session, 4));
+
+        let mut session = opened(setting, font_or_skip!(), prepare);
+        assert!(step(&mut session, range(part, 2, 2), BarChange::Next));
+        assert_eq!(held(&session, 2), expected(Some(Break::Page), moved));
+        assert_eq!(held(&session, 4), expected(Some(Break::Never), stays));
+        assert!(opens_page(&session, 2), "{setting:?}");
+        assert!(!opens_system(&session, 4));
+    }
+}
+
+#[test]
+fn a_bar_that_starts_a_page_keeps_it() {
+    for setting in FIELDS {
+        let mut session = opened(setting, font_or_skip!(), |score| {
+            setting.mark_all(score, 2, Break::Page);
+            setting.mark_all(score, 6, Break::System);
+            setting.mark_all(score, 8, Break::Page);
+        });
+        let part = setting.part();
+        // The whole third system: the bar after it starts a page already.
+        assert!(step(&mut session, range(part, 6, 7), BarChange::Previous));
+        assert_eq!(held(&session, 2), setting.written(Some(Break::Page)));
+        assert_eq!(held(&session, 6), setting.written(Some(Break::Never)));
+        assert_eq!(held(&session, 8), setting.written(Some(Break::Page)));
+        assert_eq!(lines(&session), [0, 2, 8]);
+    }
+}
+
+#[test]
+fn one_system_is_put_on_and_taken_off() {
+    for setting in SETTINGS {
+        let mut session = opened(setting, font_or_skip!(), |_| {});
+        let part = setting.part();
+        let before = lines(&session);
+        let chosen = range(part, 2, 9);
+        assert!(!marks(&session, chosen).one_system);
+
+        assert!(step(&mut session, chosen, BarChange::OneSystem));
+        assert!(marks(&session, chosen).one_system, "{setting:?}");
+        assert_eq!(lines(&session), [0, 2, 10], "{setting:?}");
+        assert_eq!(held(&session, 2), setting.written(Some(Break::System)));
+        assert_held(&session, 3..10, setting.written(Some(Break::Never)));
+        assert_eq!(held(&session, 10), setting.written(Some(Break::System)));
+        // Only just what the selection holds.
+        assert!(!marks(&session, range(part, 2, 8)).one_system);
+
+        assert!(step(&mut session, chosen, BarChange::OneSystem));
+        assert!(!marks(&session, chosen).one_system);
+        assert_held(&session, 2..11, setting.written(None));
+        if setting != Setting::Marked {
+            assert_eq!(lines(&session), before);
+        }
+    }
+}
+
+#[test]
+fn one_system_at_the_ends_of_the_score_writes_no_break_there() {
+    for setting in SETTINGS {
+        let mut session = opened(setting, font_or_skip!(), |_| {});
+        let part = setting.part();
+        for (first, last, expected) in [(0, 2, 3), (9, 11, 9)] {
+            let chosen = range(part, first, last);
+            assert!(step(&mut session, chosen, BarChange::OneSystem));
+            assert!(marks(&session, chosen).one_system, "{setting:?}");
+            assert!(opens_system(&session, expected));
+        }
+        let none = setting.written(None);
+        assert_eq!(held(&session, 0), none);
+        assert_eq!(
+            held(&session, BARS - 1),
+            setting.written(Some(Break::Never))
+        );
+    }
+}
+
+#[test]
+fn one_system_keeps_the_page_breaks_around_it_and_drops_those_inside() {
+    let setting = Setting::Unbroken;
+    let mut session = opened(setting, font_or_skip!(), |score| {
+        for bar in [2, 5, 8] {
+            setting.mark_all(score, bar, Break::Page);
+            for part in &mut score.parts {
+                part.staves[0].measures[bar].staff_size = Some(9000);
+            }
+        }
+    });
+    let chosen = range(0, 2, 7);
+    assert!(step(&mut session, chosen, BarChange::OneSystem));
+    let page = [(Some(Break::Page), None, Some(9000)); 2];
+    assert_eq!(held(&session, 2), page);
+    assert_eq!(held(&session, 5), setting.written(Some(Break::Never)));
+    assert_eq!(held(&session, 8), page);
+    assert!(opens_page(&session, 2) && opens_page(&session, 8));
+    assert!(!opens_system(&session, 5));
+
+    // Taken off, they stay.
+    assert!(step(&mut session, chosen, BarChange::OneSystem));
+    assert_eq!(held(&session, 2), page);
+    assert_held(&session, 3..8, setting.written(None));
+    assert_eq!(held(&session, 8), page);
+    assert!(!marks(&session, chosen).one_system);
+}
+
+#[test]
+fn taking_one_system_off_leaves_the_kept_ones_beside_it() {
+    for setting in SETTINGS {
+        let mut session = opened(setting, font_or_skip!(), |_| {});
+        let part = setting.part();
+        once(&mut session, range(part, 0, 0), BarChange::PerSystem(3));
+        let kept = [range(part, 0, 2), range(part, 6, 8)];
+        assert!(step(&mut session, range(part, 3, 5), BarChange::OneSystem));
+        assert_eq!(lines(&session), [0, 3, 6, 9], "{setting:?}");
+        assert_held(&session, 4..6, setting.written(None));
+        for beside in kept {
+            assert!(marks(&session, beside).one_system, "{setting:?}");
+        }
+        // At the end of the held ones only the outer break goes.
+        assert!(step(&mut session, kept[1], BarChange::OneSystem));
+        assert_eq!(held(&session, 6), setting.written(None));
+        assert_eq!(
+            held(&session, 9),
+            setting.written(Some(Break::System)),
+            "the last three are still held"
+        );
+    }
+}
+
+#[test]
+fn bars_per_system_reach_the_end_from_one_bar_and_only_the_selected_from_more() {
+    for setting in SETTINGS {
+        let mut session = opened(setting, font_or_skip!(), |_| {});
+        let part = setting.part();
+        let one = range(part, 2, 2);
+        assert!(!step(&mut session, one, BarChange::PerSystem(0)));
+
+        once(&mut session, one, BarChange::PerSystem(3));
+        assert_eq!(lines(&session), [0, 2, 5, 8, 11], "{setting:?}");
+        assert_eq!(held(&session, 2), setting.written(Some(Break::System)));
+        assert_held(&session, 3..5, setting.written(Some(Break::Never)));
+        session.undo().expect("the step just made");
+
+        once(&mut session, range(part, 2, 6), BarChange::PerSystem(2));
+        assert_held(&session, 7..8, setting.written(Some(Break::System)));
+        let expected: &[usize] = if setting == Setting::Marked {
+            &[0, 2, 4, 6, 7, 8]
+        } else {
+            &[0, 2, 4, 6, 7]
+        };
+        assert_eq!(lines(&session), expected, "{setting:?}");
+    }
+}
+
+/// The second part rests from its fifth bar to its ninth, which its own view
+/// draws as one bar.
+fn resting(font: SmuflFont) -> Session {
+    opened(Setting::Part, font, |score| {
+        for measure in &mut score.parts[1].staves[0].measures[4..9] {
+            let event = &mut measure.voices[0].events[0];
+            let mut rest = Rest::new(Duration::Measure);
+            rest.id = event.id();
+            *event = Event::Rest(rest);
+        }
+    })
+}
+
+#[test]
+fn a_gathered_rest_is_one_bar_of_a_system() {
+    let setting = Setting::Part;
+    let mut session = resting(font_or_skip!());
+    once(&mut session, range(1, 0, 0), BarChange::PerSystem(2));
+    assert_eq!(lines(&session), [0, 2, 4, 10]);
+    // Every bar of the rest, so that it stays on the line once it breaks up.
+    assert_held(&session, 5..10, setting.written(Some(Break::Never)));
+    assert!(marks(&session, range(1, 4, 9)).one_system);
+
+    // The rest alone stands for every bar from it on.
+    let mut session = resting(font_or_skip!());
+    once(&mut session, range(1, 6, 6), BarChange::PerSystem(1));
+    assert_eq!(lines(&session), [0, 4, 9, 10, 11]);
+}
+
+#[test]
+fn bars_that_do_not_fit_one_system_are_refused() {
+    for setting in SETTINGS {
+        let part = setting.part();
+        // Twelve bars to a line, so that two lines cannot become one.
+        let lines_of_twelve = |score: &mut Score| {
+            for bar in [12, 24, 36] {
+                setting.mark_all(score, bar, Break::System);
+            }
+        };
+        if setting != Setting::Marked {
+            let mut session = opened_at(setting, LONG, font_or_skip!(), lines_of_twelve);
+            refused(&mut session, range(part, 23, 23), BarChange::Previous, 1);
+            refused(&mut session, range(part, 24, 35), BarChange::Previous, 13);
+        }
+        let mut session = opened_at(setting, LONG, font_or_skip!(), |_| {});
+        refused(&mut session, range(part, 2, 25), BarChange::OneSystem, 3);
+        refused(&mut session, range(part, 0, 0), BarChange::PerSystem(20), 1);
+
+        // Named is the first group that does not fit.
+        let mut session = opened_at(setting, LONG, font_or_skip!(), |score| crowd(score, 16..24));
+        refused(&mut session, range(part, 0, 0), BarChange::PerSystem(8), 17);
+    }
+}
+
+#[test]
+fn a_session_without_pages_has_no_systems_to_move_between() {
+    let mut score = piece();
+    Setting::Unbroken.mark_all(&mut score, 4, Break::System);
+    let mut options = EngraveOptions::default();
+    options.rests.consolidate = false;
+    options.system.hide_empty = HideEmptyStaves::Never;
+    let mut session = Session::open_undrawn(
+        Document::new(score, options),
+        font_or_skip!(),
+        Box::new(NominalText),
+    );
+    let chosen = range(0, 5, 6);
+    assert!(!marks(&session, chosen).takes_previous);
+    assert!(!marks(&session, chosen).takes_next);
+    assert!(!step(&mut session, chosen, BarChange::Previous));
+    assert!(!step(&mut session, chosen, BarChange::Next));
+    assert!(session.breaks_on(0).is_empty());
+
+    assert!(step(&mut session, chosen, BarChange::OneSystem));
+    assert!(marks(&session, chosen).one_system);
+    assert!(step(&mut session, chosen, BarChange::OneSystem));
+    once(&mut session, range(0, 8, 8), BarChange::PerSystem(2));
+    assert_eq!(
+        held(&session, 10),
+        Setting::Unbroken.written(Some(Break::System))
+    );
+}
+
+/// The kinds of the signs of every page, with the first bar of the system each
+/// stands at, and the checks that each stands at its system's top right.
+fn signs(session: &Session) -> Vec<(usize, BreakKind)> {
+    let mut found = Vec::new();
+    for (page, held) in session.layout().pages.iter().enumerate() {
+        let drawn = session.draw(page).cloned();
+        let signs = session.breaks_on(page);
+        assert_eq!(session.draw(page).cloned(), drawn);
+        for sign in signs {
+            let system = held
+                .systems
+                .iter()
+                .find(|system| system.staves[0].top == sign.at.y)
+                .expect("a sign at a system of the page");
+            let end = system.staves[0]
+                .marks
+                .iter()
+                .find_map(|mark| match &mark.kind {
+                    MarkKind::Line(line) if line.role == MarkRole::StaffLine => Some(line.to.x),
+                    _ => None,
+                });
+            assert_eq!(Some(sign.at.x), end);
+            found.push((first_bar(system), sign.kind));
+        }
+    }
+    found
+}
+
+#[test]
+fn a_sign_stands_at_the_end_of_a_broken_or_kept_system() {
+    use BreakKind::{Kept, Page, System};
+    for setting in FIELDS {
+        let mut session = opened(setting, font_or_skip!(), |score| {
+            setting.mark_all(score, 4, Break::System);
+            setting.mark_all(score, 5, Break::Never);
+            setting.mark_all(score, 6, Break::Never);
+            setting.mark_all(score, 7, Break::Never);
+            setting.mark_all(score, 8, Break::Page);
+            // A key announced past the last barline of the first system.
+            for part in &mut score.parts {
+                part.staves[0].measures[4].attributes.key = Some(Key::Fifths(3));
+            }
+        });
+        assert_eq!(
+            signs(&session),
+            [(0, System), (4, Page), (4, Kept)],
+            "{setting:?}"
+        );
+        let page = &session.layout().pages[0];
+        assert!(session.breaks_on(0)[0].at.x > page.systems[0].right);
+        assert!(session.breaks_on(9).is_empty());
+
+        // The other view has none of them.
+        let other = match setting {
+            Setting::Part => View::Score,
+            _ => View::Part(session.score().parts[1].id),
+        };
+        session.set_view(other).expect("a view of the score");
+        assert_eq!(signs(&session), [], "{setting:?}");
+    }
+}
+
+#[test]
+fn a_change_of_staff_size_is_a_page_sign_in_the_score_alone() {
+    let mut session = opened(Setting::Unbroken, font_or_skip!(), |score| {
+        score.parts[1].staves[0].measures[7].staff_size = Some(9000);
+    });
+    assert_eq!(signs(&session), [(0, BreakKind::Page)]);
+    let id = session.score().parts[1].id;
+    session.set_view(View::Part(id)).expect("a part");
+    assert_eq!(signs(&session), []);
+}
+
+#[test]
+fn all_bars_cover_every_staff_of_the_view() {
+    for setting in SETTINGS {
+        let mut session = opened(setting, font_or_skip!(), |_| {});
+        let all = session.all_bars().expect("bars");
+        let first = setting.part();
+        assert_eq!(all.from, range(first, 0, 0).from);
+        assert_eq!(all.to, range(1, BARS - 1, BARS - 1).from);
+        assert!(all.stack);
+        assert_eq!(
+            session.bars_spanned(&all).map(|all| all.to.measure),
+            Some(BARS - 1)
+        );
+
+        if setting == Setting::Marked {
+            assert!(step(&mut session, all, BarChange::ClearBreaks));
+            let unbroken = opened(Setting::Unbroken, font_or_skip!(), |_| {});
+            assert_eq!(lines(&session), lines(&unbroken));
+        }
+    }
+    let empty = Session::open(
+        Document::new(Score::default(), EngraveOptions::default()),
+        font_or_skip!(),
+        Box::new(NominalText),
+    );
+    assert_eq!(empty.all_bars(), None);
 }

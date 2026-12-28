@@ -2511,7 +2511,10 @@
       return;
     }
     if (typeof answer.Err === 'object') {
-      status = m.status_bars_crossing({ number: answer.Err.Crosses.number });
+      status =
+        'Crosses' in answer.Err
+          ? m.status_bars_crossing({ number: answer.Err.Crosses.number })
+          : m.status_bars_no_room({ number: answer.Err.NoRoom.number });
       return;
     }
     switch (answer.Err) {

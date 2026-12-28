@@ -27,6 +27,7 @@
   "status_bars_metre": "コピーした小節と拍子が違います",
   "status_no_first_ending": "2番括弧は、反復で終わる1番括弧の直後に付けます",
   "status_bars_crossing": "{number}小節の連符または音価は小節線で分割できません",
+  "status_bars_no_room": "{number}小節目からの小節は1段に入りません",
   "status_free_time": "拍子のない部分は小節に分割できません",
   "status_has_notes": "最初の小節に音符があります。前に小節を挿入して弱起にしてください",
   "status_saved": "{name} として保存しました",
