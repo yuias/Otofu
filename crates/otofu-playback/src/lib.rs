@@ -15,7 +15,7 @@ pub use notes::sound_of;
 use order::ticks;
 pub use order::{bar_lengths, played_order};
 pub use otofu_model::instrument::name_words;
-pub use sounds::{PartSound, drum_key, part_name, part_sound};
+pub use sounds::{PartSound, Seat, drum_key, part_name, part_sound, seat_parts, seats};
 
 /// A point in time, counted in ticks of the written (not the heard) tempo.
 pub type Tick = u64;
@@ -67,7 +67,9 @@ pub enum Key {
 pub struct PlayedNote {
     /// The written note, or for a chain the first of them.
     pub id: Id,
-    pub part: usize,
+    /// The number of its seat in [`seats`], which is its part's where the part
+    /// plays its own sound.
+    pub seat: usize,
     /// The staff the note's voice is on, whatever staff the chord is drawn on.
     pub staff: usize,
     pub key: Key,
@@ -83,12 +85,12 @@ pub struct Tempo {
     pub quarters_per_minute: f64,
 }
 
-/// A stretch where the sustain pedal of a part is down. The notes of the part
+/// A stretch where the sustain pedal of a seat is down. The notes of the seat
 /// that end inside it go on sounding until it comes up; it changes no note's
-/// length.
+/// length. Every seat of a part has the pedals of the part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pedal {
-    pub part: usize,
+    pub seat: usize,
     /// Where it goes down.
     pub start: Tick,
     /// Where it comes up, after `start` and at most at the end of the
@@ -104,7 +106,7 @@ pub struct Performance {
     pub bars: Vec<PlayedBar>,
     /// Sorted by start.
     pub notes: Vec<PlayedNote>,
-    /// Sorted by start. Those of one part do not overlap, and one that ends
+    /// Sorted by start. Those of one seat do not overlap, and one that ends
     /// where the next starts is a change of pedal there.
     pub pedals: Vec<Pedal>,
     /// Sorted; the first is at 0, and none equals the one before it.

@@ -3,10 +3,94 @@ use otofu_model::{
     percussion::DRUM_KEYS,
 };
 
-/// What plays a part: a General MIDI program, counted from 0.
+/// What plays a part or a seat: a General MIDI program, counted from 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PartSound {
     pub program: u8,
+}
+
+/// A MIDI channel with one sound, which is what notes and pedals are played on.
+/// A part that changes to another sound inside the piece has one for each, so
+/// that no program changes while the music plays: a start anywhere, a repeat or
+/// a jump needs nothing, and a note that rings over a change keeps its sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seat {
+    pub part: usize,
+    pub program: u8,
+}
+
+/// The seats of a score. The first of each part come first, in score order, so
+/// that without a change of instrument a seat's number is its part's. Then one
+/// for each further program a part changes to, part by part.
+pub fn seats(score: &Score) -> Vec<Seat> {
+    let parts = 0..score.parts.len();
+    parts
+        .clone()
+        .map(|part| Seat {
+            part,
+            program: part_sound(score, part).program,
+        })
+        .chain(parts.flat_map(|part| {
+            further(score, part)
+                .into_iter()
+                .map(move |program| Seat { part, program })
+        }))
+        .collect()
+}
+
+/// The part of each of [`seats`], without working out what the parts that never
+/// change play, for a caller that asks on every frame.
+pub fn seat_parts(score: &Score) -> Vec<usize> {
+    let parts = 0..score.parts.len();
+    parts
+        .clone()
+        .chain(parts.flat_map(|part| std::iter::repeat_n(part, further(score, part).len())))
+        .collect()
+}
+
+/// The number of the seat that plays `measure` of the part at `part`, which the
+/// score has.
+pub(crate) fn seat_at(score: &Score, part: usize, measure: usize) -> usize {
+    let Some(program) = changed_program(score, part, measure) else {
+        return part;
+    };
+    // The part's own program is not among these, so it keeps the first seat.
+    let Some(nth) = further(score, part)
+        .iter()
+        .position(|&held| held == program)
+    else {
+        return part;
+    };
+    let before: usize = (0..part).map(|part| further(score, part).len()).sum();
+    score.parts.len() + before + nth
+}
+
+/// The programs the part at `part` needs beside its own, each once, in the order
+/// of the bars that first ask for them.
+fn further(score: &Score, part: usize) -> Vec<u8> {
+    let held = &score.parts[part];
+    let mut programs = Vec::new();
+    if !held.switches() {
+        return programs;
+    }
+    let own = part_sound(score, part).program;
+    for (measures, _) in held.stretches() {
+        if let Some(program) = changed_program(score, part, measures.start)
+            && program != own
+            && !programs.contains(&program)
+        {
+            programs.push(program);
+        }
+    }
+    programs
+}
+
+/// The program of what a change of instrument has put in `measure`. `None` where
+/// the part plays its own there, or where the instrument is not known or has no
+/// program.
+fn changed_program(score: &Score, part: usize, measure: usize) -> Option<u8> {
+    score.parts[part].switch_at(measure)?;
+    score.instrument_at(part, measure)?.row().program
 }
 
 /// Terms are lower case. A Latin term matches whole words, except that its last

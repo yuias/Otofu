@@ -1,5 +1,5 @@
 //! The instrument that comes with macOS: Apple's DLSMusicDevice, one unit per
-//! `PARTS_PER_UNIT` parts.
+//! `SEATS_PER_UNIT` seats.
 
 use nod_audio_coreaudio::CoreAudioBackend;
 use nod_engine::{Block, BlockMut, EngineConfig, Event, EventKind, ProcessContext};
@@ -29,12 +29,12 @@ pub fn system() -> Output {
 struct Dls;
 
 impl Instruments for Dls {
-    fn load(&mut self, parts: &[PartSound], config: &EngineConfig) -> Result<Loaded, PlayError> {
-        load(&DLS_MUSIC_DEVICE, parts, config)
+    fn load(&mut self, seats: &[PartSound], config: &EngineConfig) -> Result<Loaded, PlayError> {
+        load(&DLS_MUSIC_DEVICE, seats, config)
     }
 }
 
-fn load(id: &ComponentId, parts: &[PartSound], config: &EngineConfig) -> Result<Loaded, PlayError> {
+fn load(id: &ComponentId, seats: &[PartSound], config: &EngineConfig) -> Result<Loaded, PlayError> {
     let instrument = |error: nod_plugin::Error| PlayError::Instrument(error.to_string());
     let mut instance = AuInstance::new(id).map_err(instrument)?;
     let mut node = instance.activate(config).map_err(instrument)?;
@@ -42,8 +42,8 @@ fn load(id: &ComponentId, parts: &[PartSound], config: &EngineConfig) -> Result<
     // A note does not carry its program, and `Locate` does not send earlier
     // events again, so the programs go in before the node enters the graph. A
     // unit's slots are the same whichever unit it is, so `place` is asked for
-    // slots, not for the parts' places in the score.
-    let programs: Vec<Event> = parts
+    // slots, not for the seats' numbers.
+    let programs: Vec<Event> = seats
         .iter()
         .enumerate()
         .map(|(slot, sound)| Event {

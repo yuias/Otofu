@@ -225,7 +225,7 @@ impl Sines {
 }
 
 impl Instruments for Sines {
-    fn load(&mut self, _parts: &[PartSound], _config: &EngineConfig) -> Result<Loaded, PlayError> {
+    fn load(&mut self, _seats: &[PartSound], _config: &EngineConfig) -> Result<Loaded, PlayError> {
         self.loads.fetch_add(1, Ordering::Relaxed);
         Ok(Loaded {
             node: Box::new(SineSynth::new()),
@@ -301,7 +301,7 @@ impl Notes {
         }
     }
 
-    /// The programs of the parts of each instrument loaded so far, in the
+    /// The programs of the seats of each instrument loaded so far, in the
     /// order they were loaded.
     pub fn programs(&self) -> Vec<Vec<u8>> {
         self.programs
@@ -411,11 +411,11 @@ impl Node for Noting {
 }
 
 impl Instruments for Notes {
-    fn load(&mut self, parts: &[PartSound], _config: &EngineConfig) -> Result<Loaded, PlayError> {
+    fn load(&mut self, seats: &[PartSound], _config: &EngineConfig) -> Result<Loaded, PlayError> {
         self.programs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(parts.iter().map(|part| part.program).collect());
+            .push(seats.iter().map(|seat| seat.program).collect());
         let unit = self.loads.fetch_add(1, Ordering::Relaxed);
         Ok(Loaded {
             node: Box::new(Noting {

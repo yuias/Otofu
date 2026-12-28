@@ -175,7 +175,7 @@ fn parts_and_staves_are_kept_apart() {
     let found: Vec<_> = performance
         .notes
         .iter()
-        .map(|note| (note.part, note.staff, note.key))
+        .map(|note| (note.seat, note.staff, note.key))
         .collect();
     assert_eq!(
         found,
@@ -298,7 +298,7 @@ fn tuplets_end_on_the_barline_in_every_part() {
         let found: Vec<(Tick, Tick)> = performance
             .notes
             .iter()
-            .filter(|note| note.part == part_index && note.start < BAR)
+            .filter(|note| note.seat == part_index && note.start < BAR)
             .map(|note| (note.start, note.length))
             .collect();
         assert_eq!(found, expected, "part {part_index}, first bar");
@@ -306,7 +306,7 @@ fn tuplets_end_on_the_barline_in_every_part() {
             let in_bar: Vec<_> = performance
                 .notes
                 .iter()
-                .filter(|note| note.part == part_index && note.start / BAR == bar_index)
+                .filter(|note| note.seat == part_index && note.start / BAR == bar_index)
                 .collect();
             let last = in_bar.last().expect("notes in the bar");
             assert_eq!(
@@ -1198,7 +1198,7 @@ fn sound_of_is_what_perform_makes_of_every_note() {
     for played in &performance.notes {
         assert_eq!(
             sound_of(&score, played.id),
-            Some((played.part, played.key)),
+            Some((played.seat, played.key)),
             "{played:?}"
         );
     }

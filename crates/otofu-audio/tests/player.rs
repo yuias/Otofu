@@ -12,7 +12,7 @@ use nod_engine::{Block, BlockMut, EngineConfig, Node, ProcessContext, scale_up};
 use nod_plugin::{EditorFrame, PluginClass, PluginInstance, PluginState};
 use otofu_audio::manual::{self, Manual, Notes, Sines};
 use otofu_audio::{
-    Instruments, Level, Loaded, Output, PARTS_PER_UNIT, PlayError, Player, Start, State,
+    Instruments, Level, Loaded, Output, PlayError, Player, SEATS_PER_UNIT, Start, State,
 };
 use otofu_model::Id;
 use otofu_playback::{Key, PPQ, PartSound, Pedal, Performance, PlayedNote, Tempo, Tick};
@@ -31,7 +31,7 @@ const BUFFER: usize = 256;
 fn note(key: u8, velocity: u8, start: Tick, length: Tick) -> PlayedNote {
     PlayedNote {
         id: Id::default(),
-        part: 0,
+        seat: 0,
         staff: 0,
         key: Key::Pitch(key),
         velocity,
@@ -1466,7 +1466,7 @@ fn pedalled(length: Tick, pedals: &[(Tick, Tick)]) -> Performance {
     piece.pedals = pedals
         .iter()
         .map(|&(start, end)| Pedal {
-            part: 0,
+            seat: 0,
             start,
             end,
         })
@@ -1749,16 +1749,16 @@ fn pedal_of_each_part_goes_to_its_unit_and_channel() {
         vec![
             note(60, 80, 0, 2 * PPQ),
             PlayedNote {
-                part: 1,
+                seat: 1,
                 ..note(60, 80, 0, 2 * PPQ)
             },
             PlayedNote {
-                part: 2,
+                seat: 2,
                 key: Key::Drum(38),
                 ..note(60, 80, 0, 2 * PPQ)
             },
             PlayedNote {
-                part: 15,
+                seat: 15,
                 ..note(60, 80, 0, 2 * PPQ)
             },
         ],
@@ -1767,7 +1767,7 @@ fn pedal_of_each_part_goes_to_its_unit_and_channel() {
     piece.pedals = [0, 1, 2, 15]
         .into_iter()
         .map(|part| Pedal {
-            part,
+            seat: part,
             start: 0,
             end: PPQ,
         })
@@ -1994,7 +1994,7 @@ impl Instruments for Voiced {
     }
 }
 
-/// A player of `Voiced`, for scores of at most `units * PARTS_PER_UNIT` parts.
+/// A player of `Voiced`, for scores of at most `units * SEATS_PER_UNIT` parts.
 fn voiced(units: usize) -> (Player, Manual, Log) {
     let manual = Manual::new();
     let log = Log::new();
@@ -2042,7 +2042,7 @@ fn volume(unit: usize, channel: u8, value: u8) -> Heard {
 fn each_quarter(part: usize, key: u8, quarters: u64) -> Vec<PlayedNote> {
     (0..quarters)
         .map(|quarter| PlayedNote {
-            part,
+            seat: part,
             ..note(key, 100, quarter * PPQ, PPQ)
         })
         .collect()
@@ -2133,7 +2133,7 @@ fn levels_lower_a_drum_part_by_the_velocity_of_its_notes() {
     // A snare on every quarter from each of two drum parts, one after the
     // other, on a channel that they share.
     let drum = |part: usize, key: u8, quarter: u64| PlayedNote {
-        part,
+        seat: part,
         key: Key::Drum(key),
         ..note(key, 100, quarter * PPQ, PPQ / 2)
     };
@@ -2309,7 +2309,7 @@ fn levels_a_muted_part_falls_silent_at_once_whatever_holds_its_note() {
     piece.notes.extend(each_quarter(1, 72, 8));
     piece.notes.sort_by_key(|note| note.start);
     piece.pedals = vec![Pedal {
-        part: 0,
+        seat: 0,
         start: 0,
         end: 8 * PPQ,
     }];
@@ -2363,15 +2363,15 @@ fn levels_a_muted_part_falls_silent_at_once_whatever_holds_its_note() {
 fn levels_survive_a_new_device() {
     let (mut player, manual, log) = voiced(2);
     // 17 parts take two units: part 15 is the first channel of the second.
-    let sounds = [PartSound { program: 0 }; PARTS_PER_UNIT + 2];
-    let mut levels = vec![Level::default(); PARTS_PER_UNIT + 2];
+    let sounds = [PartSound { program: 0 }; SEATS_PER_UNIT + 2];
+    let mut levels = vec![Level::default(); SEATS_PER_UNIT + 2];
     levels[0] = lowered(-6.0);
     levels[1] = muted();
-    levels[PARTS_PER_UNIT] = lowered(-20.0);
+    levels[SEATS_PER_UNIT] = lowered(-20.0);
     let mut notes = each_quarter(0, 60, 8);
     notes.extend(each_quarter(2, 62, 8));
-    notes.extend(each_quarter(PARTS_PER_UNIT, 64, 8));
-    notes.extend(each_quarter(PARTS_PER_UNIT + 1, 65, 8));
+    notes.extend(each_quarter(SEATS_PER_UNIT, 64, 8));
+    notes.extend(each_quarter(SEATS_PER_UNIT + 1, 65, 8));
     notes.sort_by_key(|note| note.start);
     let piece = performance(notes, 8 * PPQ);
     let play = |player: &mut Player, levels: &Vec<Level>| {
@@ -2498,7 +2498,7 @@ fn levels_survive_a_new_device() {
     // the parts is ignored, a solo included.
     let two = [PartSound { program: 0 }; 2];
     let mut few = levels.clone();
-    few[PARTS_PER_UNIT] = soloed();
+    few[SEATS_PER_UNIT] = soloed();
     player.stop();
     assert!(!player.set_levels(&few));
     log.take();
@@ -2643,7 +2643,7 @@ fn levels_go_with_a_speed_a_view_and_a_pedal() {
     let mut piece = performance(notes, 16 * PPQ);
     piece.pedals = (0..2)
         .map(|part| Pedal {
-            part,
+            seat: part,
             start: 0,
             end: 12 * PPQ,
         })

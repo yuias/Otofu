@@ -52,11 +52,14 @@ app on other systems have no playback and show no control for it.
   selection, when none of them is left. The line that marks where it stopped
   stays with its bar the same way. It also stops when parts are added, taken
   out or moved, or a part is given another instrument, and the next Play goes
-  on from there. A rename in the editor keeps what the part plays. Only a part
-  whose instrument nothing told before is played as its new name says, from the
-  next Play, unless an instrument was chosen for it.
+  on from there. So does a change of instrument inside the piece that is put
+  in, chosen anew or taken off, also with its bars, where the part then needs
+  another sound: a change between instruments of one sound, as from a B♭ to an
+  A clarinet, does not stop it. A rename in the editor keeps what the part
+  plays. Only a part whose instrument nothing told before is played as its new
+  name says, from the next Play, unless an instrument was chosen for it.
 - A note sounds for half a second when it is entered, clicked or moved, with
-  the instrument of its part. Entering sounds the note put in, from a
+  the instrument that plays its bar. Entering sounds the note put in, from a
   [MIDI keyboard](midi-input.md) as from a click. A click on a
   notehead sounds that note alone and a click on a stem its chord. Up and
   Down, with Shift or not, and the end of a drag sound the notes moved, at
@@ -85,7 +88,11 @@ app on other systems have no playback and show no control for it.
     else its name, gives, which the entry shows) or one of the 128 General
     MIDI programs, in their 16 families. A list shows the families, and the one
     of the instrument chosen is open. The names are in English and in
-    Japanese.
+    Japanese. Where the part [changes to another
+    instrument](#what-is-played) inside the piece, the choice is for its own
+    instrument: the others keep their sounds. An instrument with the same sound
+    as the part's own shares its choice.
+  - Volume, mute and solo hold for every instrument of a part.
   - The volume is a slider from -60 dB to +4 dB in steps of 1 dB, with the
     number beside it. The arrow keys move it by a step when it has the
     keyboard, and a double click puts it back to 0 dB. A part cannot go
@@ -245,6 +252,15 @@ error output, and no note tries the device again for five seconds.
   its name gives, or its group's name where the part is only numbered. The
   names are recognised in English, Italian, German and Japanese; a name that is
   not recognised is a piano. "Bass" is a voice in a part with lyrics.
+- A change of instrument inside the piece: the bars under it play the General
+  MIDI sound of its instrument, on a MIDI channel of their own. No sound is
+  switched while the music plays, so a start anywhere, a repeat and a jump play
+  each bar with its own, and a note that rings over a change keeps its sound.
+  Coming back, and another instrument with the same General MIDI program, use
+  the channel that has it. An instrument that is not known, or has no program,
+  plays with the part's own sound. A tie over a change to another sound is not
+  joined, so each note sounds by itself. The sustain pedal of the part holds
+  all of its sounds.
 - Drums, by the line and the head they are drawn with, as the MIDI import draws
   them.
 - Dynamics and hairpins, as a note's strength. A note under no mark sounds at
@@ -335,9 +351,10 @@ error output, and no note tries the device again for five seconds.
 `otofu-playback` turns a score into bars in playing order, timed notes and
 tempos. It depends on `otofu-model` only and builds for the browser.
 `otofu-audio` plays the result through the private `nod` engine. It builds on
-every system, but only macOS has an output and an instrument for it. Up to 15
-parts share one instrument, each on a MIDI channel of its own, and their drums
-share channel 10.
+every system, but only macOS has an output and an instrument for it. Each part
+has a MIDI channel of its own, and one more for each further sound it changes
+to. Up to 15 of these share one instrument, with their drums on its channel 10,
+and more of them open another instrument.
 
 Every Cargo build of the workspace needs access to the `nod` repository; see
 [Access to nod](development.md#access-to-nod).

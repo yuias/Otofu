@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use otofu_audio::{Level, Output, PlayError, Player, Start, State};
 use otofu_model::{Beats, Id, Instrument, Score};
 use otofu_playback::{
-    Moment, PartSound, Performance, Tick, part_sound, perform, played_order, sound_of,
+    Moment, PartSound, Performance, Tick, perform, played_order, seat_parts, seats, sound_of,
 };
 use otofu_session::{BarsTaken, Playhead, Session, View};
 
@@ -57,14 +57,18 @@ struct Run {
 }
 
 /// A part as the player knows it.
-#[derive(Clone, Copy)]
 struct PlayedPart {
     id: Id,
     stated: Option<Instrument>,
     plays: Option<Instrument>,
+    /// The programs of its seats after the first. Their instruments are loaded
+    /// under the seats' numbers, which the music refers to.
+    changes: Vec<u8>,
 }
 
 fn players(score: &Score) -> Vec<PlayedPart> {
+    let seats = seats(score);
+    let further = &seats[score.parts.len()..];
     score
         .parts
         .iter()
@@ -73,12 +77,18 @@ fn players(score: &Score) -> Vec<PlayedPart> {
             id: part.id,
             stated: part.instrument,
             plays: score.instrument_of(index),
+            changes: further
+                .iter()
+                .filter(|seat| seat.part == index)
+                .map(|seat| seat.program)
+                .collect(),
         })
         .collect()
 }
 
 /// Whether the parts of the score are no longer the ones `had`: others, in
-/// another order, or one with another instrument. A name alone does not count,
+/// another order, one with another instrument, or one whose changes inside the
+/// piece need other sounds. A name alone does not count for a part's own,
 /// whether it reads as another instrument or a rename states the one it read
 /// as, since a renamed part goes on with the instrument it has.
 fn parts_differ(had: &[PlayedPart], score: &Score) -> bool {
@@ -86,6 +96,7 @@ fn parts_differ(had: &[PlayedPart], score: &Score) -> bool {
     had.len() != now.len()
         || had.iter().zip(&now).any(|(had, now)| {
             had.id != now.id
+                || had.changes != now.changes
                 || had.plays != now.plays && (had.stated != now.stated || now.plays.is_none())
         })
 }
@@ -224,9 +235,10 @@ fn order(score: &Score, measures: &[Id], scope: &Scope) -> Option<Vec<usize>> {
     }
 }
 
-/// Whether the staff `(part, staff)` is heard: a part view plays that part
-/// alone, and a run of bars only the staves it took.
+/// Whether the staff `(seat, staff)`, a staff of the seat's part, is heard: a
+/// part view plays that part alone, and a run of bars only the staves it took.
 fn audible(score: &Score, view: View, scope: &Scope) -> impl Fn(usize, usize) -> bool + use<> {
+    let parts = seat_parts(score);
     let alone = match view {
         View::Score => None,
         View::Part(id) => score.parts.iter().position(|part| part.id == id),
@@ -247,7 +259,8 @@ fn audible(score: &Score, view: View, scope: &Scope) -> impl Fn(usize, usize) ->
                 .collect(),
         ),
     };
-    move |part, staff| {
+    move |seat, staff| {
+        let part = parts[seat];
         alone.is_none_or(|only| only == part)
             && taken
                 .as_ref()
@@ -309,17 +322,19 @@ impl Playback {
             .any(|part| self.muted(part.id) || self.soloed(part.id))
     }
 
-    /// The level of each part: the volume the document keeps, and mute and
-    /// solo from here.
+    /// The level of each seat, which is its part's: the volume the document
+    /// keeps, and mute and solo from here.
     fn levels(&self, session: &Session) -> Vec<Level> {
-        session
-            .score()
-            .parts
-            .iter()
-            .map(|part| Level {
-                gain_db: session.sound(part.id).gain_db,
-                mute: self.muted(part.id),
-                solo: self.soloed(part.id),
+        let score = session.score();
+        seat_parts(score)
+            .into_iter()
+            .map(|part| {
+                let part = score.parts[part].id;
+                Level {
+                    gain_db: session.sound(part).gain_db,
+                    mute: self.muted(part),
+                    solo: self.soloed(part),
+                }
             })
             .collect()
     }
@@ -658,17 +673,20 @@ fn factor(percent: u32) -> f64 {
     f64::from(percent) / 100.0
 }
 
-/// What plays each part: the instrument the document keeps for it, or the one
-/// its name gives.
+/// What plays each seat. The sound the document keeps for a part was chosen for
+/// its own instrument, so only its first seat takes it.
 fn sounds(session: &Session) -> Vec<PartSound> {
     let score = session.score();
-    score
-        .parts
-        .iter()
+    seats(score)
+        .into_iter()
         .enumerate()
-        .map(|(index, part)| match session.sound(part.id).program {
-            Some(program) => PartSound { program },
-            None => part_sound(score, index),
+        .map(|(number, seat)| {
+            let chosen = (number == seat.part)
+                .then(|| session.sound(score.parts[seat.part].id).program)
+                .flatten();
+            PartSound {
+                program: chosen.unwrap_or(seat.program),
+            }
         })
         .collect()
 }

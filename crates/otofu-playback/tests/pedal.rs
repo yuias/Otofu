@@ -98,7 +98,7 @@ fn pedals(performance: &Performance) -> Vec<(usize, u64, u64)> {
     performance
         .pedals
         .iter()
-        .map(|pedal| (pedal.part, pedal.start, pedal.end))
+        .map(|pedal| (pedal.seat, pedal.start, pedal.end))
         .collect()
 }
 
@@ -436,7 +436,7 @@ fn pedal_on_a_rest_counts() {
     assert_eq!(
         play(&one_staff(vec![measure])).pedals,
         [Pedal {
-            part: 0,
+            seat: 0,
             start: PPQ,
             end: BAR
         }]

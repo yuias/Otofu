@@ -1,6 +1,7 @@
 use otofu_model::{Beats, DirectionKind, Event, Placement, Score, Staff, TimeSignature};
 
 use crate::order::ticks;
+use crate::sounds::seat_parts;
 use crate::{Pedal, PlayedBar, Tick};
 
 /// A change lets the pedal up and takes it again this long after, so that the
@@ -21,7 +22,8 @@ struct Open {
     changes: Vec<Tick>,
 }
 
-/// Where the pedal of each part is down in the bars as they are played.
+/// Where the pedal of each seat is down in the bars as they are played: that of
+/// its part, so that nothing hangs where the part changes its sound.
 ///
 /// The marks are read in written order, whether or not their bars are played,
 /// and each played bar takes the stretches of pedal that lie in its measure. A
@@ -38,6 +40,7 @@ pub(crate) fn pedals(score: &Score, lengths: &[Tick], bars: &[PlayedBar]) -> Vec
         .collect();
     let end = starts[starts.len() - 1];
 
+    let seats = seat_parts(score);
     let mut pedals: Vec<Pedal> = Vec::new();
     for (part_index, part) in score.parts.iter().enumerate() {
         let mut written: Vec<(Tick, Tick)> = Vec::new();
@@ -58,6 +61,8 @@ pub(crate) fn pedals(score: &Score, lengths: &[Tick], bars: &[PlayedBar]) -> Vec
             }
         }
 
+        // The pedals of the part as played.
+        let mut played: Vec<(Tick, Tick)> = Vec::new();
         // Whether the last piece reaches the end of its bar still down.
         let mut carries = false;
         for bar in bars {
@@ -70,18 +75,26 @@ pub(crate) fn pedals(score: &Score, lengths: &[Tick], bars: &[PlayedBar]) -> Vec
                 }
                 let at = bar.start + (piece.0 - from);
                 let until = bar.start + (piece.1 - from);
-                match pedals.last_mut() {
-                    Some(last) if carries && start < from && last.end == at => last.end = until,
-                    _ => pedals.push(Pedal {
-                        part: part_index,
-                        start: at,
-                        end: until,
-                    }),
+                match played.last_mut() {
+                    Some(last) if carries && start < from && last.1 == at => last.1 = until,
+                    _ => played.push((at, until)),
                 }
                 // An up written at the barline is the next measure's, and
                 // only comes when that measure is the one played next.
                 carries = stop >= to;
             }
+        }
+
+        for (seat, _) in seats
+            .iter()
+            .enumerate()
+            .filter(|&(_, &part)| part == part_index)
+        {
+            pedals.extend(
+                played
+                    .iter()
+                    .map(|&(start, end)| Pedal { seat, start, end }),
+            );
         }
     }
     // Stable, so pedals that start together keep the order of the parts.

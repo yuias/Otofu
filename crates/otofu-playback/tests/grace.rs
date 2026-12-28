@@ -507,7 +507,7 @@ fn other_voices_staves_and_parts_are_not_moved() {
             .notes
             .iter()
             .filter(|note| note.key == E4 || note.key == C5)
-            .map(|note| (note.part, note.staff, note.start, note.length))
+            .map(|note| (note.seat, note.staff, note.start, note.length))
             .collect::<Vec<_>>()
     };
     assert_eq!(others(&plain), others(&ornamented));
@@ -518,7 +518,7 @@ fn other_voices_staves_and_parts_are_not_moved() {
         .notes
         .iter()
         .filter(|note| note.key == A4 || note.key == D5)
-        .map(|note| (note.part, note.staff, note.start, note.length))
+        .map(|note| (note.seat, note.staff, note.start, note.length))
         .collect();
     assert_eq!(
         cut,
@@ -538,7 +538,7 @@ fn graces_carry_the_part_and_staff_that_mute_and_solo_act_on() {
         .notes
         .iter()
         .filter(|note| note.key == D5)
-        .map(|note| (note.part, note.staff, note.start))
+        .map(|note| (note.seat, note.staff, note.start))
         .collect();
     assert_eq!(found, [(1, 1, QUARTER - GRACE)]);
 }

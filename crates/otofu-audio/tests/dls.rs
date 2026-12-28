@@ -4,7 +4,7 @@
 
 use nod_engine::{Block, BlockMut, EngineConfig, Event, EventKind, Node, ProcessContext, scale_up};
 use otofu_audio::manual::Manual;
-use otofu_audio::{Level, Output, PARTS_PER_UNIT, Player, Start, system};
+use otofu_audio::{Level, Output, Player, SEATS_PER_UNIT, Start, system};
 use otofu_model::Id;
 use otofu_playback::{Key, PPQ, PartSound, Pedal, Performance, PlayedNote, Tempo};
 
@@ -15,7 +15,7 @@ const BLOCKS: usize = 40;
 fn note(part: usize, key: Key) -> PlayedNote {
     PlayedNote {
         id: Id::default(),
-        part,
+        seat: part,
         staff: 0,
         key,
         velocity: 100,
@@ -121,7 +121,7 @@ fn every_part_has_its_own_program_whatever_its_channel() {
     let flute = render(&programs(73, 1), vec![note(0, Key::Pitch(60))]);
     let piano = render(&programs(0, 1), vec![note(0, Key::Pitch(60))]);
     // Part 1 takes channel 2, part 10 channel 11, which comes after drums'.
-    for (count, part) in [(2, 1), (10, 9), (PARTS_PER_UNIT, PARTS_PER_UNIT - 1)] {
+    for (count, part) in [(2, 1), (10, 9), (SEATS_PER_UNIT, SEATS_PER_UNIT - 1)] {
         let mut sounds = vec![PartSound { program: 0 }; count];
         sounds[part].program = 73;
         let heard = render(&sounds, vec![note(part, Key::Pitch(60))]);
@@ -138,17 +138,17 @@ fn a_part_of_the_second_unit_plays_its_own_program() {
     let flute = render(&programs(73, 1), vec![note(0, Key::Pitch(60))]);
     let piano = render(&programs(0, 1), vec![note(0, Key::Pitch(60))]);
     // Part 16 is the first of the second unit; part 17 the second.
-    for part in [PARTS_PER_UNIT, PARTS_PER_UNIT + 1] {
-        let mut sounds = vec![PartSound { program: 0 }; PARTS_PER_UNIT + 2];
+    for part in [SEATS_PER_UNIT, SEATS_PER_UNIT + 1] {
+        let mut sounds = vec![PartSound { program: 0 }; SEATS_PER_UNIT + 2];
         sounds[part].program = 73;
         let heard = render(&sounds, vec![note(part, Key::Pitch(60))]);
         assert!(difference(&heard, &flute) < 0.01, "part {part}");
         assert!(difference(&heard, &piano) > 0.5, "part {part}");
     }
     // A drum part of the second unit sounds as it does in the first.
-    let mut sounds = vec![PartSound { program: 0 }; PARTS_PER_UNIT + 1];
-    sounds[PARTS_PER_UNIT].program = 73;
-    let drum = render(&sounds, vec![note(PARTS_PER_UNIT, Key::Drum(38))]);
+    let mut sounds = vec![PartSound { program: 0 }; SEATS_PER_UNIT + 1];
+    sounds[SEATS_PER_UNIT].program = 73;
+    let drum = render(&sounds, vec![note(SEATS_PER_UNIT, Key::Drum(38))]);
     let alone = render(&programs(0, 1), vec![note(0, Key::Drum(38))]);
     assert!(difference(&drum, &alone) < 0.01);
 }
@@ -196,7 +196,7 @@ fn under_the_pedal(pedals: &[(u64, u64)]) -> Vec<f32> {
         pedals: pedals
             .iter()
             .map(|&(start, end)| Pedal {
-                part: 0,
+                seat: 0,
                 start,
                 end,
             })
@@ -575,7 +575,7 @@ fn levels_a_muted_part_falls_silent_though_its_note_and_pedal_are_held() {
         ..note(0, Key::Pitch(64))
     };
     let pedal = vec![Pedal {
-        part: 0,
+        seat: 0,
         start: 0,
         end: 12 * PPQ,
     }];

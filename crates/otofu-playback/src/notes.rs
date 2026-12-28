@@ -7,7 +7,7 @@ use otofu_model::{
 
 use crate::dynamics::Dynamics;
 use crate::order::ticks;
-use crate::sounds::drum_key;
+use crate::sounds::{drum_key, seat_at};
 use crate::{Key, PPQ, PlayedBar, PlayedNote, Tick};
 
 /// What one grace chord lasts, at most: a 32nd note.
@@ -266,6 +266,14 @@ pub(crate) fn played_notes(
     for (part_index, part) in score.parts.iter().enumerate() {
         let slurs = slurs_of(part, &dynamics.starts);
         let transposes = part.transposes();
+        let seats: Vec<usize> = part
+            .stretches()
+            .into_iter()
+            .flat_map(|(measures, _)| {
+                let seat = seat_at(score, part_index, measures.start);
+                std::iter::repeat_n(seat, measures.len())
+            })
+            .collect();
         // A drum key off the table is looked up by the part's name, which is
         // too slow to repeat for every note of a drum part.
         let mut drums = Drums::new();
@@ -394,7 +402,7 @@ pub(crate) fn played_notes(
                         sounding.push(Sounding {
                             note: PlayedNote {
                                 id: note.id,
-                                part: part_index,
+                                seat: seats[measure_index],
                                 staff: staff_index,
                                 key: note.key,
                                 velocity: note.velocity,
@@ -505,7 +513,7 @@ fn clef_at(entering: Clef, changes: &[(Beats, Clef)], onset: Beats) -> Clef {
         .map_or(entering, |(_, clef)| *clef)
 }
 
-/// The part and key that the note `id` sounds as, the same as in `perform`: a
+/// The seat and key that the note `id` sounds as, the same as in `perform`: a
 /// transposed, grace, tied or hidden note has the key it has there. `None` for
 /// anything that is not a note, a note outside the MIDI range, and a cue note
 /// that is silent.
@@ -543,12 +551,13 @@ pub fn sound_of(score: &Score, id: Id) -> Option<(usize, Key)> {
     let clef = clef_at(entering, &changes, onset);
     let transpose = score.parts[at.part].transpose_at(at.measure);
     let key = note_key(score, at.part, note, clef, transpose, &mut Drums::new())?;
-    Some((at.part, key))
+    Some((seat_at(score, at.part, at.measure), key))
 }
 
 /// A note that a tie leads to adds its length to the note it comes from, when
 /// that one sounds in the same or the previous played bar; otherwise it sounds
-/// on its own. A chain is joined into its first note.
+/// on its own, as one does that another seat plays: one note is not played on
+/// two sounds. A chain is joined into its first note.
 ///
 /// Notes are taken by start, and a tie only joins a note to an earlier one, so
 /// the result does not depend on which voice or part comes first.
@@ -576,10 +585,8 @@ fn join_ties(score: &Score, sounding: &mut [Sounding]) {
     // Where each note's chain begins; the chain's end is kept there.
     let mut head_of: Vec<usize> = (0..sounding.len()).collect();
     for index in 0..sounding.len() {
-        let (id, bar, start, key) = {
-            let found = &sounding[index];
-            (found.note.id, found.bar, found.note.start, found.note.key)
-        };
+        let note = sounding[index].note;
+        let (id, bar, start) = (note.id, sounding[index].bar, note.start);
         let Some(&from) = from_of.get(&id) else {
             continue;
         };
@@ -588,7 +595,8 @@ fn join_ties(score: &Score, sounding: &mut [Sounding]) {
             .flatten()
             .filter_map(|bar| at.get(&(from, bar)).copied())
             .find(|&source| {
-                sounding[source].note.start < start && sounding[source].note.key == key
+                let source = &sounding[source].note;
+                source.start < start && source.key == note.key && source.seat == note.seat
             });
         let Some(source) = source else {
             continue;

@@ -12,7 +12,7 @@ use nod_engine::{
 use nod_plugin::PluginInstance;
 use otofu_playback::{Key, PartSound, Performance, Tick};
 
-use crate::sequence::{Held, PARTS_PER_UNIT, SUSTAIN, VOLUME, compile, place, tempo_map};
+use crate::sequence::{Held, SEATS_PER_UNIT, SUSTAIN, VOLUME, compile, place, tempo_map};
 
 /// Linear gain of the main output. Leaves room for a tutti at the written
 /// dynamics: thirty parts in a fortissimo chord clip at 0.5.
@@ -52,9 +52,9 @@ pub struct Output {
 }
 
 pub trait Instruments {
-    /// The instrument for one unit's parts, ready to play. A part takes the
+    /// The instrument for one unit's seats, ready to play. A seat takes the
     /// MIDI channel that `place` gives it, with the program of its sound.
-    fn load(&mut self, parts: &[PartSound], config: &EngineConfig) -> Result<Loaded, PlayError>;
+    fn load(&mut self, seats: &[PartSound], config: &EngineConfig) -> Result<Loaded, PlayError>;
 }
 
 pub struct Loaded {
@@ -77,24 +77,25 @@ pub enum PlayError {
 
 pub struct Start<'a> {
     pub performance: &'a Performance,
-    /// One per part of the score.
+    /// One per seat of the score.
     pub sounds: &'a [PartSound],
-    /// Whether the staff `(part, staff)` is heard.
+    /// Whether the staff `(seat, staff)` is heard: the staff of the seat's
+    /// part.
     pub audible: &'a dyn Fn(usize, usize) -> bool,
     pub from: Tick,
     /// A finite number above 0; 1.0 is the written tempo.
     pub speed: f64,
 }
 
-/// The level of one part.
+/// The level of one seat.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Level {
     /// Against the instrument's own level. Controller 7 follows `40 log10`, as
-    /// General MIDI has it, so a part cannot go above +4.1 dB.
+    /// General MIDI has it, so a seat cannot go above +4.1 dB.
     pub gain_db: f32,
-    /// A muted part is silent, also while it is soloed.
+    /// A muted seat is silent, also while it is soloed.
     pub mute: bool,
-    /// While any part is soloed, the parts that are not are silent.
+    /// While any seat is soloed, the seats that are not are silent.
     pub solo: bool,
 }
 
@@ -108,20 +109,20 @@ impl Default for Level {
     }
 }
 
-fn level(levels: &[Level], part: usize) -> Level {
-    levels.get(part).copied().unwrap_or_default()
+fn level(levels: &[Level], seat: usize) -> Level {
+    levels.get(seat).copied().unwrap_or_default()
 }
 
-/// Whether one of the first `parts` parts is soloed. A level beyond them is of
-/// a part that is gone.
-fn soloing(levels: &[Level], parts: usize) -> bool {
-    levels.iter().take(parts).any(|level| level.solo)
+/// Whether one of the first `seats` seats is soloed. A level beyond them is of
+/// a seat that is gone.
+fn soloing(levels: &[Level], seats: usize) -> bool {
+    levels.iter().take(seats).any(|level| level.solo)
 }
 
-/// Whether `part` is left out of the music: muted, or not soloed while another
+/// Whether `seat` is left out of the music: muted, or not soloed while another
 /// is. Mute wins over solo, as it does for a strip of the engine.
-fn silent(levels: &[Level], part: usize, soloing: bool) -> bool {
-    let this = level(levels, part);
+fn silent(levels: &[Level], seat: usize, soloing: bool) -> bool {
+    let this = level(levels, seat);
     this.mute || (soloing && !this.solo)
 }
 
@@ -134,21 +135,21 @@ fn step(gain_db: f32) -> u8 {
         .clamp(0.0, 127.0) as u8
 }
 
-/// The factor on the velocity of the drum notes of `part`.
-fn drum_gain(levels: &[Level], part: usize) -> f32 {
-    f32::from(step(level(levels, part).gain_db)) / f32::from(DEFAULT_VOLUME)
+/// The factor on the velocity of the drum notes of `seat`.
+fn drum_gain(levels: &[Level], seat: usize) -> f32 {
+    f32::from(step(level(levels, seat).gain_db)) / f32::from(DEFAULT_VOLUME)
 }
 
-/// Controller 7 of each of `parts` parts: 0 for a part that is left out, so that
+/// Controller 7 of each of `seats` seats: 0 for a seat that is left out, so that
 /// its sounding notes fall silent at once, whatever holds them.
-fn volumes(levels: &[Level], parts: usize) -> Vec<u8> {
-    let soloing = soloing(levels, parts);
-    (0..parts)
-        .map(|part| {
-            if silent(levels, part, soloing) {
+fn volumes(levels: &[Level], seats: usize) -> Vec<u8> {
+    let soloing = soloing(levels, seats);
+    (0..seats)
+        .map(|seat| {
+            if silent(levels, seat, soloing) {
                 0
             } else {
-                step(level(levels, part).gain_db)
+                step(level(levels, seat).gain_db)
             }
         })
         .collect()
@@ -175,7 +176,7 @@ pub enum State {
 pub struct Player {
     open: Option<Open>,
     mode: Mode,
-    /// The levels of the parts, for every device and every play.
+    /// The levels of the seats, for every device and every play.
     levels: Vec<Level>,
     /// When the stream was first seen idle.
     idle_since: Option<f64>,
@@ -197,7 +198,7 @@ struct Run {
     /// The engine's own tempo map moves with the sequence; this one turns its
     /// position back into ticks.
     tempo: TempoMap,
-    /// The levels the sequence was made with, and the parts that have a drum
+    /// The levels the sequence was made with, and the seats that have a drum
     /// note in it.
     levels: Vec<Level>,
     drums: HashSet<usize>,
@@ -225,7 +226,7 @@ struct Open {
     /// The engine while no stream runs it.
     parked: Option<EngineProcessor>,
     controller: EngineController,
-    /// Controller 7 of each part as the instrument will have it once the
+    /// Controller 7 of each seat as the instrument will have it once the
     /// commands sent are applied, and as the levels want it.
     volumes: Vec<u8>,
     wanted: Vec<u8>,
@@ -321,8 +322,8 @@ impl Open {
             pedalled: BTreeSet::new(),
         };
 
-        for parts in sounds.chunks(PARTS_PER_UNIT) {
-            let loaded = output.instruments.load(parts, &config)?;
+        for seats in sounds.chunks(SEATS_PER_UNIT) {
+            let loaded = output.instruments.load(seats, &config)?;
             open.units.push(loaded.node);
             open.instances.extend(loaded.instance);
         }
@@ -367,17 +368,17 @@ impl Open {
             .map_err(|_| PlayError::Stalled)
     }
 
-    /// Sends the controller 7 of each part that is not what the levels want,
+    /// Sends the controller 7 of each seat that is not what the levels want,
     /// while the queue has room for what `play` needs. True when some are left.
     /// A volume is only sent where it differs from the one before, so that a
     /// drag of a slider sends a command for each value it passes and no more.
     fn send_volumes(&mut self) -> bool {
-        for part in 0..self.wanted.len() {
-            let volume = self.wanted[part];
-            if self.volumes[part] == volume {
+        for seat in 0..self.wanted.len() {
+            let volume = self.wanted[seat];
+            if self.volumes[seat] == volume {
                 continue;
             }
-            let (unit, channel) = place(part, Key::Pitch(0));
+            let (unit, channel) = place(seat, Key::Pitch(0));
             let command = Command::Audition {
                 target: NodeKey(unit as u64),
                 kind: EventKind::Controller {
@@ -389,7 +390,7 @@ impl Open {
             if self.controller.free_commands() <= COMMAND_RESERVE || self.send(command).is_err() {
                 return true;
             }
-            self.volumes[part] = volume;
+            self.volumes[seat] = volume;
             self.volumes_mark = self.controller.commands_sent();
         }
         false
@@ -596,11 +597,11 @@ impl Player {
         }
         open.send_volumes();
         let soloing = soloing(&levels, start.sounds.len());
-        let heard = |part, staff| (start.audible)(part, staff) && !silent(&levels, part, soloing);
+        let heard = |seat, staff| (start.audible)(seat, staff) && !silent(&levels, seat, soloing);
         let (sequence, spans, drums) = compile(
             performance,
             &heard,
-            &|part| drum_gain(&levels, part),
+            &|seat| drum_gain(&levels, seat),
             start.speed,
             rate,
         );
@@ -664,7 +665,7 @@ impl Player {
         Ok(self.open.as_mut().expect("opened above"))
     }
 
-    /// Sounds `notes`, each a part and a key, for half a second, and ends the
+    /// Sounds `notes`, each a seat and a key, for half a second, and ends the
     /// notes of the audition before. Opens the device like `play`, and uses the
     /// instruments that are loaded. Does nothing while something plays, and
     /// for a while after a failure, which is also returned the first time.
@@ -680,18 +681,18 @@ impl Player {
         if matches!(self.mode, Mode::Playing(_)) {
             self.state(now);
         }
-        // A part the sounds do not have cannot be played, and two voices on
+        // A seat the sounds do not have cannot be played, and two voices on
         // one pitch end together anyway.
         let mut started: Vec<(NodeKey, u8, u8)> = Vec::new();
         let mut velocities: Vec<u8> = Vec::new();
-        // A part that is left out of the music is left out of an audition too,
+        // A seat that is left out of the music is left out of an audition too,
         // as what is heard is what plays.
         let soloing = soloing(&self.levels, sounds.len());
-        for &(part, key) in notes
+        for &(seat, key) in notes
             .iter()
-            .filter(|(part, _)| *part < sounds.len() && !silent(&self.levels, *part, soloing))
+            .filter(|(seat, _)| *seat < sounds.len() && !silent(&self.levels, *seat, soloing))
         {
-            let (unit, channel) = place(part, key);
+            let (unit, channel) = place(seat, key);
             let (Key::Pitch(number) | Key::Drum(number)) = key;
             let note = (NodeKey(unit as u64), channel, number);
             if !started.contains(&note) {
@@ -699,7 +700,7 @@ impl Player {
                 // Drums share a channel, so they are lowered by their velocity.
                 velocities.push(match key {
                     Key::Pitch(_) => AUDITION_VELOCITY,
-                    Key::Drum(_) => (f32::from(AUDITION_VELOCITY) * drum_gain(&self.levels, part))
+                    Key::Drum(_) => (f32::from(AUDITION_VELOCITY) * drum_gain(&self.levels, seat))
                         .round()
                         .clamp(1.0, 127.0) as u8,
                 });
@@ -805,11 +806,11 @@ impl Player {
         }
 
         let soloing = soloing(levels, start.sounds.len());
-        let heard = |part, staff| (start.audible)(part, staff) && !silent(levels, part, soloing);
+        let heard = |seat, staff| (start.audible)(seat, staff) && !silent(levels, seat, soloing);
         let (sequence, spans, drums) = compile(
             performance,
             &heard,
-            &|part| drum_gain(levels, part),
+            &|seat| drum_gain(levels, seat),
             start.speed,
             rate,
         );
@@ -838,21 +839,21 @@ impl Player {
         Ok(true)
     }
 
-    /// Sets the level of each part of the score, in its order: a part beyond
+    /// Sets the level of each seat of the score, in its order: a seat beyond
     /// `levels` has the default. They hold for every later `play`, `audition` and
     /// device, and need no device now. The caller gives them again when the
-    /// parts change.
+    /// seats change.
     ///
-    /// The volume of a pitched part is set at once, also while it plays. A part
+    /// The volume of a pitched seat is set at once, also while it plays. A seat
     /// that is left out (muted, or not soloed while another is) goes silent at
     /// once, with the notes that sound.
     ///
     /// True when the music that plays no longer fits them, and `replace` with
     /// the moment that is heard now (`start.from == was`) puts it right: the
-    /// notes of a part that is left out are not in the sequence, and a drum part
+    /// notes of a seat that is left out are not in the sequence, and a drum seat
     /// has its volume in the velocities of its notes. Call this before that
     /// `replace`, so that a volume that comes back is there before its notes.
-    /// False when there is nothing to do: for a volume of a part without drums,
+    /// False when there is nothing to do: for a volume of a seat without drums,
     /// for a gain that is the same controller value as before, and for a player
     /// that does not play.
     ///
@@ -874,17 +875,17 @@ impl Player {
         let Mode::Playing(run) = &self.mode else {
             return false;
         };
-        let parts = open.sounds.len();
-        let (was_soloing, now_soloing) = (soloing(&run.levels, parts), soloing(levels, parts));
-        let stale = (0..parts).any(|part| {
+        let seats = open.sounds.len();
+        let (was_soloing, now_soloing) = (soloing(&run.levels, seats), soloing(levels, seats));
+        let stale = (0..seats).any(|seat| {
             let (was, now) = (
-                silent(&run.levels, part, was_soloing),
-                silent(levels, part, now_soloing),
+                silent(&run.levels, seat, was_soloing),
+                silent(levels, seat, now_soloing),
             );
             was != now
                 || (!now
-                    && run.drums.contains(&part)
-                    && step(level(&run.levels, part).gain_db) != step(level(levels, part).gain_db))
+                    && run.drums.contains(&seat)
+                    && step(level(&run.levels, seat).gain_db) != step(level(levels, seat).gain_db))
         });
         stale && open.controller.free_commands() > COMMAND_RESERVE
     }
@@ -1090,7 +1091,7 @@ mod tests {
             .iter()
             .map(|&(key, start, length)| PlayedNote {
                 id: Id::default(),
-                part: 0,
+                seat: 0,
                 staff: 0,
                 key: Key::Pitch(key),
                 velocity: 80,
@@ -1253,7 +1254,7 @@ mod tests {
                 length: 8 * PPQ,
                 notes: vec![PlayedNote {
                     id: Id::default(),
-                    part: 0,
+                    seat: 0,
                     staff: 0,
                     key: Key::Pitch(60),
                     velocity: 80,
@@ -1268,7 +1269,7 @@ mod tests {
             };
             if pedal {
                 performance.pedals = vec![otofu_playback::Pedal {
-                    part: 0,
+                    seat: 0,
                     start: 0,
                     end: 8 * PPQ,
                 }];
@@ -1368,7 +1369,7 @@ mod tests {
             .flat_map(|quarter| {
                 [0, 1].map(|part| PlayedNote {
                     id: Id::default(),
-                    part,
+                    seat: part,
                     staff: 0,
                     key: Key::Pitch(40 + 40 * part as u8),
                     velocity: 80,

@@ -3,24 +3,24 @@ use std::collections::{HashMap, HashSet};
 use nod_engine::{EventKind, Meter, NodeKey, Sequence, SequenceEvent, TempoMap, scale_up};
 use otofu_playback::{Key, PPQ, Performance};
 
-/// How many parts one instrument unit plays. A unit has 16 MIDI channels and
-/// channel 10 is for drums, which leaves 15. Fewer parts per unit would render
-/// about four times slower with thirty parts.
-pub const PARTS_PER_UNIT: usize = 15;
+/// How many seats one instrument unit plays. A unit has 16 MIDI channels and
+/// channel 10 is for drums, which leaves 15. Fewer seats per unit would render
+/// about four times slower with thirty of them.
+pub const SEATS_PER_UNIT: usize = 15;
 
 /// The MIDI channel of drums, counted from 0.
 const DRUM_CHANNEL: u8 = 9;
 
-/// The unit that plays a note of a part, and the channel it plays on there.
+/// The unit that plays a note of a seat, and the channel it plays on there.
 ///
-/// A unit's parts take channels 0 to 8 and 10 to 15 in turn; drums of all of its
-/// parts share channel 9, whichever part they are written in.
-pub(crate) fn place(part: usize, key: Key) -> (usize, u8) {
-    let unit = part / PARTS_PER_UNIT;
+/// A unit's seats take channels 0 to 8 and 10 to 15 in turn; drums of all of its
+/// seats share channel 9, whichever seat they are on.
+pub(crate) fn place(seat: usize, key: Key) -> (usize, u8) {
+    let unit = seat / SEATS_PER_UNIT;
     let channel = match key {
         Key::Drum(_) => DRUM_CHANNEL,
         Key::Pitch(_) => {
-            let slot = (part % PARTS_PER_UNIT) as u8;
+            let slot = (seat % SEATS_PER_UNIT) as u8;
             if slot >= DRUM_CHANNEL { slot + 1 } else { slot }
         }
     };
@@ -55,9 +55,9 @@ pub(crate) fn tempo_map(performance: &Performance, speed: f64, sample_rate: u32)
     TempoMap::new(&tempos, PPQ, sample_rate)
 }
 
-/// The engine's sequence for the notes and pedals of `performance` whose part
+/// The engine's sequence for the notes and pedals of `performance` whose seat
 /// and staff `audible` accepts. Each event is addressed to `NodeKey(unit)` of
-/// its part.
+/// its seat.
 ///
 /// `speed` is a finite number above 0, with 1.0 the written tempo. The engine
 /// ends each note at the sample given here, and it sends a note off before a
@@ -72,15 +72,15 @@ pub fn sequence(
 }
 
 /// `sequence`, the pedals it puts down in the order of their start, and the
-/// parts that have an audible drum note.
+/// seats that have an audible drum note.
 ///
-/// `drum_gain` is a factor on the velocity of the drum notes of a part. Drums
-/// of all the parts of a unit share channel 10, so a controller cannot lower
-/// one part's drums alone.
+/// `drum_gain` is a factor on the velocity of the drum notes of a seat. Drums
+/// of all the seats of a unit share channel 10, so a controller cannot lower
+/// one seat's drums alone.
 ///
-/// A part has a pedal when one of its pitched notes is audible, on the channel
+/// A seat has a pedal when one of its pitched notes is audible, on the channel
 /// its notes have; the staves it is written on do not matter. Drums share a
-/// channel among parts and have none. The engine does not send an event that
+/// channel among seats and have none. The engine does not send an event that
 /// stands at its stop, so the pedal that is down at the end of the music is
 /// let up by the player.
 pub(crate) fn compile(
@@ -97,17 +97,17 @@ pub(crate) fn compile(
     // Notes come sorted by start, and rounding keeps that order in samples.
     let mut events = Vec::with_capacity(performance.notes.len());
     for note in &performance.notes {
-        if !audible(note.part, note.staff) {
+        if !audible(note.seat, note.staff) {
             continue;
         }
         let mut velocity = note.velocity.clamp(1, 127);
         match note.key {
             Key::Pitch(_) => {
-                voiced.insert(note.part);
+                voiced.insert(note.seat);
             }
             Key::Drum(_) => {
-                drummed.insert(note.part);
-                let gain = drum_gain(note.part);
+                drummed.insert(note.seat);
+                let gain = drum_gain(note.seat);
                 if gain != 1.0 {
                     velocity = (f32::from(velocity) * gain).round().clamp(1.0, 127.0) as u8;
                 }
@@ -120,7 +120,7 @@ pub(crate) fn compile(
         if end <= sample {
             continue;
         }
-        let (unit, channel) = place(note.part, note.key);
+        let (unit, channel) = place(note.seat, note.key);
         let (Key::Pitch(key) | Key::Drum(key)) = note.key;
         events.push(SequenceEvent {
             sample,
@@ -135,8 +135,8 @@ pub(crate) fn compile(
     }
 
     // One key sounds once per unit and channel: the next note of it starts where
-    // the one before is cut. Parts of one unit on different channels do not cut
-    // each other, but drum parts on the shared channel do.
+    // the one before is cut. Seats of one unit on different channels do not cut
+    // each other, but drums on the shared channel do.
     let mut last: HashMap<(NodeKey, u8, u8), usize> = HashMap::new();
     for index in 0..events.len() {
         let SequenceEvent {
@@ -159,11 +159,11 @@ pub(crate) fn compile(
     let held: Vec<Held> = performance
         .pedals
         .iter()
-        .filter(|pedal| voiced.contains(&pedal.part))
+        .filter(|pedal| voiced.contains(&pedal.seat))
         .filter_map(|pedal| {
             let from = tempo.sample_at(pedal.start as f64);
             let to = tempo.sample_at(pedal.end as f64);
-            let (unit, channel) = place(pedal.part, Key::Pitch(0));
+            let (unit, channel) = place(pedal.seat, Key::Pitch(0));
             (to > from).then_some(Held {
                 unit,
                 channel,
@@ -233,7 +233,7 @@ mod tests {
     fn note(part: usize, key: Key, start: Tick, length: Tick) -> PlayedNote {
         PlayedNote {
             id: Id::default(),
-            part,
+            seat: part,
             staff: 0,
             key,
             velocity: 80,
@@ -266,7 +266,7 @@ mod tests {
     fn pedalled(mut performance: Performance, pedals: &[(usize, Tick, Tick)]) -> Performance {
         performance.pedals = pedals
             .iter()
-            .map(|&(part, start, end)| Pedal { part, start, end })
+            .map(|&(seat, start, end)| Pedal { seat, start, end })
             .collect();
         performance
     }
@@ -401,7 +401,7 @@ mod tests {
         let performance = steady(vec![
             note(0, Key::Pitch(60), 0, 2 * PPQ),
             note(1, Key::Pitch(60), PPQ, PPQ),
-            note(PARTS_PER_UNIT, Key::Pitch(60), PPQ, PPQ),
+            note(SEATS_PER_UNIT, Key::Pitch(60), PPQ, PPQ),
         ]);
         let sequence = sequence(&performance, ALL, 1.0, RATE);
         assert_eq!(
@@ -420,7 +420,7 @@ mod tests {
         let performance = steady(vec![
             note(0, Key::Drum(38), 0, 2 * PPQ),
             // Another unit has a channel 10 of its own.
-            note(PARTS_PER_UNIT, Key::Drum(38), 0, 2 * PPQ),
+            note(SEATS_PER_UNIT, Key::Drum(38), 0, 2 * PPQ),
             note(1, Key::Drum(38), PPQ, PPQ),
         ]);
         let sequence = sequence(&performance, ALL, 1.0, RATE);
@@ -493,9 +493,9 @@ mod tests {
     fn sequence_gives_each_part_its_unit_and_channel() {
         let pitched = |part| place(part, Key::Pitch(60));
         // Channels 0 to 8, then 10 to 15; channel 9 is left to drums.
-        let unit_0: Vec<u8> = (0..PARTS_PER_UNIT).map(|part| pitched(part).1).collect();
+        let unit_0: Vec<u8> = (0..SEATS_PER_UNIT).map(|part| pitched(part).1).collect();
         assert_eq!(unit_0, [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15]);
-        assert!((0..PARTS_PER_UNIT).all(|part| pitched(part).0 == 0));
+        assert!((0..SEATS_PER_UNIT).all(|part| pitched(part).0 == 0));
         // The 16th part opens the second unit, the 31st the third.
         assert_eq!(pitched(15), (1, 0));
         assert_eq!(pitched(16), (1, 1));
@@ -736,13 +736,13 @@ mod tests {
                 note(0, Key::Pitch(60), 0, PPQ),
                 note(1, Key::Pitch(60), 0, PPQ),
                 note(10, Key::Pitch(60), 0, PPQ),
-                note(PARTS_PER_UNIT + 1, Key::Pitch(60), 0, PPQ),
+                note(SEATS_PER_UNIT + 1, Key::Pitch(60), 0, PPQ),
             ]),
             &[
                 (0, 0, PPQ),
                 (1, 0, PPQ),
                 (10, 0, PPQ),
-                (PARTS_PER_UNIT + 1, 0, PPQ),
+                (SEATS_PER_UNIT + 1, 0, PPQ),
             ],
         );
         let sequence = sequence(&performance, ALL, 1.0, RATE);

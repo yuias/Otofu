@@ -99,7 +99,7 @@ fn velocities(performance: &Performance, staff: usize) -> Vec<u8> {
     performance
         .notes
         .iter()
-        .filter(|note| note.part == 0 && note.staff == staff)
+        .filter(|note| note.seat == 0 && note.staff == staff)
         .map(|note| note.velocity)
         .collect()
 }
@@ -267,7 +267,7 @@ fn another_part_is_not_touched_and_the_first_staff_wins_at_a_moment() {
     let other: Vec<u8> = performance
         .notes
         .iter()
-        .filter(|note| note.part == 1)
+        .filter(|note| note.seat == 1)
         .map(|note| note.velocity)
         .collect();
     assert_eq!(other, [80; 4]);

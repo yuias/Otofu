@@ -31,10 +31,11 @@ use otofu_drawlist::Point;
 use otofu_engrave::{EngraveOptions, layout::MarkRole};
 use otofu_model::{
     Barline, Beats, Chord, Command, Direction, DirectionKind, Duration as Length, Event as Note,
-    Grace, Id, Instrument, Lyric, LyricAlign, Measure, NameLanguage, NotePlacement, NoteValue,
-    Part, PartLabel, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, Syllabic, Voice,
+    Grace, Id, Instrument, InstrumentSwitch, Lyric, LyricAlign, Measure, NameLanguage,
+    NotePlacement, NoteValue, Part, PartLabel, Pitch, Rest, Score, Spanner, SpannerKind, Staff,
+    Step, Syllabic, Voice,
 };
-use otofu_session::{PartEdit, Reading, View};
+use otofu_session::{BarAt, BarRange, PartEdit, Reading, View};
 use reference::HarnessExt;
 
 const WINDOW: egui::Vec2 = vec2(1280.0, 800.0);
@@ -4590,6 +4591,212 @@ fn a_changed_instrument_stops_the_music() {
     rig.harness.step();
     assert_eq!(rig.playing(), Some(false));
     assert!(rig.app().line().is_some(), "the place is kept");
+}
+
+/// A flute and a cello that both play through two bars.
+fn flute_and_cello() -> Score {
+    let mut score = duet();
+    score.parts[0].instrument = Some(Instrument::Flute);
+    for part in &mut score.parts {
+        part.staves[0].measures = vec![bar(notes()), bar(notes())];
+    }
+    score.assign_ids();
+    score
+}
+
+/// The same, with the flute's second bar on the piccolo.
+fn doubling() -> Score {
+    let mut score = flute_and_cello();
+    score.parts[0].staves[0].measures[1].attributes.switch = Some(InstrumentSwitch {
+        instrument: Some(Instrument::Piccolo),
+        ..InstrumentSwitch::default()
+    });
+    score
+}
+
+#[test]
+fn switch_plays_its_program() {
+    // A sound chosen by hand is for the flute, not for what takes the part over.
+    for (program, programs) in [(None, [73, 42, 72]), (Some(40), [40, 42, 72])] {
+        let score = doubling();
+        let flute = score.parts[0].id;
+        let mut document = Document::new(score, EngraveOptions::default());
+        document.sounds = vec![Sound {
+            program,
+            ..Sound::new(flute)
+        }];
+        let Some(mut rig) = rig_document(document, true, 0.25, Theme::Light, WINDOW) else {
+            return;
+        };
+        rig.space();
+        rig.listen(7);
+        assert_eq!(rig.programs(), programs);
+        assert_eq!(rig.channels_begun(), [0, 1], "the first bar");
+        rig.listen(10);
+        assert_eq!(rig.channels_begun(), [1, 2], "the second");
+
+        // Bars selected in the changed stretch, on the flute's staff alone.
+        rig.select_bars((0, 1), (0, 1), false);
+        rig.space();
+        rig.listen(9);
+        assert_eq!(rig.channels_begun(), [2]);
+
+        // The view of the part has both of its sounds.
+        let view = rig.part(0);
+        rig.perform(Action::ShowView(view));
+        rig.shift_space();
+        rig.listen(17);
+        assert_eq!(rig.channels_begun(), [0, 2]);
+    }
+}
+
+#[test]
+fn switch_sounds_a_clicked_note_by_its_bar() {
+    let Some(mut rig) = rig(doubling(), true) else {
+        return;
+    };
+    // The flute's first note of each bar: heads are counted from the left, the
+    // flute's above the cello's.
+    for (nth, channel) in [(0, 0), (8, 2)] {
+        let head = mark(&rig, MarkRole::Notehead, nth);
+        rig.click(head, false);
+        assert_eq!(begun(&sounded(&mut rig, 3)), [(channel, 72)]);
+    }
+    assert_eq!(rig.programs(), [73, 42, 72]);
+}
+
+#[test]
+fn switch_follows_volume_mute_and_solo() {
+    let score = doubling();
+    let flute = score.parts[0].id;
+    let mut document = Document::new(score, EngraveOptions::default());
+    document.sounds = vec![Sound {
+        gain_db: -6.0,
+        ..Sound::new(flute)
+    }];
+    let Some(mut rig) = rig_document(document, true, 0.25, Theme::Light, WINDOW) else {
+        return;
+    };
+    let sorted = |rig: &mut Rig| {
+        let mut sent = rig.volumes_sent();
+        sent.sort_unstable();
+        sent
+    };
+    rig.speed(50);
+    rig.space();
+    rig.listen(1);
+    // Controller 7 is 71 at -6 dB, on both of the flute's channels.
+    let mut volumes = rig.notes.take_volumes();
+    volumes.sort_unstable();
+    volumes.dedup();
+    assert_eq!(volumes, [(0, 0, 71), (0, 2, 71)]);
+
+    rig.open_sounds();
+    rig.tap_live("Mute Flute");
+    assert_eq!(sorted(&mut rig), [(0, 0), (2, 0)]);
+    rig.tap_live("Mute Flute");
+    assert_eq!(sorted(&mut rig), [(0, 71), (2, 71)]);
+    rig.tap_live("Solo Flute");
+    assert_eq!(sorted(&mut rig), [(1, 0)]);
+    rig.tap_live("Solo Flute");
+    assert_eq!(sorted(&mut rig), [(1, 100)]);
+    rig.tap_live("Solo Cello");
+    assert_eq!(sorted(&mut rig), [(0, 0), (2, 0)]);
+
+    // Neither of the flute's channels has notes while the cello is soloed.
+    rig.channels_begun();
+    rig.shift_space();
+    rig.listen(34);
+    assert_eq!(rig.channels_begun(), [1]);
+}
+
+#[test]
+fn switch_added_stops_the_music_in_its_place() {
+    let Some(mut rig) = rig(flute_and_cello(), true) else {
+        return;
+    };
+    let flute = rig.app().editor.doc().session().score().parts[0].id;
+    let second = rig.measure(0, 1);
+    let bars = BarRange::one(BarAt {
+        part: 0,
+        staff: 0,
+        measure: 1,
+    });
+    let edit = |rig: &mut Rig, edit: PartEdit| {
+        rig.app_mut()
+            .editor
+            .edit_parts(&edit, NameLanguage::English);
+        rig.harness.step();
+    };
+    let play_switch = |instrument| PartEdit::PlaySwitch {
+        part: flute,
+        measure: second,
+        instrument,
+    };
+    let stopped = |rig: &Rig| {
+        assert_eq!(rig.playing(), Some(false));
+        let line = rig.app().line().expect("the place is kept");
+        assert!(!line.playing);
+    };
+
+    rig.space();
+    rig.listen(9);
+    let piccolo = PartEdit::PlayBars {
+        bars,
+        instrument: Instrument::Piccolo,
+    };
+    edit(&mut rig, piccolo);
+    stopped(&rig);
+    // The next Play goes on in the changed bar, on the channel of its sound,
+    // and ends where the piece does.
+    rig.channels_begun();
+    rig.space();
+    assert_eq!(rig.programs(), [73, 42, 72]);
+    rig.listen(9);
+    assert_eq!(rig.channels_begun(), [1, 2]);
+    assert_eq!(rig.playing(), Some(false));
+
+    // Another sound for the stretch, with as many sounds as before.
+    rig.space();
+    rig.listen(2);
+    edit(&mut rig, play_switch(Instrument::Oboe));
+    stopped(&rig);
+    rig.space();
+    assert_eq!(rig.programs(), [73, 42, 68]);
+
+    // Undone, and then taken off.
+    rig.perform(Action::Undo);
+    stopped(&rig);
+    rig.space();
+    assert_eq!(rig.programs(), [73, 42, 72]);
+    edit(
+        &mut rig,
+        PartEdit::DropSwitch {
+            part: flute,
+            measure: second,
+        },
+    );
+    stopped(&rig);
+    rig.space();
+    assert_eq!(rig.programs(), [73, 42]);
+
+    // A change to what has the flute's sound needs no other, and neither does
+    // a rename of a part with a change: the music goes on.
+    let alto = PartEdit::PlayBars {
+        bars,
+        instrument: Instrument::AltoFlute,
+    };
+    edit(&mut rig, alto);
+    assert_eq!(rig.playing(), Some(true));
+    rig.space();
+    edit(&mut rig, play_switch(Instrument::Piccolo));
+    rig.shift_space();
+    rig.listen(2);
+    rig.app_mut()
+        .editor
+        .rename_part(flute, false, "Melody", NameLanguage::English);
+    rig.harness.step();
+    assert_eq!(rig.playing(), Some(true));
 }
 
 #[test]

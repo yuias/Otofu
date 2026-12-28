@@ -8,7 +8,7 @@ mod player;
 mod sequence;
 
 pub use player::{Instruments, Level, Loaded, Output, PlayError, Player, Start, State};
-pub use sequence::{PARTS_PER_UNIT, sequence};
+pub use sequence::{SEATS_PER_UNIT, sequence};
 
 #[cfg(target_os = "macos")]
 pub use dls::system;
