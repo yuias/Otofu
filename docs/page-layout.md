@@ -66,8 +66,14 @@ Flags that restore the older behaviour:
 ## Layout read from the source file
 
 A MusicXML file that breaks its own systems keeps those breaks, which become
-the score's; a marked system too wide for the line is split into even lines. A
-page break starts a system and a page: the page before it ends there, however
+the score's. The music between two breaks is one system where it fits the line.
+Where it does not, it fills one system after another as a score without breaks
+does, so that a break moves as few measures as it can. The last two of those
+systems are evened out only where the break cut the last one short: the measure
+after the break would still have fitted on it, and it fills less than 0.6 of the
+line. The systems after the last break are left as they fill.
+
+A page break starts a system and a page: the page before it ends there, however
 much room it has left, and the packing and shrinking above never move a system
 across it. `--system-breaks own` ignores page breaks together with system
 breaks; `--system-breaks written`, the default, follows them. A saved document

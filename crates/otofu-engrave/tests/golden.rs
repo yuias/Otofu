@@ -3805,6 +3805,103 @@ fn measure_numbers_by_page(layout: &Layout) -> Vec<Vec<Vec<u32>>> {
         .collect()
 }
 
+/// The bars of each system of `score`, its marks followed, at the full staff
+/// size.
+fn full_size_lines(font: &SmuflFont, score: &Score) -> Vec<Vec<u32>> {
+    let mut opts = options();
+    opts.system.breaks = SystemBreaks::Written;
+    let layout = engrave(score, font, &NominalText, &opts);
+    assert!(
+        layout
+            .pages
+            .iter()
+            .all(|page| page.staff_space_mm == opts.staff.space_mm),
+        "premise: the score is not shrunk"
+    );
+    measure_numbers_by_page(&layout).concat()
+}
+
+/// `narrow_measure_score` with a system break on bar `number`.
+fn broken_narrow_score(count: u32, number: u32) -> Score {
+    let mut score = narrow_measure_score(count);
+    score.parts[0].staves[0].measures[number as usize - 1].system_break = Some(Break::System);
+    score
+}
+
+#[test]
+fn an_unbroken_score_keeps_a_lone_last_bar() {
+    let font = font_or_skip!();
+    let lines = full_size_lines(&font, &narrow_measure_score(40));
+    let count = (lines[0].len() + lines[1].len()) as u32 + 1;
+    assert_eq!(
+        full_size_lines(&font, &narrow_measure_score(count)),
+        vec![lines[0].clone(), lines[1].clone(), vec![count]]
+    );
+}
+
+#[test]
+fn a_break_where_a_line_starts_changes_no_line() {
+    let font = font_or_skip!();
+    let unbroken = full_size_lines(&font, &narrow_measure_score(40));
+    assert!(unbroken.len() > 2, "premise: several lines: {unbroken:?}");
+    for line in &unbroken[1..] {
+        assert_eq!(
+            full_size_lines(&font, &broken_narrow_score(40, line[0])),
+            unbroken,
+            "break on bar {}",
+            line[0]
+        );
+    }
+}
+
+#[test]
+fn a_break_one_bar_early_changes_no_line_before_the_one_it_cuts() {
+    let font = font_or_skip!();
+    let unbroken = full_size_lines(&font, &narrow_measure_score(40));
+    for (cut, pair) in unbroken.windows(2).enumerate() {
+        let number = pair[1][0] - 1;
+        let lines = full_size_lines(&font, &broken_narrow_score(40, number));
+        assert_eq!(lines[..cut], unbroken[..cut], "break on bar {number}");
+        assert_eq!(
+            lines[cut],
+            unbroken[cut][..unbroken[cut].len() - 1],
+            "break on bar {number}"
+        );
+        assert_eq!(lines[cut + 1][0], number);
+    }
+}
+
+#[test]
+fn a_one_bar_line_before_a_break_is_evened_out_with_the_line_above() {
+    let font = font_or_skip!();
+    let unbroken = full_size_lines(&font, &narrow_measure_score(40));
+    let number = unbroken[2][1];
+    let lines = full_size_lines(&font, &broken_narrow_score(40, number));
+    assert_eq!(lines[0], unbroken[0]);
+    assert_eq!(
+        [lines[1].clone(), lines[2].clone()].concat(),
+        [&unbroken[1][..], &unbroken[2][..1]].concat()
+    );
+    assert!(
+        lines[1].len() - lines[2].len() <= 1,
+        "the two should be even, the upper the longer: {lines:?}"
+    );
+    assert_eq!(lines[3][0], number);
+}
+
+#[test]
+fn a_short_last_line_of_the_score_after_a_break_is_left_short() {
+    let font = font_or_skip!();
+    let unbroken = full_size_lines(&font, &narrow_measure_score(40));
+    let full = unbroken[1].len() as u32;
+    // Two bars, the break, then one bar more than a line holds.
+    let count = 2 + full + 1;
+    assert_eq!(
+        full_size_lines(&font, &broken_narrow_score(count, 3)),
+        vec![vec![1, 2], (3..count).collect(), vec![count]]
+    );
+}
+
 /// A page break starts a page, not only a system: bar 4 opens page 2
 /// although all six bars would otherwise share one page.
 #[test]

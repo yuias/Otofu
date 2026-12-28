@@ -8147,38 +8147,31 @@ fn marked_measures(
     marked
 }
 
-/// Fills systems with measures, breaking early wherever `forced` marks a
-/// measure index: a multi-measure rest plan breaks before itself when its
-/// first index (`MeasurePlan::index`) is forced. `silent_run` never gathers a
-/// rest across a forced index, so none falls inside a span.
-///
-/// With no forced index at all — [`SystemBreaks::Own`], or no break marked —
-/// this packs greedily, one system at a time.
-///
-/// With at least one forced index — a marked break — a forced
-/// index still always starts a system, but the measures between two such
-/// indices (or one and an end) are no longer packed greedily within that
-/// span: greedily filling every system but the last, as the single loop
-/// above does, leaves the last one however wide is left over, so a marked
-/// span that overflows a line by one measure draws that measure alone,
-/// stretched across the whole width. `balanced_segment` instead finds the
-/// fewest lines the span fits across, then picks the split points that keep
-/// those lines even, rather than the leftover.
-///
-/// The fit test measures at [`SystemStyle::least_stretch`] rather than at
-/// natural width, so a system that only fits once compressed is still packed
-/// that tightly; `system_stretches` then solves for the exact factor that
-/// draws it. At a `least_stretch` of 1.0 this is `natural_width` again, so
-/// packing is unchanged from before compression existed.
-/// Clamped the way `shrink_to_fit` clamps its `least_scale`: a saved
-/// `least_stretch` of 0 or below would let a system collapse
-/// to nothing, and one above 1 would raise the floor past the natural width
-/// it is meant to sit under, both of which a typo could still carry in from
-/// a saved document.
+/// [`SystemStyle::least_stretch`], clamped the way `shrink_to_fit` clamps its
+/// `least_scale`: a saved value of 0 or below would let a system collapse to
+/// nothing, and one above 1 would raise the floor past the natural width it is
+/// meant to sit under, both of which a typo could still carry in from a saved
+/// document.
 fn least_stretch(options: &EngraveOptions) -> f32 {
     options.system.least_stretch.clamp(0.05, 1.0)
 }
 
+/// Fills systems with measures, starting one wherever `forced` marks a measure
+/// index: a multi-measure rest plan breaks before itself when its first index
+/// (`MeasurePlan::index`) is forced. `silent_run` never gathers a rest across a
+/// forced index, so none falls inside a span.
+///
+/// The marks move as few measures as they can. A stretch between forced
+/// indices that fits one line is one line, and any other is filled as an
+/// unbroken score is, one system at a time. Only where a mark cuts the
+/// stretch's last line short are its last two lines evened out (see
+/// `balanced_segment`).
+///
+/// The fit test measures at [`SystemStyle::least_stretch`] rather than at
+/// natural width, so a system that only fits once compressed is still packed
+/// that tightly; `system_stretches` then solves for the exact factor that
+/// draws it. At a `least_stretch` of 1.0 this is `natural_width` again.
+///
 /// `width` gives the line width, before any indent, of the page a measure
 /// index stands on. A forced index starts a page whenever the width changes
 /// (see `forced_page_breaks`), so each run between forced indices, and the
@@ -8213,6 +8206,7 @@ fn break_systems(
                 indents,
                 segment_start,
                 index,
+                options.system.justify_last_from,
                 &mut systems,
             );
             segment_start = index;
@@ -8222,10 +8216,8 @@ fn break_systems(
 }
 
 /// Packs `plans[start..end]` into systems one at a time, breaking as soon as
-/// the next measure would overflow the line — the body of the old
-/// unconditional loop `break_systems` used before marked breaks needed
-/// anything else, kept verbatim (as a range within a larger `plans`) so an
-/// unmarked score never changes.
+/// the next measure would overflow the line. `base_system` counts the systems
+/// before `start`, which decides the indent of each line.
 #[allow(clippy::too_many_arguments)]
 fn greedy_fill(
     plans: &[MeasurePlan],
@@ -8262,16 +8254,17 @@ fn greedy_fill(
     systems
 }
 
-/// Fills one forced-break segment (`plans[start..end]`, a marked span that
-/// must start a system on `start` and never breaks inside it on its own).
+/// Fills one stretch between forced breaks, `plans[start..end]`, onto
+/// `systems`.
 ///
-/// A segment that already fits one line at [`SystemStyle::least_stretch`] is
-/// pushed whole, as it always was. One that does not is split into the
-/// fewest lines it can fit across — found the same way `greedy_fill` finds
-/// any line's measures, by packing as many as fit — and then re-split at
-/// whichever points among those keeping that same line count balance the
-/// lines' natural widths, rather than the greedy default of leaving whatever
-/// is left over to the last line.
+/// A stretch that fits one line at [`SystemStyle::least_stretch`], tightening
+/// a little further where only what its last measure announces is too much,
+/// is that line. Any other is filled by `greedy_fill`, and its last two lines
+/// are then divided anew where the break at `end` cut the last one short: the
+/// measure after the break would still have fitted on it, and its natural
+/// width is under `justify_last_from` of the line. The new division keeps the
+/// wider of the two at its narrowest, the upper line the longer of two equally
+/// even ones. No break cuts the score's last stretch, which stays as filled.
 #[allow(clippy::too_many_arguments)]
 fn balanced_segment(
     plans: &[MeasurePlan],
@@ -8281,167 +8274,71 @@ fn balanced_segment(
     indents: &Indents,
     start: usize,
     end: usize,
+    justify_last_from: f32,
     systems: &mut Vec<std::ops::Range<usize>>,
 ) {
     if start >= end {
         return;
     }
     let base_system = systems.len();
-    let least_whole: f32 = (start..end)
-        .map(|index| measure_width(&plans[index], spacing, least, index == start))
-        .sum();
+    let line_width = |line: std::ops::Range<usize>, stretch: f32| -> f32 {
+        line.clone()
+            .map(|index| measure_width(&plans[index], spacing, stretch, index == line.start))
+            .sum()
+    };
     let available = width - indents.of(base_system);
     let room = plans[end - 1].courtesy;
-    let fits = least_whole + room <= available
-        || least_whole <= available
-            && (start..end)
-                .map(|index| {
-                    let squeezed = least * COURTESY_SQUEEZE;
-                    measure_width(&plans[index], spacing, squeezed, index == start)
-                })
-                .sum::<f32>()
-                + room
-                <= available;
-    if fits {
+    if line_width(start..end, least) <= available
+        && line_width(start..end, least * COURTESY_SQUEEZE) + room <= available
+    {
         systems.push(start..end);
         return;
     }
 
-    let least_start: Vec<f32> = (start..end)
-        .map(|index| measure_width(&plans[index], spacing, least, true))
-        .collect();
-    let least_inline: Vec<f32> = (start..end)
-        .map(|index| measure_width(&plans[index], spacing, least, false))
-        .collect();
-    let natural_start: Vec<f32> = (start..end)
-        .map(|index| measure_width(&plans[index], spacing, 1.0, true))
-        .collect();
-    let natural_inline: Vec<f32> = (start..end)
-        .map(|index| measure_width(&plans[index], spacing, 1.0, false))
-        .collect();
-    let room: Vec<f32> = plans[start..end].iter().map(|plan| plan.courtesy).collect();
-
-    // The fewest lines the segment fits across at all — the same count
-    // `greedy_fill` would have used, found here by ignoring the natural-width
-    // cap below (an infinite one never binds).
-    let k_min = split_lines(
-        &least_start,
-        &least_inline,
-        &natural_start,
-        &natural_inline,
-        &room,
+    let mut lines = greedy_fill(
+        plans,
+        spacing,
+        least,
         width,
         indents,
+        start,
+        end,
         base_system,
-        f32::INFINITY,
-    )
-    .len()
-        - 1;
-
-    // Bisects for the smallest natural-width cap a line can still hold to
-    // and pack the segment into `k_min` lines — as `bisect_stretch` bisects
-    // for a stretch factor, keeping in `high` the last value known to still
-    // work. Below that cap some line always needs one more measure than the
-    // cap allows, forcing an extra line; at or above it, `split_lines` packs
-    // every line as full as the cap lets it, so the split settles at the
-    // heavier-first-line side of any tie, e.g. 3+2 over 2+3 for five even
-    // measures split in two.
-    let total_natural: f32 = natural_start[0] + natural_inline[1..].iter().sum::<f32>();
-    let mut low = 0.0f32;
-    let mut high = (total_natural + room.iter().copied().fold(0.0, f32::max)).max(1.0);
-    for _ in 0..40 {
-        let middle = 0.5 * (low + high);
-        let lines = split_lines(
-            &least_start,
-            &least_inline,
-            &natural_start,
-            &natural_inline,
-            &room,
-            width,
-            indents,
-            base_system,
-            middle,
-        )
-        .len()
-            - 1;
-        if lines <= k_min {
-            high = middle;
-        } else {
-            low = middle;
+    );
+    let count = lines.len();
+    if let Some(next) = plans.get(end)
+        && let [.., upper, last] = lines.as_mut_slice()
+    {
+        let (upper_system, last_system) = (base_system + count - 2, base_system + count - 1);
+        let last_room = width - indents.of(last_system);
+        let cut_short = line_width(last.clone(), least)
+            + measure_width(next, spacing, least, false)
+            + next.courtesy
+            <= last_room;
+        if cut_short && line_width(last.clone(), 1.0) < justify_last_from * last_room {
+            // A lone measure is a line however wide it is.
+            let fits = |line: std::ops::Range<usize>, system: usize| {
+                line.len() == 1
+                    || line_width(line.clone(), least) + plans[line.end - 1].courtesy
+                        <= width - indents.of(system)
+            };
+            let wider = |at: usize| {
+                let natural = |line: std::ops::Range<usize>| {
+                    line_width(line.clone(), 1.0) + plans[line.end - 1].courtesy
+                };
+                natural(upper.start..at).max(natural(at..end))
+            };
+            // Backwards, so that the first of equals has the longer upper line.
+            let split = (upper.start + 1..end)
+                .rev()
+                .filter(|&at| fits(upper.start..at, upper_system) && fits(at..end, last_system))
+                .min_by(|&a, &b| wider(a).total_cmp(&wider(b)))
+                .expect("the division greedy_fill made fits");
+            upper.end = split;
+            last.start = split;
         }
     }
-
-    let bounds = split_lines(
-        &least_start,
-        &least_inline,
-        &natural_start,
-        &natural_inline,
-        &room,
-        width,
-        indents,
-        base_system,
-        high,
-    );
-    systems.extend(
-        bounds
-            .windows(2)
-            .map(|pair| start + pair[0]..start + pair[1]),
-    );
-}
-
-/// Walks `least_start`/`least_inline` (each measure's width at
-/// [`SystemStyle::least_stretch`], as the first measure of a line or not)
-/// and `natural_start`/`natural_inline` (the same at natural width) from the
-/// first measure, ending a line at the last measure that neither overflows
-/// `width` at `least_stretch` nor pushes the line's natural width past
-/// `natural_cap`, the `room` that measure takes as a line's last included. A
-/// line keeps at least one measure, so an oversized lone measure still stands
-/// as its own line. Returns the
-/// resulting line boundaries as indices into those slices, from 0 to their
-/// length inclusive.
-#[allow(clippy::too_many_arguments)]
-fn split_lines(
-    least_start: &[f32],
-    least_inline: &[f32],
-    natural_start: &[f32],
-    natural_inline: &[f32],
-    room: &[f32],
-    width: f32,
-    indents: &Indents,
-    base_system: usize,
-    natural_cap: f32,
-) -> Vec<usize> {
-    let n = least_start.len();
-    let mut bounds = vec![0usize];
-    let mut line_start = 0usize;
-    while line_start < n {
-        let available = width - indents.of(base_system + bounds.len() - 1);
-        let mut least_used = 0.0f32;
-        let mut natural_used = 0.0f32;
-        let mut line_end = line_start + 1;
-        for index in line_start..n {
-            let at_start = index == line_start;
-            least_used += if at_start {
-                least_start[index]
-            } else {
-                least_inline[index]
-            };
-            natural_used += if at_start {
-                natural_start[index]
-            } else {
-                natural_inline[index]
-            };
-            if !at_start && (least_used > available || natural_used > natural_cap) {
-                break;
-            }
-            if least_used + room[index] <= available && natural_used + room[index] <= natural_cap {
-                line_end = index + 1;
-            }
-        }
-        bounds.push(line_end);
-        line_start = line_end;
-    }
-    bounds
+    systems.extend(lines);
 }
 
 /// Bisects `total`, a monotonic but not linear function of its argument —
@@ -22887,7 +22784,17 @@ mod tests {
             rest: 0.0,
         };
         let mut systems = Vec::new();
-        balanced_segment(&plans, &spacing, 0.65, 112.0, &indents, 0, 3, &mut systems);
+        balanced_segment(
+            &plans,
+            &spacing,
+            0.65,
+            112.0,
+            &indents,
+            0,
+            3,
+            0.6,
+            &mut systems,
+        );
         assert_eq!(systems, vec![0..1, 1..3]);
     }
 
@@ -22926,8 +22833,78 @@ mod tests {
             rest: 0.0,
         };
         let mut systems = Vec::new();
-        balanced_segment(&plans, &spacing, 0.65, 112.0, &indents, 0, 3, &mut systems);
+        balanced_segment(
+            &plans,
+            &spacing,
+            0.65,
+            112.0,
+            &indents,
+            0,
+            3,
+            0.6,
+            &mut systems,
+        );
         assert_eq!(systems, vec![0..1, 1..2, 2..3]);
+    }
+
+    #[test]
+    fn a_short_line_the_next_bar_could_not_join_stays_short() {
+        // The last bar of the stretch stands alone on a line, and the bar
+        // after the break is too wide to have joined it anyway.
+        let plans = vec![
+            fixed_width_plan(0, 60.0),
+            fixed_width_plan(1, 30.0),
+            fixed_width_plan(2, 30.0),
+            fixed_width_plan(3, 95.0),
+        ];
+        let spacing = Spacing::default();
+        let indents = Indents {
+            first: 0.0,
+            rest: 0.0,
+        };
+        let mut systems = Vec::new();
+        balanced_segment(
+            &plans,
+            &spacing,
+            1.0,
+            100.0,
+            &indents,
+            0,
+            3,
+            0.6,
+            &mut systems,
+        );
+        assert_eq!(systems, vec![0..2, 2..3]);
+    }
+
+    #[test]
+    fn a_line_after_the_first_system_is_short_of_its_own_width() {
+        // The first system is indented, the one under it is not: the bar after
+        // the break would have joined the last line only at the latter's width.
+        let plans = vec![
+            fixed_width_plan(0, 30.0),
+            fixed_width_plan(1, 30.0),
+            fixed_width_plan(2, 20.0),
+            fixed_width_plan(3, 70.0),
+        ];
+        let spacing = Spacing::default();
+        let indents = Indents {
+            first: 40.0,
+            rest: 0.0,
+        };
+        let mut systems = Vec::new();
+        balanced_segment(
+            &plans,
+            &spacing,
+            1.0,
+            100.0,
+            &indents,
+            0,
+            3,
+            0.6,
+            &mut systems,
+        );
+        assert_eq!(systems, vec![0..1, 1..3]);
     }
 
     #[test]
@@ -24271,6 +24248,7 @@ mod tests {
             &indents,
             0,
             2,
+            0.6,
             &mut balanced,
         );
         assert_eq!(balanced, vec![0..1, 1..2]);
@@ -24304,6 +24282,7 @@ mod tests {
                 &indents,
                 0,
                 2,
+                0.6,
                 &mut systems,
             );
             systems.len()
