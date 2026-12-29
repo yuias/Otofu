@@ -1,12 +1,14 @@
 use otofu_model::{
     Articulation, Barline, BreathShape, CaesuraShape, Chord, Clef, Direction, DirectionKind,
-    Duration, Event, Grace, Hairpin, Id, Measure, NotePlacement, NoteValue, Part, Pitch, Rest,
-    Score, Spanner, SpannerKind, Staff, Step, Voice,
+    Duration, Event, Grace, Hairpin, Id, Measure, NotePlacement, NoteValue, NoteheadShape, Part,
+    Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, Voice,
 };
 use otofu_playback::{Key, PPQ, Performance, Tick, perform, played_order, sound_of};
 
 use Articulation::{
-    Accent, BreathMark, Caesura, DownBow, Marcato, Staccatissimo, Staccato, Tenuto, UpBow,
+    Accent, BreathMark, Caesura, DoubleTongue, DownBow, Fingernails, HalfStopped, Harmonic,
+    Marcato, Open, OpenString, SnapPizzicato, SoftAccent, Spiccato, Staccatissimo, Staccato,
+    Stopped, Stress, Tenuto, ThumbPosition, TripleTongue, Unstress, UpBow,
 };
 
 const Q: Tick = PPQ;
@@ -769,5 +771,175 @@ fn many_separate_slurs_cost_no_more_than_their_chords() {
     assert_eq!(found.len(), count * 4);
     for bar in found.chunks(4) {
         assert_eq!(bar, [Q, Q, Q, PLAIN]);
+    }
+}
+
+/// A quarter note of the drum drawn on the top space, where the hi-hat is.
+fn hat(head: NoteheadShape, sound: Option<u8>, marks: &[Articulation]) -> Chord {
+    let mut chord = chord(marks);
+    chord.notes[0].placement = NotePlacement::Unpitched {
+        display: Some((Step::G, 5)),
+        sound,
+    };
+    chord.notes[0].head = head;
+    chord
+}
+
+fn drum_bar(chords: Vec<Chord>) -> Score {
+    let mut measure = bar(vec![chords.into_iter().map(Event::Chord).collect()]);
+    measure.attributes.clef = Some(Clef::PERCUSSION);
+    one_staff(vec![measure])
+}
+
+fn keys(performance: &Performance) -> Vec<Key> {
+    performance.notes.iter().map(|note| note.key).collect()
+}
+
+const CLOSED: Key = Key::Drum(42);
+const OPENED: Key = Key::Drum(46);
+
+#[test]
+fn playing_marks_spiccato_is_as_short_as_staccato() {
+    let performance = play(&bar_of(&[
+        &[Spiccato],
+        &[Spiccato, Tenuto],
+        &[Spiccato, Staccatissimo],
+        &[Spiccato, Accent],
+    ]));
+    assert_eq!(lengths(&performance), [DOTTED, BETWEEN, SHORT, DOTTED]);
+    assert_eq!(velocities(&performance), [80, 80, 80, 95]);
+
+    // Under a slur, as a staccato is.
+    let mut score = bar_of(&[&[Spiccato], &[Spiccato]]);
+    slur_at(&mut score, (0, 0), (0, 2));
+    assert_eq!(lengths(&play(&score))[..2], [BETWEEN, BETWEEN]);
+}
+
+#[test]
+fn playing_marks_soft_accent_and_stress_add_to_the_strength() {
+    let performance = play(&bar_of(&[&[SoftAccent], &[Stress], &[SoftAccent, Stress]]));
+    assert_eq!(velocities(&performance), [88, 88, 88, 80]);
+    assert_eq!(lengths(&performance), [PLAIN; 4]);
+
+    // The strongest of several counts.
+    let performance = play(&bar_of(&[
+        &[Stress, Accent],
+        &[SoftAccent, Marcato],
+        &[Stress, Staccato],
+    ]));
+    assert_eq!(velocities(&performance)[..3], [95, 105, 88]);
+    assert_eq!(lengths(&performance)[2], DOTTED);
+
+    let mut score = bar_of(&[&[Stress]]);
+    direct(&mut score, 0, DirectionKind::Dynamic("ffff".into()));
+    assert_eq!(velocities(&play(&score))[0], 127);
+}
+
+#[test]
+fn playing_marks_open_and_close_the_hi_hat() {
+    use NoteheadShape::{CircleX, X};
+
+    // Read off the head, and as the note states it.
+    for (closed, open) in [(None, None), (Some(42), Some(46))] {
+        let score = drum_bar(vec![
+            hat(X, closed, &[Open]),
+            hat(X, closed, &[HalfStopped]),
+            hat(X, closed, &[Stopped]),
+            hat(X, closed, &[]),
+        ]);
+        assert_eq!(keys(&play(&score)), [OPENED, OPENED, CLOSED, CLOSED]);
+        let score = drum_bar(vec![
+            hat(CircleX, open, &[Stopped]),
+            hat(CircleX, open, &[Open]),
+            hat(CircleX, open, &[HalfStopped]),
+            // Both signs, as only a file has them: the key changes once.
+            hat(CircleX, open, &[Stopped, Open]),
+        ]);
+        assert_eq!(keys(&play(&score)), [CLOSED, OPENED, OPENED, CLOSED]);
+        // A click sounds what playback does.
+        let first = id(&score, 0, 0);
+        let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+            panic!("not a chord");
+        };
+        assert_eq!(chord.id, first);
+        assert_eq!(
+            sound_of(&score, chord.notes[0].id).map(|(_, key)| key),
+            Some(CLOSED)
+        );
+    }
+
+    // A pitched note on a drum staff is the drum at its place: under the
+    // percussion clef, A4 stands on the top space.
+    let mut struck = chord(&[Open]);
+    struck.notes[0] = otofu_model::Note::new(Pitch::new(Step::A, 0, 4));
+    struck.notes[0].head = X;
+    assert_eq!(keys(&play(&drum_bar(vec![struck]))), [OPENED]);
+
+    // The marks are the chord's, not its grace notes'.
+    let mut flam = hat(X, None, &[Open]);
+    flam.graces = vec![Grace::single(Pitch::new(Step::A, 0, 4), NoteValue::Eighth)];
+    flam.graces[0].notes[0] = hat(X, None, &[]).notes.remove(0);
+    let score = drum_bar(vec![flam]);
+    assert_eq!(keys(&play(&score)), [CLOSED, OPENED]);
+    let grace = chord_at(&score, 0, 0, 0, 0).graces[0].notes[0].id;
+    assert_eq!(sound_of(&score, grace).map(|(_, key)| key), Some(CLOSED));
+
+    // Cut at a barline, the mark stays on the first piece; the tie holds.
+    let tied = |marks: &[Articulation]| {
+        let measure = |marks: &[Articulation]| {
+            bar(vec![vec![
+                Event::Chord(hat(X, None, marks)),
+                rest(quarter()),
+                rest(half()),
+            ]])
+        };
+        let mut score = drum_bar(Vec::new());
+        score.parts[0].staves[0].measures = vec![measure(marks), measure(&[])];
+        score.parts[0].staves[0].measures[0].attributes.clef = Some(Clef::PERCUSSION);
+        score.assign_ids();
+        let (from, to) = (note_id(&score, 0, 0), note_id(&score, 1, 0));
+        tie(&mut score, from, to);
+        keys(&play(&score))
+    };
+    assert_eq!(tied(&[Open]), [OPENED]);
+    assert_eq!(tied(&[]), [CLOSED]);
+
+    // Neither a snare nor a pitched note of the same number changes.
+    let mut snare = chord(&[Open]);
+    snare.notes[0].placement = NotePlacement::Unpitched {
+        display: Some((Step::C, 5)),
+        sound: Some(38),
+    };
+    assert_eq!(keys(&play(&drum_bar(vec![snare]))), [Key::Drum(38)]);
+    let pitched = |alter, octave, marks: &[Articulation]| {
+        let mut chord = chord(marks);
+        chord.notes[0] = otofu_model::Note::new(Pitch::new(Step::F, alter, octave));
+        keys(&play(&one_staff(vec![bar(vec![vec![Event::Chord(
+            chord,
+        )]])])))
+    };
+    assert_eq!(pitched(1, 2, &[Open]), [Key::Pitch(42)]);
+    assert_eq!(pitched(1, 2, &[HalfStopped]), [Key::Pitch(42)]);
+}
+
+#[test]
+fn playing_marks_of_technique_are_silent() {
+    let marks = [
+        Harmonic,
+        OpenString,
+        ThumbPosition,
+        SnapPizzicato,
+        Fingernails,
+        DoubleTongue,
+        TripleTongue,
+        Unstress,
+        // On a pitched note these three are a brass player's, with no sound.
+        Stopped,
+        HalfStopped,
+        Open,
+    ];
+    let plain = play(&bar_of(&[]));
+    for mark in marks {
+        assert_eq!(play(&bar_of(&[&[mark]])).notes, plain.notes, "{mark:?}");
     }
 }

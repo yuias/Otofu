@@ -312,12 +312,19 @@ error output, and no note tries the device again for five seconds.
   its length, so that a repeated note is heard again and a note at the end of a
   bar stops before the barline. Staccato is 50 %, staccatissimo 25 %, tenuto
   100 %, and a staccato with a tenuto (which includes MusicXML's
-  "detached-legato") 75 %; the shortest staccato mark counts. A breath mark
-  shortens the note it stands on to 75 %, or to the length its other marks give
-  if that is shorter. Accent and marcato lengthen nothing; they add 15 and 25 to
-  the strength, which stays at 127 or less, and together count as the marcato
-  alone. The accent comes on top of the dynamic, a hairpin, and the raise of
-  `sf` or `fp`.
+  "detached-legato") 75 %; the shortest staccato mark counts, and a spiccato
+  is as short as a staccato. A breath mark shortens the note it stands on to
+  75 %, or to the length its other marks give if that is shorter. Accent and
+  marcato lengthen nothing; they add 15 and 25 to the strength, and a soft
+  accent or a stress adds 8. The strength stays at 127 or less, and of several
+  such marks only the strongest counts. The accent comes on top of the dynamic,
+  a hairpin, and the raise of `sf` or `fp`.
+  - On a hi-hat of a drum part, "open" and "half-stopped" sound a closed one as
+    the open hi-hat, and "stopped" (the plus) sounds an open one as the closed.
+  - The other playing marks are silent: harmonic, open string, thumb position,
+    snap pizzicato, fingernails, double and triple tongue, unstress, and open,
+    half-stopped and stopped on anything else. General MIDI has no such sound
+    on a part's instrument, and a harmonic is written where it sounds.
   - A slur holds the notes of the voice its first chord is in, from that chord
     up to but not including its last, to their written end (100 %); a staccato
     there is 75 % (portato). Its last chord is not under it, so it ends early,
@@ -329,10 +336,10 @@ error output, and no note tries the device again for five seconds.
     reads it; one whose end is not a chord of the part is not played.
   - A tied note ends as its last note does, taking that note's marks for its
     own length (staccato on a tied-to quarter note shortens that quarter),
-    and has the accent of its first. A note with a tie that is not played, as
-    over a repeat, sounds by its own marks.
-  - Grace notes keep their length and take no accent. Drums follow the same
-    marks. No note is shorter than a tick.
+    and has the accent and the hi-hat of its first. A note with a tie that is
+    not played, as over a repeat, sounds by its own marks.
+  - Grace notes keep their length, take no accent and are not opened or
+    closed. Drums follow the same marks. No note is shorter than a tick.
 - The sustain pedal, for the whole part: it holds the notes that end while it
   is down until it comes up, and no note's length changes. A down goes down, an
   up comes up, and a change comes up and goes down again 30 ticks later (4 ms at

@@ -13,6 +13,10 @@ use crate::{Key, PPQ, PlayedBar, PlayedNote, Tick};
 /// What one grace chord lasts, at most: a 32nd note.
 const GRACE: Tick = PPQ / 8;
 
+/// The General MIDI drum keys of the hi-hat struck with sticks.
+const CLOSED_HI_HAT: u8 = 42;
+const OPEN_HI_HAT: u8 = 46;
+
 /// What a chord's marks do to its notes.
 #[derive(Clone, Copy)]
 struct Marks {
@@ -20,18 +24,22 @@ struct Marks {
     length: u64,
     /// Added to the velocity.
     accent: u8,
+    /// Sounds a closed hi-hat as the open one.
+    opens: bool,
+    /// Sounds an open hi-hat as the closed one.
+    closes: bool,
 }
 
 impl Marks {
-    /// Staccato and staccatissimo shorten; tenuto or a slur holds a note to its
-    /// written end; both together are in between, as a staccato under a slur
-    /// is. A breath mark ends the note early, whatever else it has.
+    /// Staccato, spiccato and staccatissimo shorten; tenuto or a slur holds a
+    /// note to its written end; both together are in between, as a staccato
+    /// under a slur is. A breath mark ends the note early, whatever else it has.
     fn of(chord: &Chord, slurred: bool) -> Self {
         let has = |wanted: fn(&Articulation) -> bool| chord.articulations.iter().any(wanted);
         let held = slurred || has(|mark| *mark == Articulation::Tenuto);
         let mut length = if has(|mark| *mark == Articulation::Staccatissimo) {
             25
-        } else if has(|mark| *mark == Articulation::Staccato) {
+        } else if has(|mark| matches!(mark, Articulation::Staccato | Articulation::Spiccato)) {
             if held { 75 } else { 50 }
         } else if held {
             100
@@ -45,10 +53,30 @@ impl Marks {
             25
         } else if has(|mark| *mark == Articulation::Accent) {
             15
+        } else if has(|mark| matches!(mark, Articulation::SoftAccent | Articulation::Stress)) {
+            8
         } else {
             0
         };
-        Self { length, accent }
+        let opens = has(|mark| matches!(mark, Articulation::Open | Articulation::HalfStopped));
+        let closes = has(|mark| *mark == Articulation::Stopped);
+        Self {
+            length,
+            accent,
+            opens,
+            closes,
+        }
+    }
+
+    /// What a note of `key` is struck as. The open and closed hi-hat are two
+    /// General MIDI drums, so the player's signs for them change the key; no
+    /// other sound has a key of its own to change to.
+    fn strikes(&self, key: Key) -> Key {
+        match key {
+            Key::Drum(CLOSED_HI_HAT) if self.opens => Key::Drum(OPEN_HI_HAT),
+            Key::Drum(OPEN_HI_HAT) if self.closes => Key::Drum(CLOSED_HI_HAT),
+            key => key,
+        }
     }
 
     /// Where a note from `from` to `to` ends. At least one tick sounds, and
@@ -141,6 +169,10 @@ fn slurs_of(part: &Part, starts: &[Tick]) -> Slurs {
 /// A sounding note of one played bar, as it is before ties join notes.
 struct Sounding {
     note: PlayedNote,
+    /// The key it is played on. `note` has the key as written until ties are
+    /// joined: a note cut at a barline keeps its marks on the first piece, and
+    /// must still be joined to the rest.
+    struck: Key,
     bar: usize,
     /// Joined to the note that a tie leads from.
     joined: bool,
@@ -416,6 +448,11 @@ pub(crate) fn played_notes(
                                 start: from,
                                 length,
                             },
+                            // Marks are the main chord's, not its graces'.
+                            struck: match note.grace {
+                                Some(_) => note.key,
+                                None => note.marks.strikes(note.key),
+                            },
                             bar,
                             joined: false,
                         });
@@ -431,7 +468,10 @@ pub(crate) fn played_notes(
     sounding
         .into_iter()
         .filter(|sounding| !sounding.joined)
-        .map(|sounding| sounding.note)
+        .map(|sounding| PlayedNote {
+            key: sounding.struck,
+            ..sounding.note
+        })
         .collect()
 }
 
@@ -616,6 +656,7 @@ pub fn sound_of(score: &Score, id: Id) -> Option<(usize, Key)> {
     if chord.cue && !chord.cue_sounds {
         return None;
     }
+    let is_grace = grace.is_some();
     let note = match grace {
         Some(grace) => chord.graces[grace].notes.get(nth)?,
         None => chord.notes.get(nth)?,
@@ -623,7 +664,10 @@ pub fn sound_of(score: &Score, id: Id) -> Option<(usize, Key)> {
     let clef = clef_at(entering, &changes, onset);
     let part = &score.parts[at.part];
     let transpose = part.transpose_at(at.measure);
-    let (key, raised) = note_key(score, at.part, note, clef, transpose, &mut Drums::new())?;
+    let (mut key, raised) = note_key(score, at.part, note, clef, transpose, &mut Drums::new())?;
+    if !is_grace {
+        key = Marks::of(chord, false).strikes(key);
+    }
     // The seats are worked out only where the part's first may not do, since
     // that reads every note.
     let seat = if raised || part.switch_at(at.measure).is_some() {
