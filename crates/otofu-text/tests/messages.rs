@@ -1,6 +1,7 @@
 //! What a script with a slip in it is told.
 
 use otofu_model::Score;
+use otofu_text::form::ARTICULATIONS;
 use otofu_text::from_text;
 
 fn built(text: &str) -> Score {
@@ -572,4 +573,50 @@ fn quarter_token_spelt_otherwise_is_put_right() {
         said[0].contains("Cn^4~ is followed by Dbv4; a tie holds one pitch: write Cn^4"),
         "{said:?}"
     );
+}
+
+#[test]
+fn playing_marks_refuse_an_end_and_a_value() {
+    for (name, _) in ARTICULATIONS {
+        note(
+            &format!("C4/1!{name}-end"),
+            &format!("!{name} has no -end; only hairpins, pedals and octave lines do"),
+        );
+        note(
+            &format!("C4/1!{name}=3"),
+            &format!("!{name} takes no value"),
+        );
+    }
+    // A rest and a grace note hold none.
+    note(
+        "r/1!harmonic",
+        "a rest takes no tie, slur, articulation, ornament, finger or staff",
+    );
+    note(
+        "grace{D5/8!stopped} C5/1",
+        "a grace note takes ~ ( ) and !staff= alone",
+    );
+}
+
+#[test]
+fn playing_marks_under_another_name_are_answered_with_their_own() {
+    for (written, name) in [
+        ("spicc", "spiccato"),
+        ("softaccent", "soft-accent"),
+        ("harm", "harmonic"),
+        ("harmonics", "harmonic"),
+        ("flageolet", "harmonic"),
+        ("openstring", "open-string"),
+        ("thumb", "thumb-position"),
+        ("snap", "snap-pizzicato"),
+        ("snap-pizz", "snap-pizzicato"),
+        ("bartok", "snap-pizzicato"),
+        ("fingernail", "fingernails"),
+        ("nail", "fingernails"),
+        ("plus", "stopped"),
+        ("half-stopped", "half-muted"),
+        ("half-open", "half-muted"),
+    ] {
+        note(&format!("C4/1!{written}"), &format!("the mark is !{name}"));
+    }
 }

@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use otofu_model::{
-    Accidental, Barline, Clef, Event, Instrument, Key, Part, Score, SpannerKind, Transpose,
+    Accidental, Articulation, Barline, Clef, Event, Instrument, Key, Part, Score, SpannerKind,
+    Transpose,
 };
 use otofu_text::{Finding, from_text, show};
 
@@ -937,4 +938,61 @@ fn quarter_token_is_not_taken_for_anything_else() {
     assert_eq!(alters(0), [-3, -4, -3, -1]);
     assert_eq!(alters(1), [-3, -4]);
     assert!(shown(&score).contains("\nD: bd/4 bell bd/2"));
+}
+
+/// The marks of each chord and rest of a voice, bar after bar.
+fn marks(score: &Score, part: usize, staff: usize, voice: usize) -> Vec<Vec<Articulation>> {
+    score.parts[part].staves[staff]
+        .measures
+        .iter()
+        .filter_map(|measure| measure.voices.get(voice))
+        .flat_map(|voice| &voice.events)
+        .map(|event| match event {
+            Event::Chord(chord) => chord.articulations.clone(),
+            Event::Rest(_) => Vec::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn playing_marks_build_and_show_the_same() {
+    use Articulation as A;
+    // Stems up and down, a chord, several marks on a note in an order that is
+    // not the table's, two voices, a part that transposes, a drum staff and a
+    // note tied over the barline.
+    round_trips(
+        "part Vn clefs=treble\n\
+         part Hn clefs=treble sounds=-P5\n\
+         part D clefs=percussion\n\
+         bar 1 key=C time=4/4\n\
+         Vn: C4/4!harmonic C5!open-string [C4 E4 G4]!thumb-position C6!snap-pizzicato\n\
+         Vnv2: A3/2!fingernails!down-bow B3~!stress!unstress\n\
+         Hn: C5/4!stopped!accent D5!half-muted E5!open F5~!open!harmonic!staccato\n\
+         D: hh/4!stopped hh!half-muted hh!open sn!double-tongue\n\
+         bar 2 line=final\n\
+         Vn: G4/4!triple-tongue G4!spiccato G4!soft-accent!tenuto G4!up-bow!harmonic\n\
+         Vnv2: B3/1\n\
+         Hn: F5/1!stopped\n\
+         D: sn/1\n",
+    );
+    let score = built(
+        "part P\nbar 1 time=4/4\n\
+         P: C5/4!harmonic!open-string!thumb-position D5!snap-pizzicato!fingernails!stopped \
+         E5!half-muted!open!double-tongue F5!triple-tongue!spiccato!soft-accent!stress!unstress\n",
+    );
+    assert_eq!(
+        marks(&score, 0, 0, 0),
+        [
+            vec![A::Harmonic, A::OpenString, A::ThumbPosition],
+            vec![A::SnapPizzicato, A::Fingernails, A::Stopped],
+            vec![A::HalfStopped, A::Open, A::DoubleTongue],
+            vec![
+                A::TripleTongue,
+                A::Spiccato,
+                A::SoftAccent,
+                A::Stress,
+                A::Unstress
+            ],
+        ]
+    );
 }

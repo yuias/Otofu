@@ -5,8 +5,8 @@ use std::path::Path;
 use otofu_document::Document;
 use otofu_font::SmuflFont;
 use otofu_model::{
-    Accidental, Event, GlissandoLine, Id, Instrument, InstrumentSwitch, Measure, Pitch, Score,
-    Spanner, SpannerKind, StemDirection, Step,
+    Accidental, Articulation, Event, GlissandoLine, Id, Instrument, InstrumentSwitch, Measure,
+    Pitch, Score, Spanner, SpannerKind, StemDirection, Step,
 };
 use otofu_text::form::{self, Body, Statement, Token};
 use otofu_text::{Finding, Outcome, check, edit_text, from_text, show};
@@ -1817,4 +1817,48 @@ fn quarter_token_stays_through_a_transposition_and_a_new_key() {
     let keyed = edited(&before, "bar 1 key=D\n").document;
     assert_eq!(lines(&keyed, 0)[0], "P1: Cq#4/4 Dn^4 Eqb4 Fq#4");
     takes_its_own_text(&keyed);
+}
+
+#[test]
+fn playing_marks_are_put_on_and_taken_off_by_an_edit() {
+    font_or_skip!();
+    let before =
+        built("part P1\nbar 1 time=4/4\nP1: C5/4 D5 [C4 E4] G4!staccato\nbar 2\nP1: C5/1\n");
+    let plain = lines(&before, 0);
+    for (name, mark) in form::ARTICULATIONS {
+        if mark.follows_the_note() || name == "staccato" {
+            continue;
+        }
+        let script = format!("bar 1\nP1: C5/4!{name} D5 [C4 E4]!{name} G4!staccato!{name}\n");
+        let marked = edited(&before, &script);
+        let held: Vec<Vec<Articulation>> = marked.document.score.parts[0].staves[0].measures[0]
+            .voices[0]
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Chord(chord) => Some(chord.articulations.clone()),
+                Event::Rest(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            held,
+            [
+                vec![mark],
+                Vec::new(),
+                vec![mark],
+                vec![Articulation::Staccato, mark]
+            ],
+            "{script}"
+        );
+        let own = shown(&marked.document);
+        let again = edited(&marked.document, &own);
+        assert!(again.changed.is_empty(), "{own}");
+        assert_eq!(again.document.to_file(), marked.document.to_file(), "{own}");
+        let off = edited(&marked.document, &format!("bar 1\n{}\n", plain[0]));
+        assert_eq!(lines(&off.document, 0), plain, "{name}");
+        // Notes replaced take their marks with them: the form writes each one,
+        // so none is something it has no words for.
+        let replaced = edited(&marked.document, "bar 1\nP1: r/1\n");
+        assert_eq!(said(&replaced.notes), "", "{name}");
+    }
 }

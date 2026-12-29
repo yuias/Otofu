@@ -1,10 +1,10 @@
 //! What `show` writes for a score.
 
 use otofu_model::{
-    Barline, Beats, Chord, ChordKind, Clef, Direction, DirectionKind, Duration, Event, Grace,
-    Hairpin, Harmony, HarmonyNote, Instrument, InstrumentSwitch, Key, Lyric, LyricAlign, Measure,
-    Note, NotePlacement, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step,
-    Syllabic, TimeSignature, Transpose, TupletRatio, Voice,
+    Articulation, Barline, Beats, BreathShape, Chord, ChordKind, Clef, Direction, DirectionKind,
+    Duration, Event, Grace, Hairpin, Harmony, HarmonyNote, Instrument, InstrumentSwitch, Key,
+    Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue, Part, Pitch, Rest, Score, Spanner,
+    SpannerKind, Staff, Step, Syllabic, TimeSignature, Transpose, TupletRatio, Voice,
 };
 use otofu_session::parts::played;
 use otofu_text::form::{PartItem, instruments};
@@ -804,4 +804,34 @@ fn quarter_token_without_a_printed_sign_is_shown_in_the_scores_form() {
     // Where the page prints both, the default form.
     let both = from_text("part P1\nbar 1 time=4/4\nP1: Cq#5/4 Dn^5 Cn^5 Dn^5\n").expect("sound");
     assert_eq!(bars(&both)[1], "P1: Cq#5/4 Dn^5 Cq#5 Dq#5");
+}
+
+#[test]
+fn playing_marks_are_shown_in_the_order_the_document_holds() {
+    let mut marked = chord(Step::C, 0, 5, NoteValue::Half);
+    marked.articulations = vec![
+        Articulation::TripleTongue,
+        Articulation::Staccato,
+        Articulation::Harmonic,
+        Articulation::HalfStopped,
+    ];
+    // A cue note keeps its marks, though the form cannot say it is small.
+    let mut cue = chord(Step::D, 0, 5, NoteValue::Half);
+    cue.cue = true;
+    cue.articulations = vec![
+        Articulation::Open,
+        Articulation::BreathMark(BreathShape::Tick),
+    ];
+    let score = score(vec![vec![measure(vec![
+        Event::Chord(marked),
+        Event::Chord(cue),
+    ])]]);
+    assert_eq!(
+        bars(&score),
+        [
+            "bar 1 key=C time=4/4 line=regular",
+            "P1: C5/2!triple-tongue!staccato!harmonic!half-muted D5!open",
+            "% P1 also has: a breath mark of another shape, cue notes",
+        ]
+    );
 }
