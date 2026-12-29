@@ -1659,3 +1659,162 @@ fn switch_line_refusals_of_an_edit() {
         assert!(findings[0].line.is_some(), "{script}");
     }
 }
+
+/// Both forms, a reminder in brackets and one without, ties over a barline,
+/// graces, a chord, two voices and a transposing part.
+const QUARTERS: &str = "part P1\npart P2 sounds=-M2\nbar 1 time=4/4\n\
+                        P1: Cq#5/4 Cq#5 Dn^5= grace{Env5/8} Dn^5?/4\nP1v2: Abv4/1\n\
+                        P2: [Fqb4 A#^4]/1~\nbar 2\nP1: Cn^5/4 Cq#5 F#v5/2\n\
+                        P2: [Fqb4 A#^4]/1\n";
+
+/// The printed signs of the first voice of a bar of the first part, graces
+/// first, each with whether it is in brackets.
+fn printed(document: &Document, bar: usize) -> Vec<(Option<Accidental>, bool)> {
+    document.score.parts[0].staves[0].measures[bar].voices[0]
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord),
+            Event::Rest(_) => None,
+        })
+        .flat_map(|chord| {
+            let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+            graces.chain(&chord.notes)
+        })
+        .map(|note| (note.accidental, note.accidental_parentheses))
+        .collect()
+}
+
+/// That each bar of `document`, sent back whole and line by line as `show`
+/// writes it, leaves the file as it is.
+fn takes_its_own_text(document: &Document) {
+    let bytes = document.to_file();
+    for bar in 0..document.score.measure_count() {
+        let whole = lines(document, bar);
+        let line = format!("bar {}", bar + 1);
+        let alone = whole.iter().map(|held| format!("{line}\n{held}\n"));
+        for script in std::iter::once(format!("{line}\n{}\n", whole.join("\n"))).chain(alone) {
+            let outcome = edited(document, &script);
+            assert!(outcome.changed.is_empty(), "{script}");
+            assert_eq!(outcome.document.to_file(), bytes, "{script}");
+        }
+    }
+}
+
+#[test]
+fn quarter_token_unchanged_changes_nothing() {
+    font_or_skip!();
+    let before = built(QUARTERS);
+    takes_its_own_text(&before);
+
+    // Signs that are missing, or that do not spell their notes, stay so.
+    let mut score = before.score.clone();
+    let mut wrong = [
+        None,
+        Some(Accidental::Natural),
+        Some(Accidental::QuarterFlat),
+    ]
+    .into_iter()
+    .cycle();
+    for voice in &mut score.parts[0].staves[0].measures[0].voices {
+        for event in &mut voice.events {
+            if let Event::Chord(chord) = event {
+                for note in &mut chord.notes {
+                    note.accidental = wrong.next().expect("they go round");
+                    note.accidental_parentheses = false;
+                }
+            }
+        }
+    }
+    takes_its_own_text(&document(score));
+}
+
+#[test]
+fn quarter_token_written_prints_only_the_signs_needed() {
+    font_or_skip!();
+    let before = built("part P1\nbar 1 time=4/4\nP1: C4/1\n");
+    let after = edited(
+        &before,
+        "bar 1\nP1: Cn^4/4 Cn^4 grace{Cn^4/8} Cn^4/4 [Cn^4 Dbv4]/4\n",
+    )
+    .document;
+    let up = (Some(Accidental::NaturalUp), false);
+    let down = (Some(Accidental::FlatDown), false);
+    let none = (None, false);
+    assert_eq!(printed(&after, 0), [up, none, none, none, none, down]);
+
+    // The same through a note that is kept, as its grace is.
+    let graced = edited(
+        &after,
+        "bar 1\nP1: Cn^4/4 Cn^4 grace{Cn^4/8} Cn^4/4 grace{Dbv4/8 Dbv4} [Cn^4 Dbv4]/4\n",
+    )
+    .document;
+    assert_eq!(
+        printed(&graced, 0),
+        [up, none, none, none, down, none, none, none]
+    );
+}
+
+#[test]
+fn quarter_token_of_a_kept_note_changes_its_sign() {
+    font_or_skip!();
+    let before = built(QUARTERS);
+    // A printed sign takes the one named.
+    let script = "bar 2\nP1: Cq#5/4 Cq#5 F#v5/2\n";
+    let after = edited(&before, script).document;
+    assert_eq!(
+        printed(&after, 1)[0],
+        (Some(Accidental::QuarterSharp), false)
+    );
+    // Where none is printed, the other name changes nothing.
+    let outcome = edited(&before, "bar 2\nP1: Cn^5/4 Cn^5 F#v5/2\n");
+    assert!(outcome.changed.is_empty(), "{}", shown(&outcome.document));
+}
+
+#[test]
+fn quarter_token_keeps_its_arrow_under_a_reminder() {
+    font_or_skip!();
+    // Both forms are printed, so a sign written anew would be the default.
+    let before = built("part P1\nbar 1 time=4/4\nP1: Cn^4/4 Cn^4 Dq#4/2\n");
+    for (mark, brackets) in [("?", true), ("=", false)] {
+        let script = format!("bar 1\nP1: Cn^4/4 Cn^4{mark} Dq#4/2\n");
+        let asked = edited(&before, &script).document;
+        let arrow = Some(Accidental::NaturalUp);
+        assert_eq!(printed(&asked, 0)[1], (arrow, brackets));
+
+        let first = format!("bar 1\nP1: Cn^4{mark}/4 Cn^4 Dq#4/2\n");
+        let asked = edited(&before, &first).document;
+        assert_eq!(printed(&asked, 0)[0], (arrow, brackets));
+        let back = edited(&asked, "bar 1\nP1: Cn^4/4 Cn^4 Dq#4/2\n").document;
+        assert_eq!(printed(&back, 0), printed(&before, 0));
+    }
+}
+
+#[test]
+fn quarter_token_without_a_sign_gets_one_when_the_bar_stops_saying_it() {
+    font_or_skip!();
+    let before = built("part P1\nbar 1 time=4/4\nP1: Cn^4/4 Cn^4 C4/2\n");
+    assert_eq!(lines(&before, 0)[0], "P1: Cn^4/4 Cn^4 C4/2");
+    let after = edited(&before, "bar 1\nP1: C4/4 Cn^4 C4/2\n").document;
+    let none = (None, false);
+    assert_eq!(
+        printed(&after, 0),
+        [
+            none,
+            (Some(Accidental::NaturalUp), false),
+            (Some(Accidental::Natural), false),
+        ]
+    );
+}
+
+#[test]
+fn quarter_token_stays_through_a_transposition_and_a_new_key() {
+    font_or_skip!();
+    let before = built("part P1\nbar 1 time=4/4\nP1: Cq#4/4 Dn^4 Eqb4 Fq#4\n");
+    let up = edited(&before, "transpose all +M2\n").document;
+    assert_eq!(lines(&up, 0)[0], "P1: Dq#4/4 En^4 Fq#4 Gq#4");
+    takes_its_own_text(&up);
+    let keyed = edited(&before, "bar 1 key=D\n").document;
+    assert_eq!(lines(&keyed, 0)[0], "P1: Cq#4/4 Dn^4 Eqb4 Fq#4");
+    takes_its_own_text(&keyed);
+}

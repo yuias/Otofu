@@ -61,6 +61,7 @@ pub fn script(score: &Score, bars: Range<usize>, parts: &[Id]) -> form::Script {
         shown,
         told,
         unneeded,
+        form: score.quarter_form(QuarterForm::default()),
         analyses,
         names,
         lines: Vec::new(),
@@ -141,6 +142,7 @@ pub(crate) fn bar_line(score: &Score, index: usize) -> BarLine {
         shown: Vec::new(),
         told: Vec::new(),
         unneeded: HashSet::new(),
+        form: QuarterForm::default(),
         // A bar line asks for the metres alone.
         analyses: score
             .parts
@@ -943,8 +945,8 @@ fn unwritable(score: &Score, part: usize, percussion: bool, event: &Event) -> Op
             None if !percussion || drums::written(score, part, note).is_none() => {
                 return Some("drum notes");
             }
-            Some(pitch) if !matches!(pitch.alter_quarters, -4 | -2 | 0 | 2 | 4) => {
-                return Some("quarter tones");
+            Some(pitch) if !(-4..=4).contains(&pitch.alter_quarters) => {
+                return Some("a pitch past a double sharp or flat");
             }
             None | Some(_) => {}
         }
@@ -1022,6 +1024,8 @@ struct Writer<'a> {
     told: Vec<Option<Instrument>>,
     /// Notes whose printed sign nothing asks for.
     unneeded: HashSet<Id>,
+    /// The form of the quarter-tone signs where a note prints none.
+    form: QuarterForm,
     analyses: Vec<Analysis>,
     names: Names,
     lines: Vec<Statement>,
@@ -1806,9 +1810,16 @@ impl Writer<'_> {
                     Some(_) if self.unneeded.contains(&note.id) => form::SignMark::Printed,
                     _ => form::SignMark::Needed,
                 };
+                // Named also where none is printed, so that an edit before it
+                // in the bar brings out the right one.
+                let sign_named = match drum {
+                    None => form::named_sign(pitch, note.accidental, self.form),
+                    Some(_) => None,
+                };
                 Some(Head {
                     pitch,
                     drum,
+                    sign_named,
                     sign,
                     tie: tied.contains(&note.id),
                 })

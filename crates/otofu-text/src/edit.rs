@@ -36,7 +36,7 @@ use std::ops::Range;
 
 use otofu_document::Document;
 use otofu_font::SmuflFont;
-use otofu_model::{Command, Event, Id, Score, Spanner, TimeSignature};
+use otofu_model::{Command, Event, Id, QuarterForm, Score, Spanner, TimeSignature};
 
 use crate::check::check;
 use crate::finding::{Finding, Severity};
@@ -170,6 +170,8 @@ struct Editing {
     /// The voices a line was sent for that hold a tuplet without its stop, by
     /// bar, staff and the number the score gives the voice.
     unclosed: Vec<(usize, StaffAt, u8)>,
+    /// Notes carrying the sign their token names, which asks for none.
+    named: HashSet<Id>,
     /// By part, staff, and bar.
     metres: Vec<Vec<Vec<TimeSignature>>>,
 }
@@ -340,6 +342,7 @@ fn segment(
         lost: Vec::new(),
         orphaned: Vec::new(),
         unclosed: Vec::new(),
+        named: HashSet::new(),
         metres,
     };
 
@@ -378,10 +381,11 @@ fn segment(
 
     let Editing {
         before,
-        next,
+        mut next,
         written,
         findings,
         lost,
+        named,
         ..
     } = editing;
     if !findings.is_empty() {
@@ -395,6 +399,15 @@ fn segment(
         run.lost.push((finding, at));
     }
 
+    // `rewrite` would keep a sign that is not needed as a courtesy, so those
+    // only the tokens put on come off first.
+    if !named.is_empty() {
+        next.read_signs(QuarterForm::default(), |note, needed| {
+            if needed.is_none() && named.contains(&note.id) {
+                note.accidental = None;
+            }
+        });
+    }
     let voices = rewritten(&before, &next);
     let spanners: Vec<Vec<Spanner>> = next
         .parts

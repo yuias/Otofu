@@ -167,6 +167,7 @@ No spaces around `=`; words go in straight quotes.
 | Write | For |
 | --- | --- |
 | `F#4` `Bb3` `C##5` `Ebb2` | pitch; `=` after it prints a sign that is not needed, `?` one in brackets |
+| `Cq#4` `Ctq#4` `Cqb4` `Ctqb4`; `Cn^4` `C#v4` `Cbv4` | quarter tones: `q` a quarter, `tq` three; `^` `v` after `n` `#` `b` are the signs with arrows |
 | `/1 /2 /4 /8 /16 /32 /64 /128 /256 /breve /long`, `/4.` | value, with dots |
 | `r/4` `s/4` `r/bar` | rest, rest that is not printed, whole bar of rest |
 | `[C4 E4 G4]/2` | chord: value and marks after the bracket |
@@ -357,7 +358,7 @@ part Va instrument="Viola"
 part Vc instrument="Cello"
 group bracket Cl-Vc
 bar 1 key=G time=2/4 tempo="Allegro" rehearsal="A"
-Cl: grace{B4/16 C#5} D5/4!f!accent 3{E5/8 F#5 G5}
+Cl: grace{B4/16 C#5} D5/4!f!accent 3{E5/8 Fq#5 G5}
 Va: B3/8!p!cresc C4 D4 E4!cresc-end=after
 Vc: G2/2~!tech"pizz."
 bar 2

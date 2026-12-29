@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use otofu_model::score::host_rank;
 use otofu_model::{
-    Arpeggio, Barline, Beats, Break, Chord, Clef, ClefShape, Direction, DirectionAlign,
+    Accidental, Arpeggio, Barline, Beats, Break, Chord, Clef, ClefShape, Direction, DirectionAlign,
     DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, Fingering, Grace,
     GroupSymbol, Hairpin, Harmony, Id, Instrument, InstrumentSwitch, Key, Lyric, LyricAlign,
     Measure, MeasureAttributes, NameLanguage, Note, Ornament, Part, PartGroup, Pitch, Placement,
@@ -22,7 +22,7 @@ use crate::finding::Finding;
 use crate::form::{
     self, BarRef, Body, ChordName, Field, Interval, Item, ItemValue, Length, LineKind, Mark,
     PartItem, Repeat, Script, SignMark, StaffRef, Statement, SwitchSpec, Syllable, Token,
-    pitch_name,
+    signed_name,
 };
 use crate::place;
 
@@ -80,7 +80,8 @@ pub(crate) struct Staffing {
 #[derive(Default)]
 pub(crate) struct Around {
     pub tied: Vec<bool>,
-    pub signs: Vec<SignMark>,
+    /// With the sign a quarter tone is named by.
+    pub signs: Vec<(SignMark, Option<Accidental>)>,
     pub slur_ends: usize,
     pub slur_starts: usize,
 }
@@ -456,7 +457,10 @@ fn chord_of(heads: &[form::Head]) -> (Vec<Note>, Around) {
     heads.sort_by_key(|head| drums::order((head.pitch, head.drum)));
     let around = Around {
         tied: heads.iter().map(|head| head.tie).collect(),
-        signs: heads.iter().map(|head| head.sign).collect(),
+        signs: heads
+            .iter()
+            .map(|head| (head.sign, head.sign_named))
+            .collect(),
         ..Around::default()
     };
     let notes = heads.iter().map(drums::note).collect();
@@ -1985,6 +1989,8 @@ impl Assembly<'_> {
             }
         }
 
+        // A quarter tone has the sign of its token on it, which stays where
+        // one is needed.
         score.read_signs(QuarterForm::default(), |note, needed| {
             note.accidental = needed
         });
@@ -2025,7 +2031,7 @@ pub(crate) fn ties(
             let Some(&pitch) = element.pitches.get(note) else {
                 continue;
             };
-            let name = tone_name(pitch);
+            let name = tone_name(pitch, around.signs.get(note));
             let mut bar = element.bar;
             let mut failed = None;
             let mut held_to = None;
@@ -2052,7 +2058,13 @@ pub(crate) fn ties(
                     .around
                     .is_some_and(|around| around.tied.contains(&true))
                 {
-                    let names: Vec<String> = next.pitches.iter().copied().map(tone_name).collect();
+                    let signs = next.around.map_or(&[][..], |around| &around.signs);
+                    let names: Vec<String> = next
+                        .pitches
+                        .iter()
+                        .enumerate()
+                        .map(|(at, &tone)| tone_name(tone, signs.get(at)))
+                        .collect();
                     failed = Some((
                         "tie-pitch",
                         format!(
@@ -2400,12 +2412,14 @@ pub(crate) enum Reach {
 
 /// Prints the signs asked for with `?` and `=`.
 fn print_signs(notes: &mut [Note], around: &Around) {
-    for (note, &sign) in notes.iter_mut().zip(&around.signs) {
+    for (note, &(sign, named)) in notes.iter_mut().zip(&around.signs) {
         if sign == SignMark::Needed {
             continue;
         }
-        note.accidental = note.pitch().and_then(|pitch| {
-            otofu_model::Accidental::of_quarters(pitch.alter_quarters, QuarterForm::default())
+        note.accidental = named.or_else(|| {
+            note.pitch().and_then(|pitch| {
+                Accidental::of_quarters(pitch.alter_quarters, QuarterForm::default())
+            })
         });
         note.accidental_parentheses = sign == SignMark::Bracketed;
     }
@@ -2612,10 +2626,10 @@ fn whole_rest(tokens: &[Token]) -> bool {
     )
 }
 
-fn tone_name((pitch, drum): Tone) -> String {
+fn tone_name((pitch, drum): Tone, sign: Option<&(SignMark, Option<Accidental>)>) -> String {
     match drum {
         Some(key) => drums::name(key).unwrap_or("a drum").to_string(),
-        None => pitch_name(pitch),
+        None => signed_name(pitch, sign.and_then(|&(_, named)| named)),
     }
 }
 

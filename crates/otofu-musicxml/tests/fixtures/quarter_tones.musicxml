@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Quarter tones: each of the ten signs on a note, then in a chord, on a grace
-     and a cue, in parentheses, under a tie and on a trill, in a key of their
-     own, and in a transposing part. -->
+     and a cue, in parentheses, under a tie and on a trill, and in a
+     transposing part. -->
 <score-partwise version="4.0">
   <part-list>
     <score-part id="P1">
@@ -179,40 +179,10 @@
       </note>
     </measure>
     <measure number="5">
-      <attributes>
-        <key>
-          <key-step>B</key-step>
-          <key-alter>-0.5</key-alter>
-          <key-accidental>quarter-flat</key-accidental>
-          <key-step>F</key-step>
-          <key-alter>0.5</key-alter>
-          <key-accidental>natural-up</key-accidental>
-        </key>
-      </attributes>
       <note>
-        <pitch><step>B</step><alter>-0.5</alter><octave>4</octave></pitch>
-        <duration>2</duration>
+        <rest measure="yes"/>
+        <duration>8</duration>
         <voice>1</voice>
-        <type>quarter</type>
-      </note>
-      <note>
-        <pitch><step>F</step><alter>0.5</alter><octave>5</octave></pitch>
-        <duration>2</duration>
-        <voice>1</voice>
-        <type>quarter</type>
-      </note>
-      <note>
-        <pitch><step>B</step><octave>4</octave></pitch>
-        <duration>2</duration>
-        <voice>1</voice>
-        <type>quarter</type>
-        <accidental>natural</accidental>
-      </note>
-      <note>
-        <pitch><step>F</step><alter>0.5</alter><octave>5</octave></pitch>
-        <duration>2</duration>
-        <voice>1</voice>
-        <type>quarter</type>
       </note>
       <barline location="right">
         <bar-style>light-heavy</bar-style>

@@ -7,9 +7,9 @@ use std::fmt;
 
 use otofu_model::score::{SIGN_WORDS, is_dynamic_name};
 use otofu_model::{
-    Articulation, Barline, Beats, Break, BreathShape, CaesuraShape, Clef, ClefShape, Family,
-    GroupSymbol, Instrument, NameLanguage, NoteValue, OrnamentKind, Pitch, Step, TimeSignature,
-    TimeSymbol, Transpose, TupletRatio,
+    Accidental, Articulation, Barline, Beats, Break, BreathShape, CaesuraShape, Clef, ClefShape,
+    Family, GroupSymbol, Instrument, NameLanguage, NoteValue, OrnamentKind, Pitch, QuarterForm,
+    Step, TimeSignature, TimeSymbol, Transpose, TupletRatio,
 };
 
 use crate::drums;
@@ -554,6 +554,9 @@ pub struct Head {
     pub pitch: Pitch,
     /// The General MIDI key of a drum named in place of a pitch.
     pub drum: Option<u8>,
+    /// The sign a quarter tone is spelt by, of which a pitch has more than one.
+    /// `None` for a semitone, whose sign follows from its pitch.
+    pub sign_named: Option<Accidental>,
     pub sign: SignMark,
     /// A tie on this pitch alone, within a chord.
     pub tie: bool,
@@ -708,16 +711,48 @@ pub struct ChordName {
     pub beat: Beats,
 }
 
-/// A pitch as the form writes it: `F#4`, `Bb3`. A quarter tone has no spelling
-/// in it, and is only named so in a message.
-pub fn pitch_name(pitch: Pitch) -> String {
+/// What stands between the letter and the octave for each sign of a quarter
+/// tone.
+const QUARTER_SIGNS: [(&str, Accidental); 10] = [
+    ("q#", Accidental::QuarterSharp),
+    ("tq#", Accidental::ThreeQuarterSharp),
+    ("qb", Accidental::QuarterFlat),
+    ("tqb", Accidental::ThreeQuarterFlat),
+    ("n^", Accidental::NaturalUp),
+    ("nv", Accidental::NaturalDown),
+    ("#^", Accidental::SharpUp),
+    ("#v", Accidental::SharpDown),
+    ("b^", Accidental::FlatUp),
+    ("bv", Accidental::FlatDown),
+];
+
+/// The sign a quarter tone at `pitch` is spelt by: `printed` where that spells
+/// it, else that of `form`. `None` for a semitone.
+pub(crate) fn named_sign(
+    pitch: Pitch,
+    printed: Option<Accidental>,
+    form: QuarterForm,
+) -> Option<Accidental> {
+    if pitch.alter_quarters % 2 == 0 {
+        return None;
+    }
+    printed
+        .filter(|sign| sign.quarters() == pitch.alter_quarters)
+        .or_else(|| Accidental::of_quarters(pitch.alter_quarters, form))
+}
+
+/// A pitch as the form writes it: `F#4`, `Bb3`, `Cq#4`. A quarter tone takes
+/// the token of `sign` where that spells it, else of the default form.
+pub(crate) fn signed_name(pitch: Pitch, sign: Option<Accidental>) -> String {
     let sign = match pitch.alter_quarters {
         -4 => "bb",
         -2 => "b",
         0 => "",
         2 => "#",
         4 => "##",
-        _ => " (a quarter tone)",
+        _ => named_sign(pitch, sign, QuarterForm::default())
+            .and_then(|sign| QUARTER_SIGNS.iter().find(|(_, held)| *held == sign))
+            .map_or(" (past a double sharp or flat)", |&(written, _)| written),
     };
     format!("{}{sign}{}", pitch.step.as_str(), pitch.octave)
 }
@@ -1089,7 +1124,7 @@ impl fmt::Display for Head {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.drum.and_then(drums::name) {
             Some(name) => out.write_str(name)?,
-            None => out.write_str(&pitch_name(self.pitch))?,
+            None => out.write_str(&signed_name(self.pitch, self.sign_named))?,
         }
         if self.tie {
             out.write_str("~")?;
@@ -1623,6 +1658,11 @@ fn slip(token: &str) -> Option<String> {
             ));
         }
         "s" => ("#", "a sharp is written #"),
+        // LilyPond in English and in its own names, and the plus of others.
+        "qs" | "ih" | "+" => ("q#", "a quarter sharp is written q#"),
+        "qf" | "eh" => ("qb", "a quarter flat is written qb"),
+        "tqs" | "isih" => ("tq#", "three quarters sharp is written tq#"),
+        "tqf" | "eseh" => ("tqb", "three quarters flat is written tqb"),
         _ => return None,
     };
     Some(format!(
@@ -1636,12 +1676,25 @@ fn left_over(left: &str, head: Option<&Head>, valued: bool, marked: bool) -> Opt
     let mut chars = left.chars();
     let first = chars.next()?;
     let alone = chars.next().is_none_or(|next| !next.is_alphanumeric());
+    let natural = head.filter(|head| head.drum.is_none() && head.pitch.alter_quarters == 0);
+    // Before the arms for `#` and `b`, which an arrowed sign starts with too.
+    let quarter = QUARTER_SIGNS.iter().find(|(written, _)| {
+        left.strip_prefix(written)
+            .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+    });
+    if let (Some(head), Some((written, _))) = (natural, quarter) {
+        return Some(format!(
+            "a quarter tone's sign goes before the octave: {}{written}{}",
+            head.pitch.step.as_str(),
+            head.pitch.octave
+        ));
+    }
     Some(match first {
         '?' | '=' => "? and = go right after the octave: F#4=/4".to_string(),
         '.' if marked => "a dot follows the value, before the marks: C4/4.!p".to_string(),
         '.' => "a dot follows the value: C4/4.".to_string(),
         '#' | '♯' | 'b' | '♭' if alone => {
-            let head = head.filter(|head| head.drum.is_none() && head.pitch.alter_quarters == 0)?;
+            let head = natural?;
             let (name, sign) = match first {
                 '#' | '♯' => ("sharp", "#"),
                 _ => ("flat", "b"),
@@ -3420,16 +3473,18 @@ impl Reader {
             _ => Step::B,
         };
         cursor.rest = &cursor.rest[1..];
-        let alter = if cursor.eat("##") {
-            2
-        } else if cursor.eat("#") {
-            1
-        } else if cursor.eat("bb") {
-            -2
-        } else if cursor.eat("b") {
-            -1
-        } else {
-            0
+        // Before `#` and `b`, which the arrowed signs start with.
+        let sign_named = QUARTER_SIGNS
+            .iter()
+            .find(|(written, _)| cursor.eat(written))
+            .map(|&(_, sign)| sign);
+        let quarters = match sign_named {
+            Some(sign) => sign.quarters(),
+            None if cursor.eat("##") => 4,
+            None if cursor.eat("#") => 2,
+            None if cursor.eat("bb") => -4,
+            None if cursor.eat("b") => -2,
+            None => 0,
         };
         let digits = cursor.until(|next| !next.is_ascii_digit());
         let octave = digits.parse::<i8>().ok().filter(|_| digits.len() == 1);
@@ -3447,6 +3502,15 @@ impl Reader {
                 _ if digits.is_empty() && whole.len() == 1 => {
                     format!("\"{whole}\" needs an octave: {letter}4; C4 is middle C")
                 }
+                // Only where the token ends here, so that `whole` is the note alone.
+                _ if digits.is_empty()
+                    && sign_named.is_some()
+                    && cursor.peek().is_none_or(|next| {
+                        next.is_whitespace() || matches!(next, '/' | ']' | '}' | '!')
+                    }) =>
+                {
+                    format!("\"{whole}\" needs an octave: {whole}4")
+                }
                 // A word this long was meant as something else.
                 _ if whole.len() > 2 => no_token(whole),
                 _ => format!("\"{whole}\" is not a note; {NOTES_ARE}"),
@@ -3455,8 +3519,9 @@ impl Reader {
             return None;
         };
         Some(Head {
-            pitch: Pitch::new(step, alter, octave),
+            pitch: Pitch::altered(step, quarters, octave),
             drum: None,
+            sign_named,
             sign: SignMark::Needed,
             tie: false,
         })

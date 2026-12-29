@@ -34,7 +34,10 @@ fn around(heads: &[Head], marks: &[Mark]) -> build::Around {
     let count = |wanted: Mark| marks.iter().filter(|mark| **mark == wanted).count();
     build::Around {
         tied: heads.iter().map(|head| head.tie).collect(),
-        signs: Vec::new(),
+        signs: heads
+            .iter()
+            .map(|head| (head.sign, head.sign_named))
+            .collect(),
         slur_ends: count(Mark::SlurEnd),
         slur_starts: count(Mark::SlurStart),
     }

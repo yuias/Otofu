@@ -671,8 +671,8 @@ const NOT_BUILT: [(&str, &str); 10] = [
     ("part_name_display", "parts of one bar beside a part of two"),
     ("percussion", "drum notes, written x/"),
     (
-        "quarter_tones",
-        "a custom key and quarter tones, which the form cannot write",
+        "quarter_tone_key",
+        "a custom key, which the form cannot write",
     ),
 ];
 
@@ -750,4 +750,191 @@ fn a_sign_beside_very_short_notes_stays_where_it_is() {
         assert!(text.contains(shown_as), "{sign}: {text}");
         assert_eq!(shown(&built(&text)), text, "{sign}");
     }
+}
+
+/// The notes of one voice of a bar, graces first, as quarters above the
+/// natural and the sign printed.
+fn quarters(score: &Score, part: usize, bar: usize, voice: usize) -> Vec<(i8, Option<Accidental>)> {
+    score.parts[part].staves[0].measures[bar].voices[voice]
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord),
+            Event::Rest(_) => None,
+        })
+        .flat_map(|chord| {
+            let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+            graces.chain(&chord.notes)
+        })
+        .map(|note| {
+            let pitch = note.pitch().expect("a pitched note");
+            (pitch.alter_quarters, note.accidental)
+        })
+        .collect()
+}
+
+#[test]
+fn quarter_token_round_trips() {
+    use Accidental::{Flat, QuarterFlat, QuarterSharp, ThreeQuarterFlat, ThreeQuarterSharp};
+    let script = r#"part P1 "Flute" clefs=treble
+part P2 "Clarinet in Bb" clefs=treble sounds=-M2
+bar 1 key=C time=4/4
+P1: Cq#5/4 Dtq#5 Eqb5 Ftqb5
+P2: Fq#5/2 slash{Gqb5/8} [Aqb4 Cq#5]~
+bar 2
+P1: Cq#5/4 Cq#5 C5 Cq#5
+P1v2: Aqb4/2 Aqb4
+P2: [Aqb4 Cq#5]/1
+bar 3 line=final
+P1: Btqb4/1
+P2 instrument: "Alto Saxophone"
+P2: Gtq#4/1
+"#;
+    round_trips(script);
+    let score = built(script);
+    assert_eq!(
+        quarters(&score, 0, 0, 0),
+        [
+            (1, Some(QuarterSharp)),
+            (3, Some(ThreeQuarterSharp)),
+            (-1, Some(QuarterFlat)),
+            (-3, Some(ThreeQuarterFlat)),
+        ]
+    );
+    // What the bar says already takes none, whatever its token.
+    assert_eq!(
+        quarters(&score, 0, 1, 0),
+        [
+            (1, Some(QuarterSharp)),
+            (1, None),
+            (0, Some(Accidental::Natural)),
+            (1, Some(QuarterSharp)),
+        ]
+    );
+    assert_eq!(
+        quarters(&score, 0, 1, 1),
+        [(-1, Some(QuarterFlat)), (-1, None)]
+    );
+    // Nor does a note a tie leads to.
+    assert_eq!(quarters(&score, 1, 1, 0), [(-1, None), (1, None)]);
+    assert_eq!(
+        quarters(&score, 0, 2, 0),
+        [(-3, Some(ThreeQuarterFlat))],
+        "{Flat:?} is not three quarters"
+    );
+}
+
+#[test]
+fn quarter_token_of_an_arrow_prints_it() {
+    use Accidental::{FlatDown, FlatUp, NaturalDown, NaturalUp, SharpDown, SharpUp};
+    let script = "part P1 \"Flute\" clefs=treble\nbar 1 key=C time=4/4 line=regular\n\
+                  P1: Cn^5/4 Dnv5 E#^5 F#v5\nbar 2 line=final\nP1: Gb^4/2 Abv4\n";
+    let score = built(script);
+    assert_eq!(
+        quarters(&score, 0, 0, 0),
+        [
+            (1, Some(NaturalUp)),
+            (-1, Some(NaturalDown)),
+            (3, Some(SharpUp)),
+            (1, Some(SharpDown)),
+        ]
+    );
+    assert_eq!(
+        quarters(&score, 0, 1, 0),
+        [(-1, Some(FlatUp)), (-3, Some(FlatDown))]
+    );
+    let bars: Vec<String> = shown(&score).lines().skip(1).map(str::to_string).collect();
+    assert_eq!(
+        bars,
+        [
+            "bar 1 key=C time=4/4",
+            "P1: Cn^5/4 Dnv5 E#^5 F#v5",
+            "bar 2 line=final",
+            "P1: Gb^4/2 Abv4",
+        ]
+    );
+}
+
+#[test]
+fn quarter_token_round_trips_in_a_score_that_mixes_the_forms() {
+    use Accidental::{NaturalDown, NaturalUp, QuarterSharp, SharpDown};
+    // The second bar mixes them on one pitch: each sign stays as named where
+    // it is printed.
+    let script = "part P1 \"Flute\" clefs=treble\nbar 1 key=C time=4/4\n\
+                  P1: Cq#5/4 Dn^5 Env5 Cq#5\nbar 2 line=final\n\
+                  P1: F#v5/4 F5 Fn^5 Fq#5\n";
+    round_trips(script);
+    let score = built(script);
+    assert_eq!(
+        quarters(&score, 0, 0, 0),
+        [
+            (1, Some(QuarterSharp)),
+            (1, Some(NaturalUp)),
+            (-1, Some(NaturalDown)),
+            (1, None),
+        ]
+    );
+    assert_eq!(
+        quarters(&score, 0, 1, 0),
+        [
+            (1, Some(SharpDown)),
+            (0, Some(Accidental::Natural)),
+            (1, Some(NaturalUp)),
+            (1, None),
+        ]
+    );
+}
+
+#[test]
+fn quarter_token_takes_a_reminder() {
+    let script = "part P1 \"Flute\" clefs=treble\nbar 1 key=C time=4/4\n\
+                  P1: Cn^5/4 Cn^5= Cn^5? grace{Dbv5/8} [Cn^5= Dbv5?]\n\
+                  bar 2 line=final\nP1: C5=/2 Cn^5?/4 C5\n";
+    round_trips(script);
+    let score = built(script);
+    let printed: Vec<(Option<Accidental>, bool)> = score.parts[0].staves[0].measures[0].voices[0]
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord),
+            Event::Rest(_) => None,
+        })
+        .flat_map(|chord| {
+            let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+            graces.chain(&chord.notes)
+        })
+        .map(|note| (note.accidental, note.accidental_parentheses))
+        .collect();
+    let up = Some(Accidental::NaturalUp);
+    let down = Some(Accidental::FlatDown);
+    assert_eq!(
+        printed,
+        [
+            (up, false),
+            (up, false),
+            (up, true),
+            (down, false),
+            (up, false),
+            (down, true),
+        ]
+    );
+}
+
+/// The letters of the tokens are also those of part ids, voices, marks and
+/// drums.
+#[test]
+fn quarter_token_is_not_taken_for_anything_else() {
+    let script = "part Db clefs=treble\npart D clefs=percussion\nbar 1 time=4/4\n\
+                  Db: bbv4/4!accent Ebb4!up-bow Ebv4( Bb^4)\nDbv2: Dbv3/2 Dbb3\n\
+                  D: bd/4 bell bd/2\n";
+    let score = built(script);
+    let alters = |voice: usize| -> Vec<i8> {
+        quarters(&score, 0, 0, voice)
+            .iter()
+            .map(|&(alter, _)| alter)
+            .collect()
+    };
+    assert_eq!(alters(0), [-3, -4, -3, -1]);
+    assert_eq!(alters(1), [-3, -4]);
+    assert!(shown(&score).contains("\nD: bd/4 bell bd/2"));
 }

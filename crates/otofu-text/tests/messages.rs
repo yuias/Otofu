@@ -538,3 +538,38 @@ fn switch_line_mistakes_are_told() {
         assert!(said[0].contains("line "), "{said:?}");
     }
 }
+
+#[test]
+fn quarter_token_spelt_otherwise_is_put_right() {
+    let line = |note: &str| said(&format!("part P1\nbar 1\nP1: {note}/1\n")).remove(0);
+    for (written, right) in [
+        ("Cqs4", "a quarter sharp is written q#: Cq#4"),
+        ("cih4", "a quarter sharp is written q#: Cq#4"),
+        ("C+4", "a quarter sharp is written q#: Cq#4"),
+        ("Cqf4", "a quarter flat is written qb: Cqb4"),
+        ("Ceh4", "a quarter flat is written qb: Cqb4"),
+        ("Ctqs4", "three quarters sharp is written tq#: Ctq#4"),
+        ("Cisih4", "three quarters sharp is written tq#: Ctq#4"),
+        ("Ctqf4", "three quarters flat is written tqb: Ctqb4"),
+        ("Ceseh4", "three quarters flat is written tqb: Ctqb4"),
+        ("Cn4", "a natural is the letter alone: C4"),
+        ("Cn^", "\"Cn^\" needs an octave: Cn^4"),
+        ("C4q#", "a quarter tone's sign goes before the octave: Cq#4"),
+        (
+            "C4tqb",
+            "a quarter tone's sign goes before the octave: Ctqb4",
+        ),
+        ("C4#^", "a quarter tone's sign goes before the octave: C#^4"),
+        ("C4bv", "a quarter tone's sign goes before the octave: Cbv4"),
+    ] {
+        let said = line(written);
+        assert!(said.ends_with(right), "{written}: {said}");
+    }
+
+    // A message names a note by the token the script wrote.
+    let said = said("part P1\nbar 1\nP1: Cn^4/2~ Dbv4\n");
+    assert!(
+        said[0].contains("Cn^4~ is followed by Dbv4; a tie holds one pitch: write Cn^4"),
+        "{said:?}"
+    );
+}

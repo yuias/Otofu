@@ -1,7 +1,8 @@
 use super::score::from_lowest;
 use super::tokens::{Flat, Sort};
-use crate::form::{self, Mark, SignMark};
-use otofu_model::{Accidental, Beats, Clef, Event, Note, Pitch, QuarterForm};
+use crate::form::{self, Head, Mark, SignMark};
+use otofu_model::{Accidental, Beats, Clef, Event, Id, Note, Pitch, QuarterForm};
+use std::collections::HashSet;
 
 /// The clefs `show` writes within a bar, and where.
 pub(super) fn clef_tokens(flats: &[Flat], onsets: &[Beats]) -> Vec<(Beats, Clef)> {
@@ -17,18 +18,34 @@ fn sign_of(pitch: Pitch) -> Option<Accidental> {
     Accidental::of_quarters(pitch.alter_quarters, QuarterForm::default())
 }
 
-/// Prints what `?` and `=` ask for, or takes it off again.
-pub(super) fn set_sign(note: &mut Note, sign: SignMark) {
-    note.accidental = match sign {
-        SignMark::Needed => None,
-        _ => note.pitch().and_then(sign_of),
+/// Prints what `?` and `=` ask for, or takes it off again. A quarter tone takes
+/// the sign its token names. Without `?` or `=` that says which sign, not that
+/// one is printed, so the note goes into `named` for the sign to come off where
+/// the bar needs none.
+pub(super) fn set_sign(note: &mut Note, head: &Head, named: &mut HashSet<Id>) {
+    note.accidental = match head.sign {
+        SignMark::Needed => head.sign_named,
+        _ => head.sign_named.or_else(|| note.pitch().and_then(sign_of)),
     };
-    note.accidental_parentheses = sign == SignMark::Bracketed;
+    note.accidental_parentheses = head.sign == SignMark::Bracketed;
+    if head.sign == SignMark::Needed && head.sign_named.is_some() {
+        named.insert(note.id);
+    }
+}
+
+/// Whether a head says anything of the sign of a note that is new.
+pub(super) fn asks_sign(head: &Head) -> bool {
+    head.sign != SignMark::Needed || head.sign_named.is_some()
+}
+
+/// Whether two heads of one pitch ask for other signs.
+pub(super) fn other_sign(was: &Head, is: &Head) -> bool {
+    (was.sign, was.sign_named) != (is.sign, is.sign_named)
 }
 
 /// Prints what `?` and `=` ask of the notes of a new event, its grace notes
 /// among them.
-pub(super) fn ask_signs(event: &mut Event, flat: &Flat) {
+pub(super) fn ask_signs(event: &mut Event, flat: &Flat, named: &mut HashSet<Id>) {
     let Event::Chord(chord) = event else {
         return;
     };
@@ -39,8 +56,8 @@ pub(super) fn ask_signs(event: &mut Event, flat: &Flat) {
     {
         let order = from_lowest(notes);
         for (at, head) in order.into_iter().zip(heads) {
-            if head.sign != SignMark::Needed {
-                set_sign(&mut notes[at], head.sign);
+            if asks_sign(head) {
+                set_sign(&mut notes[at], head, named);
             }
         }
     }
@@ -48,7 +65,13 @@ pub(super) fn ask_signs(event: &mut Event, flat: &Flat) {
 
 /// Puts on `event` what the line says of it now and did not before. The rest
 /// stays, whether the form can write it or not.
-pub(super) fn apply_marks(event: &mut Event, old: &Flat, new: &Flat, laid: &Event) {
+pub(super) fn apply_marks(
+    event: &mut Event,
+    old: &Flat,
+    new: &Flat,
+    laid: &Event,
+    named: &mut HashSet<Id>,
+) {
     let changed = |wanted: fn(&Mark) -> bool| {
         !old.marks
             .iter()
@@ -67,8 +90,8 @@ pub(super) fn apply_marks(event: &mut Event, old: &Flat, new: &Flat, laid: &Even
         (Event::Chord(chord), Event::Chord(laid)) => {
             let order = from_lowest(&chord.notes);
             for ((&at, was), is) in order.iter().zip(&old.heads).zip(&new.heads) {
-                if was.sign != is.sign {
-                    set_sign(&mut chord.notes[at], is.sign);
+                if other_sign(was, is) {
+                    set_sign(&mut chord.notes[at], is, named);
                 }
             }
             if changed(|mark| matches!(mark, Mark::Articulation(_))) {

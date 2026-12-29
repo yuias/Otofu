@@ -670,7 +670,6 @@ fn quarter_tone(quarters: i8, sign: Option<Accidental>) -> Event {
 
 #[test]
 fn quarter_tone_without_its_sign_is_found() {
-    // The text form writes no quarter tone, so no token is suggested.
     let bare = measure(vec![
         quarter_tone(0, None),
         quarter_tone(1, None),
@@ -679,10 +678,11 @@ fn quarter_tone_without_its_sign_is_found() {
     ]);
     assert_eq!(
         only(&one_staff(vec![bare]), "sign-missing").message,
-        "C (a quarter tone)4 is printed without the quarter sharp it needs"
+        "Cq#4 is printed without a quarter sharp, so it reads as C4: write C4 if that is \
+         meant, or Cq#4= to print the quarter sharp"
     );
 
-    // Nor where the note would read as one without its sign.
+    // And where the note would read as a quarter tone without its sign.
     let back = measure(vec![
         quarter_tone(1, Some(Accidental::QuarterSharp)),
         quarter_tone(0, None),
@@ -691,7 +691,8 @@ fn quarter_tone_without_its_sign_is_found() {
     ]);
     assert_eq!(
         only(&one_staff(vec![back]), "sign-missing").message,
-        "C4 is printed without the natural it needs"
+        "C4 is printed without a natural, so it reads as Cq#4: write Cq#4 if that is meant, \
+         or C4= to print the natural"
     );
 }
 
@@ -707,11 +708,11 @@ fn quarter_tone_with_another_sign_is_found() {
     nothing(&with(Accidental::SharpDown));
     assert_eq!(
         only(&with(Accidental::QuarterFlat), "sign-missing").message,
-        "C (a quarter tone)4 is printed with a quarter flat, which it does not sound"
+        "Cq#4 is printed with a quarter flat, which it does not sound"
     );
     assert_eq!(
         only(&with(Accidental::Sharp), "sign-missing").message,
-        "C (a quarter tone)4 is printed with a sharp, which it does not sound"
+        "Cq#4 is printed with a sharp, which it does not sound"
     );
 }
 

@@ -6097,8 +6097,8 @@ fn quarter_tones_without_any_sign_get_them() {
 
 #[test]
 fn quarter_tone_key_is_read() {
-    let score = parse(include_str!("fixtures/quarter_tones.musicxml"));
-    let measure = &score.parts[0].staves[0].measures[4];
+    let score = parse(include_str!("fixtures/quarter_tone_key.musicxml"));
+    let measure = &score.parts[0].staves[0].measures[0];
     assert_eq!(
         measure.attributes.key,
         Some(Key::Custom(vec![

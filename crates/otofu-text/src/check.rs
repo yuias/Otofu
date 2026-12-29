@@ -11,7 +11,7 @@ use otofu_model::{
 };
 
 use crate::finding::{Finding, Outside};
-use crate::form::pitch_name;
+use crate::form::{named_sign, signed_name};
 use crate::range::Range;
 use crate::{build, place, show};
 
@@ -890,6 +890,8 @@ struct NoteAt {
     start: Beats,
     end: Beats,
     placement: NotePlacement,
+    /// The sign its token names, where it is a quarter tone.
+    sign_named: Option<Accidental>,
 }
 
 impl NoteAt {
@@ -906,6 +908,7 @@ impl NoteAt {
 
 fn notes(score: &Score, bars: &Bars) -> HashMap<Id, NoteAt> {
     let mut notes = HashMap::new();
+    let form = score.quarter_form(QuarterForm::default());
     for (part, held) in score.parts.iter().enumerate() {
         for (staff, held) in held.staves.iter().enumerate() {
             let staves = score.parts[part].staves.len();
@@ -937,6 +940,9 @@ fn notes(score: &Score, bars: &Bars) -> HashMap<Id, NoteAt> {
                                         start,
                                         end,
                                         placement: note.placement,
+                                        sign_named: note.pitch().and_then(|pitch| {
+                                            named_sign(pitch, note.accidental, form)
+                                        }),
                                     },
                                 );
                             }
@@ -950,9 +956,9 @@ fn notes(score: &Score, bars: &Bars) -> HashMap<Id, NoteAt> {
     notes
 }
 
-fn note_name(placement: NotePlacement) -> String {
-    match placement.pitch() {
-        Some(pitch) => pitch_name(pitch),
+fn note_name(note: &NoteAt) -> String {
+    match note.placement.pitch() {
+        Some(pitch) => signed_name(pitch, note.sign_named),
         None => "a drum".to_string(),
     }
 }
@@ -997,11 +1003,7 @@ fn ties(
             continue;
         };
         if !same_sound(from.placement, to.placement) {
-            let message = format!(
-                "a tie joins {} to {}",
-                note_name(from.placement),
-                note_name(to.placement)
-            );
+            let message = format!("a tie joins {} to {}", note_name(from), note_name(to));
             findings.push(from.finding(Finding::error("tie-pitch", message), score));
         }
         if !same(from.end, to.start)
@@ -1009,7 +1011,7 @@ fn ties(
         {
             let message = format!(
                 "the tie on {} goes to a note that does not follow at once",
-                note_name(from.placement)
+                note_name(from)
             );
             findings.push(from.finding(Finding::hint("tie-gap", message), score));
         }
@@ -1043,23 +1045,28 @@ const SO_IT_READS: &str = ", so it reads as";
 /// its pitch holds from there on for those after it.
 fn signs(score: &mut Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Finding>) {
     let mut wrong = BTreeMap::new();
+    let form = score.quarter_form(QuarterForm::default());
     score.read_signs_against(QuarterForm::default(), |note, needed, in_force| {
         let Some(pitch) = note.pitch() else { return };
+        // A quarter tone is named by the sign it needs, else one of the
+        // score's form.
+        let name = |pitch: Pitch, sign: Option<Accidental>| {
+            let sign = sign.or_else(|| Accidental::of_quarters(pitch.alter_quarters, form));
+            signed_name(pitch, sign)
+        };
         let message = match (note.accidental, needed) {
             _ if !note.visible => return,
             // What was lost may be the sign, or the sharp or flat of a note
-            // that the pitch no longer says, so both ways out are told. The
-            // text form can write neither where a quarter tone is in it.
-            (None, Some(needed))
-                if in_force % 2 == 0
-                    && pitch.alter_quarters % 2 == 0
-                    && in_force != pitch.alter_quarters =>
-            {
-                let read = pitch_name(Pitch {
-                    alter_quarters: in_force,
-                    ..pitch
-                });
-                let name = pitch_name(pitch);
+            // that the pitch no longer says, so both ways out are told.
+            (None, Some(needed)) if in_force != pitch.alter_quarters => {
+                let read = name(
+                    Pitch {
+                        alter_quarters: in_force,
+                        ..pitch
+                    },
+                    None,
+                );
+                let name = name(pitch, Some(needed));
                 let sign = sign_name(needed);
                 format!(
                     "{name} is printed without a {sign}{SO_IT_READS} {read}: write {read} if that \
@@ -1068,13 +1075,13 @@ fn signs(score: &mut Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Find
             }
             (None, Some(needed)) => format!(
                 "{} is printed without the {} it needs",
-                pitch_name(pitch),
+                name(pitch, Some(needed)),
                 sign_name(needed)
             ),
             (Some(printed), _) if printed.quarters() != pitch.alter_quarters => {
                 format!(
                     "{} is printed with a {}, which it does not sound",
-                    pitch_name(pitch),
+                    name(pitch, None),
                     sign_name(printed)
                 )
             }
@@ -1110,6 +1117,7 @@ fn ranges(score: &Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Finding
             continue;
         }
         let transposes = held.transposes();
+        let form = score.quarter_form(QuarterForm::default());
         for staff in &held.staves {
             let mut clef = Clef::TREBLE;
             for (bar, (measure, &transpose)) in staff.measures.iter().zip(&transposes).enumerate() {
@@ -1151,14 +1159,15 @@ fn ranges(score: &Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Finding
                             };
                             let sounding = transpose
                                 .map_or(written, |by| written.transposed(by, &Key::default()));
-                            let pitch = pitch_name(sounding);
+                            let named = named_sign(sounding, at.sign_named, form);
+                            let pitch = signed_name(sounding, named);
                             let side = if below { "below" } else { "above" };
                             let of = range.said();
                             let message = match midi == written.midi_number() {
                                 true => format!("{pitch} is {side} the range of {of}"),
                                 false => format!(
                                     "the written {} sounds {pitch}, {side} the range of {of}",
-                                    pitch_name(written)
+                                    signed_name(written, at.sign_named)
                                 ),
                             };
                             let mut finding = at.finding(Finding::hint("range", message), score);

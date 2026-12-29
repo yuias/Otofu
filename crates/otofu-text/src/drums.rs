@@ -5,7 +5,7 @@ use otofu_model::percussion::drum;
 use otofu_model::{Note, NotePlacement, Pitch, Score, Step};
 use otofu_playback::drum_key;
 
-use crate::form::{Head, Token, pitch_name};
+use crate::form::{Head, Token, signed_name};
 
 /// The names `show` writes, each with its General MIDI key.
 pub const NAMES: [(&str, u8); 18] = [
@@ -78,6 +78,7 @@ pub(crate) fn head(key: u8) -> Head {
     Head {
         pitch: place(drum(key).0),
         drum: Some(key),
+        sign_named: None,
         sign: Default::default(),
         tie: false,
     }
@@ -86,7 +87,9 @@ pub(crate) fn head(key: u8) -> Head {
 /// The note a head stands for.
 pub(crate) fn note(head: &Head) -> Note {
     let Some(key) = head.drum else {
-        return Note::new(head.pitch);
+        let mut note = Note::new(head.pitch);
+        note.accidental = head.sign_named;
+        return note;
     };
     let (display, shape) = drum(key);
     let mut note = Note::placed(NotePlacement::Unpitched {
@@ -170,7 +173,7 @@ pub(crate) fn misplaced(tokens: &[Token], percussion: &mut bool, pitches: bool) 
                         )),
                         None if *percussion && !pitches => Some(format!(
                             "{} is a pitch on a percussion staff; write the drum's name: {}",
-                            pitch_name(head.pitch),
+                            signed_name(head.pitch, head.sign_named),
                             list()
                         )),
                         _ => None,

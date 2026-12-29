@@ -135,6 +135,7 @@ pub(super) fn stood_in(tokens: &[Token]) -> Vec<Token> {
                 body: Body::Notes(vec![Head {
                     pitch: Pitch::new(Step::C, 0, 4),
                     drum: None,
+                    sign_named: None,
                     sign: SignMark::Needed,
                     tie: false,
                 }]),

@@ -1,7 +1,9 @@
 use super::blocks::Block;
 use super::directions::{hang, take_word, word_direction, words_of};
 use super::lost::unwritten;
-use super::marks::{apply_marks, ask_signs, clef_tokens, set_sign, set_tuplet, take_slot};
+use super::marks::{
+    apply_marks, ask_signs, asks_sign, clef_tokens, other_sign, set_sign, set_tuplet, take_slot,
+};
 use super::score::{clef_before, events_of, from_lowest, onsets, pitches, rhythm, source_voice};
 use super::tokens::{Flat, Grace, Sort, flatten, stood_in};
 use super::{Editing, StaffAt};
@@ -9,7 +11,7 @@ use crate::build::{self, CLEF_ON_FIRST, Laid, LaidVoice, Staffing};
 use crate::check::{close, open_groups};
 use crate::drums;
 use crate::finding::Finding;
-use crate::form::{self, Body, Length, SignMark, Token};
+use crate::form::{self, Body, Length, Token};
 use otofu_model::score::is_for_the_score;
 use otofu_model::{
     Beats, Clef, ClefShape, Direction, DirectionKind, Duration, Event, Lyric, Score, StemDirection,
@@ -287,7 +289,7 @@ impl Editing {
                         used[at] = true;
                         let mut event = old[at].clone();
                         let flat = &change.old[at];
-                        apply_marks(&mut event, flat, new, &laid.event);
+                        apply_marks(&mut event, flat, new, &laid.event, &mut self.named);
                         if flat.graces != new.graces {
                             self.graces(&mut event, flat, new, &laid.event);
                         }
@@ -306,7 +308,7 @@ impl Editing {
                             self.fail(finding, bar, staff, change.voice, change.line);
                         }
                         let mut event = self.new_event(&laid.event);
-                        ask_signs(&mut event, new);
+                        ask_signs(&mut event, new, &mut self.named);
                         // The same slot keeps how it was beamed and bracketed.
                         if !change.rhythm
                             && let Some(was) = old.get(index)
@@ -641,16 +643,16 @@ impl Editing {
             {
                 let order = from_lowest(&kept.notes);
                 for ((&note, was), is) in order.iter().zip(&old.graces[at].heads).zip(&flat.heads) {
-                    if was.sign != is.sign {
-                        set_sign(&mut kept.notes[note], is.sign);
+                    if other_sign(was, is) {
+                        set_sign(&mut kept.notes[note], is, &mut self.named);
                     }
                 }
                 kept.staff_shift = grace.staff_shift;
                 grace = kept;
             } else {
                 for (note, head) in grace.notes.iter_mut().zip(&flat.heads) {
-                    if head.sign != SignMark::Needed {
-                        set_sign(note, head.sign);
+                    if asks_sign(head) {
+                        set_sign(note, head, &mut self.named);
                     }
                 }
             }

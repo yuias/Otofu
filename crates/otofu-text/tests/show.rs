@@ -410,8 +410,8 @@ fn show_names_what_it_cannot_write() {
         bars(&score),
         [
             "bar 1 key=C time=4/4",
-            "P1: C4/4 x/4!f x/4 C4",
-            "% P1 also has: a glissando, cue notes, drum notes, quarter tones",
+            "P1: C4/4 x/4!f Cq#4 C4",
+            "% P1 also has: a glissando, cue notes, drum notes",
             "bar 2 line=regular",
             "P1: D4/1",
         ]
@@ -774,4 +774,34 @@ fn the_key_is_told_by_a_staff_pitched_in_the_bar() {
         .map(|measure| measure.attributes.key.clone())
         .collect();
     assert_eq!(keys[4], Some(Key::Fifths(1)));
+}
+
+#[test]
+fn quarter_token_without_a_printed_sign_is_shown_in_the_scores_form() {
+    // In bar 2 the second note prints none, as the bar says it; so does the
+    // note the tie leads to. Each is written with the token the text does not
+    // give it.
+    let line = |form: &str, other: &str| {
+        let script = format!(
+            "part P1\nbar 1 time=2/4\nP1: C{form}5/4 D{form}5~\nbar 2 line=final\n\
+             P1: D{other}5/4 C{form}5\nbar 3\nP1: E{form}5/4 E{other}5\n"
+        );
+        let score = from_text(&script).expect("sound");
+        bars(&score)
+            .into_iter()
+            .filter(|line| line.starts_with("P1"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        line("n^", "q#"),
+        ["P1: Cn^5/4 Dn^5~", "P1: Dn^5/4 Cn^5", "P1: En^5/4 En^5"]
+    );
+    assert_eq!(
+        line("q#", "n^"),
+        ["P1: Cq#5/4 Dq#5~", "P1: Dq#5/4 Cq#5", "P1: Eq#5/4 Eq#5"]
+    );
+
+    // Where the page prints both, the default form.
+    let both = from_text("part P1\nbar 1 time=4/4\nP1: Cq#5/4 Dn^5 Cn^5 Dn^5\n").expect("sound");
+    assert_eq!(bars(&both)[1], "P1: Cq#5/4 Dn^5 Cq#5 Dq#5");
 }
