@@ -144,6 +144,23 @@ sixteenth, or down to a sixty-fourth beside a shorter note, so that the bars
 stay full. An unprinted note, or a note inside a tuplet, that no single value
 fits takes the longest value that does.
 
+`<alter>` and `<key-alter>` are rounded to a quarter tone. The signs read are
+`sharp`, `natural`, `flat`, `double-sharp` (or `sharp-sharp`) and `flat-flat`,
+the quarter-tone signs `quarter-sharp`, `three-quarters-sharp`, `quarter-flat`
+and `three-quarters-flat`, and the arrowed `natural-up`, `natural-down`,
+`sharp-up`, `sharp-down`, `flat-up` and `flat-down`: on a note, in a key's
+`<key-accidental>` and in an ornament's `<accidental-mark>`. A pitched note with
+any other `<accidental>` prints the sign its pitch asks for, a quarter tone in
+the Stein-Zimmermann form, and none where the alteration rounds to none or
+passes a double sharp or flat.
+
+Some programs print a quarter-tone sign over an `<alter>` that is missing or in
+whole semitones (0, 1, -1). The sign then gives the pitch: to its note, and to
+the notes tied to it or unsigned after it on the same line of the bar that state
+what it states. An `<alter>` of a quarter tone is kept even where the sign says
+another, and `otofu lint` names the note. A sharp, flat or natural never changes
+the pitch, and an export of Otofu's is read as it is written.
+
 A file with no `<accidental>` anywhere has the signs written from its pitches
 and keys, as a MIDI import does: some programs write `<alter>` alone. A file
 that states even one is taken as it is, in every part, and so is a file whose
@@ -254,6 +271,8 @@ the part's own.
 
 Writing follows what the reader reads, so that the round trip holds:
 
+- A quarter tone is a decimal `<alter>` or `<key-alter>` (0.5, -1.5), and its
+  sign is written under the name it is read by.
 - A dynamic whose text is a MusicXML dynamics name is written as that element,
   and any other text as `<other-dynamics>`. D.S., D.C., Fine and To Coda are
   words, with no `<sound>`.

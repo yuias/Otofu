@@ -3067,7 +3067,7 @@ fn read_pitched_note(element: &Element) -> Option<Note> {
         placement: NotePlacement::Pitched(Pitch::altered(step, alter_quarters, octave)),
         head: read_head(element),
         filled: read_filled(element),
-        accidental: read_accidental(element),
+        accidental: read_accidental(element).or_else(|| sign_by_pitch(element, alter_quarters)),
         visible: element.attribute("print-object") != Some("no"),
         fingering: read_fingering(element),
         accidental_parentheses: read_accidental_parentheses(element),
@@ -3146,6 +3146,17 @@ fn read_accidental(element: &Element) -> Option<Accidental> {
     parse_accidental(element.child_text("accidental")?)
 }
 
+/// The sign for a printed one that Otofu does not have, so that the page still
+/// shows the note is altered. None where the alteration rounds to none, since a
+/// natural would say something else.
+fn sign_by_pitch(element: &Element, alter_quarters: i8) -> Option<Accidental> {
+    element.child_text("accidental")?;
+    if alter_quarters == 0 {
+        return None;
+    }
+    Accidental::of_quarters(alter_quarters, QuarterForm::default())
+}
+
 /// Whether the source encloses the accidental in parentheses. `cautionary`
 /// alone does not: some editions print a cautionary accidental bare.
 fn read_accidental_parentheses(element: &Element) -> bool {
@@ -3161,7 +3172,16 @@ fn parse_accidental(text: &str) -> Option<Accidental> {
         "natural" => Accidental::Natural,
         "sharp" => Accidental::Sharp,
         "sharp-sharp" | "double-sharp" => Accidental::DoubleSharp,
-        // Quarter-tone and editorial accidentals are not read.
+        "quarter-sharp" => Accidental::QuarterSharp,
+        "three-quarters-sharp" => Accidental::ThreeQuarterSharp,
+        "quarter-flat" => Accidental::QuarterFlat,
+        "three-quarters-flat" => Accidental::ThreeQuarterFlat,
+        "natural-up" => Accidental::NaturalUp,
+        "natural-down" => Accidental::NaturalDown,
+        "sharp-up" => Accidental::SharpUp,
+        "sharp-down" => Accidental::SharpDown,
+        "flat-up" => Accidental::FlatUp,
+        "flat-down" => Accidental::FlatDown,
         _ => return None,
     })
 }

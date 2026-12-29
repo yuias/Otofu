@@ -651,7 +651,7 @@ P2: D4/1
 }
 
 /// Left out of the round trip, each because of what its text cannot say again.
-const NOT_BUILT: [(&str, &str); 9] = [
+const NOT_BUILT: [(&str, &str); 10] = [
     (
         "cross_staff_beam",
         "a staff holds two of the four beats of its bar",
@@ -670,6 +670,10 @@ const NOT_BUILT: [(&str, &str); 9] = [
     ("part_groups", "parts without a staff"),
     ("part_name_display", "parts of one bar beside a part of two"),
     ("percussion", "drum notes, written x/"),
+    (
+        "quarter_tones",
+        "a custom key and quarter tones, which the form cannot write",
+    ),
 ];
 
 #[test]

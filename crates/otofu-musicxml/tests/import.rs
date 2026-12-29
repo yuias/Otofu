@@ -5889,3 +5889,397 @@ fn switch_is_not_made_of_a_drum_part_that_restates_its_transposition() {
     let score = parse(&xml);
     assert!(!score.parts[0].switches());
 }
+
+/// One note on the treble staff, a quarter long. `alter` is left out where
+/// empty, and `extra` follows the type: a sign, then notations.
+fn altered_note(step: char, alter: &str, extra: &str) -> String {
+    let alter = match alter {
+        "" => String::new(),
+        alter => format!("<alter>{alter}</alter>"),
+    };
+    format!(
+        "<note><pitch><step>{step}</step>{alter}<octave>4</octave></pitch>\
+         <duration>1</duration><type>quarter</type>{extra}</note>"
+    )
+}
+
+fn sign(value: &str) -> String {
+    format!("<accidental>{value}</accidental>")
+}
+
+/// A one-part score of the bars' contents, under `attributes` from the first.
+fn bars(attributes: &str, bars: &[String]) -> String {
+    let measures: String = bars
+        .iter()
+        .enumerate()
+        .map(|(index, body)| {
+            let attributes = match index {
+                0 => {
+                    format!("<attributes><divisions>1</divisions>{attributes}</attributes>")
+                }
+                _ => String::new(),
+            };
+            format!(
+                "<measure number=\"{}\">{attributes}{body}</measure>",
+                index + 1
+            )
+        })
+        .collect();
+    format!("<score-partwise><part id=\"P1\">{measures}</part></score-partwise>")
+}
+
+/// The alteration in quarter tones and the sign of every note of a part's first
+/// staff, graces ahead of their chord.
+fn quarter_notes(part: &Part) -> Vec<(i8, Option<Accidental>)> {
+    part.staves[0]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord),
+            _ => None,
+        })
+        .flat_map(|chord| {
+            chord
+                .graces
+                .iter()
+                .flat_map(|grace| &grace.notes)
+                .chain(&chord.notes)
+        })
+        .map(|note| (pitched(note).alter_quarters, note.accidental))
+        .collect()
+}
+
+const QUARTER_SIGNS: [(&str, Accidental, &str, i8); 10] = [
+    ("quarter-sharp", Accidental::QuarterSharp, "0.5", 1),
+    (
+        "three-quarters-sharp",
+        Accidental::ThreeQuarterSharp,
+        "1.5",
+        3,
+    ),
+    ("quarter-flat", Accidental::QuarterFlat, "-0.5", -1),
+    (
+        "three-quarters-flat",
+        Accidental::ThreeQuarterFlat,
+        "-1.5",
+        -3,
+    ),
+    ("natural-up", Accidental::NaturalUp, "0.5", 1),
+    ("natural-down", Accidental::NaturalDown, "-0.5", -1),
+    ("sharp-up", Accidental::SharpUp, "1.5", 3),
+    ("sharp-down", Accidental::SharpDown, "0.5", 1),
+    ("flat-up", Accidental::FlatUp, "-0.5", -1),
+    ("flat-down", Accidental::FlatDown, "-1.5", -3),
+];
+
+#[test]
+fn quarter_signs_are_read() {
+    let body: String = QUARTER_SIGNS
+        .iter()
+        .map(|(value, _, alter, _)| altered_note('C', alter, &sign(value)))
+        .collect();
+    let score = parse(&bars("", &[body]));
+    let expected: Vec<_> = QUARTER_SIGNS
+        .iter()
+        .map(|&(_, accidental, _, quarters)| (quarters, Some(accidental)))
+        .collect();
+    assert_eq!(quarter_notes(&score.parts[0]), expected);
+
+    // On a grace and a cue, in parentheses and over an ornament as a sharp is.
+    let score = parse(include_str!("fixtures/quarter_tones.musicxml"));
+    let flute = &score.parts[0].staves[0].measures;
+    let grace = &chord(&flute[2].voices[0].events[1]).graces[0].notes[0];
+    assert_eq!(grace.accidental, Some(Accidental::QuarterSharp));
+    let courtesy = &chord(&flute[3].voices[0].events[1]).notes[0];
+    assert!(courtesy.accidental_parentheses);
+    assert_eq!(courtesy.accidental, Some(Accidental::QuarterSharp));
+    let cue = chord(&flute[3].voices[0].events[2]);
+    assert!(cue.cue);
+    assert_eq!(cue.notes[0].accidental, Some(Accidental::QuarterFlat));
+    let trill = chord(&flute[3].voices[0].events[3]).ornament;
+    assert_eq!(
+        trill.and_then(|ornament| ornament.accidental_above),
+        Some(Accidental::QuarterSharp)
+    );
+}
+
+#[test]
+fn quarter_signs_not_ours_are_read_by_the_pitch() {
+    // One value of each kind MusicXML has and Otofu does not, and what is left
+    // without a sign: past a double sharp or flat, and finer than a quarter.
+    let cases = [
+        ("natural-sharp", "1", 2, Some(Accidental::Sharp)),
+        ("natural-flat", "-1", -2, Some(Accidental::Flat)),
+        (
+            "double-sharp-down",
+            "1.5",
+            3,
+            Some(Accidental::ThreeQuarterSharp),
+        ),
+        (
+            "flat-flat-up",
+            "-1.5",
+            -3,
+            Some(Accidental::ThreeQuarterFlat),
+        ),
+        ("arrow-up", "0.5", 1, Some(Accidental::QuarterSharp)),
+        (
+            "slash-quarter-sharp",
+            "0.33",
+            1,
+            Some(Accidental::QuarterSharp),
+        ),
+        ("sori", "0.25", 1, Some(Accidental::QuarterSharp)),
+        ("koron", "-0.5", -1, Some(Accidental::QuarterFlat)),
+        ("other", "-2", -4, Some(Accidental::DoubleFlat)),
+        ("double-sharp-up", "2.5", 5, None),
+        ("triple-flat", "-3", -6, None),
+        ("sharp-1", "0.11", 0, None),
+        ("arrow-down", "", 0, None),
+    ];
+    let body: String = cases
+        .iter()
+        .map(|(value, alter, ..)| altered_note('C', alter, &sign(value)))
+        .collect();
+    let score = parse(&bars("", &[body]));
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|&(_, _, quarters, accidental)| (quarters, accidental))
+        .collect();
+    assert_eq!(quarter_notes(&score.parts[0]), expected);
+
+    // Only a printed sign is replaced, also where the key covers the note: the
+    // third has none. A drum
+    // and an ornament's mark get nothing for a value that is not ours.
+    let body = altered_note(
+        'D',
+        "0",
+        "<notations><ornaments><trill-mark/><accidental-mark>sori</accidental-mark>\
+         </ornaments></notations>",
+    ) + &altered_note('F', "1", &sign("natural-sharp"))
+        + &altered_note('F', "1", "")
+        + "<note><unpitched/><duration>1</duration><type>quarter</type>\
+           <accidental>sori</accidental></note>";
+    let score = parse(&bars("<key><fifths>1</fifths></key>", &[body]));
+    let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+    assert_eq!(
+        chord(&events[1]).notes[0].accidental,
+        Some(Accidental::Sharp)
+    );
+    assert_eq!(chord(&events[2]).notes[0].accidental, None);
+    assert_eq!(chord(&events[3]).notes[0].accidental, None);
+    let trill = chord(&events[0]).ornament.expect("a trill");
+    assert_eq!(
+        (trill.accidental_above, trill.accidental_below),
+        (None, None)
+    );
+}
+
+#[test]
+fn quarter_tones_without_any_sign_get_them() {
+    let body = altered_note('C', "0.5", "")
+        + &altered_note('C', "0.5", "")
+        + &altered_note('C', "0", "")
+        + &altered_note('D', "-1.5", "");
+    let score = parse(&bars("", &[body]));
+    assert_eq!(
+        quarter_notes(&score.parts[0]),
+        [
+            (1, Some(Accidental::QuarterSharp)),
+            (1, None),
+            (0, Some(Accidental::Natural)),
+            (-3, Some(Accidental::ThreeQuarterFlat)),
+        ]
+    );
+}
+
+#[test]
+fn quarter_tone_key_is_read() {
+    let score = parse(include_str!("fixtures/quarter_tones.musicxml"));
+    let measure = &score.parts[0].staves[0].measures[4];
+    assert_eq!(
+        measure.attributes.key,
+        Some(Key::Custom(vec![
+            (Step::B, Accidental::QuarterFlat),
+            (Step::F, Accidental::NaturalUp),
+        ]))
+    );
+    let notes: Vec<_> = measure.voices[0]
+        .events
+        .iter()
+        .map(|event| {
+            let note = &chord(event).notes[0];
+            (pitched(note).alter_quarters, note.accidental)
+        })
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            (-1, None),
+            (1, None),
+            (0, Some(Accidental::Natural)),
+            (1, None)
+        ]
+    );
+
+    // With no symbol named, the decimal alteration names one. The file states
+    // no sign, so the note the key covers gets none.
+    let key = "<key><key-step>E</key-step><key-alter>-1.5</key-alter></key>";
+    let score = parse(&bars(key, &[altered_note('E', "-1.5", "")]));
+    assert_eq!(
+        score.parts[0].staves[0].measures[0].attributes.key,
+        Some(Key::Custom(vec![(Step::E, Accidental::ThreeQuarterFlat)]))
+    );
+    assert_eq!(quarter_notes(&score.parts[0]), [(-3, None)]);
+}
+
+#[test]
+fn quarter_sign_without_an_alter_names_the_pitch() {
+    for alter in ["", "0"] {
+        let body: String = QUARTER_SIGNS
+            .iter()
+            .zip(['C', 'D', 'E', 'F', 'G', 'A', 'B', 'C', 'D', 'E'])
+            .map(|(&(value, ..), step)| altered_note(step, alter, &sign(value)))
+            .collect();
+        let score = parse(&bars("", &[body]));
+        let expected: Vec<_> = QUARTER_SIGNS
+            .iter()
+            .map(|&(_, accidental, _, quarters)| (quarters, Some(accidental)))
+            .collect();
+        assert_eq!(quarter_notes(&score.parts[0]), expected, "alter {alter:?}");
+    }
+
+    // The signs of whole semitones say nothing about the pitch, as before.
+    let body = altered_note('C', "", &sign("sharp"))
+        + &altered_note(
+            'F',
+            "0",
+            "<accidental parentheses=\"yes\">sharp</accidental>",
+        )
+        + &altered_note('F', "", "");
+    let score = parse(&bars("<key><fifths>1</fifths></key>", &[body]));
+    assert_eq!(
+        quarter_notes(&score.parts[0]),
+        [
+            (0, Some(Accidental::Sharp)),
+            (0, Some(Accidental::Sharp)),
+            (0, None),
+        ]
+    );
+}
+
+#[test]
+fn quarter_sign_named_pitch_holds_through_its_ties_and_its_bar() {
+    let tie = |kinds: &[&str]| {
+        let ties: String = kinds
+            .iter()
+            .map(|kind| format!("<tied type=\"{kind}\"/>"))
+            .collect();
+        format!("<notations>{ties}</notations>")
+    };
+    let first = [
+        altered_note('C', "", &(sign("quarter-sharp") + &tie(&["start"]))),
+        altered_note('C', "", &tie(&["stop"])),
+        // Unsigned, so read as the sign before it, in either voice.
+        altered_note('C', "", ""),
+        altered_note('D', "", &(sign("natural-down") + &tie(&["start"]))),
+        "<backup><duration>1</duration></backup>".to_owned(),
+        altered_note('D', "", "<voice>2</voice>"),
+    ]
+    .concat();
+    let second = [
+        // A chain over the barline.
+        altered_note('D', "", &tie(&["stop", "start"])),
+        altered_note('D', "", &tie(&["stop"])),
+        // The sign covered the tied notes alone.
+        altered_note('D', "", ""),
+        altered_note('E', "", &sign("flat-up")),
+        altered_note('E', "", &sign("natural")),
+        altered_note('E', "", ""),
+    ]
+    .concat();
+    let score = parse(&bars("", &[first, second]));
+    let notes = |measure: usize, voice: usize| -> Vec<i8> {
+        score.parts[0].staves[0].measures[measure].voices[voice]
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Chord(chord) => Some(pitched(&chord.notes[0]).alter_quarters),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(notes(0, 0), [1, 1, 1, -1]);
+    assert_eq!(notes(0, 1), [-1]);
+    assert_eq!(notes(1, 0), [-1, -1, 0, -1, 0, 0]);
+    assert_eq!(score.parts[0].tied_to().len(), 3);
+
+    // The same for the chord a tied grace leads to.
+    let grace = "<note><grace/><pitch><step>G</step><octave>4</octave></pitch>\
+        <type>eighth</type><accidental>sharp-up</accidental>\
+        <notations><tied type=\"start\"/></notations></note>";
+    let body = grace.to_owned() + &altered_note('G', "", &tie(&["stop"]));
+    let score = parse(&bars("", &[body]));
+    assert_eq!(
+        quarter_notes(&score.parts[0]),
+        [(3, Some(Accidental::SharpUp)), (3, None)]
+    );
+}
+
+#[test]
+fn quarter_sign_over_whole_semitones_names_the_pitch() {
+    let tie = |kind: &str| format!("<notations><tied type=\"{kind}\"/></notations>");
+    let first = [
+        altered_note('C', "1", &(sign("sharp-up") + &tie("start"))),
+        altered_note('C', "1", &tie("stop")),
+        // What an unsigned note states otherwise is left to it.
+        altered_note('C', "0", ""),
+        altered_note('C', "1", ""),
+    ]
+    .concat();
+    let second = altered_note('D', "1", &sign("sharp-down"))
+        + &altered_note('E', "-1", &sign("flat-down"))
+        + &altered_note('F', "2", &sign("quarter-sharp"));
+    let score = parse(&bars("", &[first, second]));
+    assert_eq!(
+        quarter_notes(&score.parts[0]),
+        [
+            (3, Some(Accidental::SharpUp)),
+            (3, None),
+            (0, None),
+            (3, None),
+            (1, Some(Accidental::SharpDown)),
+            (-3, Some(Accidental::FlatDown)),
+            (1, Some(Accidental::QuarterSharp)),
+        ]
+    );
+}
+
+#[test]
+fn quarter_sign_beside_another_quarter_tone_is_kept_as_written() {
+    // Both state a quarter tone, so both are taken as they stand and nothing is
+    // carried on from the note.
+    let body = altered_note('C', "1.5", &sign("quarter-sharp")) + &altered_note('C', "", "");
+    let score = parse(&bars("", &[body]));
+    assert_eq!(
+        quarter_notes(&score.parts[0]),
+        [(3, Some(Accidental::QuarterSharp)), (0, None)]
+    );
+}
+
+#[test]
+fn quarter_sign_in_an_export_of_otofus_is_read_as_written() {
+    // An export states every alteration, so a sign on a natural is what the
+    // score held.
+    let xml = bars("", &[altered_note('C', "", &sign("natural-up"))]).replace(
+        "<score-partwise>",
+        "<score-partwise><identification><encoding><software>Otofu</software>\
+         </encoding></identification>",
+    );
+    assert_eq!(
+        quarter_notes(&parse(&xml).parts[0]),
+        [(0, Some(Accidental::NaturalUp))]
+    );
+}

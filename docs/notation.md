@@ -24,6 +24,8 @@ What the engraver draws today.
 
 - Noteheads, accidentals (including parenthesised), augmentation dots, ledger
   lines, stems, flags, rests
+- Quarter-tone accidentals, in the Stein-Zimmermann forms and as naturals,
+  sharps and flats with arrows, also in a key signature that names its own signs
 - Beams from the source, or reconstructed from the time signature when the
   source leaves them out; cross-staff beams
 - Ties, slurs, tuplets
@@ -71,6 +73,8 @@ What the engraver draws today.
 ## Not supported
 
 - Guitar tablature (fret and string numbers, the `TAB` clef, bends)
+- Accidentals finer than a quarter tone and the signs of other systems; a
+  MusicXML note with one prints the nearest of the signs listed here, or none
 - Margins that change from page to page; staff sizes that differ between the
   staves of one system
 

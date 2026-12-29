@@ -90,10 +90,14 @@ mod spanner;
 mod tree;
 mod write;
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use otofu_format::{Format, FormatError, Imported, SourceLayout};
-use otofu_model::{QuarterForm, Score};
+use otofu_model::{
+    Accidental, BarStaff, Id, Key, NotePlacement, Pitch, QuarterForm, Score, SpannerKind, Step,
+    TimeSignature, read_bar_through,
+};
 
 pub use error::MusicXmlError;
 
@@ -186,6 +190,11 @@ pub fn parse_score_with_layout(xml: &str) -> Result<Imported, MusicXmlError> {
     // again for the spanners it builds.
     score.assign_ids();
     spanner::gather(&mut score, curves);
+    // An export of Otofu's states what each note is and what it prints, and
+    // must read back as it was written. Needs the ties.
+    if !written_by_otofu(&root) {
+        pitch_by_sign(&mut score);
+    }
     // Ties and slurs are paired first, so that only their outer ends move.
     lengths::write_out(&mut score);
     // Some programs write alterations and leave the signs to whatever reads
@@ -199,6 +208,86 @@ pub fn parse_score_with_layout(xml: &str) -> Result<Imported, MusicXmlError> {
         score,
         layout: source_layout,
     })
+}
+
+/// Some programs print a quarter-tone sign over an `<alter>` that is missing or
+/// in whole semitones, which cannot have meant it. The sign then says the pitch:
+/// of its own note, and of the notes tied to that one or unsigned after it on
+/// its line of the bar that state what it states, since they print nothing and
+/// so read as it. An `<alter>` of a quarter tone is kept, whatever the sign, and
+/// the five signs of whole semitones are never read this way.
+fn pitch_by_sign(score: &mut Score) {
+    // The walk asks for each staff's key, for a value not looked at here: only
+    // what a sign has said is carried on.
+    let key = Key::default();
+    for part in &mut score.parts {
+        let tied: HashMap<Id, Id> = part
+            .spanners
+            .iter()
+            .filter(|spanner| spanner.kind == SpannerKind::Tie)
+            .map(|tie| (tie.to, tie.from))
+            .collect();
+        // For each note a sign has named: the pitch the file stated for it and
+        // the alteration it took instead.
+        let mut taken: HashMap<Id, (Pitch, i8)> = HashMap::new();
+        let mut times = vec![TimeSignature::new(4, 4); part.staves.len()];
+        let bars = part.staves.iter().map(|staff| staff.measures.len()).max();
+        for index in 0..bars.unwrap_or(0) {
+            for (staff, time) in part.staves.iter().zip(&mut times) {
+                let measure = staff.measures.get(index);
+                if let Some(stated) = measure.and_then(|held| held.attributes.time.as_ref()) {
+                    *time = stated.clone();
+                }
+            }
+            let mut bar: Vec<BarStaff> = part
+                .staves
+                .iter_mut()
+                .zip(&times)
+                .enumerate()
+                .filter_map(|(staff, (held, time))| {
+                    let measure = held.measures.get_mut(index)?;
+                    Some(BarStaff {
+                        staff,
+                        measure,
+                        key: &key,
+                        time,
+                    })
+                })
+                .collect();
+            // The lines of this bar on which only a sign has said the pitch.
+            let mut named: HashMap<(usize, Step, i8), (Pitch, i8)> = HashMap::new();
+            read_bar_through(&mut bar, &HashSet::new(), |note, staff, _| {
+                let Some(pitch) = note.pitch() else { return };
+                let line = (staff, pitch.step, pitch.octave);
+                // The ten signs of quarter tones are those of an odd count, as
+                // is an `<alter>` that states one.
+                let source = match note.accidental.map(Accidental::quarters) {
+                    Some(sign) if sign % 2 != 0 && pitch.alter_quarters % 2 == 0 => {
+                        named.insert(line, (pitch, sign));
+                        Some((pitch, sign))
+                    }
+                    Some(_) => {
+                        named.remove(&line);
+                        None
+                    }
+                    // A tied note reads as the one it comes from, not as its bar.
+                    None => match tied.get(&note.id) {
+                        Some(from) => taken.get(from).copied(),
+                        None => named.get(&line).copied(),
+                    },
+                };
+                if let Some((stated, alter_quarters)) = source
+                    && stated == pitch
+                {
+                    note.placement = NotePlacement::Pitched(Pitch {
+                        alter_quarters,
+                        ..pitch
+                    });
+                    taken.insert(note.id, (stated, alter_quarters));
+                }
+            });
+        }
+    }
 }
 
 /// Whether any note under `element` has a printed accidental of its own.
