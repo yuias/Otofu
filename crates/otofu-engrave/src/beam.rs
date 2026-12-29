@@ -431,47 +431,58 @@ pub struct Segment {
     pub hook: Option<Hook>,
 }
 
+/// Whether the beam of `level` (0 the outermost) is written as broken between
+/// two neighbours: both state the level, the first as `End` or a hook, the
+/// second as `Begin` or a hook. A level either leaves out is joined.
+///
+/// Both sides are needed because a chord often has only the outermost level
+/// written, and a half-written pair says nothing about the break.
+pub fn breaks(before: &[BeamAction], after: &[BeamAction], level: u8) -> bool {
+    use BeamAction::{BackwardHook, Begin, End, ForwardHook};
+    let level = usize::from(level);
+    matches!(before.get(level), Some(End | ForwardHook | BackwardHook))
+        && matches!(after.get(level), Some(Begin | ForwardHook | BackwardHook))
+}
+
 /// Works out which beams to draw over a group.
 ///
+/// `beams` holds the written levels of each stem, empty where there are none.
+///
 /// Level zero always spans the whole group. Deeper levels only cover the runs
-/// of notes short enough to need them, and a run of one becomes a hook pointing
-/// into the group.
-pub fn segments(stems: &[Stem]) -> Vec<Segment> {
+/// of notes short enough to need them, parted where they are written as broken,
+/// and a run of one becomes a hook.
+pub fn segments(stems: &[Stem], beams: &[&[BeamAction]]) -> Vec<Segment> {
     let mut segments = Vec::new();
     if stems.len() < 2 {
         return segments;
     }
     let deepest = stems.iter().map(|stem| stem.levels).max().unwrap_or(1);
+    let parted = |at: usize, level: u8| level > 0 && breaks(beams[at - 1], beams[at], level);
 
     for level in 0..deepest {
-        let mut start: Option<usize> = None;
-        for index in 0..=stems.len() {
-            let covered = index < stems.len() && stems[index].levels > level;
-            match (covered, start) {
-                (true, None) => start = Some(index),
-                (false, Some(from)) => {
-                    let to = index - 1;
-                    let hook = if from == to {
-                        // A lone short note hooks towards the rest of the
-                        // group, which is the only side a beam could come from.
-                        Some(if from == 0 {
-                            Hook::Forward
-                        } else {
-                            Hook::Backward
-                        })
-                    } else {
-                        None
-                    };
-                    segments.push(Segment {
-                        level,
-                        start: from,
-                        end: to,
-                        hook,
-                    });
-                    start = None;
-                }
-                _ => {}
+        let covers = |at: usize| stems.get(at).is_some_and(|stem| stem.levels > level);
+        let mut start = 0;
+        for index in (0..stems.len()).filter(|&at| covers(at)) {
+            if index == 0 || !covers(index - 1) || parted(index, level) {
+                start = index;
             }
+            if covers(index + 1) && !parted(index + 1, level) {
+                continue;
+            }
+            // A lone short note hooks towards the notes it is beamed with:
+            // those ahead for the first of the group, and for the first after
+            // a break at this level or an outer one, those behind otherwise.
+            let hook = (start == index).then(|| {
+                let opens = index == 0
+                    || (index + 1 < stems.len() && (1..=level).any(|outer| parted(index, outer)));
+                if opens { Hook::Forward } else { Hook::Backward }
+            });
+            segments.push(Segment {
+                level,
+                start,
+                end: index,
+                hook,
+            });
         }
     }
     segments
@@ -820,7 +831,7 @@ mod tests {
                 levels: 1,
             },
         ];
-        let segments = segments(&stems);
+        let segments = segments(&stems, &[Default::default(); 3]);
         assert_eq!(
             segments[0],
             Segment {
@@ -916,7 +927,7 @@ mod tests {
                 levels: 2,
             },
         ];
-        let segments = segments(&stems);
+        let segments = segments(&stems, &[Default::default(); 2]);
         assert_eq!(segments.len(), 2);
         assert_eq!(
             segments[1],
@@ -926,6 +937,151 @@ mod tests {
                 end: 1,
                 hook: None
             }
+        );
+    }
+
+    /// A stem for each number of beams given, a space apart.
+    fn stems(levels: &[u8]) -> Vec<Stem> {
+        levels
+            .iter()
+            .enumerate()
+            .map(|(at, &levels)| Stem {
+                x: at as f32,
+                reference_y: 0.0,
+                levels,
+            })
+            .collect()
+    }
+
+    /// The written levels of each stem, a letter for each: `b`egin,
+    /// `c`ontinue, `e`nd, `f`orward and bac`k`ward hook.
+    fn written(chords: &str) -> Vec<Vec<BeamAction>> {
+        chords
+            .split(' ')
+            .map(|chord| {
+                chord
+                    .chars()
+                    .map(|letter| match letter {
+                        'b' => BeamAction::Begin,
+                        'c' => BeamAction::Continue,
+                        'e' => BeamAction::End,
+                        'f' => BeamAction::ForwardHook,
+                        'k' => BeamAction::BackwardHook,
+                        _ => unreachable!(),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Each drawn beam as its level, first and last stem, and stub direction.
+    fn beams_of(levels: &[u8], chords: &str) -> Vec<(u8, usize, usize, Option<Hook>)> {
+        let written = written(chords);
+        assert_eq!(written.len(), levels.len(), "{chords}");
+        let written: Vec<&[BeamAction]> = written.iter().map(Vec::as_slice).collect();
+        segments(&stems(levels), &written)
+            .into_iter()
+            .map(|beam| (beam.level, beam.start, beam.end, beam.hook))
+            .collect()
+    }
+
+    fn unwritten(levels: &[u8]) -> Vec<(u8, usize, usize, Option<Hook>)> {
+        let written: Vec<&[BeamAction]> = vec![&[]; levels.len()];
+        segments(&stems(levels), &written)
+            .into_iter()
+            .map(|beam| (beam.level, beam.start, beam.end, beam.hook))
+            .collect()
+    }
+
+    #[test]
+    fn a_secondary_break_parts_only_the_inner_beams() {
+        // Sixteenths broken in the middle, also where the second half is
+        // written as two hooks side by side.
+        assert_eq!(
+            beams_of(&[2; 4], "bb ce cb ee"),
+            [(0, 0, 3, None), (1, 0, 1, None), (1, 2, 3, None)]
+        );
+        // The outermost level written as ended and begun again parts nothing
+        // here: it is what a group is made of.
+        assert_eq!(
+            beams_of(&[2; 4], "bb ee bb ee"),
+            [(0, 0, 3, None), (1, 0, 1, None), (1, 2, 3, None)]
+        );
+        // Thirty-seconds: the level written as broken is the one that parts.
+        assert_eq!(
+            beams_of(&[3; 4], "bbb ceb cbb eee"),
+            [
+                (0, 0, 3, None),
+                (1, 0, 1, None),
+                (1, 2, 3, None),
+                (2, 0, 3, None)
+            ]
+        );
+        assert_eq!(
+            beams_of(&[3; 4], "bbb cce ccb eee"),
+            [
+                (0, 0, 3, None),
+                (1, 0, 3, None),
+                (2, 0, 1, None),
+                (2, 2, 3, None)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_secondary_break_needs_both_sides_to_say_so() {
+        for chords in [
+            // One side says the level stops or starts and the other does not.
+            "bb ce cc ee",
+            "bb cc cb ee",
+            // One side leaves the level out, or a file writes the first alone.
+            "bb ce c ee",
+            "bb c cb ee",
+            "b c c e",
+            // A level that is begun and never ended.
+            "bb cb cc ee",
+            "bb cb cb eb",
+            // A hook in the middle of a beam that runs on.
+            "bb cf cc ee",
+            "bb ck cc ee",
+        ] {
+            assert_eq!(beams_of(&[2; 4], chords), unwritten(&[2; 4]), "{chords}");
+        }
+    }
+
+    #[test]
+    fn a_stub_after_a_secondary_break_points_away_from_it() {
+        use Hook::{Backward, Forward};
+        let inner = |levels: &[u8], chords: &str| -> Vec<(u8, usize, usize, Option<Hook>)> {
+            let mut beams = beams_of(levels, chords);
+            beams.retain(|beam| beam.0 > 0);
+            beams
+        };
+        // Before the second note: the first of the group points into it.
+        assert_eq!(
+            inner(&[2; 4], "be cb cc ee"),
+            [(1, 0, 0, Some(Forward)), (1, 1, 3, None)]
+        );
+        // Before the last note, which has nothing ahead to point at.
+        assert_eq!(
+            inner(&[2; 4], "bb cc ce eb"),
+            [(1, 0, 2, None), (1, 3, 3, Some(Backward))]
+        );
+        // Between an eighth and the break a stub points back as ever.
+        assert_eq!(
+            inner(&[1, 2, 2, 2], "b ce cb ee"),
+            [(1, 1, 1, Some(Backward)), (1, 2, 3, None)]
+        );
+        // After the break it points ahead, at the eighth.
+        assert_eq!(
+            inner(&[2, 2, 2, 1], "bb ce cb e"),
+            [(1, 0, 1, None), (1, 2, 2, Some(Forward))]
+        );
+        // So does a deeper stub where only an outer level is broken: its
+        // neighbour behind has no beam of that depth to say anything about.
+        assert_eq!(
+            inner(&[2, 2, 3, 2], "bb ce cbf ee"),
+            [(1, 0, 1, None), (1, 2, 3, None), (2, 2, 2, Some(Forward)),]
         );
     }
 }

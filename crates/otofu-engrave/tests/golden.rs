@@ -19095,3 +19095,166 @@ fn slide_is_picked_as_its_own_mark() {
         );
     }
 }
+
+/// Beam groups with their inner levels written as broken: sixteenths,
+/// thirty-seconds broken from the second beam and from the third, a cue group,
+/// stubs on either side of a break, and a group across two staves.
+fn secondary_breaks_score() -> Score {
+    use NoteValue::{Sixteenth, ThirtySecond};
+    // Each group as its value, the steps, and for each note the written levels:
+    // `b`egin, `c`ontinue, `e`nd.
+    let group = |value: NoteValue, chords: &[(Step, &str)]| -> Vec<Event> {
+        chords
+            .iter()
+            .map(|&(step, levels)| {
+                let mut chord = Chord::single(Pitch::new(step, 0, 5), Duration::new(value));
+                chord.beams = levels
+                    .chars()
+                    .map(|letter| match letter {
+                        'b' => BeamAction::Begin,
+                        'c' => BeamAction::Continue,
+                        _ => BeamAction::End,
+                    })
+                    .collect();
+                Event::Chord(chord)
+            })
+            .collect()
+    };
+    let thirty_seconds = |fourth: &'static str, fifth: &'static str| {
+        use Step::{A, B, C, D, E, F, G};
+        group(
+            ThirtySecond,
+            &[
+                (C, "bbb"),
+                (D, "ccc"),
+                (E, "ccc"),
+                (F, fourth),
+                (G, fifth),
+                (A, "ccc"),
+                (B, "ccc"),
+                (A, "eee"),
+            ],
+        )
+    };
+    let sixteenths = group(
+        Sixteenth,
+        &[
+            (Step::C, "bb"),
+            (Step::D, "ce"),
+            (Step::E, "cb"),
+            (Step::F, "ee"),
+        ],
+    );
+
+    let mut first = Voice::new(1);
+    first.events.extend(sixteenths.clone());
+    first.events.extend(thirty_seconds("cee", "cbb"));
+    first.events.extend(thirty_seconds("cce", "ccb"));
+    let mut cue = sixteenths;
+    for event in &mut cue {
+        if let Event::Chord(chord) = event {
+            chord.cue = true;
+        }
+    }
+    first.events.extend(cue);
+
+    // Stubs: one before the second note and one after the third.
+    let mut second = Voice::new(1);
+    second.events.extend(group(
+        Sixteenth,
+        &[
+            (Step::G, "be"),
+            (Step::A, "cb"),
+            (Step::B, "ce"),
+            (Step::C, "eb"),
+        ],
+    ));
+    let mut crossing = group(
+        Sixteenth,
+        &[
+            (Step::C, "bb"),
+            (Step::D, "ce"),
+            (Step::E, "cb"),
+            (Step::F, "ee"),
+        ],
+    );
+    for (event, step) in crossing[2..].iter_mut().zip([Step::E, Step::F]) {
+        if let Event::Chord(chord) = event {
+            chord.staff_shift = 1;
+            chord.notes = vec![Note::new(Pitch::new(step, 0, 3))];
+        }
+    }
+    second.events.extend(crossing);
+
+    let bar = |number: u32, clef: Clef, voice: Voice| {
+        let mut measure = Measure::new(number);
+        if number == 1 {
+            measure.attributes.clef = Some(clef);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+        } else {
+            measure.attributes.time = Some(TimeSignature::new(2, 4));
+            measure.right_barline = Barline::Final;
+        }
+        measure.voices.push(voice);
+        measure
+    };
+    let silent = || {
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Rest(Rest::new(Duration::Measure)));
+        voice
+    };
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            staves: vec![
+                Staff::new(vec![
+                    bar(1, Clef::TREBLE, first),
+                    bar(2, Clef::TREBLE, second),
+                ]),
+                Staff::new(vec![
+                    bar(1, Clef::BASS, silent()),
+                    bar(2, Clef::BASS, silent()),
+                ]),
+            ],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+#[test]
+fn secondary_breaks_engrave_as_expected() {
+    let font = font_or_skip!();
+    let score = secondary_breaks_score();
+    check("secondary_breaks", &score, &font);
+
+    // The breaks part the inner beams and move nothing else: the same slopes,
+    // stem lengths and spacing as the whole beams have.
+    let mut whole = score.clone();
+    for staff in &mut whole.parts[0].staves {
+        for event in staff.measures.iter_mut().flat_map(|measure| {
+            measure
+                .voices
+                .iter_mut()
+                .flat_map(|voice| &mut voice.events)
+        }) {
+            if let Event::Chord(chord) = event {
+                chord.beams.truncate(1);
+            }
+        }
+    }
+    let split = |score: &Score| -> (Vec<String>, Vec<String>) {
+        dump(&engrave(score, &font, &NominalText, &options()))
+            .lines()
+            .map(str::to_owned)
+            .partition(|line| line.trim_start().starts_with("path Beam"))
+    };
+    let ((broken_beams, broken_rest), (whole_beams, whole_rest)) = (split(&score), split(&whole));
+    assert_eq!(broken_rest, whole_rest);
+    // One beam more for each break at a level: six groups, one of them broken
+    // at two levels and one in two places.
+    assert_eq!(broken_beams.len(), whole_beams.len() + 8);
+}

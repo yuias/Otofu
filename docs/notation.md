@@ -27,7 +27,8 @@ What the engraver draws today.
 - Quarter-tone accidentals, in the Stein-Zimmermann forms and as naturals,
   sharps and flats with arrows, also in a key signature that names its own signs
 - Beams from the source, or reconstructed from the time signature when the
-  source leaves them out; cross-staff beams
+  source leaves them out; cross-staff beams; the secondary beams broken where the
+  source says so
 - Ties, slurs, tuplets
 - Seconds within a chord set either side of the stem
 - Two voices on one staff: rests moved apart; on a second or a unison of unlike

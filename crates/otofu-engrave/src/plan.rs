@@ -15,12 +15,13 @@ use serde::{Deserialize, Serialize};
 
 use otofu_drawlist::{FontStyle, PageSize, Path, PathCommand, Point, Rect, TextAlign};
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, Beats, Break, Chord, Clef, ClefShape, Direction,
-    DirectionAlign, DirectionKind, Duration, Enclosure, EndingStop, Event, EventAt, Fermata,
-    Fingering, GlissandoLine, Grace, GroupSymbol, Hairpin, Id, Key, LineEnd, Located, LyricAlign,
-    Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup, Placement, Rest,
-    RollDirection, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Step, Syllabic,
-    TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice, score::is_dynamic_name,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Break, Chord, Clef, ClefShape,
+    Direction, DirectionAlign, DirectionKind, Duration, Enclosure, EndingStop, Event, EventAt,
+    Fermata, Fingering, GlissandoLine, Grace, GroupSymbol, Hairpin, Id, Key, LineEnd, Located,
+    LyricAlign, Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup,
+    Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Step,
+    Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
+    score::is_dynamic_name,
 };
 
 use crate::beam;
@@ -22013,7 +22014,15 @@ fn emit_beams(
     };
     let half_stem = metrics.stem * geometry.scale * 0.5;
 
-    for segment in beam::segments(&geometry.stems) {
+    let written: Vec<&[BeamAction]> = group
+        .events
+        .iter()
+        .map(|&index| match context.voice.events.get(index) {
+            Some(Event::Chord(chord)) => chord.beams.as_slice(),
+            _ => &[],
+        })
+        .collect();
+    for segment in beam::segments(&geometry.stems, &written) {
         let offset = inward * f32::from(segment.level) * step;
         let (mut x_start, mut x_end) = (
             geometry.stems[segment.start].x - half_stem,
