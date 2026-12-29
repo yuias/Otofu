@@ -871,9 +871,13 @@ export function isGrace(reading: Reading): reading is Extract<Reading, { Grace: 
 
 const ALTERATIONS: Record<number, string> = {
   [-4]: '𝄫',
+  [-3]: '¾♭',
   [-2]: '♭',
+  [-1]: '¼♭',
   0: '',
+  1: '¼♯',
   2: '♯',
+  3: '¾♯',
   4: '𝄪',
 };
 
@@ -881,8 +885,8 @@ const ALTERATIONS: Record<number, string> = {
 export function spelled(placement: NotePlacement): string {
   if ('Pitched' in placement) {
     const { step, alter_quarters, octave } = placement.Pitched;
-    // A microtone has no sign in this list, so it is said as a number of
-    // semitones rather than drawn wrongly.
+    // Past a double sharp or flat, which only a file can hold, the number of
+    // semitones is said.
     const semitones = alter_quarters / 2;
     const alteration =
       ALTERATIONS[alter_quarters] ?? `${semitones > 0 ? '+' : ''}${semitones}`;

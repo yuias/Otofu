@@ -41,6 +41,11 @@ browser remembers the choice.
 **View › Instrument names** chooses the language of the names put into a score;
 see [The language of names](#the-language-of-names).
 
+**View › Quarter tone signs** chooses between the Stein-Zimmermann signs (the
+default) and the arrowed ones for a score that does not say which; see
+[Editing the selection](#editing-the-selection). The browser remembers the
+choice.
+
 The palette sets what a click on the page does (select or enter, insert or
 overwrite, the value, note, rest or grace note, the voice) and switches on
 [Setting lengths](#setting-lengths), which shares a row with entering. It can be
@@ -493,6 +498,21 @@ or lose a sign where that changes whether one is needed. An unpitched note takes
 the sign alone. With only ornaments selected, the same keys put that sign over
 each ornament, or take it off where all have it, and the notes are left as they
 are; the context menu then offers Sharp, Flat and Natural too.
+
+Alt with the sharp's or the flat's key (Option on macOS) gives a quarter tone up
+or down, and with Shift three quarters. They work as the sharp key does: pitch
+and sign change together, the same key takes them off, and they go over a
+selected ornament. The context menu's Quarter Tones, after Natural, offers each
+sign by name: the four Stein-Zimmermann ones, and a natural, sharp or flat with
+an arrow up or down. Each key is shown beside the sign it gives in this score.
+
+A key names an amount, and the sign is the one of the form the score prints
+already, Stein-Zimmermann or arrowed. Where it prints neither or both, View ›
+Quarter tone signs decides (in the desktop app, Settings › Quarter tone signs).
+The same holds where Otofu writes such a sign by itself, after a barline or a
+transposition, except that an arrow stays an arrow. The setting belongs to the
+editor and not to the score: changing it leaves the signs there are, takes no
+undo step and leaves nothing to save.
 
 No edit leaves a note to be read as another pitch. Where one deletes, moves or
 writes over the note whose sign a later one relied on, or changes which of two

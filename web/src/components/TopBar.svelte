@@ -10,6 +10,7 @@
   import { focusPage } from '../lib/focus';
   import { PAPERS, type Paper } from '../lib/paper';
   import { NAMES, type NamesChoice } from '../lib/names';
+  import { QUARTER_FORMS, type QuarterForm } from '../lib/quarter-form';
   import type { FormatInfo } from '../lib/commands';
   import Icon, { type IconName } from './Icon.svelte';
   import Tip from './Tip.svelte';
@@ -54,6 +55,8 @@
     onpaper,
     names,
     onnames,
+    quarterForm,
+    onquarterform,
   }: {
     /// The document's file name, or nothing before one is open.
     opened: string | null;
@@ -117,6 +120,9 @@
     /// The language the names of instruments are put into a score in.
     names: NamesChoice;
     onnames: (names: NamesChoice) => void;
+    /// The signs quarter tones get in a score that does not say.
+    quarterForm: QuarterForm;
+    onquarterform: (form: QuarterForm) => void;
   } = $props();
 
   const PAPER_NAMES: Record<Paper, () => string> = {
@@ -269,6 +275,27 @@
               <Menubar.RadioItem value={choice} class="menu-item">
                 {#snippet children({ checked })}
                   <span>{label()}</span>
+                  {#if checked}<Icon name="check" size={14} />{/if}
+                {/snippet}
+              </Menubar.RadioItem>
+            {/each}
+          </Menubar.RadioGroup>
+          <Menubar.Separator class="menu-separator" />
+          <Menubar.RadioGroup
+            value={quarterForm}
+            onValueChange={(chosen: string) => {
+              if (chosen) onquarterform(chosen as QuarterForm);
+            }}
+          >
+            <Menubar.GroupHeading class="menu-heading">{m.prefs_quarter_form()}</Menubar.GroupHeading>
+            {#each QUARTER_FORMS as [choice, label, signs] (choice)}
+              <Menubar.RadioItem value={choice} class="menu-item signs-item" aria-label={label()}>
+                {#snippet children({ checked })}
+                  <!-- Placed by their baseline, in staff spaces: the font's own
+                       line box is far taller than a sign. -->
+                  <svg class="quarter-signs" viewBox="-0.2 -2.4 8 4.7" aria-hidden="true">
+                    {#each signs as [sign, x] (sign)}<text {x}>{sign}</text>{/each}
+                  </svg>
                   {#if checked}<Icon name="check" size={14} />{/if}
                 {/snippet}
               </Menubar.RadioItem>

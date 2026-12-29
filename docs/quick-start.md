@@ -40,6 +40,7 @@ where you can choose again or take it off. See
 | `T` / `S` | tie / slur |
 | `9` | starts a triplet with the note just entered |
 | `=` `-` `N` | sharp, flat, natural |
+| Alt+`=` / Alt+`-` (Option on a Mac), with Shift | a quarter tone sharp / flat, three quarters |
 | ↑ ↓, with Shift | moves the note by a step, by an octave |
 | Shift+click | adds a note to a chord |
 | `X` / Shift+`X` | text / tempo mark |
@@ -143,13 +144,15 @@ These change the editor, not the scores you have.
 | --- | --- | --- |
 | instrument names in another language than the menus | **View › Instrument names** | Settings › **Instrument names** |
 | a whiter or warmer page on the screen | **View › Paper colour** | the same |
+| quarter tones written with arrows, not Stein-Zimmermann signs | **View › Quarter tone signs** | Settings › **Quarter tone signs** |
 | light or dark windows | follows the system | Settings › **Appearance** |
 | menus in another language | follows the browser | Settings › **Language** |
 | no sound while entering notes | has no sound | Settings › **Play notes while editing** (macOS) |
 
 Settings is in the application menu on a Mac, and **Edit › Preferences…**
 elsewhere. The language of instrument names is used for new scores. A part added
-to a score follows the names that are already there.
+to a score follows the names that are already there. A score that already
+prints one kind of quarter-tone sign keeps to it, whatever the setting says.
 
 The desktop app on a Mac also plays the score: press Space. The button beside
 the speed sets the sound and volume of each part. See

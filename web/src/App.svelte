@@ -27,6 +27,7 @@
   import { applyPaper, recallPaper, type Paper } from './lib/paper';
   import { recallPdf, type PdfChoice } from './lib/pdf';
   import { keepNames, nameLanguage, recallNames, type NamesChoice } from './lib/names';
+  import { keepQuarterForm, recallQuarterForm, type QuarterForm } from './lib/quarter-form';
   import { printPdf } from './lib/print';
   import { Autosave, claimSlot, nextOrphan, type Orphan } from './lib/recovery';
   import { focusPage } from './lib/focus';
@@ -191,6 +192,8 @@
   let partsOpen = $state(false);
   /// The setting, held here too for a browser that keeps none.
   let names: NamesChoice = $state(recallNames());
+  /// Handed to every engine, which keeps it outside the document.
+  let quarterForm: QuarterForm = $state(recallQuarterForm());
   /// The part of the row last touched in that panel.
   let touched: number | null = $state(null);
   let family = $state('serif');
@@ -1092,6 +1095,7 @@
       // A field opened while this one was loading belongs to the old document.
       commit();
       engine = started.engine;
+      engine.setQuarterForm(quarterForm);
       savedRevision = engine.revision();
       void autosave?.clear();
       family = started.family;
@@ -1134,6 +1138,13 @@
   function chooseNames(chosen: NamesChoice) {
     names = chosen;
     keepNames(chosen);
+  }
+
+  /// Changes no score, only the signs written from now on.
+  function chooseQuarterForm(chosen: QuarterForm) {
+    quarterForm = chosen;
+    keepQuarterForm(chosen);
+    engine?.setQuarterForm(chosen);
   }
 
   /// Makes the document the dialog describes and opens it. The language of
@@ -3405,6 +3416,15 @@
       return;
     }
 
+    const quarters = QUARTERS[action];
+    if (quarters !== undefined) {
+      // Option with these keys would type a character on a Mac.
+      event.preventDefault();
+      const given = notes.length > 0 || onlyOrnaments ? quarterSign(quarters) : undefined;
+      if (given) accidental(given);
+      return;
+    }
+
     if (notes.length === 0) return;
     if (action === 'up' || action === 'down' || action === 'pitchUp' || action === 'pitchDown') {
       event.preventDefault();
@@ -3439,6 +3459,45 @@
     flat: 'Flat',
     natural: 'Natural',
   };
+
+  /// The quarter tones each quarter-tone key alters by.
+  const QUARTERS: Partial<Record<Action, number>> = {
+    quarterSharp: 1,
+    quarterFlat: -1,
+    threeQuarterSharp: 3,
+    threeQuarterFlat: -3,
+  };
+
+  /// The signs of the page menu's Quarter Tones, the Stein-Zimmermann ones and
+  /// then the arrowed ones, each with the key that alters by the same amount.
+  const QUARTER_SIGNS: [Accidental, () => string, Action][][] = [
+    [
+      ['QuarterSharp', m.ctx_quarter_sharp, 'quarterSharp'],
+      ['ThreeQuarterSharp', m.ctx_three_quarter_sharp, 'threeQuarterSharp'],
+      ['QuarterFlat', m.ctx_quarter_flat, 'quarterFlat'],
+      ['ThreeQuarterFlat', m.ctx_three_quarter_flat, 'threeQuarterFlat'],
+    ],
+    [
+      ['NaturalUp', m.ctx_natural_up, 'quarterSharp'],
+      ['NaturalDown', m.ctx_natural_down, 'quarterFlat'],
+      ['SharpUp', m.ctx_sharp_up, 'threeQuarterSharp'],
+      ['SharpDown', m.ctx_sharp_down, 'quarterSharp'],
+      ['FlatUp', m.ctx_flat_up, 'quarterFlat'],
+      ['FlatDown', m.ctx_flat_down, 'threeQuarterFlat'],
+    ],
+  ];
+
+  /// The sign the key for `quarters` gives in this score. It reads every note,
+  /// so it is asked at a key or for an open menu, not on every render.
+  function quarterSign(quarters: number): Accidental | undefined {
+    const answer = engine?.quarterSign(quarters);
+    return answer ? JSON.parse(answer) : undefined;
+  }
+
+  /// The signs the four keys give in this score.
+  function keyedSigns(): (Accidental | undefined)[] {
+    return Object.values(QUARTERS).map(quarterSign);
+  }
 
   /// Moves the given notes by lines and spaces — every selected one by
   /// default, which is what the arrow keys want, though a drag passes its
@@ -3895,6 +3954,8 @@
       }}
       {names}
       onnames={chooseNames}
+      {quarterForm}
+      onquarterform={chooseQuarterForm}
     />
     <div class="workspace">
       <main bind:this={workspace}>
@@ -4033,6 +4094,25 @@
                     {@render menuItem(m.ctx_sharp(), () => accidental('Sharp'), keysFor('sharp'))}
                     {@render menuItem(m.ctx_flat(), () => accidental('Flat'), keysFor('flat'))}
                     {@render menuItem(m.ctx_natural(), () => accidental('Natural'), keysFor('natural'))}
+                    <ContextMenu.Sub>
+                      <ContextMenu.SubTrigger class="menu-item">
+                        <span>{m.ctx_quarter_tones()}</span>
+                        <Icon name="right" size={14} />
+                      </ContextMenu.SubTrigger>
+                      <ContextMenu.SubContent class="menu">
+                        <!-- The key names an amount, so it stands by the sign it
+                             gives. Asked only while this menu is open. -->
+                        {@const keyed = keyedSigns()}
+                        {#each QUARTER_SIGNS as group, at (at)}
+                          {#if at > 0}
+                            <ContextMenu.Separator class="menu-separator" />
+                          {/if}
+                          {#each group as [sign, label, action] (sign)}
+                            {@render menuItem(label(), () => accidental(sign), keyed.includes(sign) ? keysFor(action) : [])}
+                          {/each}
+                        {/each}
+                      </ContextMenu.SubContent>
+                    </ContextMenu.Sub>
                   {/if}
                   {#if canDot}
                     {@render menuItem(m.ctx_dot(), dot, keysFor('dot'))}

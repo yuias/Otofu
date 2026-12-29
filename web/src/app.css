@@ -104,6 +104,20 @@ button {
   background: #ffffff;
 }
 
+/* Tall enough for the arrowed signs, at 7px to the staff space. */
+.menu-item.signs-item {
+  height: 40px;
+}
+
+.quarter-signs {
+  width: 56px;
+  height: 32.9px;
+  font-family: 'Bravura';
+  /* One em of a music font is four staff spaces, the units of the view box. */
+  font-size: 4px;
+  fill: currentColor;
+}
+
 .menu-separator {
   flex: none;
   height: 1px;

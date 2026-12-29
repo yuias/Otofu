@@ -37,7 +37,7 @@ use otofu_engrave::layout::{MarkRole, Source};
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{
     Accidental, Articulation, Clef, Command, Ensemble, Hairpin, Id, Instrument, NameLanguage,
-    NoteValue, NoteheadShape, TupletRatio, instrument,
+    NoteValue, NoteheadShape, QuarterForm, TupletRatio, instrument,
 };
 use otofu_session::{
     BarChange, BarRange, ChordMark, EntryMode, KeyEntry, KeyEvent, LengthKey, LengthStep, Lengths,
@@ -805,6 +805,27 @@ impl Otofu {
             .as_ref()
             .map(written)
             .transpose()
+    }
+
+    /// The sign a key for an alteration of `quarters` quarter tones gives in
+    /// this score, as a bare name such as `"QuarterSharp"`, for
+    /// [`Otofu::accidental_toggle`] or [`Otofu::ornament_sign`]. Answers
+    /// nothing past a double sharp or flat. Reads every note.
+    #[wasm_bindgen(js_name = quarterSign)]
+    pub fn quarter_sign(&self, quarters: i8) -> Result<Option<String>, JsError> {
+        self.session
+            .quarter_sign(quarters)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// The signs quarter tones are given in a score that prints neither form,
+    /// or both: `"Stein"` or `"Arrows"`. A setting of the editor, so it changes
+    /// no score and is no edit.
+    #[wasm_bindgen(js_name = setQuarterForm)]
+    pub fn set_quarter_form(&mut self, form: &str) {
+        self.session.set_quarter_form(quarter_form(form));
     }
 
     /// What dotting a selection takes, as one batch for `apply`: `dots` dots,
@@ -1931,6 +1952,15 @@ fn read_id(number: f64) -> Result<Id, JsError> {
     serde_json::from_str(&format!("{}", number as u64)).map_err(refused)
 }
 
+/// A name the editor does not know, as storage written by another version may
+/// hold, gives the form that is used where nothing was chosen.
+fn quarter_form(name: &str) -> QuarterForm {
+    match name {
+        "Arrows" => QuarterForm::Arrows,
+        _ => QuarterForm::default(),
+    }
+}
+
 /// A bare name arriving from the front end — a mark role, `"Next"`, `"Sharp"`,
 /// `"Eighth"` — read as the unit variant of that name.
 ///
@@ -2180,6 +2210,31 @@ mod tests {
                 .ok()
                 .is_some_and(|done| done.contains(r#""octaves":1,"instrument":"Piccolo""#))
         );
+    }
+
+    /// The keys and the page menu name the signs by these words, both ways,
+    /// and the setting of the form by its own.
+    #[test]
+    fn quarter_sign_crosses_by_name() {
+        for (name, sign) in [
+            ("QuarterSharp", Accidental::QuarterSharp),
+            ("ThreeQuarterSharp", Accidental::ThreeQuarterSharp),
+            ("QuarterFlat", Accidental::QuarterFlat),
+            ("ThreeQuarterFlat", Accidental::ThreeQuarterFlat),
+            ("NaturalUp", Accidental::NaturalUp),
+            ("NaturalDown", Accidental::NaturalDown),
+            ("SharpUp", Accidental::SharpUp),
+            ("SharpDown", Accidental::SharpDown),
+            ("FlatUp", Accidental::FlatUp),
+            ("FlatDown", Accidental::FlatDown),
+        ] {
+            let quoted = format!("\"{name}\"");
+            assert_eq!(written(sign).ok().as_deref(), Some(quoted.as_str()));
+            assert_eq!(read_name::<Accidental>(name).ok(), Some(sign));
+        }
+        assert_eq!(quarter_form("Stein"), QuarterForm::Stein);
+        assert_eq!(quarter_form("Arrows"), QuarterForm::Arrows);
+        assert_eq!(quarter_form("arrows"), QuarterForm::Stein);
     }
 
     /// The front end names the mode by these words, which `read_name` reads.
