@@ -91,6 +91,7 @@ and `--paper letter`. `otofu export piece.otofu -o piece.musicxml` writes MusicX
 | Voice | `P1:` for a part of one staff, `P1.1:` `P1.2:` for its staves; a second voice is `P1v2:`, `P1.2v2:` |
 | Words | `P1 lyrics:`, `P1 lyrics2:` for the second verse |
 | Chord names | `P1 chords: C@1 G7/B@3` (name@beat); for a piano `P1.1 chords:` |
+| Instrument | `P1 instrument: "Oboe"`, a change from that bar on (see above) |
 
 A staff that a bar does not name rests; a `bar` line alone is a bar of rests. A second voice fills
 its whole bar, with `s` where it is silent. **Beats** count in the lower number of the metre from 1:
@@ -102,12 +103,43 @@ alto sax, `-M9` tenor sax, `-P5` horn in F, `-P8` double bass. `instrument=` set
 (`"Clarinet in Bb"` is `-M2`). Chord names over such a part are in
 its written pitch too, so put concert ones on the piano.
 
-**A change of instrument inside a piece** cannot be written. `show` puts
-`% P1 also has: a change of instrument` under the lines of the bar that starts one. The notes under
-the change are written for that instrument, in `show` and in the lines you send to `edit`, and
-`sounds=` or `instrument=` on the part line changes only the bars of the part's first instrument.
-`new --from` loses the change, and those notes then sound by the part's `sounds=`, so change such a
-file with `edit`.
+**A change of instrument inside a piece** is a line under its `bar` line, for the whole part:
+`Fl instrument: "Piccolo"`. It holds from that bar to the part's next such line. To go back, name
+the instrument before. The notes of a bar under a change, the ones on its own voice lines among
+them, are written as that instrument reads them, and `key=` stays the concert key.
+
+```edit
+part Fl instrument="Flute"
+bar 1
+Fl: D5/4 G4/8 A4 B4 C5
+bar 2
+Fl: D5/4 G4 G4
+bar 3
+Fl instrument: "Piccolo"
+Fl: E5/4 C5/8 D5 E5 F#5
+bar 4
+Fl instrument: "Flute"
+Fl: G5/4 G4 G4
+```
+
+- In `new`, the notes under a change are taken as you write them.
+- In `edit`, the lines of `instrument:` act first, from the first bar on, wherever they stand under
+  their bar: the music up to the part's next change is written anew to sound as before, moved by
+  octaves where the new instrument could not play it. Then the voice lines you sent go in, their
+  notes as written for the new instrument. A line that says what is so already does nothing.
+- `Fl instrument: -` takes the change at that bar off: what plays before goes on.
+- The clef is the instrument's, unless the staff's line in that bar starts with `clef=`.
+- `sounds=` after the name says another transposition, `+P1` for concert pitch. Alone, as
+  `Fl instrument: sounds=-M2`, it names no instrument, and the part's name tells what plays.
+- `short="Picc. 2"` is the name beside later systems. Left out, it is the instrument's, or on the
+  way back the part's own. `short=""` prints none, and `short=own` the part's own.
+- Not under the first bar, where `part Fl instrument=` says what plays. Not to or from drums, and
+  not to a plain treble or bass staff.
+- `show --bars` that starts under a change does not repeat its line: the last one before it tells
+  what the notes are written for.
+- `sounds=` or `instrument=` on the part line changes only the bars of the part's first instrument.
+- A change that no line can state, as one on a drum part that a file may have, is named
+  `% P1 also has: a change of instrument`. `edit` leaves it, and `new --from` loses it.
 
 ### Items on the bar line
 

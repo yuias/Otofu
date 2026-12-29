@@ -1294,15 +1294,7 @@ pub fn play(
     }
     let joined = split_ties(score);
 
-    // Stored where only the name told it, so that a way back can name it, as an
-    // export has to.
-    if part.instrument.is_none() {
-        let own = own_bars(part);
-        let told = played(score, at);
-        let part = &mut score.parts[at];
-        part.instrument = told;
-        say_own(part, &own);
-    }
+    store_instrument(score, at);
 
     let part = &score.parts[at];
     let made = if (a, b) == (0, len) {
@@ -1356,6 +1348,35 @@ pub fn play(
     untie(score, at, &[a, b], &joined);
     part_rests(score, at, &[a, b]);
     Ok(made)
+}
+
+/// Stores what the part at `at` plays where only its name told it, so that a
+/// way back can name it, as an export has to.
+fn store_instrument(score: &mut Score, at: usize) {
+    if score.parts[at].instrument.is_none() {
+        let own = own_bars(&score.parts[at]);
+        let told = played(score, at);
+        let part = &mut score.parts[at];
+        part.instrument = told;
+        say_own(part, &own);
+    }
+}
+
+/// States `new` as it stands over the bars `bars` of the part at `at`, which are
+/// not none and not the first: the music there is written for its transposition
+/// and sounds as before, and the clefs stay. For what [`play`], which states
+/// what its instrument does, cannot come to: another transposition or short
+/// name, or no instrument.
+pub fn restate_switch(score: &mut Score, at: usize, bars: Range<usize>, new: InstrumentSwitch) {
+    let joined = split_ties(score);
+    store_instrument(score, at);
+    let part = &score.parts[at];
+    let after = (bars.end < part.measure_count()).then(|| state_at(part, bars.end));
+    respell_to(score, at, &bars, new.transpose);
+    switch_over(&mut score.parts[at], &bars, Some(&new), after);
+    let edges = [bars.start, bars.end];
+    untie(score, at, &edges, &joined);
+    part_rests(score, at, &edges);
 }
 
 /// Takes off the change of instrument the measure at `measure` of the part at
@@ -1595,7 +1616,7 @@ fn clefs_at(staff: &Staff, bar: usize) -> (Clef, Clef) {
 
 /// What plays the bar at `bar` of the part at `at`: [`played`] where that is the
 /// part's own.
-pub(crate) fn playing(score: &Score, at: usize, bar: usize) -> Option<Instrument> {
+pub fn playing(score: &Score, at: usize, bar: usize) -> Option<Instrument> {
     match score.parts.get(at)?.switch_at(bar) {
         Some(_) => score.instrument_at(at, bar),
         None => played(score, at),
@@ -1627,7 +1648,7 @@ fn own_state(part: &Part) -> InstrumentSwitch {
 }
 
 /// What plays the bar at `bar`, as a switch states it.
-fn state_at(part: &Part, bar: usize) -> InstrumentSwitch {
+pub fn state_at(part: &Part, bar: usize) -> InstrumentSwitch {
     let switch = part.switch_at(bar).cloned();
     switch.unwrap_or_else(|| own_state(part))
 }

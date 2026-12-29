@@ -5,11 +5,12 @@
 //! command.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use otofu_document::{Document, Sound};
 use otofu_model::{
-    Beats, Clef, ClefShape, DirectionKind, Event, GroupSymbol, Id, Instrument, NameLanguage,
-    PartGroup, Score, Staff,
+    Beats, Clef, ClefShape, Command, DirectionKind, Event, GroupSymbol, Id, Instrument,
+    NameLanguage, PartGroup, Score, SpannerKind, Staff, Transpose,
 };
 use otofu_session::parts::{self, NewPart, PartRefusal, Parted, metres, rules};
 use otofu_session::{BarChange, Parts};
@@ -21,7 +22,7 @@ use super::session::{Work, refusal_words};
 use crate::build;
 use crate::check::check;
 use crate::finding::Finding;
-use crate::form::{self, Field, Interval, PartItem, PartSpec, Statement};
+use crate::form::{self, Field, Interval, PartItem, PartSpec, Statement, SwitchSpec};
 use crate::place;
 use crate::show;
 
@@ -570,33 +571,311 @@ fn change_instrument(
     .map_err(|refusal| staves_refused(refusal, line))?;
     tell_parted(work, at, &before, made.parted, metred, lost);
     // The clefs the part changed to go with the clef it started in.
+    let all = 0..before.measure_count();
+    tell_clefs(work, at, &before, all, lost);
+    tell_octaves(work, at, made.octaves, instrument, lost);
+    Ok(())
+}
+
+/// Names the clef changes of the part at `at` within `bars` that are gone since
+/// `before`.
+fn tell_clefs(work: &Work, at: usize, before: &Score, bars: Range<usize>, lost: &mut Lost) {
     let after = work.score();
     let id = &place::part_ids(after)[at];
     let staves = before.parts[at].staves.iter().zip(&after.parts[at].staves);
     for (number, (was, is)) in staves.enumerate() {
         let kept = clef_change_bars(is);
         for bar in clef_change_bars(was) {
-            if !kept.contains(&bar) {
+            if bars.contains(&bar) && !kept.contains(&bar) {
                 let finding = Finding::hint("lost", "a clef change of the bar");
-                let mut finding = finding.at_bar(&before, bar);
+                let mut finding = finding.at_bar(before, bar);
                 finding.part = Some(id.clone());
                 finding.staff = (before.parts[at].staves.len() > 1).then_some(number + 1);
                 lost.push((finding, None));
             }
         }
     }
-    if made.octaves != 0 {
-        let count = made.octaves.unsigned_abs();
-        let what = format!(
-            "its notes are moved {count} {} {}, into the range of {}",
-            if count == 1 { "octave" } else { "octaves" },
-            if made.octaves < 0 { "down" } else { "up" },
-            form::instrument_name(instrument)
-        );
-        let id = &place::part_ids(work.score())[at];
-        lost.push(told("respelled", Some(id), what));
+}
+
+/// Says that the notes of the part at `at` moved to lie within `instrument`.
+fn tell_octaves(work: &Work, at: usize, octaves: i8, instrument: Instrument, lost: &mut Lost) {
+    if octaves == 0 {
+        return;
     }
-    Ok(())
+    let count = octaves.unsigned_abs();
+    let what = format!(
+        "its notes are moved {count} {} {}, into the range of {}",
+        if count == 1 { "octave" } else { "octaves" },
+        if octaves < 0 { "down" } else { "up" },
+        form::instrument_name(instrument)
+    );
+    let id = &place::part_ids(work.score())[at];
+    lost.push(told("respelled", Some(id), what));
+}
+
+/// The clefs that the staves of a part are to start a bar in, where an
+/// `instrument:` line there names the instrument. `None` for a staff that the
+/// instrument has no clef for, which reads what the bars before it leave.
+pub(super) struct Clefs {
+    bar: usize,
+    part: usize,
+    staves: Vec<Option<Clef>>,
+}
+
+/// The clef each bar of `staff` starts in.
+fn opening_clefs(staff: &Staff) -> Vec<Clef> {
+    let start = Beats::from_integer(0);
+    let mut running = Clef::TREBLE;
+    metres(staff)
+        .iter()
+        .zip(&staff.measures)
+        .map(|(time, measure)| {
+            let changes = measure.clef_changes(time);
+            let opening = match changes.first() {
+                Some(&(onset, clef)) if onset == start => clef,
+                _ => measure.attributes.clef.unwrap_or(running),
+            };
+            running = changes.last().map_or(opening, |&(_, clef)| clef);
+            running = measure.closing_clef.unwrap_or(running);
+            opening
+        })
+        .collect()
+}
+
+/// States the clef of each `instrument:` line's bar where it is read in another,
+/// or where a `clef=` of an earlier bar of the script would run on into it: the
+/// clef is the instrument's unless the bar's own line starts with one. `earlier` tells
+/// whether the script writes a clef on a part's staff before a bar. Before the
+/// lines go in, so that those of later bars are held against it. Answers the
+/// measures that were given one, for [`tidy_clefs`].
+pub(super) fn state_clefs(
+    work: &mut Work,
+    held: &Clefs,
+    earlier: impl Fn(usize, usize, usize) -> bool,
+) -> Result<Vec<Id>, Vec<Finding>> {
+    let mut commands = Vec::new();
+    let mut stated = Vec::new();
+    let staves = &work.score().parts[held.part].staves;
+    for (index, (staff, &clef)) in staves.iter().zip(&held.staves).enumerate() {
+        let (Some(clef), Some(measure)) = (clef, staff.measures.get(held.bar)) else {
+            continue;
+        };
+        let other = opening_clefs(staff).get(held.bar) != Some(&clef);
+        if other || measure.attributes.clef.is_none() && earlier(held.part, index, held.bar) {
+            let mut attributes = measure.attributes.clone();
+            attributes.clef = Some(clef);
+            stated.push(measure.id);
+            commands.push(Command::SetAttributes {
+                measure: measure.id,
+                attributes,
+            });
+        }
+    }
+    work.apply(commands)?;
+    Ok(stated)
+}
+
+/// Takes off each clef of [`state_clefs`] that says what the bar before leaves
+/// in force, now that the lines are in.
+pub(super) fn tidy_clefs(work: &mut Work, stated: &[Id]) -> Result<(), Vec<Finding>> {
+    let mut commands = Vec::new();
+    for staff in work.score().parts.iter().flat_map(|part| &part.staves) {
+        let mut running = Clef::TREBLE;
+        for (measure, time) in staff.measures.iter().zip(metres(staff)) {
+            if stated.contains(&measure.id) && measure.attributes.clef == Some(running) {
+                let mut attributes = measure.attributes.clone();
+                attributes.clef = None;
+                commands.push(Command::SetAttributes {
+                    measure: measure.id,
+                    attributes,
+                });
+            }
+            running = measure.attributes.clef.unwrap_or(running);
+            let changes = measure.clef_changes(&time);
+            running = changes.last().map_or(running, |&(_, clef)| clef);
+            running = measure.closing_clef.unwrap_or(running);
+        }
+    }
+    work.apply(commands)
+}
+
+/// Carries out an `instrument:` line under the bar at `bar` for the part at
+/// `at`, by the change an editor makes: from there to the part's next change.
+/// What says only what is so already changes nothing. Answers the clefs to
+/// hold the bar to, where the line changes to an instrument it names.
+pub(super) fn switch(
+    work: &mut Work,
+    bar: usize,
+    at: usize,
+    spec: Option<&SwitchSpec>,
+    line: usize,
+    lost: &mut Lost,
+) -> Result<Option<Clefs>, Finding> {
+    let score = work.score();
+    let id = place::part_ids(score)[at].clone();
+    let part = &score.parts[at];
+    let Some(before) = bar.checked_sub(1) else {
+        let named = spec.and_then(|spec| spec.instrument);
+        let message = build::first_bar_switch(&id, named);
+        return Err(script_error("bad-item", line, message));
+    };
+    if part
+        .staves
+        .iter()
+        .any(|staff| percussion(show::first_clef(staff)))
+        || spec.is_some_and(build::names_drums)
+    {
+        return Err(script_error("bad-item", line, build::PERCUSSION_SWITCH));
+    }
+    let count = part.measure_count();
+    // A bar that the part's staves do not reach has nothing to change.
+    if bar >= count {
+        return Err(script_error(
+            "refused",
+            line,
+            "not every staff has this bar",
+        ));
+    }
+    let end = part
+        .stretches()
+        .iter()
+        .map(|(run, _)| run.start)
+        .find(|&start| start > bar)
+        .unwrap_or(count);
+    let bars = bar..end;
+    let held = score.clone();
+
+    let Some(spec) = spec else {
+        let stated = part
+            .staves
+            .first()
+            .and_then(|staff| staff.measures.get(bar));
+        if stated.is_none_or(|measure| measure.attributes.switch.is_none()) {
+            return Ok(None);
+        }
+        let made = change_parts(work, line, |score| parts::drop_switch(score, at, bar))?;
+        let heard = parts::playing(work.score(), at, bar);
+        tell_clefs(work, at, &held, bar + 1..end, lost);
+        if let Some(heard) = heard {
+            tell_octaves(work, at, made.octaves, heard, lost);
+        }
+        tell_ties(work, at, &held, lost);
+        return Ok(None);
+    };
+
+    let said = build::switch_said(
+        score,
+        at,
+        &parts::state_at(part, before),
+        parts::playing(score, at, before),
+        spec,
+    );
+    // Whether the bar plays what the line says already. A line without a name
+    // leaves the instrument to the part's name, which may tell what plays.
+    let so = |score: &Score| {
+        let part = &score.parts[at];
+        let now = parts::state_at(part, bar);
+        let heard = match spec.instrument {
+            // A change that names no instrument does not say the one the
+            // line does, whatever the part's name makes of it.
+            Some(instrument) => match part.switch_at(bar) {
+                Some(switch) => switch.instrument == Some(instrument),
+                None => parts::playing(score, at, bar) == Some(instrument),
+            },
+            None => now.instrument.is_none_or(|held| {
+                Instrument::from_name(&score.part_name(at), said.transpose) == Some(held)
+            }),
+        };
+        heard
+            && Transpose::between(now.transpose, said.transpose).is_none()
+            && build::same_short(part, &now, &said)
+    };
+    if so(score) {
+        return Ok(None);
+    }
+
+    // A change that names no instrument, read as the one the line names, is
+    // passed over by `play`, clefs and all.
+    let unnamed = part
+        .switch_at(bar)
+        .is_some_and(|switch| switch.instrument.is_none())
+        && parts::playing(score, at, bar) == spec.instrument;
+    let mut octaves = 0;
+    if let Some(instrument) = spec.instrument {
+        let language = rules::name_language(score, Some(instrument), NameLanguage::English);
+        let made = change_parts(work, line, |score| {
+            parts::play(score, at, bars.clone(), instrument, language)
+        })?
+        .map_err(|refusal| staves_refused(refusal, line))?;
+        octaves = made.octaves;
+    }
+    // `play` states what the instrument does, and passes over bars that play it.
+    if !so(work.score()) {
+        change_parts(work, line, |score| {
+            parts::restate_switch(score, at, bars.clone(), said.clone());
+        })?;
+    }
+    tell_clefs(work, at, &held, bar + 1..end, lost);
+    if let Some(instrument) = spec.instrument {
+        tell_octaves(work, at, octaves, instrument, lost);
+    }
+    tell_ties(work, at, &held, lost);
+    Ok(spec.instrument.map(|instrument| {
+        let row = instrument.row();
+        let staves = &work.score().parts[at].staves;
+        let staves = staves.iter().enumerate().map(|(index, staff)| {
+            let own = row.clefs.get(index)?;
+            match unnamed {
+                true => Some(*own),
+                // As `play` has left it, which may be a clef the instrument
+                // reads besides its own.
+                false => opening_clefs(staff).get(bar).copied(),
+            }
+        });
+        Clefs {
+            bar,
+            part: at,
+            staves: staves.collect(),
+        }
+    }))
+}
+
+/// Names the ties of the part at `at` that are gone since `before`, taken off
+/// where they would join two instruments.
+fn tell_ties(work: &Work, at: usize, before: &Score, lost: &mut Lost) {
+    let after = work.score();
+    let kept: HashSet<Id> = after.parts[at]
+        .spanners
+        .iter()
+        .map(|spanner| spanner.id)
+        .collect();
+    let id = &place::part_ids(after)[at];
+    let part = &before.parts[at];
+    let place_of = |note: Id| {
+        part.staves.iter().enumerate().find_map(|(staff, held)| {
+            let bar = held.measures.iter().position(|measure| {
+                let events = measure.voices.iter().flat_map(|voice| &voice.events);
+                events.flat_map(Event::ids).any(|held| held == note)
+            })?;
+            Some((staff, bar))
+        })
+    };
+    for tie in &part.spanners {
+        if tie.kind != SpannerKind::Tie || kept.contains(&tie.id) {
+            continue;
+        }
+        let (Some((_, from)), Some((staff, to))) = (place_of(tie.from), place_of(tie.to)) else {
+            continue;
+        };
+        let what = match place::number(before, from) {
+            Some(number) => format!("the tie from bar {number}"),
+            None => "a tie".to_string(),
+        };
+        let mut finding = Finding::hint("lost", what).at_bar(before, to);
+        finding.part = Some(id.clone());
+        finding.staff = (part.staves.len() > 1).then_some(staff + 1);
+        lost.push((finding, None));
+    }
 }
 
 /// The bars, counted from 0, in which the clef of `staff` changes after its

@@ -1380,3 +1380,221 @@ fn a_bar_sent_as_it_was_is_told_with_its_errors() {
     assert!(outcome.unchanged.is_empty());
     assert!(outcome.notes.is_empty(), "{}", said(&outcome.notes));
 }
+
+/// A flute and a cello over five bars of one note each.
+const DUO: &str = r#"part P1 "Flute" clefs=treble short="Fl."
+part P2 "Cello" clefs=bass short="Vc."
+bar 1 key=C time=4/4
+P1: C5/1
+P2: C3/1
+bar 2
+P1: D5/1
+P2: D3/1
+bar 3
+P1: E5/1
+P2: E3/1
+bar 4
+P1: F5/1
+P2: F3/1
+bar 5
+P1: G5/1
+P2: G3/1
+"#;
+
+/// The sounding keys of the part at `part`, one for each note.
+fn heard(document: &Document, part: usize) -> Vec<i32> {
+    let held = &document.score.parts[part];
+    let measures = &held.staves[0].measures;
+    measures
+        .iter()
+        .zip(held.transposes())
+        .flat_map(|(measure, by)| {
+            let events = measure.voices.iter().flat_map(|voice| &voice.events);
+            events.filter_map(move |event| match event {
+                Event::Chord(chord) => Some((by, chord.notes[0].pitch()?)),
+                Event::Rest(_) => None,
+            })
+        })
+        .map(|(by, pitch)| otofu_model::Transpose::sounding(by, pitch))
+        .collect()
+}
+
+#[test]
+fn switch_line_changes_the_music_there() {
+    font_or_skip!();
+    let before = built(DUO);
+    let oboe = edited(&before, "bar 4\nP1 instrument: \"Oboe\"\n").document;
+
+    // It holds to the part's next change, and no further.
+    let outcome = edited(&oboe, "bar 2\nP1 instrument: \"Clarinet in Bb\"\n");
+    // The bar after them states its key again, so it changes too.
+    assert_eq!(runs(&outcome), [(1, 4)]);
+    let after = outcome.document;
+    assert_eq!(
+        lines(&after, 1),
+        ["P1 instrument: \"Clarinet in Bb\"", "P1: E5/1", "P2: D3/1"]
+    );
+    assert_eq!(lines(&after, 2), ["P1: F#5/1", "P2: E3/1"]);
+    assert_eq!(
+        lines(&after, 3)[..2],
+        ["P1 instrument: \"Oboe\"", "P1: F5/1"]
+    );
+    assert_eq!(heard(&after, 0), heard(&before, 0));
+    assert_eq!(after.score.parts[1], before.score.parts[1]);
+
+    // The script's own text, whole or one line under its bar, changes nothing.
+    for script in [
+        shown(&after),
+        "bar 2\nP1 instrument: \"Clarinet in Bb\"\n".to_string(),
+        // Also where no change stands, and what is named plays there.
+        "bar 3\nP1 instrument: \"Clarinet in Bb\"\n".to_string(),
+    ] {
+        let outcome = edited(&after, &script);
+        assert!(outcome.changed.is_empty(), "{script}");
+        assert_eq!(outcome.document.to_file(), after.to_file(), "{script}");
+    }
+
+    // Another short name leaves the music; another transposition writes it anew.
+    let named = edited(
+        &after,
+        "bar 2\nP1 instrument: \"Clarinet in Bb\" short=\"\"\n",
+    )
+    .document;
+    assert_eq!(
+        lines(&named, 1)[0],
+        "P1 instrument: \"Clarinet in Bb\" short=\"\""
+    );
+    assert_eq!(lines(&named, 2), lines(&after, 2));
+    let sounded = edited(
+        &after,
+        "bar 2\nP1 instrument: \"Clarinet in Bb\" sounds=-m3\n",
+    )
+    .document;
+    assert_eq!(
+        lines(&sounded, 1)[..2],
+        ["P1 instrument: \"Clarinet in Bb\" sounds=-m3", "P1: F5/1"]
+    );
+    assert_eq!(heard(&sounded, 0), heard(&before, 0));
+    let nameless = edited(&after, "bar 2\nP1 instrument: sounds=-P5\n").document;
+    assert_eq!(
+        lines(&nameless, 1)[..2],
+        ["P1 instrument: sounds=-P5", "P1: A5/1"]
+    );
+    assert_eq!(heard(&nameless, 0), heard(&before, 0));
+
+    // Naming what a change without a name is read as states it, clef and all.
+    let named = edited(&nameless, "bar 2\nP1 instrument: \"Flute\" sounds=-P5\n").document;
+    assert_eq!(lines(&named, 1)[0], "P1 instrument: \"Flute\" sounds=-P5");
+
+    // Lines act from the first bar on, whatever order the script has them in.
+    let both = edited(
+        &before,
+        "bar 4\nP1 instrument: \"Flute\"\nbar 2\nP1 instrument: \"Oboe\"\n",
+    )
+    .document;
+    assert_eq!(lines(&both, 1)[0], "P1 instrument: \"Oboe\"");
+    assert_eq!(lines(&both, 3)[0], "P1 instrument: \"Flute\"");
+
+    // What moved by octaves and the tie that went are told.
+    let tied = edited(&before, "bar 1\nP1: C5/1~\nbar 2\nP1: C5/1\n").document;
+    let outcome = edited(&tied, "bar 2\nP1 instrument: \"Double Bass\"\n");
+    let notes = said(&outcome.notes);
+    assert!(notes.contains("the tie from bar 1"), "{notes}");
+    assert!(notes.contains("into the range of Double Bass"), "{notes}");
+}
+
+#[test]
+fn switch_line_keeps_its_clef_after_a_clef_of_an_earlier_bar() {
+    font_or_skip!();
+    let before = built(DUO);
+    let oboe = edited(&before, "bar 4\nP1 instrument: \"Oboe\"\n").document;
+
+    // The oboe reads the clef the flute did, which the line of bar 2 changes.
+    let after = edited(
+        &before,
+        "bar 2\nP1: clef=alto D4/1\nbar 4\nP1 instrument: \"Oboe\"\n",
+    )
+    .document;
+
+    let clefs = |document: &Document| {
+        let measures = &document.score.parts[0].staves[0].measures;
+        measures[3].attributes.clef
+    };
+    assert_eq!(clefs(&oboe), None);
+    assert_eq!(clefs(&after), Some(otofu_model::Clef::TREBLE));
+    // A later bar of the script is read after that, so its own clef holds.
+    let later = edited(
+        &before,
+        "bar 2\nP1: clef=alto D4/1\nbar 4\nP1 instrument: \"Oboe\"\nbar 5\nP1: clef=alto G4/1\n",
+    )
+    .document;
+    assert_eq!(lines(&later, 4)[0], "P1: clef=alto G4/1");
+}
+
+#[test]
+fn switch_line_goes_before_the_notes_of_its_bar() {
+    font_or_skip!();
+    let before = built(DUO);
+    let outcome = edited(
+        &before,
+        "bar 2\nP1: D5/2 D5\nP1 instrument: \"Clarinet in Bb\"\n",
+    );
+    let after = outcome.document;
+    // The line's notes are the clarinet's, and are not written anew.
+    assert_eq!(lines(&after, 1)[1], "P1: D5/2 D5");
+    assert_eq!(heard(&after, 0)[1..3], [72, 72]);
+    // The bars it was not sent sound as before.
+    assert_eq!(heard(&after, 0)[3..], heard(&before, 0)[2..]);
+}
+
+#[test]
+fn switch_line_dash_takes_it_off() {
+    font_or_skip!();
+    let before = built(DUO);
+    let changed = edited(&before, "bar 2\nP1 instrument: \"Clarinet in Bb\"\n").document;
+
+    let after = edited(&changed, "bar 2\nP1 instrument: -\n").document;
+
+    assert_eq!(shown(&after), shown(&before));
+    assert_eq!(heard(&after, 0), heard(&before, 0));
+    // Where no change stands, there is nothing to take off.
+    let outcome = edited(&changed, "bar 3\nP1 instrument: -\n");
+    assert!(outcome.changed.is_empty());
+    assert_eq!(outcome.document.to_file(), changed.to_file());
+}
+
+#[test]
+fn switch_line_refusals_of_an_edit() {
+    font_or_skip!();
+    let before = built(DUO);
+    for (script, message) in [
+        (
+            "bar 1\nP1 instrument: \"Oboe\"\n",
+            "the first bar takes no instrument line",
+        ),
+        (
+            "bar 1\nP1 instrument: -\n",
+            "the first bar takes no instrument line",
+        ),
+        (
+            "bar 2\nP1 instrument: \"Percussion\"\n",
+            "cannot go to or from percussion",
+        ),
+        (
+            "bar 2\nQ instrument: \"Oboe\"\n",
+            "there is no part Q; the parts are: P1, P2",
+        ),
+        (
+            "bar 2\nP1 instrument: \"Oboe\"\nP1 instrument: \"Flute\"\n",
+            "already has a P1 instrument line",
+        ),
+    ] {
+        let findings = refused(&before, script);
+        assert!(
+            said(&findings).contains(message),
+            "{script}{}",
+            said(&findings)
+        );
+        assert!(findings[0].line.is_some(), "{script}");
+    }
+}

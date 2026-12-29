@@ -604,7 +604,8 @@ fn switch_takes_a_transposed_key() {
     assert_eq!(stated(&after, 0), [Some(7), None, None, None]);
     assert_eq!(stated(&after, 1), [Some(-3), None, Some(4), None]);
     assert_eq!(lines(&after, 0)[1], "Cl: Ab4/4 Eb5 Ab4 Eb5");
-    assert_eq!(lines(&after, 2)[1], "Cl: G#4/4 D#5 G#4 D#5");
+    // Under the line of the change.
+    assert_eq!(lines(&after, 2)[2], "Cl: G#4/4 D#5 G#4 D#5");
     for bar in 0..4 {
         assert_eq!(signs(&after.score, 1, 0, bar), [None; 4], "bar {bar}");
     }

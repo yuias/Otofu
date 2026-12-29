@@ -1,7 +1,9 @@
 use super::script_error;
 use crate::build::At;
 use crate::finding::Finding;
-use crate::form::{BarRef, ChordName, Item, Line, StaffRef, Statement, Syllable, Token};
+use crate::form::{
+    BarRef, ChordName, Item, Line, StaffRef, Statement, SwitchSpec, Syllable, Token,
+};
 use crate::place;
 use otofu_model::Score;
 use std::collections::HashSet;
@@ -16,6 +18,8 @@ pub(super) struct Block<'a> {
     pub(super) voices: Vec<(At, &'a [Token], usize)>,
     pub(super) lyrics: Vec<(At, u8, &'a [Syllable], usize)>,
     pub(super) chords: Vec<(At, &'a [ChordName], usize)>,
+    /// The `instrument:` lines, by part; `None` takes a change off.
+    pub(super) switches: Vec<(usize, Option<&'a SwitchSpec>, usize)>,
 }
 
 /// The blocks of the script, the bars it names found in `score`, and how many
@@ -90,6 +94,7 @@ pub(super) fn blocks<'a>(
                             voices: Vec::new(),
                             lyrics: Vec::new(),
                             chords: Vec::new(),
+                            switches: Vec::new(),
                         });
                         blocks.len() - 1
                     });
@@ -170,6 +175,36 @@ pub(super) fn blocks<'a>(
                     continue;
                 }
                 block.chords.push((at, chords, number));
+            }
+            Statement::Instrument { part, switch } => {
+                if lost {
+                    continue;
+                }
+                let Some(slot) = current else {
+                    if !std::mem::replace(&mut early, true) {
+                        findings.push(script_error(
+                            "bar-order",
+                            number,
+                            "a line of music stands under its bar: write its bar line before it",
+                        ));
+                    }
+                    continue;
+                };
+                let Some(part) = ids.iter().position(|held| held == part) else {
+                    let message =
+                        format!("there is no part {part}; the parts are: {}", ids.join(", "));
+                    findings.push(script_error("part-unknown", number, message));
+                    continue;
+                };
+                let block = &mut blocks[slot];
+                if let Some(&(.., first)) = block.switches.iter().find(|held| held.0 == part) {
+                    let message = format!(
+                        "the bar already has an instrument line for this part (line {first})"
+                    );
+                    findings.push(script_error("voice-repeated", number, message));
+                    continue;
+                }
+                block.switches.push((part, switch.as_ref(), number));
             }
             // The rest end the lines that are given.
             Statement::Header { .. }

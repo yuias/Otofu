@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use otofu_model::{Accidental, Barline, Event, Key, Score, SpannerKind, Transpose};
+use otofu_model::{
+    Accidental, Barline, Clef, Event, Instrument, Key, Part, Score, SpannerKind, Transpose,
+};
 use otofu_text::{Finding, from_text, show};
 
 /// The score of a script that is sound, down to what a document is opened
@@ -484,6 +486,105 @@ fn build_explains_the_usual_mistakes() {
     built("\u{feff}part P1 % the flute\nbar 1\nP1: C4/1 % held\n");
 }
 
+/// Each change of instrument of a score: its part and bar, what it states, and
+/// the key and clef each staff has from there.
+fn switched(score: &Score) -> Vec<String> {
+    let mut all = Vec::new();
+    for (at, part) in score.parts.iter().enumerate() {
+        for (bars, switch) in part.stretches().into_iter().skip(1) {
+            let read: Vec<(Option<Key>, Option<Clef>)> = part
+                .staves
+                .iter()
+                .map(|staff| {
+                    let until = &staff.measures[..=bars.start];
+                    let mut held = until.iter().rev();
+                    let key = held.find_map(|measure| measure.attributes.key.clone());
+                    let mut held = until.iter().rev();
+                    let clef = held.find_map(|measure| measure.attributes.clef);
+                    (key, clef)
+                })
+                .collect();
+            all.push(format!("part {at} bar {}: {switch:?} {read:?}", bars.start));
+        }
+    }
+    all
+}
+
+#[test]
+fn switch_line_round_trips() {
+    let text = r#"part P1 "Flute" clefs=treble short="Fl."
+part P2 "Clarinet in Bb" clefs=treble short="Cl." sounds=-M2
+bar 1 key=1# time=4/4
+P1: G4/1
+P2: A4/1
+bar 2
+P1 instrument: "Piccolo"
+P1: G5/1
+P2 instrument: "Clarinet in A"
+P2: Bb4/1
+bar 3
+P1 instrument: "Piccolo" short="Picc. 2"
+P1: A5/1
+P2 instrument: "Clarinet in A" sounds=-M2
+P2: A4/1
+bar 4 key=2#
+P1 instrument: "Alto Flute" short=""
+P1: A4/1
+P2 instrument: sounds=-M3
+P2: F#4/1
+bar 5
+P1 instrument: "Oboe" short=own
+P1: A4/1
+P2: F#4/1
+bar 6
+P1 instrument: "Flute" short="F."
+P1: A4/1
+P2 instrument: "Clarinet in Bb"
+P2: E4/1
+bar 7 line=final
+P1 instrument: "Flute" short=own
+P1: A4/1
+P2 instrument: sounds=+P1 short="C"
+P2: D4/1
+"#;
+    let score = built(text);
+    assert_eq!(shown(&score), text);
+
+    let (flute, clarinet) = (&score.parts[0], &score.parts[1]);
+    // Stored as an editor's change stores it, so that a way back names it.
+    assert_eq!(flute.instrument, Some(Instrument::Flute));
+    assert_eq!(clarinet.instrument, Some(Instrument::ClarinetBFlat));
+    let stated = |part: &Part, bar: usize| {
+        let measure = &part.staves[0].measures[bar];
+        let switch = measure.attributes.switch.clone().expect("a change");
+        (switch.instrument, switch.short)
+    };
+    let piccolo = Some(Instrument::Piccolo);
+    assert_eq!(stated(flute, 1), (piccolo, Some("Picc.".to_string())));
+    assert_eq!(stated(flute, 3).1, Some(String::new()));
+    assert_eq!(stated(flute, 4), (Some(Instrument::Oboe), None));
+    assert_eq!(stated(flute, 5).1, Some("F.".to_string()));
+    assert_eq!(stated(flute, 6), (Some(Instrument::Flute), None));
+    assert_eq!(stated(clarinet, 3), (None, None));
+    // The key is the concert one, which each instrument writes its own way.
+    let keys = |part: &Part| -> Vec<Option<Key>> {
+        let measures = &part.staves[0].measures;
+        measures
+            .iter()
+            .map(|measure| measure.attributes.key.clone())
+            .collect()
+    };
+    let fifths = |held: [Option<i8>; 7]| held.map(|held| held.map(Key::Fifths)).to_vec();
+    assert_eq!(
+        keys(flute),
+        fifths([Some(1), None, None, Some(1), Some(2), None, None])
+    );
+    assert_eq!(
+        keys(clarinet),
+        fifths([Some(3), Some(-2), Some(3), Some(6), None, Some(4), Some(2)])
+    );
+}
+
 /// Left out of the round trip, each because of what its text cannot say again.
 const NOT_BUILT: [(&str, &str); 9] = [
     (
@@ -509,7 +610,7 @@ const NOT_BUILT: [(&str, &str); 9] = [
 #[test]
 fn every_fixture_shows_builds_and_shows_the_same() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../otofu-musicxml/tests/fixtures");
-    let mut count = 0;
+    let (mut count, mut changed) = (0, 0);
     let mut wrong = Vec::new();
     for entry in std::fs::read_dir(&fixtures).expect("the fixtures are there") {
         let path = entry.expect("a readable entry").path();
@@ -543,6 +644,16 @@ fn every_fixture_shows_builds_and_shows_the_same() {
             shown(&built)
         });
         count += 1;
+        // A change of instrument that `show` could only name in a comment would
+        // be missing from both texts alike.
+        if let Ok(built) = from_text(&first) {
+            let left_out = NOT_BUILT.iter().any(|(left, _)| *left == name);
+            if !left_out && switched(&built) != switched(&score) {
+                let (was, is) = (switched(&score), switched(&built));
+                wrong.push(format!("{name}: {was:#?}\nbecame {is:#?}"));
+            }
+        }
+        changed += usize::from(!switched(&score).is_empty());
         let same = again.as_ref().is_ok_and(|again| *again == first);
         let left_out = NOT_BUILT.iter().any(|(left, _)| *left == name);
         if same == left_out {
@@ -550,6 +661,7 @@ fn every_fixture_shows_builds_and_shows_the_same() {
         }
     }
     assert!(count > 50, "{count} fixtures");
+    assert!(changed > 0, "no fixture changes its instrument");
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 

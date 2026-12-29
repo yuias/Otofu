@@ -12,11 +12,14 @@ use otofu_model::{
     TupletNumber, TupletRatio, Voice,
 };
 pub(crate) use otofu_session::parts::{first_clef, key_reference};
-use otofu_session::parts::{metres, played};
+use otofu_session::parts::{metres, played, playing, state_at};
 
+use crate::build;
 use crate::check::same_sound;
 use crate::drums;
-use crate::form::{self, BarRef, Body, Field, Head, ItemValue, Length, LineKind, Mark, Statement};
+use crate::form::{
+    self, BarRef, Body, Field, Head, ItemValue, Length, LineKind, Mark, Statement, SwitchSpec,
+};
 use crate::place;
 
 /// `bars` of `score` as text, after the header. Of the parts only those in
@@ -1154,8 +1157,18 @@ impl Writer<'_> {
                 self.lines.push(Statement::Bar { bar, short, items });
             }
             for part in self.shown.clone() {
+                let switch = switch_line(score, part, index).flatten();
+                let named = switch.as_ref().and_then(|switch| switch.instrument);
+                if let Some(switch) = switch {
+                    self.lines.push(Statement::Instrument {
+                        part: self.ids[part].clone(),
+                        switch: Some(switch),
+                    });
+                }
                 for staff in 0..score.parts[part].staves.len() {
-                    self.staff(part, staff, index, &mut now);
+                    // The reader puts in the instrument's clef by itself.
+                    let given = named.and_then(|named| named.row().clefs.get(staff).copied());
+                    self.staff(part, staff, index, given, &mut now);
                 }
             }
             if shown {
@@ -1238,13 +1251,8 @@ impl Writer<'_> {
         now.key = concert;
 
         // Every staff of a part states the change, so it is named once.
-        for (part, held) in score.parts.iter().enumerate() {
-            let stated = held
-                .staves
-                .first()
-                .and_then(|staff| staff.measures.get(index))
-                .and_then(|measure| measure.attributes.switch.as_ref());
-            if stated.is_some() {
+        for part in 0..score.parts.len() {
+            if switch_line(score, part, index) == Some(None) {
                 self.names.add(index, part, 0, 1, "a change of instrument");
             }
         }
@@ -1454,8 +1462,16 @@ impl Writer<'_> {
     }
 
     /// The lines of one staff in the bar at `index`: each voice with its words,
-    /// then the chord names.
-    fn staff(&mut self, part: usize, staff: usize, index: usize, now: &mut InForce) {
+    /// then the chord names. `given` is the clef a change of instrument there
+    /// brings unasked.
+    fn staff(
+        &mut self,
+        part: usize,
+        staff: usize,
+        index: usize,
+        given: Option<Clef>,
+        now: &mut InForce,
+    ) {
         let score = self.score;
         let Some(measure) = score.parts[part].staves[staff].measures.get(index) else {
             return;
@@ -1468,7 +1484,8 @@ impl Writer<'_> {
             Some(&(onset, clef)) if onset == Beats::from_integer(0) => clef,
             _ => measure.attributes.clef.unwrap_or(now.clefs[part][staff]),
         };
-        let mut leading = (index > 0 && start != now.clefs[part][staff]).then_some(start);
+        let known = given.unwrap_or(now.clefs[part][staff]);
+        let mut leading = (index > 0 && start != known).then_some(start);
         if leading.is_some_and(|clef| form::clef_name(clef).is_none()) {
             self.names
                 .add(index, part, staff, 1, "a clef of another kind");
@@ -1949,6 +1966,50 @@ fn fingering(marks: &mut Vec<Mark>, chord: &Chord, unsaid: &mut Vec<&'static str
     }
 }
 
+/// The `instrument:` line for the change the part makes at the bar `index`:
+/// `None` where it makes none, `Some(None)` where no line states it, which
+/// leaves a comment to name it.
+fn switch_line(score: &Score, part: usize, index: usize) -> Option<Option<SwitchSpec>> {
+    let held = &score.parts[part];
+    let measure = held.staves.first()?.measures.get(index)?;
+    let switch = measure.attributes.switch.as_ref()?;
+    // A faulty file may state one on the first bar, which takes no line.
+    let Some(before) = index.checked_sub(1) else {
+        return Some(None);
+    };
+    let mut spec = SwitchSpec {
+        instrument: switch.instrument,
+        ..SwitchSpec::default()
+    };
+    let drums = held
+        .staves
+        .iter()
+        .any(|staff| first_clef(staff).shape == ClefShape::Percussion);
+    let unnamed = switch
+        .instrument
+        .is_some_and(|named| !form::instruments().any(|listed| listed == named));
+    if drums || unnamed || build::names_drums(&spec) {
+        return Some(None);
+    }
+
+    let heard = playing(score, part, before);
+    let default = build::switch_said(score, part, &state_at(held, before), heard, &spec);
+    if switch.instrument.is_none()
+        || Transpose::between(switch.transpose, default.transpose).is_some()
+    {
+        let interval = switch.transpose.and_then(form::Interval::of);
+        // Some transpositions have no interval, and concert pitch is +P1.
+        if interval.is_none() && Transpose::between(switch.transpose, None).is_some() {
+            return Some(None);
+        }
+        spec.sounds = Some(interval.unwrap_or(form::Interval::UNISON));
+    }
+    if switch.short != default.short {
+        spec.short = Some(switch.short.clone());
+    }
+    Some(Some(spec))
+}
+
 /// The concert key of each bar, as one staff of one part tells it.
 pub(crate) fn concert_keys(score: &Score, (part, staff): (usize, usize)) -> Vec<Key> {
     let held = &score.parts[part];
@@ -2047,9 +2108,12 @@ impl Keys {
         let Some((part, staff)) = self.reference else {
             return (Key::default(), false);
         };
-        let concert = self.concert.get(index).or_else(|| self.concert.last());
-        let concert = concert.cloned().unwrap_or_default();
+        let concert_at = |at: usize| self.concert.get(at).or_else(|| self.concert.last());
+        let concert = concert_at(index).cloned().unwrap_or_default();
         let restated = stated.contains(&(part, staff));
+        // Also where another transposition of the reference brings it, with no
+        // key stated.
+        let moved = concert_at(index) != concert_at(index.saturating_sub(1));
         for (part, held) in score.parts.iter().enumerate() {
             let transposes = &self.transposes[part];
             let by_at = |at: usize| transposes.get(at).or(transposes.last()).copied().flatten();
@@ -2059,7 +2123,8 @@ impl Keys {
             };
             let switched = by_at(index) != by_at(index.saturating_sub(1));
             for staff in 0..held.staves.len() {
-                let changed = index == 0 || restated || switched || stated.contains(&(part, staff));
+                let changed =
+                    index == 0 || restated || moved || switched || stated.contains(&(part, staff));
                 if changed && self.pitched[part][staff] && self.written[part][staff] != written {
                     names.add(index, part, staff, 1, "a key signature of its own");
                 }

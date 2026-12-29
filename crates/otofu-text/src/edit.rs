@@ -40,7 +40,7 @@ use otofu_model::{Command, Event, Id, Score, Spanner, TimeSignature};
 
 use crate::check::check;
 use crate::finding::{Finding, Severity};
-use crate::form::{self, Line, Script, Statement};
+use crate::form::{self, Line, Script, Statement, Token};
 use crate::place;
 use blocks::blocks;
 use items::items;
@@ -259,6 +259,37 @@ fn segment(
             .map_or(0, |block| block.line);
         append(work, count + added - have, line)?;
     }
+    // A change of instrument writes the music under it anew, so it goes in
+    // before the lines are held against that; and from the first bar on, since
+    // one holds until the next.
+    let mut switches: Vec<_> = blocks
+        .iter()
+        .flat_map(|block| {
+            let held = block.switches.iter();
+            held.map(move |&(part, spec, line)| (block.bar, part, spec, line))
+        })
+        .collect();
+    switches.sort_by_key(|&(bar, part, ..)| (bar, part));
+    // Whether a line of the script writes a clef on the staff before the bar.
+    let earlier = |part, staff, bar| {
+        let mut lines = blocks
+            .iter()
+            .filter(|block| block.bar < bar)
+            .flat_map(|block| &block.voices);
+        lines.any(|&(at, tokens, _)| {
+            (at.part, at.staff) == (part, staff)
+                && tokens.iter().any(|token| matches!(token, Token::Clef(_)))
+        })
+    };
+    let mut stated = Vec::new();
+    for (bar, part, spec, line) in switches {
+        match parts::switch(work, bar, part, spec, line, &mut run.lost) {
+            // At once, so that a later line finds the clef its bar follows.
+            Ok(Some(clefs)) => stated.extend(parts::state_clefs(work, &clefs, earlier)?),
+            Ok(None) => {}
+            Err(finding) => run.findings.push(finding),
+        }
+    }
     // What the lines are held against, read once the bar items are in.
     let written = read_shown(work.score());
 
@@ -420,6 +451,8 @@ fn segment(
             }
         }
     }
+
+    parts::tidy_clefs(work, &stated)?;
 
     // A bar the script calls short may be so under a new metre too.
     for block in blocks.iter().filter(|block| block.short) {

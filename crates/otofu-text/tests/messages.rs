@@ -448,3 +448,90 @@ fn instrument_item_unknown_names_the_choices() {
         );
     }
 }
+
+#[test]
+fn switch_line_on_the_first_bar_is_refused() {
+    for (line, instrument) in [
+        ("P1 instrument: \"Piccolo\"", "Piccolo"),
+        ("P1 instrument: -", "Oboe"),
+    ] {
+        let said = said(&format!("part P1\nbar 1\n{line}\nP1: C4/1\n"));
+        assert_eq!(
+            said,
+            [format!(
+                "error bad-item: line 3: the first bar takes no instrument line: what plays from \
+                 the start is the part's own, so write part P1 instrument=\"{instrument}\""
+            )]
+        );
+    }
+    // A pickup is the first bar, whatever its number.
+    let said = said("part P1\nbar 0 short\nP1 instrument: \"Oboe\"\nP1: C4/4\n");
+    assert!(
+        said[0].contains("the first bar takes no instrument line"),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn switch_line_mistakes_are_told() {
+    let head = "part P1\npart D clefs=percussion\npart K clefs=treble,bass\nbar 1\nbar 2\n";
+    for (line, message) in [
+        (
+            "P1 instrument: \"Alto Sax\"",
+            "there is no instrument \"Alto Sax\"; the nearest: \"Alto Saxophone\"",
+        ),
+        (
+            "P1 instrument: \"Treble staff\"",
+            "\"Treble staff\" is a choice of a staff, not an instrument to change to",
+        ),
+        (
+            "P1 instrument: \"Drum Set\"",
+            "cannot go to or from percussion",
+        ),
+        ("D instrument: \"Oboe\"", "cannot go to or from percussion"),
+        (
+            "K.2 instrument: \"Cello\"",
+            "an instrument is the whole part's: write K instrument:",
+        ),
+        (
+            "Q instrument: \"Oboe\"",
+            "there is no part Q; the parts are: P1, D, K",
+        ),
+        (
+            "P1 instrument: Alto Flute sounds=-P4",
+            "write the instrument in quotes: P1 instrument: \"Alto Flute\"",
+        ),
+        (
+            "P1 instrument: short=\"Ob.\"",
+            "name the instrument, P1 instrument: \"Oboe\", say its sounds=, or write - to take a \
+             change off",
+        ),
+        (
+            "P1 instrument: \"Oboe\" short=Ob.",
+            "short=\"\" prints none, and short=own the part's own",
+        ),
+        (
+            "P1 instrument: \"Oboe\" sounds=up",
+            "or +P1 for concert pitch",
+        ),
+        (
+            "P1 instrument: \"Oboe\" clefs=treble",
+            "an instrument line takes a name in quotes, sounds= and short=; not \"clefs\"",
+        ),
+        (
+            "instrument: \"Oboe\"",
+            "a line of an instrument starts with its part, as P1 instrument: \"Oboe\"",
+        ),
+        (
+            "P1 instrument: \"Oboe\"\nP1 instrument: \"Flute\"",
+            "bar 2 already has a P1 instrument line (line 6)",
+        ),
+    ] {
+        let said = said(&format!("{head}{line}\n"));
+        assert!(
+            said.iter().any(|said| said.contains(message)),
+            "{line}\n{said:#?}"
+        );
+        assert!(said[0].contains("line "), "{said:?}");
+    }
+}

@@ -10,18 +10,19 @@ use otofu_model::score::host_rank;
 use otofu_model::{
     Arpeggio, Barline, Beats, Break, Chord, Clef, ClefShape, Direction, DirectionAlign,
     DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, Fingering, Grace,
-    GroupSymbol, Hairpin, Harmony, Id, Instrument, Key, Lyric, LyricAlign, Measure,
-    MeasureAttributes, NameLanguage, Note, Ornament, Part, PartGroup, Pitch, Placement, Rest,
-    Score, ScoreInfo, Spanner, SpannerKind, Staff, Syllabic, TimeSignature, Transpose, Tremolo,
-    TupletRatio, Voice,
+    GroupSymbol, Hairpin, Harmony, Id, Instrument, InstrumentSwitch, Key, Lyric, LyricAlign,
+    Measure, MeasureAttributes, NameLanguage, Note, Ornament, Part, PartGroup, Pitch, Placement,
+    Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, Syllabic, TimeSignature, Transpose,
+    Tremolo, TupletRatio, Voice,
 };
-use otofu_session::parts::{NewPart, rules};
+use otofu_session::parts::{NewPart, played, playing, rules, state_at};
 
 use crate::drums::{self, Tone};
 use crate::finding::Finding;
 use crate::form::{
     self, BarRef, Body, ChordName, Field, Interval, Item, ItemValue, Length, LineKind, Mark,
-    PartItem, Repeat, Script, SignMark, StaffRef, Statement, Syllable, Token, pitch_name,
+    PartItem, Repeat, Script, SignMark, StaffRef, Statement, SwitchSpec, Syllable, Token,
+    pitch_name,
 };
 use crate::place;
 
@@ -509,6 +510,79 @@ pub(crate) fn transpose_of(interval: Interval) -> Option<Transpose> {
     (transpose != Transpose::default()).then_some(transpose)
 }
 
+/// What to say of an `instrument:` line under the first bar.
+pub(crate) fn first_bar_switch(part: &str, instrument: Option<Instrument>) -> String {
+    let instrument = form::instrument_name(instrument.unwrap_or(Instrument::Oboe));
+    format!(
+        "the first bar takes no instrument line: what plays from the start is the part's own, \
+         so write part {part} instrument={}",
+        form::quoted(&instrument)
+    )
+}
+
+/// Why a change of instrument is refused.
+pub(crate) const PERCUSSION_SWITCH: &str = "a change of instrument inside a piece cannot go to or \
+     from percussion; give the drums a part of their own";
+
+/// Whether the line names an instrument of drums.
+pub(crate) fn names_drums(spec: &SwitchSpec) -> bool {
+    spec.instrument.is_some_and(|instrument| {
+        let clefs = instrument.row().clefs;
+        clefs.iter().any(|clef| clef.shape == ClefShape::Percussion)
+    })
+}
+
+/// The change that the line `spec` states for the part at `at`, where `before`
+/// is what plays up to its bar and `heard` the instrument of that. What the line
+/// leaves out is what an editor's change would state, so that `show` writes only
+/// what differs from that.
+pub(crate) fn switch_said(
+    score: &Score,
+    at: usize,
+    before: &InstrumentSwitch,
+    heard: Option<Instrument>,
+    spec: &SwitchSpec,
+) -> InstrumentSwitch {
+    let part = &score.parts[at];
+    let (transpose, short) = match spec.instrument {
+        // A line without a name says its `sounds=`.
+        None => (None, None),
+        // What plays before goes on. A change that names no instrument and
+        // sounds otherwise than the part is not taken for the one its name
+        // would tell.
+        Some(named)
+            if heard == Some(named)
+                && (before.instrument.is_some() || before.transpose == part.transpose) =>
+        {
+            (before.transpose, before.short.clone())
+        }
+        // A way back prints the part's short name, whatever that comes to be.
+        Some(named) if part.instrument.or_else(|| played(score, at)) == Some(named) => {
+            (part.transpose, None)
+        }
+        Some(named) => {
+            let language = rules::name_language(score, Some(named), NameLanguage::English);
+            let row = named.row();
+            (row.transpose, Some(row.short_name(language).to_owned()))
+        }
+    };
+    InstrumentSwitch {
+        instrument: spec.instrument,
+        transpose: spec.sounds.map_or(transpose, transpose_of),
+        short: spec.short.clone().unwrap_or(short),
+    }
+}
+
+/// Whether two changes of the part print one short name, as the engine tells
+/// them apart: none is not an empty one.
+pub(crate) fn same_short(part: &Part, one: &InstrumentSwitch, other: &InstrumentSwitch) -> bool {
+    let own = part
+        .abbreviation_display
+        .as_deref()
+        .or(part.abbreviation.as_deref());
+    one.short.as_deref().or(own) == other.short.as_deref().or(own)
+}
+
 struct PartDraft {
     id: String,
     name: Option<String>,
@@ -531,6 +605,8 @@ struct BarDraft<'a> {
     voices: Vec<VoiceLine<'a>>,
     lyrics: Vec<LyricLine<'a>>,
     chords: Vec<ChordLine<'a>>,
+    /// The `instrument:` lines, by part.
+    switches: Vec<(usize, &'a SwitchSpec)>,
 }
 
 /// Where a staff line stands, all counted from 0 but the voice.
@@ -650,6 +726,8 @@ struct Assembly<'a> {
     score: Score,
     /// The metre of each bar.
     times: Vec<TimeSignature>,
+    /// The concert key in force in each bar.
+    concerts: Vec<i8>,
     /// How long each bar is, which in a short one is less than its metre.
     lengths: Vec<Beats>,
     written: HashMap<(usize, At), Written>,
@@ -673,6 +751,7 @@ fn assemble(
         drafts: &drafts,
         score: Score::new(),
         times: Vec::new(),
+        concerts: Vec::new(),
         lengths: Vec::new(),
         written: HashMap::new(),
         broken: HashSet::new(),
@@ -949,6 +1028,57 @@ fn draft<'a>(
                     line: number,
                 });
             }
+            Statement::Instrument { part, switch } => {
+                let Some(index) = current else {
+                    if !std::mem::replace(&mut early, true) {
+                        findings.push(script_error(
+                            "bar-order",
+                            number,
+                            "a line of music stands under its bar: write its bar line before it",
+                        ));
+                    }
+                    continue;
+                };
+                let Some(at) = drafts.parts.iter().position(|held| held.id == *part) else {
+                    let ids: Vec<&str> = drafts.parts.iter().map(|part| part.id.as_str()).collect();
+                    let message = format!(
+                        "there is no part {part}; the parts are: {}",
+                        ids.join(", ")
+                    );
+                    findings.push(script_error("part-unknown", number, message));
+                    continue;
+                };
+                let held = &drafts.parts[at];
+                let drums = held
+                    .clefs
+                    .iter()
+                    .any(|clef| clef.shape == ClefShape::Percussion);
+                let message = match switch {
+                    _ if index == 0 => {
+                        let named = switch.as_ref().and_then(|switch| switch.instrument);
+                        Some(("bad-item", first_bar_switch(part, named)))
+                    }
+                    Some(switch) if drums || names_drums(switch) => {
+                        Some(("bad-item", PERCUSSION_SWITCH.to_string()))
+                    }
+                    _ => None,
+                };
+                if let Some((code, message)) = message {
+                    findings.push(script_error(code, number, message));
+                    continue;
+                }
+                // A new score has no change for `-` to take off.
+                let Some(switch) = switch else {
+                    continue;
+                };
+                let bar = &mut drafts.bars[index];
+                if bar.switches.iter().any(|held| held.0 == at) {
+                    let message = "the bar already has an instrument line for this part";
+                    findings.push(script_error("voice-repeated", number, message));
+                    continue;
+                }
+                bar.switches.push((at, switch));
+            }
             Statement::Verb(verb) => findings.push(script_error(
                 "unknown-line",
                 number,
@@ -1170,6 +1300,7 @@ impl Assembly<'_> {
                 }
             }
             self.times.push(time.clone());
+            self.concerts.push(key);
 
             // A clef that opens a line is the bar's, for every voice of it.
             for line in &bar.voices {
@@ -1834,6 +1965,7 @@ impl Assembly<'_> {
             }
         }
 
+        switches(&mut score, self.drafts, &self.times, &self.concerts);
         score.assign_ids();
         let mut spanners: Vec<Vec<Spanner>> = score.parts.iter().map(|_| Vec::new()).collect();
         for curve in &self.curves {
@@ -2371,6 +2503,84 @@ impl<'a> Ends<'a> {
             }
         }
         ends
+    }
+}
+
+/// Puts in the changes of instrument, with the key each bar of their parts then
+/// writes and the clef of each new instrument. The notes are written for them as
+/// they stand. `concerts` is the concert key in force in each bar.
+fn switches(score: &mut Score, drafts: &Drafts, times: &[TimeSignature], concerts: &[i8]) {
+    for at in 0..score.parts.len() {
+        if !drafts
+            .bars
+            .iter()
+            .any(|bar| bar.switches.iter().any(|held| held.0 == at))
+        {
+            continue;
+        }
+        // Stored as a change made in an editor stores it, which a way back
+        // names, and a change that names no instrument differs from.
+        let unstored = score.parts[at].instrument;
+        let told = played(score, at);
+        score.parts[at].instrument = unstored.or(told);
+        // The bars that state a change, each with its instrument where named.
+        let mut stated: Vec<(usize, Option<Instrument>)> = Vec::new();
+        for (bar, draft) in drafts.bars.iter().enumerate().skip(1) {
+            let Some(&(_, spec)) = draft.switches.iter().find(|held| held.0 == at) else {
+                continue;
+            };
+            let before = state_at(&score.parts[at], bar - 1);
+            let heard = playing(score, at, bar - 1);
+            let new = switch_said(score, at, &before, heard, spec);
+            let part = &score.parts[at];
+            // What says what is in force already is never stored.
+            if (new.instrument, new.transpose) == (before.instrument, before.transpose)
+                && same_short(part, &new, &before)
+            {
+                continue;
+            }
+            stated.push((bar, new.instrument));
+            for staff in &mut score.parts[at].staves {
+                staff.measures[bar].attributes.switch = Some(new.clone());
+            }
+        }
+        let part = &mut score.parts[at];
+        if stated.is_empty() {
+            part.instrument = unstored;
+            continue;
+        }
+
+        let transposes = part.transposes();
+        for (index, staff) in part.staves.iter_mut().enumerate() {
+            let drums = drafts.parts[at].clefs[index].shape == ClefShape::Percussion;
+            let mut running = drafts.parts[at].clefs[index];
+            let mut written = None;
+            for (bar, measure) in staff.measures.iter_mut().enumerate() {
+                let instrument = stated.iter().find(|held| held.0 == bar);
+                let instrument = instrument.and_then(|held| held.1);
+                // A clef that opens a line of the bar stays.
+                if measure.attributes.clef.is_none()
+                    && let Some(&clef) = instrument.and_then(|held| held.row().clefs.get(index))
+                    && clef != running
+                {
+                    measure.attributes.clef = Some(clef);
+                }
+                running = measure.attributes.clef.unwrap_or(running);
+                let changes = measure.clef_changes(&times[bar]);
+                running = changes.last().map_or(running, |&(_, clef)| clef);
+                running = measure.closing_clef.unwrap_or(running);
+
+                if drums {
+                    continue;
+                }
+                let concert = Key::Fifths(concerts[bar]);
+                let key = transposes[bar].map_or(concert.clone(), |by| by.written_key(&concert));
+                let changed = bar == 0 || concerts[bar] != concerts[bar - 1];
+                measure.attributes.key =
+                    (changed || written.as_ref() != Some(&key)).then(|| key.clone());
+                written = Some(key);
+            }
+        }
     }
 }
 

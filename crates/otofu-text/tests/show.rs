@@ -628,10 +628,20 @@ fn switch_is_named_in_a_comment() {
     let bar = || measure(vec![rest(Duration::new(NoteValue::Whole))]);
     let mut score = score(vec![vec![bar(), bar(), bar(), bar()]]);
     let measures = &mut score.parts[0].staves[0].measures;
-    measures[1].attributes.switch = switch_to(Instrument::Piccolo);
-    measures[3].attributes.switch = switch_to(Instrument::Flute);
+    // Neither an instrument of drums nor a transposition that no interval
+    // names can be stated by a line.
+    measures[1].attributes.switch = switch_to(Instrument::DrumSet);
+    measures[3].attributes.switch = Some(InstrumentSwitch {
+        transpose: Some(Transpose {
+            chromatic: 4,
+            diatonic: 0,
+            octave_change: 0,
+        }),
+        ..InstrumentSwitch::default()
+    });
 
     let text = show(&score, 0..4, &[]);
+    assert!(!text.contains("instrument:"), "{text}");
     let named: Vec<bool> = text
         .split("\nbar ")
         .skip(1)
@@ -683,10 +693,7 @@ fn switch_key_is_not_a_key_of_its_own() {
     // which is a key of its own.
     assert_eq!(
         keys_said(&with_a_flute(None)),
-        [
-            "1 key=C",
-            "2 % P2 also has: a key signature of its own, a change of instrument"
-        ]
+        ["1 key=C", "2 % P2 also has: a key signature of its own"]
     );
 
     // Alone, the clarinet tells the concert key itself. It writes D flat major
@@ -694,4 +701,36 @@ fn switch_key_is_not_a_key_of_its_own() {
     let mut alone = score(vec![clarinet(-3, Some(4))]);
     alone.parts[0].transpose = Instrument::ClarinetBFlat.row().transpose;
     assert_eq!(keys_said(&alone), ["1 key=5b"]);
+}
+
+#[test]
+fn switch_line_says_its_clef_where_it_differs() {
+    let script = |second: &str, third: &str| {
+        format!(
+            "part P1 \"Flute\" clefs=treble\nbar 1 key=C time=4/4\nP1: C5/1\nbar 2\n\
+             P1 instrument: \"Cello\"\n{second}\nbar 3 line=final\nP1 instrument: \"Flute\"\n{third}\n"
+        )
+    };
+    // Each instrument comes with its own clef, so none is written.
+    let text = script("P1: C3/1", "P1: C5/1");
+    let score = from_text(&text).expect(&text);
+    assert_eq!(show(&score, 0..3, &[]), text);
+    let clefs: Vec<Option<Clef>> = score.parts[0].staves[0]
+        .measures
+        .iter()
+        .map(|measure| measure.attributes.clef)
+        .collect();
+    assert_eq!(
+        clefs,
+        [Some(Clef::TREBLE), Some(Clef::BASS), Some(Clef::TREBLE)]
+    );
+
+    // Another one is, also where it is the clef of the bar before.
+    for text in [
+        script("P1: clef=treble C4/1", "P1: C5/1"),
+        script("P1: clef=tenor C4/1", "P1: clef=bass C3/1"),
+    ] {
+        let score = from_text(&text).expect(&text);
+        assert_eq!(show(&score, 0..3, &[]), text);
+    }
 }

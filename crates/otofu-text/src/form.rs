@@ -66,6 +66,12 @@ pub enum Statement {
         staff: StaffRef,
         chords: Vec<ChordName>,
     },
+    /// What plays the part from the bar it stands under; `None` takes the
+    /// change of instrument there off.
+    Instrument {
+        part: String,
+        switch: Option<SwitchSpec>,
+    },
     /// A change of the bars themselves, which only `edit` carries out.
     Verb(Verb),
     /// A line of its own that says nothing to a reader of the script.
@@ -172,6 +178,18 @@ pub enum PartItem {
     Before(String),
 }
 
+/// What an `instrument:` line says, which names the instrument, its
+/// transposition or both.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SwitchSpec {
+    pub instrument: Option<Instrument>,
+    /// From written to sounding, where that is said.
+    pub sounds: Option<Interval>,
+    /// The short name beside later systems, where that is said: `Some(None)` is
+    /// the part's own, written `short=own`, and an empty one prints nothing.
+    pub short: Option<Option<String>>,
+}
+
 /// An instrument's name as the form writes it, which needs no sign that a
 /// keyboard lacks.
 pub fn instrument_name(instrument: Instrument) -> String {
@@ -179,6 +197,19 @@ pub fn instrument_name(instrument: Instrument) -> String {
         .row()
         .name(NameLanguage::English)
         .replace('♭', "b")
+}
+
+/// What to say of a name that is no instrument's.
+fn no_instrument(name: &str, near: Vec<Instrument>) -> String {
+    let near: Vec<String> = near
+        .into_iter()
+        .map(|held| quoted(&instrument_name(held)))
+        .collect();
+    format!(
+        "there is no instrument {}; the nearest: {}; `otofu instruments` lists them all",
+        quoted(name),
+        near.join(", ")
+    )
 }
 
 /// A name as it is compared with those of the instruments.
@@ -791,6 +822,23 @@ impl fmt::Display for Statement {
             Self::Chords { staff, chords } => {
                 write!(out, "{staff} chords")?;
                 listed(out, chords)
+            }
+            Self::Instrument { part, switch } => {
+                write!(out, "{part} instrument:")?;
+                let Some(switch) = switch else {
+                    return out.write_str(" -");
+                };
+                if let Some(instrument) = switch.instrument {
+                    write!(out, " {}", quoted(&instrument_name(instrument)))?;
+                }
+                if let Some(interval) = switch.sounds {
+                    write!(out, " sounds={interval}")?;
+                }
+                match &switch.short {
+                    Some(Some(short)) => write!(out, " short={}", quoted(short)),
+                    Some(None) => out.write_str(" short=own"),
+                    None => Ok(()),
+                }
             }
             Self::Verb(verb) => verb.fmt(out),
             Self::Comment(text) => write!(out, "% {text}"),
@@ -1904,7 +1952,10 @@ impl Reader {
                     heads: Vec::new(),
                 });
             }
-            Statement::Voice { .. } | Statement::Lyrics { .. } | Statement::Chords { .. } => {
+            Statement::Voice { .. }
+            | Statement::Lyrics { .. }
+            | Statement::Chords { .. }
+            | Statement::Instrument { .. } => {
                 let line = Line {
                     number: self.line,
                     statement,
@@ -2006,6 +2057,9 @@ impl Reader {
                             ));
                         }
                         (Some((staff.clone(), *voice)), instead)
+                    }
+                    Statement::Instrument { .. } => {
+                        (None, "A bar has one instrument line for a part".to_string())
                     }
                     _ => (None, "A bar's chord names go on one line".to_string()),
                 };
@@ -2353,19 +2407,7 @@ impl Reader {
             if let ("instrument", Some(value)) = (key, value.as_deref()) {
                 match instrument_named(value) {
                     Ok(instrument) => part.items.push(PartItem::Instrument(instrument)),
-                    Err(near) => {
-                        let near: Vec<String> = near
-                            .into_iter()
-                            .map(|held| quoted(&instrument_name(held)))
-                            .collect();
-                        let message = format!(
-                            "there is no instrument {}; the nearest: {}; \
-                             `otofu instruments` lists them all",
-                            quoted(value),
-                            near.join(", ")
-                        );
-                        self.fault("bad-item", message);
-                    }
+                    Err(near) => self.fault("bad-item", no_instrument(value, near)),
                 }
                 continue;
             }
@@ -2716,6 +2758,7 @@ impl Reader {
         // notes, it is a line of words or chord names without its staff.
         if let [word] = *head
             && (word == "chords"
+                || word == "instrument"
                 || word
                     .strip_prefix("lyrics")
                     .is_some_and(|verse| verse.is_empty() || verse.parse::<u8>().is_ok()))
@@ -2726,18 +2769,20 @@ impl Reader {
             if self.faults.len() > said {
                 self.faults.truncate(said);
                 let (what, staff) = match word {
-                    "chords" => ("chord names", "P1 chords"),
-                    _ => ("words", "P1 lyrics"),
+                    "chords" => ("chord names", "staff, as P1 chords"),
+                    "instrument" => ("an instrument", "part, as P1 instrument"),
+                    _ => ("words", "staff, as P1 lyrics"),
                 };
                 self.fault(
                     "unknown-line",
-                    format!(
-                        "a line of {what} starts with its staff, as {staff}: {}",
-                        body.trim()
-                    ),
+                    format!("a line of {what} starts with its {staff}: {}", body.trim()),
                 );
                 return;
             }
+        }
+        if let [part, "instrument"] = *head {
+            self.instrument_line(part, body.trim());
+            return;
         }
         let parsed = head.first().copied().and_then(head_of);
         let Some(parsed) = parsed.filter(|_| head.len() <= 2) else {
@@ -2762,7 +2807,8 @@ impl Reader {
                     "a voice is written against its staff, with no space: {}{voice}:",
                     head[0]
                 ),
-                None => "after the staff comes a colon, lyrics, lyrics2 or chords".to_string(),
+                None => "after the staff comes a colon, lyrics, lyrics2, chords or instrument"
+                    .to_string(),
             };
             self.fault("unknown-line", message);
             return;
@@ -2810,6 +2856,143 @@ impl Reader {
                 };
                 self.push(Statement::Chords { staff, chords });
             }
+        }
+    }
+
+    /// What follows `P1 instrument:`.
+    fn instrument_line(&mut self, part: &str, body: &str) {
+        if let Some(staff) = staff_of(part).filter(|staff| staff.staff.is_some()) {
+            let message = format!(
+                "an instrument is the whole part's: write {} instrument:",
+                staff.part
+            );
+            self.fault("unknown-line", message);
+            return;
+        }
+        if !is_id(part) {
+            let message = "not a part; write P1 instrument: \"Oboe\"";
+            self.fault("unknown-line", message);
+            return;
+        }
+        let part = part.to_string();
+        if body == "-" {
+            self.push(Statement::Instrument { part, switch: None });
+            return;
+        }
+
+        let said = self.faults.len();
+        let mut cursor = Cursor::new(body);
+        let mut switch = SwitchSpec::default();
+        if let Some(name) = cursor.string() {
+            self.switch_instrument(&name, &mut switch);
+        } else if let Some(name) = cursor.curly() {
+            let written = format!("{part} instrument: ");
+            self.fault("bad-item", straight_quotes(&written, &name));
+        }
+        loop {
+            cursor.spaces();
+            if cursor.rest.is_empty() {
+                break;
+            }
+            let before = cursor.rest;
+            let key = cursor.until(|next| next == '=' || next.is_whitespace());
+            let Some(spaced) = cursor.equals() else {
+                // Where nothing is read yet, a name that lacks its quotes.
+                let message = match switch == SwitchSpec::default() && self.faults.len() == said {
+                    true => {
+                        let end = before.find("sounds=").or_else(|| before.find("short="));
+                        let (name, rest) = before.split_at(end.unwrap_or(before.len()));
+                        cursor.rest = rest;
+                        format!(
+                            "write the instrument in quotes: {part} instrument: {}",
+                            quoted(name.trim())
+                        )
+                    }
+                    false => format!(
+                        "an instrument line takes a name in quotes, sounds= and short=; \
+                         not \"{key}\""
+                    ),
+                };
+                self.fault("bad-item", message);
+                continue;
+            };
+            if let Some(text) = cursor.curly() {
+                let written = format!("{key}=");
+                self.fault("bad-item", straight_quotes(&written, &text));
+                continue;
+            }
+            let string = cursor.rest.starts_with('"');
+            let value = match cursor.string() {
+                Some(text) => text,
+                None => cursor.until(char::is_whitespace).to_string(),
+            };
+            if spaced {
+                let written = match string {
+                    true => quoted(&value),
+                    false => value.clone(),
+                };
+                self.fault("bad-item", format!("no spaces around =: {key}={written}"));
+            }
+            match key {
+                "sounds" => match interval_of(&value) {
+                    Some(interval) => switch.sounds = Some(interval),
+                    None => self.fault(
+                        "bad-item",
+                        "sounds= is the interval from written to sounding: -M2, +P8, or +P1 for \
+                         concert pitch",
+                    ),
+                },
+                "short" if string => switch.short = Some(Some(value)),
+                "short" if value == "own" => switch.short = Some(None),
+                "short" => self.fault(
+                    "bad-item",
+                    "write the short name in quotes, short=\"Picc.\": short=\"\" prints none, \
+                     and short=own the part's own",
+                ),
+                _ => self.fault(
+                    "bad-item",
+                    format!(
+                        "an instrument line takes a name in quotes, sounds= and short=; not \
+                         \"{key}\""
+                    ),
+                ),
+            }
+        }
+        if self.faults.len() > said {
+            return;
+        }
+        if switch.instrument.is_none() && switch.sounds.is_none() {
+            let message = format!(
+                "name the instrument, {part} instrument: \"Oboe\", say its sounds=, or write - to \
+                 take a change off"
+            );
+            self.fault("bad-item", message);
+            return;
+        }
+        self.push(Statement::Instrument {
+            part,
+            switch: Some(switch),
+        });
+    }
+
+    /// The instrument a line names between its quotes.
+    fn switch_instrument(&mut self, name: &str, switch: &mut SwitchSpec) {
+        let plain = Instrument::all()
+            .iter()
+            .filter(|row| row.family == Family::Staves)
+            .any(|row| folded(&instrument_name(row.instrument)) == folded(name));
+        if plain {
+            let message = format!(
+                "{} is a choice of a staff, not an instrument to change to: name an instrument, \
+                 and write clef= for another clef",
+                quoted(name)
+            );
+            self.fault("bad-item", message);
+            return;
+        }
+        match instrument_named(name) {
+            Ok(instrument) => switch.instrument = Some(instrument),
+            Err(near) => self.fault("bad-item", no_instrument(name, near)),
         }
     }
 
