@@ -3009,7 +3009,10 @@ impl Editor {
                 self.remark(commands)
             }
             Action::Articulation(mark) => {
-                let commands = self.doc.session().articulation_toggle(&self.ids(), mark);
+                let commands = self
+                    .doc
+                    .session()
+                    .articulation_menu_toggle(&self.ids(), mark);
                 self.remark(commands)
             }
             Action::ChordMark(mark) => {

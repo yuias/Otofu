@@ -12,7 +12,7 @@ use otofu_engrave::layout::MarkRole;
 use otofu_formats::Format;
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, Clef, Duration, Key, NoteValue, NoteheadShape,
-    OrnamentKind, RollDirection,
+    OrnamentKind, RollDirection, SlideLength,
 };
 use otofu_session::{
     BarChange, BarMarks, ChordMark, LineKind, RehearsalStyle, RepeatSign, TypeLine,
@@ -776,7 +776,7 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
             // The rest of the marks of Finale's library, grouped by who reads
             // them. Apart from Articulation, which everyone uses, so that it
             // stays short. A mark only a file or a script gives has no row.
-            let more: [&[(Articulation, Msg)]; 4] = [
+            let more: [&[(Articulation, Msg)]; 5] = [
                 &[
                     (Articulation::Harmonic, Msg::ArticulationHarmonic),
                     (Articulation::SnapPizzicato, Msg::ArticulationSnapPizzicato),
@@ -795,6 +795,19 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                     (Articulation::Stress, Msg::ArticulationStress),
                     (Articulation::Unstress, Msg::ArticulationUnstress),
                 ],
+                // The curves beside the head, put on short. Finale's library
+                // has no plop.
+                &[
+                    (Articulation::Scoop, Msg::ArticulationScoop),
+                    (
+                        Articulation::Doit(SlideLength::Short),
+                        Msg::ArticulationDoit,
+                    ),
+                    (
+                        Articulation::Falloff(SlideLength::Short),
+                        Msg::ArticulationFalloff,
+                    ),
+                ],
             ];
             let mut entries = Vec::new();
             for group in more {
@@ -802,7 +815,9 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                     entries.push(Entry::Separator);
                 }
                 entries.extend(group.iter().map(|&(mark, text)| {
-                    let ticked = marked.articulations.contains(&mark);
+                    // A curve is ticked in whatever length it is held.
+                    let ticked =
+                        marked.articulations.contains(&mark) || marked.curves.contains(&mark);
                     toggle(Action::Articulation(mark), text, ticked)
                 }));
             }

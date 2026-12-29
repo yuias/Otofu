@@ -459,6 +459,9 @@ pub struct Marked {
     pub arpeggio: bool,
     /// Some grace is held and every held one has a stroke.
     pub grace_slash: bool,
+    /// The curves beside the head every held chord has in some length, each
+    /// named by its short one.
+    pub curves: Vec<Articulation>,
 }
 
 /// A mark that stands on a chord and that [`Session::chord_mark_toggle`] puts
@@ -512,6 +515,13 @@ impl ChordMark {
             }
         }
     }
+}
+
+/// Whether a menu's item for `mark` stands for `held` too: a curve beside the
+/// head has one item for all its lengths.
+fn same_menu_item(held: Articulation, mark: Articulation) -> bool {
+    held == mark
+        || (mark.is_slide() && std::mem::discriminant(&held) == std::mem::discriminant(&mark))
 }
 
 fn is_caesura(mark: &Articulation) -> bool {
@@ -3901,6 +3911,25 @@ impl Session {
     ///
     /// `None` where nothing would change.
     pub fn articulation_toggle(&self, ids: &[Id], mark: Articulation) -> Option<Vec<Command>> {
+        self.articulations_toggled(ids, mark, |held, mark| held == mark)
+    }
+
+    /// What choosing a mark in a menu takes: as
+    /// [`Session::articulation_toggle`], but a curve beside the head counts in
+    /// any length, since the menu has one item for it. Where every held chord
+    /// has it, all lose it; else those without it get the one given.
+    pub fn articulation_menu_toggle(&self, ids: &[Id], mark: Articulation) -> Option<Vec<Command>> {
+        self.articulations_toggled(ids, mark, same_menu_item)
+    }
+
+    /// [`Session::articulation_toggle`], `same` saying whether a mark a chord
+    /// holds counts as the one asked for.
+    fn articulations_toggled(
+        &self,
+        ids: &[Id],
+        mark: Articulation,
+        same: fn(Articulation, Articulation) -> bool,
+    ) -> Option<Vec<Command>> {
         use Articulation as A;
         // Marks are stored from the note outwards.
         let rank = |mark: Articulation| match mark {
@@ -3954,16 +3983,15 @@ impl Session {
                 Event::Rest(_) => None,
             })
             .collect();
-        let take_off = chords
-            .iter()
-            .all(|chord| chord.articulations.contains(&mark));
+        let has = |chord: &Chord| chord.articulations.iter().any(|&held| same(held, mark));
+        let take_off = chords.iter().all(|chord| has(chord));
         let commands: Vec<Command> = chords
             .into_iter()
             .filter_map(|chord| {
                 let mut articulations = chord.articulations.clone();
                 if take_off {
-                    articulations.retain(|&held| held != mark);
-                } else if articulations.contains(&mark) {
+                    articulations.retain(|&held| !same(held, mark));
+                } else if has(chord) {
                     return None;
                 } else {
                     articulations.retain(|held| !replaced.contains(held));
@@ -4332,6 +4360,23 @@ impl Session {
                 .collect(),
             arpeggio: chords.iter().any(|chord| chord.notes.len() > 1),
             grace_slash: self.graces_slashed(ids),
+            curves: [
+                Articulation::Scoop,
+                Articulation::Plop,
+                Articulation::Doit(SlideLength::Short),
+                Articulation::Falloff(SlideLength::Short),
+            ]
+            .into_iter()
+            .filter(|&curve| {
+                !chords.is_empty()
+                    && chords.iter().all(|chord| {
+                        chord
+                            .articulations
+                            .iter()
+                            .any(|&held| same_menu_item(held, curve))
+                    })
+            })
+            .collect(),
         }
     }
 

@@ -18,7 +18,7 @@ use otofu_engrave::{
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Beats, Command, DirectionKind, Duration, Enclosure,
     Event as Sounding, Fingering, GlissandoLine, Grace, Hairpin, Id, NotePlacement, NoteValue,
-    OrnamentKind, Pitch, Placement, QuarterForm, RollDirection, Spanner, SpannerKind,
+    OrnamentKind, Pitch, Placement, QuarterForm, RollDirection, SlideLength, Spanner, SpannerKind,
     StemDirection, Step, TimeSignature,
 };
 use otofu_session::{
@@ -1852,7 +1852,7 @@ fn chord_marks_from_the_menu_are_ticked() {
 
 /// The marks of More Articulations, in the order of its rows, a rule between
 /// the groups.
-const MORE: [&[(Articulation, Msg)]; 4] = [
+const MORE: [&[(Articulation, Msg)]; 5] = [
     &[
         (Articulation::Harmonic, Msg::ArticulationHarmonic),
         (Articulation::SnapPizzicato, Msg::ArticulationSnapPizzicato),
@@ -1870,6 +1870,17 @@ const MORE: [&[(Articulation, Msg)]; 4] = [
     &[
         (Articulation::Stress, Msg::ArticulationStress),
         (Articulation::Unstress, Msg::ArticulationUnstress),
+    ],
+    &[
+        (Articulation::Scoop, Msg::ArticulationScoop),
+        (
+            Articulation::Doit(SlideLength::Short),
+            Msg::ArticulationDoit,
+        ),
+        (
+            Articulation::Falloff(SlideLength::Short),
+            Msg::ArticulationFalloff,
+        ),
     ],
 ];
 
@@ -2125,6 +2136,131 @@ fn playing_marks_without_a_menu_row_are_selected_and_deleted() {
         assert_eq!(editor.perform(Action::Delete), Effect::Redraw, "{mark:?}");
         assert_eq!(saved(&editor), bare, "{mark:?}");
     }
+}
+
+/// Gives the chord of `note` these marks, as a file or a script would.
+fn set_marks(editor: &mut Editor, note: Id, articulations: &[Articulation]) {
+    let chord = chord_of(editor, note);
+    let changed = editor
+        .doc_mut()
+        .session_mut()
+        .apply(vec![Command::SetArticulations {
+            chord,
+            articulations: articulations.to_vec(),
+        }])
+        .expect("a chord takes marks");
+    editor.settle(&changed);
+}
+
+const DOIT: Action = Action::Articulation(Articulation::Doit(SlideLength::Short));
+const FALL: Action = Action::Articulation(Articulation::Falloff(SlideLength::Short));
+const SCOOP: Action = Action::Articulation(Articulation::Scoop);
+
+#[test]
+fn slides_from_the_menu_are_ticked_in_any_length() {
+    use Articulation::{Doit, Falloff, Plop};
+    use SlideLength::{Long, Medium, Short};
+    let Some(Setup { mut editor, notes }) = setup(&[2.0, 2.0]) else {
+        return;
+    };
+    for (item, short, longer) in [
+        (FALL, Falloff(Short), Falloff(Long)),
+        (DOIT, Doit(Short), Doit(Medium)),
+    ] {
+        // One long curve and one short one: the item is ticked, and takes
+        // both off in one step.
+        set_marks(&mut editor, notes[0], &[longer]);
+        set_marks(&mut editor, notes[1], &[short]);
+        select(&mut editor, notes[0], false);
+        select(&mut editor, notes[1], true);
+        let Action::Articulation(mark) = item else {
+            unreachable!()
+        };
+        assert_eq!(more_ticked(&editor), [mark]);
+        let both = saved(&editor);
+        assert_eq!(editor.perform(item), Effect::Redraw, "{item:?}");
+        assert_eq!(marks_of(&editor, &notes), [vec![], vec![]]);
+        assert!(more_ticked(&editor).is_empty());
+        editor.perform(Action::Undo);
+        assert_eq!(saved(&editor), both);
+
+        // Where one chord lacks it, that one gets the short curve and the
+        // other keeps its length.
+        set_marks(&mut editor, notes[1], &[]);
+        select(&mut editor, notes[0], false);
+        select(&mut editor, notes[1], true);
+        assert!(more_ticked(&editor).is_empty());
+        assert_eq!(editor.perform(item), Effect::Redraw, "{item:?}");
+        assert_eq!(marks_of(&editor, &notes), [vec![longer], vec![short]]);
+        assert_eq!(more_ticked(&editor), [mark]);
+        set_marks(&mut editor, notes[0], &[]);
+        set_marks(&mut editor, notes[1], &[]);
+    }
+
+    // A plop has no row, so a file's plop ticks none, and Scoop takes its
+    // place.
+    set_marks(&mut editor, notes[0], &[Plop]);
+    select(&mut editor, notes[0], false);
+    assert!(more_ticked(&editor).is_empty());
+    editor.perform(SCOOP);
+    assert_eq!(marks_of(&editor, &notes[..1]), [vec![Articulation::Scoop]]);
+
+    // A file's curve is named by its kind in the status line, and a click and
+    // Delete take it alone.
+    let chord = chord_of(&editor, notes[0]);
+    let kind = format!("{} — ", tr(Msg::RoleSlide));
+    let bare = {
+        set_marks(&mut editor, notes[0], &[]);
+        saved(&editor)
+    };
+    for mark in [Plop, Falloff(Long), Falloff(Medium), Doit(Long)] {
+        set_marks(&mut editor, notes[0], &[mark]);
+        let drawn = drawn_mark(&editor, chord, Attached::Articulation);
+        editor.click(centre(drawn.rect), false, false);
+        let [pick] = editor.picks() else {
+            panic!("the mark alone, got {:?}", editor.picks());
+        };
+        assert_eq!(pick.source, drawn.source, "{mark:?}");
+        assert!(editor.status().starts_with(&kind), "{}", editor.status());
+        assert_eq!(editor.perform(Action::Delete), Effect::Redraw, "{mark:?}");
+        assert_eq!(saved(&editor), bare, "{mark:?}");
+    }
+}
+
+#[test]
+fn slides_of_one_side_replace_each_other() {
+    use Articulation::{Doit, Falloff, Plop, Scoop};
+    use SlideLength::{Long, Short};
+    let Some(Setup { mut editor, notes }) = setup(&[2.0, 2.0, 2.0]) else {
+        return;
+    };
+    set_marks(&mut editor, notes[0], &[Plop, Falloff(Long)]);
+    select(&mut editor, notes[0], false);
+    select(&mut editor, notes[1], true);
+    select(&mut editor, notes[2], true);
+    let before = saved(&editor);
+
+    // One step for the three notes, the way in and the way out apart.
+    editor.perform(SCOOP);
+    assert_eq!(
+        marks_of(&editor, &notes),
+        [vec![Scoop, Falloff(Long)], vec![Scoop], vec![Scoop]]
+    );
+    editor.perform(Action::Undo);
+    assert_eq!(saved(&editor), before);
+    editor.perform(Action::Redo);
+
+    editor.perform(DOIT);
+    assert_eq!(marks_of(&editor, &notes), vec![vec![Scoop, Doit(Short)]; 3]);
+    assert_eq!(more_ticked(&editor), [Scoop, Doit(Short)]);
+    editor.perform(FALL);
+    assert_eq!(
+        marks_of(&editor, &notes),
+        vec![vec![Scoop, Falloff(Short)]; 3]
+    );
+    assert_eq!(more_ticked(&editor), [Scoop, Falloff(Short)]);
+    editor.perform(SCOOP);
+    assert_eq!(marks_of(&editor, &notes), vec![vec![Falloff(Short)]; 3]);
 }
 
 #[test]
