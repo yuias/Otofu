@@ -21932,8 +21932,11 @@ fn beam_geometry(
     let beam_step = (metrics.beam + metrics.beam_gap) * scale;
     let min_stem = STEM_LENGTH * scale;
     let unanimous = stems_up.iter().all(|&up| up == stems_up[0]);
+    let flat = group.events.iter().any(
+        |&index| matches!(voice.events.get(index), Some(Event::Chord(chord)) if chord.flat_beam),
+    );
     let line = if unanimous {
-        beam::place(&stems, stems_up[0], min_stem, beam_step)
+        beam::place(&stems, stems_up[0], min_stem, beam_step, flat)
     } else {
         // The beam hangs from the up-stems, which stand on the lower staff.
         let lower_staff_top = group
@@ -21951,6 +21954,7 @@ fn beam_geometry(
             beam_step,
             metrics.beam * scale,
             lower_staff_top,
+            flat,
         )
     };
     Some(BeamGeometry {
@@ -37493,6 +37497,113 @@ mod tests {
             return;
         };
         assert_eq!(counts, (0, 0));
+    }
+
+    /// How far each beam rises from its first end to its last, on the page.
+    fn beam_rises(score: &Score, font: &otofu_font::SmuflFont) -> Vec<f32> {
+        let layout = engrave(
+            score,
+            font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        layout.pages[0].systems[0]
+            .staves
+            .iter()
+            .flat_map(|staff| &staff.measures)
+            .flat_map(|measure| &measure.marks)
+            .filter(|mark| mark.role() == MarkRole::Beam)
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Path(shape) => {
+                    let points: Vec<Point> =
+                        shape.path.commands.iter().flat_map(path_points).collect();
+                    Some(points[1].y - points[0].y)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn eighth(step: Step, octave: i8) -> Chord {
+        Chord::single(
+            Pitch::new(step, 0, octave),
+            Duration::new(NoteValue::Eighth),
+        )
+    }
+
+    #[test]
+    fn a_flat_beam_is_level_whichever_chord_asks() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        // Four rising eighths in one written group, and a lone quarter.
+        let rises = |flat: Option<usize>| {
+            let mut measure = Measure::new(1);
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.time = Some(TimeSignature::new(3, 4));
+            let mut voice = Voice::new(1);
+            for (index, step) in [Step::C, Step::D, Step::E, Step::F].into_iter().enumerate() {
+                let mut chord = eighth(step, 5);
+                chord.beams = vec![match index {
+                    0 => BeamAction::Begin,
+                    3 => BeamAction::End,
+                    _ => BeamAction::Continue,
+                }];
+                chord.flat_beam = flat == Some(index);
+                voice.events.push(Event::Chord(chord));
+            }
+            let mut alone =
+                Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+            alone.flat_beam = flat == Some(4);
+            voice.events.push(Event::Chord(alone));
+            measure.voices.push(voice);
+            beam_rises(&score_of(vec![part_of("P1", vec![vec![measure]])]), &font)
+        };
+        let sloped = rises(None);
+        assert!(matches!(sloped[..], [rise] if rise != 0.0), "{sloped:?}");
+        for index in 0..4 {
+            assert_eq!(rises(Some(index)), [0.0], "chord {index}");
+        }
+        // A note under no beam asks in vain.
+        assert_eq!(rises(Some(4)), sloped);
+    }
+
+    #[test]
+    fn a_flat_beam_between_staves_is_level() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        // Two eighths of the lower staff, the second drawn on the upper one.
+        let rises = |flat: bool| {
+            let mut upper = Measure::new(1);
+            upper.attributes.clef = Some(Clef::TREBLE);
+            upper.attributes.time = Some(TimeSignature::new(1, 4));
+            let mut lower = upper.clone();
+            lower.attributes.clef = Some(Clef::BASS);
+            let mut silent = Voice::new(1);
+            silent
+                .events
+                .push(Event::Rest(Rest::spacer(Duration::new(NoteValue::Quarter))));
+            upper.voices.push(silent);
+            let mut voice = Voice::new(1);
+            let mut first = eighth(Step::C, 3);
+            first.beams = vec![BeamAction::Begin];
+            let mut second = eighth(Step::E, 5);
+            second.staff_shift = -1;
+            second.beams = vec![BeamAction::End];
+            second.flat_beam = flat;
+            voice.events = vec![Event::Chord(first), Event::Chord(second)];
+            lower.voices.push(voice);
+            beam_rises(
+                &score_of(vec![part_of("P1", vec![vec![upper], vec![lower]])]),
+                &font,
+            )
+        };
+        let sloped = rises(false);
+        assert!(matches!(sloped[..], [rise] if rise != 0.0), "{sloped:?}");
+        assert_eq!(rises(true), [0.0]);
     }
 
     /// Engraves a beamed triplet of down-stemmed eighths (C5 D5 E5) whose

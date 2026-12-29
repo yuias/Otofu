@@ -2539,6 +2539,7 @@ impl Session {
                         stem: StemDirection::Automatic,
                         staff_shift: 0,
                         beams: Vec::new(),
+                        flat_beam: false,
                         tuplet_start: rest.tuplet_start,
                         tuplet_stop: rest.tuplet_stop,
                         tuplet_style: rest.tuplet_style,

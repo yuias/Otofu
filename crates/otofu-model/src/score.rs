@@ -1664,6 +1664,11 @@ pub struct Chord {
     /// notes by the metre instead.
     #[serde(default)]
     pub beams: Vec<BeamAction>,
+    /// Asks for a level beam. One such chord makes the whole group level;
+    /// without a beam it does nothing. Apart from `beams`, since one marker
+    /// there switches the whole voice to the written grouping.
+    #[serde(default)]
+    pub flat_beam: bool,
     /// Whether a tuplet opens or closes here. The ratio itself lives on
     /// [`Duration`], which is what the timing needs; these only say where the
     /// bracket and its number belong.
@@ -1785,6 +1790,7 @@ impl Chord {
             stem: StemDirection::Automatic,
             staff_shift: 0,
             beams: Vec::new(),
+            flat_beam: false,
             tuplet_start: false,
             tuplet_stop: false,
             tuplet_style: TupletStyle::default(),
@@ -2885,6 +2891,7 @@ eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
     && a.notes == b.notes
     && a.stem == b.stem
     && a.beams == b.beams
+    && a.flat_beam == b.flat_beam
     && a.tuplet_start == b.tuplet_start
     && a.tuplet_stop == b.tuplet_stop
     && a.tuplet_style == b.tuplet_style

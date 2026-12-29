@@ -290,6 +290,8 @@ pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord, tremolo_stop: Optio
         stem,
         staff_shift,
         beams: chord_beams,
+        // MusicXML has no way to say it.
+        flat_beam: _,
         // Written in front of the chord by the part.
         directions: _,
         clef_change: _,

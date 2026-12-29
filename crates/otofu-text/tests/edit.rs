@@ -1862,3 +1862,24 @@ fn playing_marks_are_put_on_and_taken_off_by_an_edit() {
         assert_eq!(said(&replaced.notes), "", "{name}");
     }
 }
+
+#[test]
+fn flat_beams_stay_when_a_pitch_is_rewritten() {
+    font_or_skip!();
+    let mut before = built("part P1\nbar 1\nP1: C5/8 D5 E5 F5 G5/2\n");
+    for event in &mut before.score.parts[0].staves[0].measures[0].voices[0].events[..2] {
+        if let Event::Chord(chord) = event {
+            chord.flat_beam = true;
+        }
+    }
+    let flat = |document: &Document| -> Vec<bool> {
+        document.score.parts[0].staves[0].measures[0].voices[0]
+            .events
+            .iter()
+            .map(|event| matches!(event, Event::Chord(chord) if chord.flat_beam))
+            .collect()
+    };
+    // The second note is another one in the same slot; the first stays.
+    let after = edited(&before, "bar 1\nP1: C5/8 A5 E5 F5 G5/2\n").document;
+    assert_eq!(flat(&after), [true, true, false, false, false]);
+}

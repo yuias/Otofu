@@ -422,6 +422,10 @@ pub enum Command {
         chord: Id,
         beams: Vec<BeamAction>,
     },
+    SetFlatBeam {
+        chord: Id,
+        flat: bool,
+    },
     SetArticulations {
         chord: Id,
         articulations: Vec<Articulation>,
@@ -727,6 +731,10 @@ impl Score {
             Command::SetBeams { chord, beams } => Ok(Command::SetBeams {
                 chord,
                 beams: mem::replace(&mut self.chord_mut(chord)?.beams, beams),
+            }),
+            Command::SetFlatBeam { chord, flat } => Ok(Command::SetFlatBeam {
+                chord,
+                flat: mem::replace(&mut self.chord_mut(chord)?.flat_beam, flat),
             }),
             Command::SetArticulations {
                 chord,
@@ -1674,6 +1682,7 @@ mod tests {
             .push(Grace::single(Pitch::new(Step::B, 0, 3), NoteValue::Eighth));
         chord.stem = StemDirection::Up;
         chord.beams = vec![BeamAction::End];
+        chord.flat_beam = true;
         chord.articulations = vec![Articulation::Accent];
         chord.lyrics = vec![Lyric {
             number: 1,
@@ -1931,6 +1940,13 @@ mod tests {
                 Command::SetBeams {
                     chord: at.chord,
                     beams: vec![BeamAction::Begin],
+                },
+            ),
+            (
+                "SetFlatBeam",
+                Command::SetFlatBeam {
+                    chord: at.chord,
+                    flat: false,
                 },
             ),
             (
@@ -3337,6 +3353,19 @@ mod tests {
             clef: Some(Clef::TREBLE),
         });
         assert!(matches!(refused, Err(EditError::WrongKind { .. })));
+    }
+
+    #[test]
+    fn flat_beam_command_undoes() {
+        let mut score = score();
+        let chord = named(&score).chord;
+        let before = score.clone();
+        let inverse = score
+            .apply(Command::SetFlatBeam { chord, flat: false })
+            .expect("a chord takes it");
+        assert!(!chord_of(&score).flat_beam);
+        score.apply(inverse).expect("the inverse applies");
+        assert_eq!(score, before);
     }
 
     #[test]

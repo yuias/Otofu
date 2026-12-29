@@ -265,6 +265,14 @@ Version 23 adds four kinds of value to a chord's `articulations`: `Scoop` and
 A build that knows only version 22 leaves such a mark out, with the warning a
 newer file gives.
 
+## Flat beams
+
+Version 24 adds `flat_beam` to a chord: it asks for a level beam, and one such
+chord makes its whole group level. The step from 23 does nothing.
+
+A build that knows only version 23 drops the field, with the warning a newer
+file gets, so the beam is drawn with its slope there.
+
 ## Changing the format
 
 This applies to any change to the JSON a document is written as (`Document::to_json`; `Document::to_file` writes the same fields compact and compressed): a field or

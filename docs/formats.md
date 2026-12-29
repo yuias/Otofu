@@ -399,6 +399,8 @@ back as, where there is one:
 - **A tuplet style without a tuplet start; tuplet marks on a chord of a
   tremolo pair; a tremolo on both chords of a pair.** The reader drops them.
 - **A fermata with no placement.** It reads back upright.
+- **A flat beam.** `<beam>` states no slope, so it reads back with the slope
+  Otofu gives its notes.
 - **A sounding-cue flag on a note that is not a cue.** It reads back as an
   ordinary note.
 - **Measure state the reader never produces:** a left barline other than none or

@@ -1440,3 +1440,46 @@ fn switch_of_the_first_staff_is_every_staffs() {
         assert_eq!(stated, [None, switch_to(Instrument::Celesta), None, None]);
     }
 }
+
+#[test]
+fn flat_beams_open_and_older_files_are_as_they_were() {
+    let mut score = imported();
+    let chord = score.parts[0].staves[0].measures[0].voices[0]
+        .events
+        .iter_mut()
+        .find_map(|event| match event {
+            Event::Chord(chord) => Some(chord),
+            Event::Rest(_) => None,
+        })
+        .expect("the fixture has a chord");
+    chord.flat_beam = true;
+    let flat = saved(score.clone());
+    assert_eq!(
+        Document::from_json(&flat).expect("the document").score,
+        score
+    );
+
+    // A file of the version before says nothing of it.
+    let mut value: serde_json::Value = serde_json::from_str(&saved(imported())).expect("saved");
+    value["version"] = 23.into();
+    for measure in value
+        .pointer_mut("/score/parts/0/staves/0/measures")
+        .and_then(serde_json::Value::as_array_mut)
+        .expect("measures")
+    {
+        for event in measure["voices"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .flat_map(|voice| voice["events"].as_array_mut())
+            .flatten()
+        {
+            if let Some(chord) = event["Chord"].as_object_mut() {
+                assert!(chord.remove("flat_beam").is_some());
+            }
+        }
+    }
+    let read = Document::open(&value.to_string()).expect("an older file");
+    assert_eq!(read.origin, otofu_document::Origin::Older { version: 23 });
+    assert_eq!(read.document.score, imported());
+}

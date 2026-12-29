@@ -282,7 +282,8 @@ fn turns(stems: &[Stem]) -> bool {
         .any(|stem| stem.reference_y < low - OUTSIDE || stem.reference_y > high + OUTSIDE)
 }
 
-/// Places the outermost beam over a group of stems.
+/// Places the outermost beam over a group of stems, level where `flat` asks
+/// for it.
 ///
 /// `min_stem` is the length the shortest stem in the group ends up with; every
 /// other stem comes out longer, which is what gives a beamed group its slant.
@@ -291,7 +292,7 @@ fn turns(stems: &[Stem]) -> bool {
 /// the outermost one back towards the notehead and it is the innermost that has
 /// to clear it. `beam_step` is the distance from one beam to the next; see
 /// [`stem_length`] for how much of it each stem takes on.
-pub fn place(stems: &[Stem], stem_up: bool, min_stem: f32, beam_step: f32) -> BeamLine {
+pub fn place(stems: &[Stem], stem_up: bool, min_stem: f32, beam_step: f32, flat: bool) -> BeamLine {
     let first = stems.first().copied().unwrap_or(Stem {
         x: 0.0,
         reference_y: 0.0,
@@ -301,7 +302,7 @@ pub fn place(stems: &[Stem], stem_up: bool, min_stem: f32, beam_step: f32) -> Be
     let span = last.x - first.x;
 
     let rise = last.reference_y - first.reference_y;
-    let limited = if rise == 0.0 || span == 0.0 || turns(stems) {
+    let limited = if flat || rise == 0.0 || span == 0.0 || turns(stems) {
         0.0
     } else {
         rise.signum() * SLOPE_RISE
@@ -372,6 +373,7 @@ pub fn place_between(
     beam_step: f32,
     thickness: f32,
     lower_staff_top: f32,
+    flat: bool,
 ) -> BeamLine {
     let first = stems.first().copied().unwrap_or(Stem {
         x: 0.0,
@@ -381,7 +383,7 @@ pub fn place_between(
     let last = stems.last().copied().unwrap_or(first);
     let span = last.x - first.x;
     let rise = last.reference_y - first.reference_y;
-    let slope = if rise == 0.0 || span == 0.0 || turns(stems) {
+    let slope = if flat || rise == 0.0 || span == 0.0 || turns(stems) {
         0.0
     } else {
         rise.signum() * CROSS_STAFF_RISE / span
@@ -579,7 +581,7 @@ mod tests {
     /// Where a level group of up-stems puts its beam.
     fn level_beam_y(levels: u8) -> f32 {
         let stems = [stem(0.0, 0.0, levels), stem(4.0, 0.0, levels)];
-        place(&stems, true, 3.5, 0.75).y0
+        place(&stems, true, 3.5, 0.75, false).y0
     }
 
     #[test]
@@ -598,13 +600,13 @@ mod tests {
         // thirty-second's third beam, not the sixteenths' two.
         let mixed = [stem(0.0, 0.0, 2), stem(2.0, 0.0, 3), stem(4.0, 0.0, 2)];
         let shallow = [stem(0.0, 0.0, 2), stem(2.0, 0.0, 2), stem(4.0, 0.0, 2)];
-        let beam_y = |stems: &[Stem]| place(stems, true, 3.5, 0.75).y0;
+        let beam_y = |stems: &[Stem]| place(stems, true, 3.5, 0.75, false).y0;
         assert_eq!(beam_y(&shallow) - beam_y(&mixed), 1.0);
     }
 
     /// How far the beam rises over the group, in staff spaces.
     fn rise_of(stems: &[Stem]) -> f32 {
-        let line = place(stems, true, 3.5, 0.75);
+        let line = place(stems, true, 3.5, 0.75, false);
         line.y_at(stems.last().unwrap().x) - line.y_at(stems[0].x)
     }
 
@@ -627,12 +629,12 @@ mod tests {
         let level = [stem(0.0, 0.0, 1), stem(4.0, 0.0, 1)];
         // Nearer the grid line it came from than the one it goes to, so
         // rounding to whichever is closest would shorten the stem.
-        let line = place(&level, true, 3.6, 0.75);
+        let line = place(&level, true, 3.6, 0.75, false);
         assert_eq!(line.y0, -4.0, "an up-stem group moves away from the notes");
-        let line = place(&level, false, 3.6, 0.75);
+        let line = place(&level, false, 3.6, 0.75, false);
         assert_eq!(line.y0, 4.0, "and a down-stem group the other way");
         // A length already on the grid is left alone.
-        assert_eq!(place(&level, true, 3.5, 0.75).y0, -3.5);
+        assert_eq!(place(&level, true, 3.5, 0.75, false).y0, -3.5);
     }
 
     #[test]
@@ -801,7 +803,7 @@ mod tests {
                 levels: 1,
             },
         ];
-        let line = place(&stems, true, 3.5, 0.75);
+        let line = place(&stems, true, 3.5, 0.75, false);
         let rise = line.y_at(6.0) - line.y_at(0.0);
         assert_eq!(
             rise, -SLOPE_RISE,
@@ -857,7 +859,7 @@ mod tests {
         // Down-stems never constrain it: the up-stem keeps its normal length,
         // the down-stem is stretched to meet the beam.
         let stems = [stem(0.0, 10.0, 1), stem(4.0, 0.0, 1)];
-        let line = place_between(&stems, &[true, false], 3.5, 0.75, 0.5, 100.0);
+        let line = place_between(&stems, &[true, false], 3.5, 0.75, 0.5, 100.0, false);
         assert_eq!(line.y0, 6.5);
         assert_eq!(line.slope, -0.25);
         assert!(line.y_at(4.0) - 0.0 > 3.5, "the down-stem is stretched");
@@ -869,7 +871,7 @@ mod tests {
         // up stem carries a third beam, so it needs `min_stem` plus one more
         // `beam_step`; both come out with room left over.
         let stems = [stem(0.0, 20.0, 3), stem(4.0, 0.0, 1)];
-        let line = place_between(&stems, &[true, false], 3.5, 0.75, 0.5, 100.0);
+        let line = place_between(&stems, &[true, false], 3.5, 0.75, 0.5, 100.0, false);
         assert!(20.0 - line.y0 >= 4.25, "the up-stem is not shortened");
         assert!(
             line.y_at(4.0) - 0.0 >= 3.5,
@@ -882,7 +884,7 @@ mod tests {
         // The up-stem would hang the beam above where the down-stem's normal
         // length reaches, so the beam splits the difference.
         let stems = [stem(0.0, 5.0, 1), stem(4.0, 4.0, 1)];
-        let line = place_between(&stems, &[true, false], 3.5, 0.75, 0.5, 100.0);
+        let line = place_between(&stems, &[true, false], 3.5, 0.75, 0.5, 100.0, false);
         assert_eq!(line.slope, -0.25);
         assert_eq!(line.y0, 5.0);
         assert!((line.y0 - 5.0).abs() < 3.5, "the up-stem comes out short");
@@ -895,7 +897,7 @@ mod tests {
     #[test]
     fn a_beam_between_staves_keeps_clear_of_the_lower_staff() {
         let stems = [stem(0.0, 10.0, 1), stem(4.0, 0.0, 1)];
-        let line = place_between(&stems, &[true, false], 3.5, 0.75, 0.5, 8.0);
+        let line = place_between(&stems, &[true, false], 3.5, 0.75, 0.5, 8.0, false);
         // The beam's lower edge ends up 2.5 above the staff top, which is
         // higher than the up-stem alone would put it but no higher than the
         // down-stem's normal length.
@@ -908,7 +910,7 @@ mod tests {
         // The beam slants down to the up-stem at the right, so it is that end
         // the margin above the lower staff is kept at.
         let stems = [stem(0.0, 0.0, 1), stem(4.0, 10.0, 1)];
-        let line = place_between(&stems, &[false, true], 3.5, 0.75, 0.5, 9.0);
+        let line = place_between(&stems, &[false, true], 3.5, 0.75, 0.5, 9.0, false);
         assert_eq!(line.slope, 0.25);
         assert!((line.y_at(4.0) + 0.5 - (9.0 - 2.5)).abs() < 1e-4);
     }
@@ -1083,5 +1085,18 @@ mod tests {
             inner(&[2, 2, 3, 2], "bb ce cbf ee"),
             [(1, 0, 1, None), (1, 2, 3, None), (2, 2, 2, Some(Forward)),]
         );
+    }
+
+    #[test]
+    fn a_flat_beam_keeps_the_shortest_stem() {
+        let stems = [stem(0.0, 4.0, 1), stem(3.0, 2.0, 1), stem(6.0, 0.0, 1)];
+        for up in [true, false] {
+            let sloped = place(&stems, up, 3.5, 0.75, false);
+            assert!(sloped.slope != 0.0);
+            let line = place(&stems, up, 3.5, 0.75, true);
+            assert_eq!(line.slope, 0.0);
+            // The note nearest the beam has the plain stem, the others longer.
+            assert_eq!(line.y0, if up { -3.5 } else { 7.5 });
+        }
     }
 }

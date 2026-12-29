@@ -154,6 +154,7 @@ pub(super) fn take_slot(event: &mut Event, was: &Event) {
             (chord.tuplet_start, chord.tuplet_stop, chord.tuplet_style) = (start, stop, style);
             if let Event::Chord(was) = was {
                 chord.beams.clone_from(&was.beams);
+                chord.flat_beam = was.flat_beam;
             }
         }
         Event::Rest(rest) => {

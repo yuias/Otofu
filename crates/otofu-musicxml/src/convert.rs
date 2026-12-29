@@ -2285,6 +2285,7 @@ impl<'a> PartReader<'a> {
             stem: read_stem(element),
             staff_shift: shift,
             beams: read_beams(element),
+            flat_beam: false,
             tuplet_start,
             tuplet_stop,
             tuplet_style,
