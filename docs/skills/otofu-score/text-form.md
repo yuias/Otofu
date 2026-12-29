@@ -194,8 +194,9 @@ tie leads to take none. `Twin-` the word goes on, `*` no syllable, `~` a space w
 next syllable, through any `*` (above, `com-` has two notes). Where no syllable follows, write
 `*` in place of the `_`.
 
-**Not in the form**: glissando, trill line, cue notes, two-note tremolo, special noteheads, nested
-tuplets. `show` names what a file has of them (`% P1 also has: ...`); it stays while its notes do.
+**Not in the form**: glissando, trill line, a sign over an ornament, cue notes, two-note tremolo,
+special noteheads, nested tuplets. `show` names what a file has of them (`% P1 also has: ...`); it
+stays while its notes do.
 Nor are kept systems (bars held on the system of the bar before) or the breaks of a part's own
 view: `show` names them too (`% the bar also has: ...`), and `edit` leaves them as they are, except
 that `break=system` or `break=page` on a bar of a kept system ends it there.
