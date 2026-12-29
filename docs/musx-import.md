@@ -284,6 +284,8 @@ These are not read yet, and are candidates for later work.
 - **Independent keys or metres per staff, staff styles, and a composite
   metre with a composite denominator.** A measure with one keeps the previous
   metre.
+- **A change of instrument inside the piece.** A part keeps one instrument and
+  transposition throughout.
 - **Rest positions, beams across a barline, and a clef after a measure's last
   event.**
 - **Positions a user dragged:** notes, beams, stems, articulations,

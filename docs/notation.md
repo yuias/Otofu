@@ -10,6 +10,9 @@ What the engraver draws today.
   time changes announced at the end of the line before
 - Staves of percussion, with their noteheads
 - Braces for multi-staff parts, with barlines running between the staves
+- [Changes of instrument](web-editor.md#changing-the-instrument-inside-a-piece)
+  inside a part, with the new clef and key and, on later systems, the new short
+  name
 - Brackets for instrument families, with barlines carried through when the
   score asks
 - Repeat barlines, and bracketed, numbered first- and second-time bars

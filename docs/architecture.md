@@ -41,8 +41,18 @@ of names is one more column. `instrument/names.rs` reads which instrument a
 part's name says and answers the searches. A part states its instrument only
 where a source or the user did; else its name tells.
 
-Changes to the parts of a score are in `otofu-session`: `src/parts.rs` plans a
-change on a copy of the score and makes of the two scores one command, and
+A change of instrument inside the piece is kept on the measures that start it,
+not in a list on the part, so it goes with the bars through every edit (see
+[document-versions.md](document-versions.md#changes-of-instrument)).
+`Part::instrument` and `Part::transpose` are what the part starts with; code that
+reads a pitch asks for the transposition of its bar. An edit can move a note to a
+bar of another instrument, and `otofu-session`'s `src/switches.rs` writes it anew
+there after an editor's command, so that no command needs to know of changes.
+Playback gives each further sound of a part a channel of its own
+([playback.md](playback.md#what-is-played)).
+
+Changes to the parts of a score, those of instrument inside the piece included,
+are in `otofu-session`: `src/parts.rs` plans a change on a copy of the score and makes of the two scores one command, and
 `src/parts/rules.rs` places, brackets and numbers the parts. The editors and the
 text form go through the same code, but a script states its own brackets and
 numbers.

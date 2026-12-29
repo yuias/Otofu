@@ -19,6 +19,12 @@ command and key is described in [web-editor.md](web-editor.md).
 Add, remove or reorder instruments later with **File › Instruments…**. The title
 and composer are in **File › File Info…**.
 
+To give only some bars to another instrument, as when a flute player takes the
+piccolo, select the bars, right-click and choose **Change Instrument…**. Each
+change then has a row in the panel of instruments, such as "From measure 17",
+where you can choose again or take it off. See
+[Changing the instrument inside a piece](web-editor.md#changing-the-instrument-inside-a-piece).
+
 ## 2. Enter notes
 
 1. Press `E` to enter notes. The palette at the left shows the chosen value.

@@ -102,6 +102,13 @@ alto sax, `-M9` tenor sax, `-P5` horn in F, `-P8` double bass. `instrument=` set
 (`"Clarinet in Bb"` is `-M2`). Chord names over such a part are in
 its written pitch too, so put concert ones on the piano.
 
+**A change of instrument inside a piece** cannot be written. `show` puts
+`% P1 also has: a change of instrument` under the lines of the bar that starts one. The notes under
+the change are written for that instrument, in `show` and in the lines you send to `edit`, and
+`sounds=` or `instrument=` on the part line changes only the bars of the part's first instrument.
+`new --from` loses the change, and those notes then sound by the part's `sounds=`, so change such a
+file with `edit`.
+
 ### Items on the bar line
 
 No spaces around `=`; words go in straight quotes.

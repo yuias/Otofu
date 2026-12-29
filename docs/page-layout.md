@@ -124,6 +124,12 @@ share a column. Names are written in full on the first system and abbreviated
 after it. The system indent is measured from the names, so a long name widens
 the indent.
 
+Where a part
+[changes instrument](web-editor.md#changing-the-instrument-inside-a-piece) and
+prints a short name, a later system that starts under the change prints the short
+name of the instrument that plays there. The indent of the later systems takes
+the widest of these names.
+
 ## A part on its own
 
 One part can be engraved by itself: the editor's part view, `otofu render

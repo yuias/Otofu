@@ -115,10 +115,11 @@ In a window narrower than 720 px it lies over the page. It changes the whole
 score, whichever view is shown. The desktop app has the same panel.
 
 The panel has one row for each part, from the top: a grip, the name, the short
-name, the instrument, and a button that removes the part. Below the rows are
-Add, Move up and Move down. The highlighted row, which Add, Move up and Move
-down go by, is the one last pressed or given the keyboard, else that of the part
-selected on the page.
+name, the instrument, and a button that removes the part. Under a part's row is
+one for each [change of instrument](#changing-the-instrument-inside-a-piece) in the part.
+Below the rows are Add, Move up and Move down. The highlighted row, which Add,
+Move up and Move down go by, is the one last pressed or given the keyboard, else
+that of the part selected on the page.
 
 | To | Do this | What happens |
 | --- | --- | --- |
@@ -145,8 +146,9 @@ instrument is marked as you type, so `clarinet` and Enter gives the clarinet in
 B♭. Treble staff and Bass staff, under Staves, add a part with no name and no
 instrument.
 
-A row shows the instrument the part holds, else the one its name says, else a
-piano for a nameless part of two staves, else "No instrument".
+A part's row shows the instrument the part starts with: the one it holds, else
+the one its name says, else a piano for a nameless part of two staves, else "No
+instrument". The order, brackets and numbers below go by that instrument too.
 
 While the panel has the keyboard, only Undo, Redo and Save reach the score (and
 in the desktop app Space, outside a text field, which plays). In a half-typed
@@ -154,10 +156,11 @@ name, Undo is the field's. Escape gives up a drag; else it closes the list that
 Add opened; else it closes the panel. What was half typed into a name is
 dropped. In a row's list of instruments it closes that list only.
 
-Adding, removing, moving or changing a part, and undoing or redoing that, ends
-note entry and [Setting lengths](#setting-lengths). Selected bars stay on their
-staves, and are no longer selected where one of those staves has gone. Where the
-part shown on its own goes, the full score is shown.
+Adding, removing, moving or changing a part, or changing the instrument of some
+of its bars, and undoing or redoing that, ends note entry and [Setting
+lengths](#setting-lengths). Selected bars stay on their staves, and are no
+longer selected where one of those staves has gone. Where the part shown on its
+own goes, the full score is shown.
 
 ### Order
 
@@ -221,14 +224,18 @@ where it has exactly that name and no short name, the short name.
 
 ### Changing the instrument
 
-Choosing another instrument in a row keeps the music sounding as before, apart
-from octaves:
+Choosing another instrument in a part's row keeps the music sounding as before,
+apart from octaves. Where the part changes instrument
+[inside the piece](#changing-the-instrument-inside-a-piece), this changes the
+bars its first instrument plays, also where the part comes back to it. The other
+bars keep their instruments.
 
 - **Drums.** A part with notes cannot change between a percussion staff and a
   pitched one, as from a flute to a drum set. The status line says "A part with
   notes cannot change to or from drums. Add a new instrument instead". A part
-  without notes can change: it loses its key signatures on a percussion staff
-  and gets the score's again on a pitched one.
+  without notes can change, and loses its changes of instrument. On a percussion
+  staff it loses its key signatures too, and on a pitched one it gets the
+  score's again.
 - **Staves.** The part gets the new instrument's staves. From a flute to a piano,
   the music stays on the upper staff and the lower one rests. From a piano to a
   flute, the upper staff becomes the flute, and a lower staff with notes or
@@ -239,17 +246,17 @@ from octaves:
   staff goes back to its own.
 - **Transposition.** Notes, chord names and keys are written anew for the new
   instrument.
-- **Octaves.** All the part's notes, grace notes included, move by the number of
-  octaves, up to four, that leaves the fewest outside the new instrument's
-  comfortable range: of equal choices the smallest move, and down rather than
-  up. The status line says how many and which way, as "Tuba: moved 2 octaves
-  down to fit its range". Nothing moves for Percussion, Drum Set or Synthesizer,
-  or where the part already played the instrument chosen.
-- **Clef.** The new instrument's clef stands at the start, and later clef changes
-  of the part go. Where the old and the new instrument start in the same clef and
-  the part opens in it, the clefs stay as written. So they do where it opens in
-  a C clef and the new instrument starts in the bass clef, as for a cello part
-  that opens in the tenor clef and goes to a bassoon.
+- **Octaves.** All the notes of those bars, grace notes included, move by the
+  number of octaves, up to four, that leaves the fewest outside the new
+  instrument's comfortable range: of equal choices the smallest move, and down
+  rather than up. The status line says how many and which way, as "Tuba: moved
+  2 octaves down to fit its range". Nothing moves for Percussion, Drum Set or
+  Synthesizer, or where the part already played the instrument chosen.
+- **Clef.** The new instrument's clef stands at the start, and later clef
+  changes in those bars go. Where the old and the new instrument start in the
+  same clef and the part opens in it, the clefs stay as written. So they do
+  where it opens in a C clef and the new instrument starts in the bass clef, as
+  for a cello part that opens in the tenor clef and goes to a bassoon.
 - **Name.** A name that is empty or that reads as the old instrument ("Flutes"
   too) is replaced, with the short name, and both are printed even where a file
   hid them. Any other name stays, with its short name, printed or hidden as it
@@ -259,6 +266,93 @@ from octaves:
 
 Treble staff or Bass staff chosen in a row gives the part that staff and takes
 its instrument away, and with it a name that was the instrument's.
+
+### Changing the instrument inside a piece
+
+To give some bars to another instrument, as when a flute player takes the
+piccolo, select them and choose **Change Instrument…** in the page menu. The
+dialog has the list of the panel with its search, and marks the instrument that
+plays the first selected bar. A click or Enter chooses and Escape closes. The
+bars stay selected, and the change is one step to undo. The desktop app does the
+same.
+
+The part of the top selected staff changes, on all its staves:
+
+| Selected | Bars that change |
+| --- | --- |
+| several bars | those alone; the bar after them plays what it did |
+| one bar | from it to the part's next change of instrument, or else to the end of the score |
+
+A gathered rest counts as all the bars it stands for. Bars that already play the
+instrument chosen are left as they are.
+
+Where the change starts at the first bar of the score, the new instrument
+becomes the part's own, and its names follow as in
+[Changing the instrument](#changing-the-instrument), except that a part with no
+name and no instrument stays unnamed. A change over every bar is that change of
+the whole part, and the changes inside it go. So one selected first bar of a part
+with no change changes the whole part.
+
+The changed bars are written for the new instrument, and their music sounds as
+before, apart from octaves:
+
+- **Notes, chord names and keys** are written for the new instrument.
+- **Octaves.** Where the new instrument cannot play the notes comfortably, the
+  notes it takes over move together by whole octaves, by the rule for a whole
+  part. The status line names the instrument, as "Piccolo: moved 1 octave up to
+  fit its range".
+- **Clef.** Each staff takes the new instrument's clef, clef changes inside the
+  bars go, and the bar after them states the clef it had. Where the staff is
+  already read in that clef and the instruments there start in it, the clefs stay
+  as written. A staff the new instrument has no clef for keeps its own.
+- **Ties** between two instruments are taken off, since nobody plays one note on
+  both, and the second note gets the sign it then needs. Slurs and other lines
+  stay.
+- **Rests.** A multi-measure rest is split at the change.
+
+The short name beside later systems follows too (see "Part and group names" in
+[page-layout.md](page-layout.md)), written in
+[the language of names](#the-language-of-names). A double-click on it edits the
+name of that change alone. An emptied one prints nothing, and there is then
+nothing to double-click: undo, or take the change off and make it again. The
+desktop app plays each instrument with its
+[own sound](playback.md#what-is-played).
+
+Otofu writes no words such as "To Picc."; type them with
+[Text…](#editing-the-selection).
+
+In the [panel of instruments](#instruments), each change has a row under its
+part: "From measure 17", the instrument and ×. Each choice and each × is one
+step to undo.
+
+- Another instrument chosen in the row takes the bars from there to the part's
+  next change.
+- × takes the change off: the instrument before it goes on up to the next change,
+  and the music there is written for it. Change Instrument… does the same where
+  you select the change's bars and choose the instrument that plays the bar
+  before them. Either way, octaves that the change moved are not moved back:
+  notes move only where the instrument that takes over cannot play them. Undo
+  gives the old octaves back.
+
+A change cannot go to or from drums: Change Instrument… is not offered on a
+drum part, and neither its list nor the list of a change's row has Percussion,
+Drum Set, Treble staff or Bass staff. A change starts at a barline, and the part
+keeps its number of staves.
+
+Afterwards a change stays with its bar:
+
+- A note that an edit moves into a bar of another instrument, as a note entered
+  in insert mode or a longer value in [Setting lengths](#setting-lengths) can, is
+  written anew to sound exactly as before, with the accidentals it needs. It is
+  not moved by octaves into the instrument's range. Pasted bars keep their sound
+  too (see Copy and Paste under [Editing the selection](#editing-the-selection)).
+- No tie is made over a change, and one that an edit brings there is taken off,
+  so a note cut at that barline is struck again. A tie that a file has over a
+  change stays.
+- Inserted bars play what the bar before them does, and Delete Measures leaves
+  every other bar with its instrument. Where the first bars go and a change then
+  leads, its instrument becomes the part's own, and the part's names stay; a
+  sound chosen for the part in the desktop app is dropped.
 
 ### A new score
 
@@ -374,15 +468,16 @@ printed sign stays where it is no longer needed, and hidden notes and drums get
 none.
 
 `t` ties the selected notes and `s` slurs them; the same key again takes the
-curve off, and where only some are there it adds the rest. With two or more
-chords of a voice selected, each selected note is tied to the same note in the
-next chord where that is selected too, and one slur runs from the first chord to
-the last. A note selected alone is tied or slurred to the next one, over a
-barline too, or to the one before where nothing after it can take the curve, so
-`t` while entering ties the note just entered back. Each voice of each staff is
-handled by itself, and rests and grace notes take no curve. A tied note prints no
-sign; after a tie over a barline, the next note struck on that line or space
-prints its own. Delete takes off a selected tie or slur.
+curve off, and where only some are there it adds the rest. `t` makes no tie
+over a [change of instrument](#changing-the-instrument-inside-a-piece). With
+two or more chords of a voice selected, each selected note is tied to the same
+note in the next chord where that is selected too, and one slur runs from the
+first chord to the last. A note selected alone is tied or slurred to the next
+one, over a barline too, or to the one before where nothing after it can take
+the curve, so `t` while entering ties the note just entered back. Each voice of
+each staff is handled by itself, and rests and grace notes take no curve. A
+tied note prints no sign; after a tie over a barline, the next note struck on
+that line or space prints its own. Delete takes off a selected tie or slur.
 
 With only slurs and ties selected, `L`, the key that turns stems, turns them to
 the side opposite the first one's, and Shift+L leaves their sides to Otofu
@@ -706,41 +801,46 @@ run out. The pasted bars are selected, and one undo reverses the paste. To
 insert a copy rather than replace, insert empty bars and paste into them.
 
 What belongs to the place stays: barlines, repeats, endings, key, metre, bar
-numbers, rehearsal marks, metronome marks, tempo words (bold and upright, a
-guitar position such as "VII" excepted, or right before their metronome mark),
-segno and coda are neither copied nor
-replaced. Other words are copied with the bars, tempo alterations such as "rit."
-among them. Clef changes inside the copied bars come along; the clef the copy
-opens in does not. Slurs, hairpins and other lines are copied only where both
-ends are in the copied bars. Notes copied from under an octave line that stays
-behind still stand where they did on the page, and sound by the lines over the
-bars they are pasted into. Accidentals are written again where the key
-differs or the part transposes differently, and a note keeps its sound between
-transposing parts. A paste is refused, with a message and no change, when the
-text is not a copy of bars in this file-format version, when a copied bar's
-metre is not as long as that of the bar it would go in (4/4 matches 2/2; free
-time matches only free time), or when the staves have different numbers of bars.
-A bar shorter than its metre, such as a pickup, stays as short where it is
-pasted.
+numbers, changes of instrument with their clefs, rehearsal marks, metronome
+marks, tempo words (bold and upright, a guitar position such as "VII" excepted,
+or right before their metronome mark), segno and coda are neither copied nor
+replaced. Other words are copied with the bars, tempo alterations such as
+"rit." among them. Clef changes inside the copied bars come along; the clef the
+copy opens in does not. Slurs, hairpins and other lines are copied only where
+both ends are in the copied bars. Notes copied from under an octave line that
+stays behind still stand where they did on the page, and sound by the lines
+over the bars they are pasted into. Accidentals are written again where the key
+or the transposition of a bar differs from the one copied, and a note keeps its
+sound, between transposing parts and over a [change of
+instrument](#changing-the-instrument-inside-a-piece). A paste is refused, with
+a message and no change, when the text is not a copy of bars in this
+file-format version, when a copied bar's metre is not as long as that of the
+bar it would go in (4/4 matches 2/2; free time matches only free time), or when
+the staves have different numbers of bars. A bar shorter than its metre, such
+as a pickup, stays as short where it is pasted.
 
 A third group of the page menu, menu only, sets what stands on the selected
-bars, on every staff but for the clef:
+bars, on every staff but for the clef and the instrument:
 
 - Clef sets the clef of the selected staves, and Key the key signature of every
   staff but the percussion ones. With one bar selected they hold up to the next
   change, with several over those bars alone, and what was in force before comes
   back. Choosing the value in force before the bars takes a change off. No pitch
   changes: accidentals are written again for the new key. The key is the one the
-  top selected staff writes; a transposing part gets the key that sounds the
-  same.
+  top selected staff writes in the first selected bar; a transposing part, and
+  each side of a change of instrument, gets the key that sounds the same. The
+  new written key that a change of instrument brings does not count as a change
+  of key.
+- Change Instrument… gives the bars of one part to another instrument; see
+  [Changing the instrument inside a piece](#changing-the-instrument-inside-a-piece).
 - Time Signature… asks for the beats in a bar and the beat unit, starting from
   the metre in force at the first selected bar. Abbreviate to C or ¢ draws 4/4
   as C and 2/2 as ¢; it is off for any other metre. The metre holds over one bar
   or several as Clef and Key do, and the music is divided into bars of the new
   length: a note across a new barline becomes tied notes, and the last bar of
   the score is filled with rests. A bar can come out short before a repeat, an
-  ending, a double or final barline, a key change or the end of the selected
-  bars. Where only empty bars are divided, they keep their number. It is
+  ending, a double or final barline, a change of key or instrument, or the end of
+  the selected bars. Where only empty bars are divided, they keep their number. It is
   refused, with a message and no change, for music in free time and where a
   tuplet or a length cannot be cut at a new barline.
 - Pickup shows with the first bar of the score selected, and makes that bar, on
@@ -875,7 +975,9 @@ same staff later by its length:
   pieces, one tie per note. The first piece keeps the articulations, lyrics,
   accidental and anything else that belongs to the attack; the last keeps the
   fermata and any tie or line that leaves the note. A rest is split the same
-  way, without ties. The entered note is split the same way too.
+  way, without ties. The entered note is split the same way too. Notes that
+  move over a [change of instrument](#changing-the-instrument-inside-a-piece)
+  keep their sound, and pieces on its two sides are not tied.
 - When the rests run out before the end of the score, bars are appended to
   every staff, holding whole-bar rests, and the music runs into them. A final
   barline moves to the new last bar.
@@ -1024,6 +1126,7 @@ further key is refused; press `E` to enter more.
 | Lyrics, slurs, articulations, fingerings, grace notes, hairpins, dynamics, words | with their note |
 | Chord names, tempo, rehearsal marks, segno, coda | stay at their place in the bar, as do marks on rests that give way |
 | A note cut at a barline | the first piece keeps what belongs to the attack; the last keeps the fermata, breath mark and outgoing tie |
+| A note over a [change of instrument](#changing-the-instrument-inside-a-piece) | keeps its sound; where it is cut there no tie joins the pieces, which are two notes when you go back to them |
 | Pieces that join into one note again | the note keeps the first piece's marks and takes the slurs of the later ones |
 | Octave and trill lines | stay over their notes |
 | A clef change inside a bar | with its note |

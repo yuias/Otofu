@@ -72,8 +72,8 @@ mode, to put a pitch right.
 
 ## What a key is written as
 
-- On a transposing part, the key is the sounding pitch and the note is written
-  transposed.
+- Where the instrument that plays the caret's bar transposes, the key is the
+  sounding pitch and the note is written transposed.
 - A note of the key signature is written as such. Any other white key is a
   natural. Any other black key takes the name nearest the key signature on the
   line of fifths, leaning to sharps, so that the raised leading note of a minor
