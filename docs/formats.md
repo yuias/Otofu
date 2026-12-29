@@ -170,6 +170,21 @@ and keys, as a MIDI import does: some programs write `<alter>` alone. A file
 that states even one is taken as it is, in every part, and so is a file whose
 `<software>` is Otofu, since an export states what the score prints.
 
+The marks on a note are read from `<articulations>` and `<technical>`, in the
+order the file lists them: staccato, staccatissimo, spiccato, accent,
+strong-accent, tenuto, detached-legato (as staccato and tenuto), soft-accent,
+stress, unstress, breath-mark and caesura; up-bow, down-bow, harmonic,
+open-string, thumb-position, snap-pizzicato, fingernails, stopped, half-muted,
+open, double-tongue and triple-tongue. Any other child of the two is dropped.
+
+- A `<harmonic>` is the circle; natural or artificial is not kept. One with
+  `print-object="no"`, `<base-pitch>` or `<touching-pitch>` is no mark, since
+  such a note has a diamond head instead.
+- `placement`, and the `smufl` glyph of `stopped`, `half-muted` and `open`, are
+  not read.
+- The model holds the marks on the chord: those of its first `<note>` are read
+  and written. Those of a later note, of a grace note or of a rest are dropped.
+
 A part takes its instrument from `<instrument-sound>` where every
 `<score-instrument>` of the part names the same sound, and that name is exactly
 the one an instrument of Otofu's table has in MusicXML's list of standard
@@ -277,6 +292,8 @@ Writing follows what the reader reads, so that the round trip holds:
 
 - A quarter tone is a decimal `<alter>` or `<key-alter>` (0.5, -1.5), and its
   sign is written under the name it is read by.
+- The marks on a chord are written in the order it holds them, each run of one
+  sort as a `<technical>` or `<articulations>` group of its own.
 - A dynamic whose text is a MusicXML dynamics name is written as that element,
   and any other text as `<other-dynamics>`. D.S., D.C., Fine and To Coda are
   words, with no `<sound>`.

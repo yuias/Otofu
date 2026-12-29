@@ -4098,8 +4098,9 @@ fn read_notation_dynamics(element: &Element) -> Vec<Direction> {
 fn read_articulations(element: &Element) -> Vec<Articulation> {
     let mut marks = Vec::new();
     for notations in element.children("notations") {
-        // Bowing is written in `<technical>`, but the model keeps it beside
-        // the other marks in the order the source lists them.
+        // A player's sign, such as a bowing, is written in `<technical>`, but
+        // the model keeps it beside the other marks in the order the source
+        // lists them.
         for group in notations
             .children
             .iter()
@@ -4114,6 +4115,28 @@ fn read_articulations(element: &Element) -> Vec<Articulation> {
                     "accent" => Articulation::Accent,
                     "strong-accent" => Articulation::Marcato,
                     "tenuto" => Articulation::Tenuto,
+                    "spiccato" => Articulation::Spiccato,
+                    "soft-accent" => Articulation::SoftAccent,
+                    "stress" => Articulation::Stress,
+                    "unstress" => Articulation::Unstress,
+                    // The circle, which the note as it is stopped or touched
+                    // does not take: there a diamond head says it.
+                    "harmonic"
+                        if mark.attribute("print-object") != Some("no")
+                            && mark.child("base-pitch").is_none()
+                            && mark.child("touching-pitch").is_none() =>
+                    {
+                        Articulation::Harmonic
+                    }
+                    "open-string" => Articulation::OpenString,
+                    "thumb-position" => Articulation::ThumbPosition,
+                    "snap-pizzicato" => Articulation::SnapPizzicato,
+                    "fingernails" => Articulation::Fingernails,
+                    "stopped" => Articulation::Stopped,
+                    "half-muted" => Articulation::HalfStopped,
+                    "open" => Articulation::Open,
+                    "double-tongue" => Articulation::DoubleTongue,
+                    "triple-tongue" => Articulation::TripleTongue,
                     // The dot nearest the head is tenuto's, so it is pushed
                     // last.
                     "detached-legato" => {

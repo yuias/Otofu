@@ -17,7 +17,7 @@ use otofu_model::{
     Fermata, FermataShape, Fingering, Grace, Hairpin, Harmony, Id, Instrument, InstrumentSwitch,
     Key, Lyric, LyricAlign, Measure, NameLanguage, Note, NotePlacement, NoteValue, Ornament,
     OrnamentKind, Part, Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff,
-    Step, Syllabic, TimeSignature, Tremolo, Voice,
+    Step, Syllabic, TimeSignature, Transpose, Tremolo, Voice,
 };
 use otofu_musicxml::{parse_score, parse_score_with_layout, write_score};
 use serde_json::Value;
@@ -2164,4 +2164,129 @@ fn switch_short_name_survives() {
     score.parts[1].instrument = None;
     let xml = write_score(&score, &SourceLayout::default());
     assert_eq!(xml.matches("<instrument-change ").count(), 2);
+}
+
+#[test]
+fn playing_marks_are_written_in_the_order_they_are_held() {
+    use Articulation as A;
+    let marked = |step, value, marks: &[Articulation]| {
+        let mut chord = note(step, 5, value);
+        chord.articulations = marks.to_vec();
+        chord
+    };
+    // Every mark, the two MusicXML groups taking turns.
+    let all = [
+        A::Harmonic,
+        A::Spiccato,
+        A::OpenString,
+        A::SoftAccent,
+        A::ThumbPosition,
+        A::Stress,
+        A::SnapPizzicato,
+        A::Unstress,
+        A::Fingernails,
+        A::Staccato,
+        A::Stopped,
+        A::HalfStopped,
+        A::Open,
+        A::BreathMark(BreathShape::Comma),
+        A::DoubleTongue,
+        A::TripleTongue,
+    ];
+    let mut fingered = marked(Step::E, NoteValue::Quarter, &all);
+    fingered.notes.push(Note::new(Pitch::new(Step::G, 0, 5)));
+    fingered.notes[0].fingering = Some(Fingering {
+        text: "3".to_owned(),
+        placement: None,
+    });
+    let mut cue = marked(Step::F, NoteValue::Quarter, &[A::Stopped, A::Stress]);
+    cue.cue = true;
+    // A note held over the barline keeps its marks where they were put.
+    let tied = marked(Step::C, NoteValue::Half, &[A::Harmonic, A::Tenuto]);
+    let held = marked(Step::C, NoteValue::Whole, &[A::Open]);
+    let mut first = measure_of(
+        1,
+        Some(Clef::TREBLE),
+        vec![
+            Event::Chord(fingered),
+            Event::Chord(cue),
+            Event::Chord(tied),
+        ],
+    );
+    let mut lower = Voice::new(2);
+    lower.events.push(Event::Chord(marked(
+        Step::A,
+        NoteValue::Whole,
+        &[A::Fingernails, A::DownBow],
+    )));
+    first.voices.push(lower);
+    let strings = Part {
+        source_id: "P1".to_owned(),
+        staves: vec![Staff::new(vec![
+            first,
+            measure_of(2, None, vec![Event::Chord(held)]),
+        ])],
+        ..Part::default()
+    };
+
+    let horn = Part {
+        source_id: "P2".to_owned(),
+        transpose: Some(Transpose {
+            chromatic: -7,
+            diatonic: -4,
+            octave_change: 0,
+        }),
+        staves: vec![Staff::new(vec![
+            measure_of(
+                1,
+                Some(Clef::TREBLE),
+                vec![Event::Chord(marked(
+                    Step::G,
+                    NoteValue::Whole,
+                    &[A::Stopped, A::Accent, A::TripleTongue],
+                ))],
+            ),
+            measure_of(
+                2,
+                None,
+                vec![Event::Chord(marked(Step::G, NoteValue::Whole, &[A::Open]))],
+            ),
+        ])],
+        ..Part::default()
+    };
+
+    let drum = |marks: &[Articulation]| {
+        Event::Chord(Chord {
+            notes: vec![Note::placed(NotePlacement::Unpitched {
+                display: None,
+                sound: Some(42),
+            })],
+            articulations: marks.to_vec(),
+            ..note(Step::C, 4, NoteValue::Whole)
+        })
+    };
+    let drums = Part {
+        source_id: "P3".to_owned(),
+        staves: vec![Staff::new(vec![
+            measure_of(1, Some(Clef::PERCUSSION), vec![drum(&[A::Stopped])]),
+            measure_of(2, None, vec![drum(&[A::HalfStopped, A::Accent])]),
+        ])],
+        ..Part::default()
+    };
+
+    let mut score = Score {
+        parts: vec![strings, horn, drums],
+        ..Score::default()
+    };
+    score.assign_ids();
+    let end = |measure: usize, event: usize| {
+        score.parts[0].staves[0].measures[measure].voices[0].events[event].ids()[1]
+    };
+    let tie = Spanner::new(SpannerKind::Tie, end(0, 2), end(1, 0));
+    score.parts[0].spanners.push(tie);
+    score.assign_ids();
+    assert_round_trips(
+        "playing_marks_are_written_in_the_order_they_are_held",
+        &score,
+    );
 }

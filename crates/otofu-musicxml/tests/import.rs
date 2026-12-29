@@ -396,10 +396,9 @@ fn reads_articulations_in_the_order_they_were_written() {
         chord(&voice.events[0]).articulations,
         vec![Articulation::Staccato, Articulation::Marcato]
     );
-    // A mark the model does not describe is skipped, and the rest still read.
     assert_eq!(
         chord(&voice.events[1]).articulations,
-        vec![Articulation::Tenuto]
+        vec![Articulation::Tenuto, Articulation::Spiccato]
     );
 }
 
@@ -6393,4 +6392,215 @@ fn quarter_sign_in_an_export_of_otofus_is_read_as_written() {
         quarter_notes(&parse(&xml).parts[0]),
         [(0, Some(Accidental::NaturalUp))]
     );
+}
+
+/// The marks of each chord of the first staff's first voice, bar after bar.
+fn marks_by_bar(score: &Score) -> Vec<Vec<Vec<Articulation>>> {
+    score.parts[0].staves[0]
+        .measures
+        .iter()
+        .map(|measure| {
+            measure.voices[0]
+                .events
+                .iter()
+                .map(|event| chord(event).articulations.clone())
+                .collect()
+        })
+        .collect()
+}
+
+/// The marks of a player's part of MusicXML that are read from this element
+/// of `<technical>` or `<articulations>`.
+const PLAYING_MARKS: [(&str, &str, Articulation); 14] = [
+    ("articulations", "spiccato", Articulation::Spiccato),
+    ("articulations", "soft-accent", Articulation::SoftAccent),
+    ("articulations", "stress", Articulation::Stress),
+    ("articulations", "unstress", Articulation::Unstress),
+    ("technical", "harmonic", Articulation::Harmonic),
+    ("technical", "open-string", Articulation::OpenString),
+    ("technical", "thumb-position", Articulation::ThumbPosition),
+    ("technical", "snap-pizzicato", Articulation::SnapPizzicato),
+    ("technical", "fingernails", Articulation::Fingernails),
+    ("technical", "stopped", Articulation::Stopped),
+    ("technical", "half-muted", Articulation::HalfStopped),
+    ("technical", "open", Articulation::Open),
+    ("technical", "double-tongue", Articulation::DoubleTongue),
+    ("technical", "triple-tongue", Articulation::TripleTongue),
+];
+
+/// A `<note>` of one division with `inside` before its pitch and `notations`
+/// after its type.
+fn marked(inside: &str, step: &str, notations: &str) -> String {
+    format!(
+        "<note>{inside}<pitch><step>{step}</step><octave>5</octave></pitch><duration>1</duration>\
+         <type>quarter</type><notations>{notations}</notations></note>"
+    )
+}
+
+#[test]
+fn playing_marks_are_read() {
+    use Articulation as A;
+    let score = parse(include_str!("fixtures/playing_marks.musicxml"));
+    assert_eq!(
+        marks_by_bar(&score),
+        [
+            // A harmonic with any child is the circle, unless it is hidden.
+            vec![
+                vec![A::Harmonic],
+                vec![A::Harmonic],
+                vec![A::Harmonic],
+                vec![]
+            ],
+            vec![
+                vec![A::Harmonic],
+                vec![A::Harmonic],
+                vec![A::OpenString],
+                vec![A::ThumbPosition]
+            ],
+            // A side and a glyph of the file's own are not taken.
+            vec![
+                vec![A::SnapPizzicato],
+                vec![A::Fingernails],
+                vec![A::Stopped],
+                vec![A::HalfStopped]
+            ],
+            vec![
+                vec![A::Open],
+                vec![A::DoubleTongue],
+                vec![A::TripleTongue],
+                vec![A::Spiccato]
+            ],
+            vec![
+                vec![A::SoftAccent],
+                vec![A::Stress],
+                vec![A::Unstress],
+                vec![A::Harmonic, A::Accent]
+            ],
+            // Several at once come in the order of the file, and the chord
+            // has its first note's.
+            vec![
+                vec![A::Stopped, A::Harmonic, A::Tenuto, A::Stress],
+                vec![A::Staccato, A::Open, A::SoftAccent, A::SnapPizzicato],
+                vec![A::Harmonic],
+                vec![A::UpBow, A::ThumbPosition]
+            ],
+        ]
+    );
+    // A finger number beside a mark is still the note's.
+    let open = chord(&score.parts[0].staves[0].measures[1].voices[0].events[2]);
+    assert_eq!(open.notes[0].fingering.as_ref().unwrap().text, "0");
+}
+
+#[test]
+fn playing_marks_leave_out_a_harmonic_that_is_not_printed() {
+    let harmonic = |attributes: &str, pitch: &str| {
+        marked(
+            "",
+            "C",
+            &format!(
+                "<technical><harmonic{attributes}><artificial/>{pitch}</harmonic><stopped/></technical>"
+            ),
+        )
+    };
+    let score = one_bar(&format!(
+        "{}{}{}{}",
+        harmonic(" print-object=\"no\"", ""),
+        harmonic(
+            " print-object=\"yes\" placement=\"below\"",
+            "<sounding-pitch/>"
+        ),
+        harmonic("", "<base-pitch/>"),
+        harmonic("", "<touching-pitch/>"),
+    ));
+    assert_eq!(
+        marks_by_bar(&score),
+        [vec![
+            vec![Articulation::Stopped],
+            vec![Articulation::Harmonic, Articulation::Stopped],
+            vec![Articulation::Stopped],
+            vec![Articulation::Stopped],
+        ]]
+    );
+}
+
+#[test]
+fn playing_marks_skip_what_is_not_known() {
+    let unknown = "<technical><pluck>p</pluck><tap>T</tap><hole><hole-closed>yes</hole-closed></hole>\
+                   <heel/><toe/><brass-bend/><golpe/><other-technical>bend</other-technical></technical>\
+                   <articulations><scoop/><falloff/><other-articulation>x</other-articulation></articulations>";
+    let score = one_bar(&format!(
+        "{}{}",
+        marked("", "C", unknown),
+        marked(
+            "",
+            "D",
+            &format!("{unknown}<technical><fingernails/></technical>")
+        ),
+    ));
+    assert_eq!(
+        marks_by_bar(&score),
+        [vec![vec![], vec![Articulation::Fingernails]]]
+    );
+}
+
+#[test]
+fn playing_marks_are_read_from_the_first_note_of_a_chord_alone() {
+    for (group, element, mark) in PLAYING_MARKS {
+        for stem in ["up", "down"] {
+            let notations = format!("<{group}><{element}/></{group}>");
+            let stem = format!("<stem>{stem}</stem>");
+            let note = |chord: &str, step: &str, notations: &str| {
+                marked(chord, step, notations).replace("<notations>", &format!("{stem}<notations>"))
+            };
+            // As an up-bow, a mark on a later note of a chord is not kept.
+            let score = one_bar(&format!(
+                "{}{}{}{}",
+                note("", "C", &notations),
+                note("<chord/>", "E", ""),
+                note("", "C", ""),
+                note("<chord/>", "E", &notations),
+            ));
+            assert_eq!(
+                marks_by_bar(&score),
+                [vec![vec![mark], vec![]]],
+                "{element}"
+            );
+        }
+    }
+}
+
+#[test]
+fn playing_marks_are_read_on_drum_cue_and_split_notes() {
+    let open = "<notations><technical><open/></technical></notations>";
+    // A drum, a cue note, then a rest and a grace note, which hold no marks.
+    let score = one_bar(&format!(
+        "<note><unpitched><display-step>G</display-step><display-octave>5</display-octave>\
+         </unpitched><duration>1</duration><type>quarter</type>{open}</note>\
+         <note><cue/><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration>\
+         <type>quarter</type>{open}</note>\
+         <note><rest/><duration>1</duration><type>quarter</type>{open}</note>\
+         <note><grace/><pitch><step>D</step><octave>5</octave></pitch><type>eighth</type>{open}</note>\
+         {}",
+        quarter("E", 1)
+    ));
+    let events = voice_one(&score);
+    assert_eq!(chord(&events[0]).articulations, [Articulation::Open]);
+    assert!(chord(&events[1]).cue);
+    assert_eq!(chord(&events[1]).articulations, [Articulation::Open]);
+    assert!(matches!(events[2], Event::Rest(_)));
+    assert_eq!(chord(&events[3]).graces.len(), 1);
+    assert_eq!(chord(&events[3]).articulations, []);
+
+    // Five eighths are no one value: the first of the tied pieces has the mark.
+    let long = untyped('C', 5).replace("</note>", &format!("{open}</note>"));
+    let score = untyped_bar(2, 4, &format!("{long}{}", untyped('D', 3)));
+    let events = voice_one(&score);
+    assert_eq!(chord(&events[0]).articulations, [Articulation::Open]);
+    assert!(
+        score.parts[0]
+            .spanners
+            .iter()
+            .any(|spanner| spanner.kind == SpannerKind::Tie)
+    );
+    assert_eq!(chord(&events[1]).articulations, []);
 }
