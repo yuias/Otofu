@@ -15,7 +15,8 @@ use otofu_model::{
 use otofu_session::{BarAt, BarChange, BarRange, LineKind, PartEdit, Session};
 
 use Accidental::{
-    Natural, NaturalUp, QuarterFlat, QuarterSharp, SharpDown, ThreeQuarterFlat, ThreeQuarterSharp,
+    FlatUp, Natural, NaturalUp, QuarterFlat, QuarterSharp, SharpDown, ThreeQuarterFlat,
+    ThreeQuarterSharp,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -477,6 +478,32 @@ fn a_courtesy_sign_stays_through_a_change_of_instrument() {
         })
         .collect();
     assert_eq!(bracketed, [false, true, false, true]);
+}
+
+/// The piccolo sounds an octave up, so the written pitch keeps its alteration
+/// and the reminder has no reason to take another sign.
+#[test]
+fn a_courtesy_sign_stays_where_it_still_names_the_pitch() {
+    for (step, quarters, given) in [(Step::D, 1, SharpDown), (Step::E, -1, FlatUp)] {
+        let mut score = scored(vec![vec![q(step, quarters), q(step, quarters)]]);
+        score.parts[0].instrument = Some(Instrument::Flute);
+        set(&mut score, (0, 0), Some(given));
+        set(&mut score, (0, 1), Some(given));
+        let mut session = opened(score, font_or_skip!());
+        let octave_up: Vec<(Id, i32)> = sounding(&session).keys().map(|&id| (id, 24)).collect();
+        let part = session.score().parts[0].id;
+        let change = PartEdit::Change {
+            part,
+            instrument: Instrument::Piccolo,
+        };
+        edit(&mut session, &octave_up, |session| {
+            session
+                .edit_parts(&change, NameLanguage::English)
+                .expect("the parts change")
+                .expect("something changed");
+        });
+        assert_eq!(signs(&session, 0, 0), [Some(given), Some(given)]);
+    }
 }
 
 #[test]

@@ -17244,8 +17244,6 @@ fn quarter_tone_score() -> Score {
         Duration::new(NoteValue::Quarter),
         vec![signed(G, 4, SharpUp)],
     );
-    // The sign is on the first of the pair: room for one on a later grace is not
-    // kept, whichever sign it is.
     let mut first = Grace::single(Pitch::new(F, 0, 4), NoteValue::Sixteenth);
     first.notes = vec![signed(F, 4, FlatUp)];
     twice_graced.graces = vec![
@@ -17513,12 +17511,12 @@ fn quarter_tones_engrave_as_expected() {
 }
 
 #[test]
-fn quarter_tone_arrows_clear_each_other_in_a_column() {
+fn quarter_tone_signs_clear_each_other_in_a_column() {
     let font = font_or_skip!();
     let signs: Vec<_> = ARROWED_SIGNS.into_iter().chain(UNARROWED_SIGNS).collect();
     for &upper in &signs {
         for &lower in &signs {
-            if !upper.is_arrowed() && !lower.is_arrowed() {
+            if upper.quarters() % 2 == 0 && lower.quarters() % 2 == 0 {
                 continue;
             }
             for apart in 6..=10 {
@@ -17537,7 +17535,7 @@ fn quarter_tone_arrows_clear_each_other_in_a_column() {
                     );
                 }
             }
-            // No pair needs more than this, so it is not merely that arrowed
+            // No pair needs more than this, so it is not merely that these
             // signs never share a column.
             let [(above, _), (below, _)] = pair_signs(&pair_score(upper, lower, 10, false), &font);
             assert!(
@@ -17641,7 +17639,7 @@ fn quarter_tone_arrows_stay_inside_their_room() {
 }
 
 #[test]
-fn quarter_tone_signs_without_arrows_stack_as_sharps_do() {
+fn quarter_tone_signs_without_arrows_take_no_more_width_than_their_advance() {
     let font = font_or_skip!();
     let metrics = Metrics::new(&font, &NominalText);
     for sign in UNARROWED_SIGNS {
@@ -17652,18 +17650,23 @@ fn quarter_tone_signs_without_arrows_stack_as_sharps_do() {
             "{sign:?} takes its advance and no more"
         );
     }
-    let shared = |upper, lower, apart| {
-        let [(above, _), (below, _)] = pair_signs(&pair_score(upper, lower, apart, false), &font);
-        (above - below).abs() < 1e-3
-    };
+}
+
+#[test]
+fn plain_signs_share_a_column_a_sixth_apart() {
+    let font = font_or_skip!();
+    let plain: Vec<_> = UNARROWED_SIGNS
+        .into_iter()
+        .filter(|sign| sign.quarters() % 2 == 0)
+        .collect();
     for apart in [5, 6] {
-        let sharps = shared(Accidental::Sharp, Accidental::Sharp, apart);
-        assert_eq!(sharps, apart == 6);
-        for upper in UNARROWED_SIGNS {
-            for lower in UNARROWED_SIGNS {
+        for &upper in &plain {
+            for &lower in &plain {
+                let [(above, _), (below, _)] =
+                    pair_signs(&pair_score(upper, lower, apart, false), &font);
                 assert_eq!(
-                    shared(upper, lower, apart),
-                    sharps,
+                    (above - below).abs() < 1e-3,
+                    apart == 6,
                     "{upper:?} over {lower:?}, {apart} apart"
                 );
             }

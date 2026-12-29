@@ -26,7 +26,20 @@ use crate::tree::Element;
 /// The curve ends are handed back beside the score rather than written into
 /// it: a spanner names its ends by id, and nothing has one until the score
 /// adopts it. See [`crate::spanner`].
-pub(crate) fn score_from_root(root: &Element) -> Result<(Score, Vec<Curves>), MusicXmlError> {
+/// The steps of a key whose sign is a quarter tone over a `<key-alter>` in whole
+/// semitones, or none: each with what that states and what the sign does, in
+/// quarter tones.
+type OverruledSteps = Vec<(Step, i8, i8)>;
+
+/// Those of one part, by the bar and the staff whose key has them. See
+/// `pitch_by_sign`.
+pub(crate) type OverruledKeys = BTreeMap<(usize, usize), OverruledSteps>;
+
+/// The score, and for each of its parts the curves still to be joined and the
+/// keys whose signs their numbers contradict.
+type Read = (Score, Vec<Curves>, Vec<OverruledKeys>);
+
+pub(crate) fn score_from_root(root: &Element) -> Result<Read, MusicXmlError> {
     // A `score-timewise` root has been regrouped as partwise by now.
     if root.name != "score-partwise" {
         return Err(MusicXmlError::UnexpectedRoot(root.name.clone()));
@@ -48,6 +61,7 @@ pub(crate) fn score_from_root(root: &Element) -> Result<(Score, Vec<Curves>), Mu
     let mut curves = vec![Curves::default(); parts.len()];
     let mut changes: Vec<BTreeMap<usize, Stated>> = Vec::new();
     changes.resize_with(parts.len(), BTreeMap::new);
+    let mut keys = vec![OverruledKeys::new(); parts.len()];
     for element in root.children("part") {
         let id = element.attribute("id").unwrap_or_default();
         let index = match parts.iter().position(|part| part.source_id == id) {
@@ -61,6 +75,7 @@ pub(crate) fn score_from_root(root: &Element) -> Result<(Score, Vec<Curves>), Mu
                 });
                 curves.push(Curves::default());
                 changes.push(BTreeMap::new());
+                keys.push(OverruledKeys::new());
                 parts.len() - 1
             }
         };
@@ -68,7 +83,8 @@ pub(crate) fn score_from_root(root: &Element) -> Result<(Score, Vec<Curves>), Mu
         // A part that changes instrument and has drums declares them beside
         // the instrument it changes.
         let beside = beside_drums(root, id, &drums);
-        let (read, stated) = read_part(element, &mut parts[index], drums, from_moment)?;
+        let (read, stated, overruled) = read_part(element, &mut parts[index], drums, from_moment)?;
+        keys[index] = overruled;
         // A change to an instrument with no sound name states its transposition
         // alone.
         if stated
@@ -93,7 +109,7 @@ pub(crate) fn score_from_root(root: &Element) -> Result<(Score, Vec<Curves>), Mu
     for (at, stated) in changes.into_iter().enumerate() {
         state_switches(&mut score, at, stated);
     }
-    Ok((score, curves))
+    Ok((score, curves, keys))
 }
 
 /// The bracketed families named by `part-list`.
@@ -586,7 +602,7 @@ fn read_part(
     part: &mut Part,
     drums: BTreeMap<String, Option<u8>>,
     from_moment: bool,
-) -> Result<(Curves, BTreeMap<usize, Stated>), MusicXmlError> {
+) -> Result<(Curves, BTreeMap<usize, Stated>, OverruledKeys), MusicXmlError> {
     let mut reader = PartReader::new(&part.source_id);
     reader.drums = drums;
     reader.directions_from_moment = from_moment;
@@ -610,7 +626,7 @@ fn read_part(
         ends: reader.ends,
         octave_lines: reader.octave_lines,
     };
-    Ok((curves, reader.stated))
+    Ok((curves, reader.stated, reader.overruled))
 }
 
 /// Where something is stated: the bar it stands in, and how far into it.
@@ -1076,6 +1092,7 @@ struct PartReader<'a> {
     transpose: Option<((bool, Beats), Transpose)>,
     /// By the measure each holds from.
     stated: BTreeMap<usize, Stated>,
+    overruled: OverruledKeys,
     /// Ticks per quarter note, which a part may redefine at any measure.
     /// MusicXML types this as a decimal, so it is kept as `Beats` rather than
     /// rounded to an integer.
@@ -1121,6 +1138,7 @@ impl<'a> PartReader<'a> {
             drums: BTreeMap::new(),
             transpose: None,
             stated: BTreeMap::new(),
+            overruled: OverruledKeys::new(),
             divisions: None,
             time: None,
             staff_count: 1,
@@ -1542,12 +1560,13 @@ impl<'a> PartReader<'a> {
         // how a signature hidden on some staves only is written; without one
         // it answers for every staff of the part.
         for declaration in element.children("key") {
-            let Some(key) = read_key(declaration) else {
+            let Some((key, overruled)) = read_key(declaration) else {
                 continue;
             };
             let hidden = declaration.attribute("print-object") == Some("no");
             for measure in staves_named(measures, declaration.attribute("number")) {
                 measure.attributes.key = Some(key.clone());
+                measure.overruled.clone_from(&overruled);
                 measure.attributes.key_hidden = hidden;
             }
         }
@@ -2743,7 +2762,13 @@ impl<'a> PartReader<'a> {
         self.ensure_hidden(count);
         let hidden = self.hidden.clone();
         measures.resize_with(count, StaffMeasure::default);
-        for (staff, (staff_state, measure)) in self.staves.iter_mut().zip(measures).enumerate() {
+        for (staff, (staff_state, mut measure)) in self.staves.iter_mut().zip(measures).enumerate()
+        {
+            let overruled = std::mem::take(&mut measure.overruled);
+            if !overruled.is_empty() {
+                self.overruled
+                    .insert((self.numbers.len(), staff), overruled);
+            }
             staff_state
                 .measures
                 .push(measure.into_measure(number, hidden[staff], system_break));
@@ -2775,6 +2800,8 @@ impl<'a> PartReader<'a> {
 #[derive(Default)]
 struct StaffMeasure {
     attributes: MeasureAttributes,
+    /// Those of the key in `attributes`.
+    overruled: OverruledSteps,
     voices: Vec<Voice>,
     left_barline: Option<Barline>,
     right_barline: Barline,
@@ -2886,12 +2913,12 @@ fn undotted(sounding: Beats, dots: u8, tuplet: Option<TupletRatio>) -> Beats {
     base
 }
 
-fn read_key(key: &Element) -> Option<Key> {
+fn read_key(key: &Element) -> Option<(Key, OverruledSteps)> {
     if let Some(fifths) = key
         .child_text("fifths")
         .and_then(|text| text.parse::<i8>().ok())
     {
-        return Some(Key::Fifths(fifths));
+        return Some((Key::Fifths(fifths), Vec::new()));
     }
     // A key with no `<fifths>` names its own accidentals instead, as a run of
     // `<key-step>` each followed by its alteration and, optionally, the symbol
@@ -2921,6 +2948,13 @@ fn read_key(key: &Element) -> Option<Key> {
             _ => {}
         }
     }
+    let overruled = accidentals
+        .iter()
+        .filter_map(|&(step, quarters, drawn)| {
+            let sign = drawn?.quarters();
+            (sign % 2 != 0 && quarters % 2 == 0).then_some((step, quarters, sign))
+        })
+        .collect();
     // The source's own choice of symbol wins; otherwise the alteration names
     // one, and an alteration past a double sharp or flat is a signature this
     // engraver cannot draw.
@@ -2936,7 +2970,7 @@ fn read_key(key: &Element) -> Option<Key> {
         .collect();
     // Nothing readable in it: the previous signature is left standing rather
     // than replaced by an empty one.
-    (!drawn.is_empty()).then_some(Key::Custom(drawn))
+    (!drawn.is_empty()).then_some((Key::Custom(drawn), overruled))
 }
 
 fn read_time(time: &Element) -> Option<TimeSignature> {
@@ -3062,15 +3096,22 @@ fn read_pitched_note(element: &Element) -> Option<Note> {
         .child_text("octave")
         .and_then(|text| text.parse::<i8>().ok())
         .unwrap_or(4);
+    let accidental = read_accidental(element).or_else(|| sign_by_pitch(element, alter_quarters));
     Some(Note {
         id: Id::UNASSIGNED,
         placement: NotePlacement::Pitched(Pitch::altered(step, alter_quarters, octave)),
         head: read_head(element),
         filled: read_filled(element),
-        accidental: read_accidental(element).or_else(|| sign_by_pitch(element, alter_quarters)),
+        accidental,
         visible: element.attribute("print-object") != Some("no"),
         fingering: read_fingering(element),
-        accidental_parentheses: read_accidental_parentheses(element),
+        // Parentheses mean nothing without a sign, so until `pitch_by_sign`
+        // has run they also mark a note whose sign is not one of ours and got
+        // no stand-in: such a note is not an unsigned one.
+        accidental_parentheses: match accidental {
+            Some(_) => read_accidental_parentheses(element),
+            None => element.child("accidental").is_some(),
+        },
     })
 }
 

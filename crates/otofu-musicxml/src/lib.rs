@@ -179,7 +179,7 @@ pub fn parse_score_with_layout(xml: &str) -> Result<Imported, MusicXmlError> {
     // character data in front of the root element.
     let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
     let root = tree::parse_document(xml)?.into_partwise();
-    let (mut score, curves) = convert::score_from_root(&root)?;
+    let (mut score, curves, keys) = convert::score_from_root(&root)?;
     let mut source_layout = layout::read_source_layout(&root);
     source_layout.system_breaks = layout::has_system_breaks(&score);
     source_layout.states_pages = source_layout.system_breaks && !written_by_otofu(&root);
@@ -192,9 +192,7 @@ pub fn parse_score_with_layout(xml: &str) -> Result<Imported, MusicXmlError> {
     spanner::gather(&mut score, curves);
     // An export of Otofu's states what each note is and what it prints, and
     // must read back as it was written. Needs the ties.
-    if !written_by_otofu(&root) {
-        pitch_by_sign(&mut score);
-    }
+    pitch_by_sign(&mut score, &keys, written_by_otofu(&root));
     // Ties and slurs are paired first, so that only their outer ends move.
     lengths::write_out(&mut score);
     // Some programs write alterations and leave the signs to whatever reads
@@ -214,13 +212,19 @@ pub fn parse_score_with_layout(xml: &str) -> Result<Imported, MusicXmlError> {
 /// in whole semitones, which cannot have meant it. The sign then says the pitch:
 /// of its own note, and of the notes tied to that one or unsigned after it on
 /// its line of the bar that state what it states, since they print nothing and
-/// so read as it. An `<alter>` of a quarter tone is kept, whatever the sign, and
-/// the five signs of whole semitones are never read this way.
-fn pitch_by_sign(score: &mut Score) {
-    // The walk asks for each staff's key, for a value not looked at here: only
-    // what a sign has said is carried on.
+/// so read as it. In a key, over a `<key-alter>` of that kind (`keys`), it says
+/// the pitch of the unsigned notes on its step, in every octave, that state what
+/// the key states and have no sign before them on their line of the bar. An
+/// `<alter>` of a quarter tone is kept, whatever the sign, and the five signs of
+/// whole semitones are never read this way.
+///
+/// With `as_written` no pitch changes, but the marks `read_pitched_note` left
+/// are still taken off.
+fn pitch_by_sign(score: &mut Score, keys: &[convert::OverruledKeys], as_written: bool) {
+    // The walk asks for each staff's key, for a value not looked at here:
+    // `keys` has what a key can add.
     let key = Key::default();
-    for part in &mut score.parts {
+    for (part, keys) in score.parts.iter_mut().zip(keys) {
         let tied: HashMap<Id, Id> = part
             .spanners
             .iter()
@@ -231,12 +235,19 @@ fn pitch_by_sign(score: &mut Score) {
         // the alteration it took instead.
         let mut taken: HashMap<Id, (Pitch, i8)> = HashMap::new();
         let mut times = vec![TimeSignature::new(4, 4); part.staves.len()];
+        // Of the key in force on each staff.
+        let mut overruled: Vec<&[(Step, i8, i8)]> = vec![&[]; part.staves.len()];
         let bars = part.staves.iter().map(|staff| staff.measures.len()).max();
         for index in 0..bars.unwrap_or(0) {
-            for (staff, time) in part.staves.iter().zip(&mut times) {
-                let measure = staff.measures.get(index);
-                if let Some(stated) = measure.and_then(|held| held.attributes.time.as_ref()) {
+            for (at, (staff, time)) in part.staves.iter().zip(&mut times).enumerate() {
+                let Some(measure) = staff.measures.get(index) else {
+                    continue;
+                };
+                if let Some(stated) = &measure.attributes.time {
                     *time = stated.clone();
+                }
+                if measure.attributes.key.is_some() {
+                    overruled[at] = keys.get(&(index, at)).map_or(&[], Vec::as_slice);
                 }
             }
             let mut bar: Vec<BarStaff> = part
@@ -256,25 +267,44 @@ fn pitch_by_sign(score: &mut Score) {
                 .collect();
             // The lines of this bar on which only a sign has said the pitch.
             let mut named: HashMap<(usize, Step, i8), (Pitch, i8)> = HashMap::new();
+            // Those with a sign of any kind, which holds there over the key.
+            let mut signed: HashSet<(usize, Step, i8)> = HashSet::new();
             read_bar_through(&mut bar, &HashSet::new(), |note, staff, _| {
                 let Some(pitch) = note.pitch() else { return };
                 let line = (staff, pitch.step, pitch.octave);
+                // See `read_pitched_note`.
+                let unread =
+                    note.accidental.is_none() && std::mem::take(&mut note.accidental_parentheses);
+                if as_written {
+                    return;
+                }
+                let sign = note.accidental.map(Accidental::quarters);
+                if sign.is_some() || unread {
+                    signed.insert(line);
+                }
                 // The ten signs of quarter tones are those of an odd count, as
                 // is an `<alter>` that states one.
-                let source = match note.accidental.map(Accidental::quarters) {
+                let source = match sign {
                     Some(sign) if sign % 2 != 0 && pitch.alter_quarters % 2 == 0 => {
                         named.insert(line, (pitch, sign));
                         Some((pitch, sign))
                     }
-                    Some(_) => {
+                    // A tied note reads as the one it comes from, not as its bar
+                    // or its key.
+                    None if !unread => match tied.get(&note.id) {
+                        Some(from) => taken.get(from).copied(),
+                        None => named.get(&line).copied().or_else(|| {
+                            let &(_, stated, sign) = overruled[staff]
+                                .iter()
+                                .find(|&&(step, ..)| step == pitch.step)
+                                .filter(|_| !signed.contains(&line))?;
+                            Some((Pitch::altered(pitch.step, stated, pitch.octave), sign))
+                        }),
+                    },
+                    _ => {
                         named.remove(&line);
                         None
                     }
-                    // A tied note reads as the one it comes from, not as its bar.
-                    None => match tied.get(&note.id) {
-                        Some(from) => taken.get(from).copied(),
-                        None => named.get(&line).copied(),
-                    },
                 };
                 if let Some((stated, alter_quarters)) = source
                     && stated == pitch

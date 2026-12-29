@@ -2161,9 +2161,10 @@ fn start_in(staff: &mut Staff, clef: Clef, alone: bool, own: &[Range<usize>]) {
 }
 
 /// Makes `change`, then gives each note among `ids` the sign it needs where it
-/// stands. A reminder stays one, of the kind it was. A needed quarter-tone sign
-/// that the note's own does not decide is left off: the preference between
-/// the two forms is the session's, whose pass for missing signs adds it.
+/// stands. A reminder stays one: with its own sign where that still names the
+/// pitch, else with one of the same kind. A needed quarter-tone sign that the
+/// note's own does not decide is left off: the preference between the two forms
+/// is the session's, whose pass for missing signs adds it.
 fn signed_anew(score: &mut Score, ids: &HashSet<Id>, change: impl FnOnce(&mut Score)) {
     let mut courtesy = HashMap::new();
     score.read_signs(QuarterForm::default(), |note, needed| {
@@ -2182,7 +2183,10 @@ fn signed_anew(score: &mut Score, ids: &HashSet<Id>, change: impl FnOnce(&mut Sc
         let kept = courtesy
             .get(&note.id)
             .zip(note.pitch())
-            .and_then(|(was, pitch)| {
+            .and_then(|(&was, pitch)| {
+                if was.quarters() == pitch.alter_quarters {
+                    return Some(was);
+                }
                 let form = if was.is_arrowed() {
                     QuarterForm::Arrows
                 } else {

@@ -6673,25 +6673,66 @@ fn event_extent(
 }
 
 /// How much room a chord's graces need to the left of its own leftmost ink,
-/// counting the accidental the first of them carries left of its head.
+/// counting the accidentals each of them carries left of its head.
 fn graces_width(metrics: &Metrics, chord: &Chord) -> f32 {
     if chord.graces.is_empty() {
         return 0.0;
     }
     let count = chord.graces.len() as f32;
-    let accidental = chord.graces[0]
-        .notes
+    let accidentals: f32 = chord
+        .graces
         .iter()
-        .filter_map(|note| note.accidental)
-        .map(|accidental| {
-            let (left, right) = metrics.accidental_sides(accidental.glyph_name());
-            (left + right) * metrics.grace_scale + ACCIDENTAL_GAP
-        })
-        .fold(0.0f32, f32::max);
+        .map(|grace| grace_signs(metrics, grace).room())
+        .sum();
     count * widest_grace_head(metrics, chord)
         + (count - 1.0) * GRACE_STEP_GAP
         + GRACE_PRINCIPAL_GAP
-        + accidental
+        + accidentals
+}
+
+/// The signs of one grace chord, stacked in columns as those of a chord are.
+struct GraceSigns {
+    /// The column of each note's sign, rightmost first; zero where a note
+    /// prints none.
+    columns: Vec<usize>,
+    count: usize,
+    /// From one column to the next.
+    step: f32,
+}
+
+impl GraceSigns {
+    /// How much the signs take left of the grace's head.
+    fn room(&self) -> f32 {
+        self.count as f32 * self.step
+    }
+}
+
+fn grace_signs(metrics: &Metrics, grace: &Grace) -> GraceSigns {
+    let mut signed: Vec<(i32, usize, Accidental)> = grace
+        .notes
+        .iter()
+        .enumerate()
+        .filter_map(|(note, held)| Some((staffpos::diatonic(held), note, held.accidental?)))
+        .collect();
+    signed.sort_by_key(|&(position, note, _)| (std::cmp::Reverse(position), note));
+
+    let mut columns = vec![0; grace.notes.len()];
+    let mut occupied = Vec::new();
+    let mut step = 0.0f32;
+    for (position, note, sign) in signed {
+        // A grace prints no parentheses. Small signs need no sixth between
+        // them, only boxes that do not meet.
+        columns[note] = take_column(&mut occupied, position, (sign, false), |above, below| {
+            clearing_distance(metrics, above, below, metrics.grace_scale)
+        });
+        let width = accidental_width(metrics, sign.glyph_name(), false);
+        step = step.max(width * metrics.grace_scale + ACCIDENTAL_GAP);
+    }
+    GraceSigns {
+        columns,
+        count: occupied.len(),
+        step,
+    }
 }
 
 /// The width of the widest grace head, which every grace is spaced by.
@@ -7372,11 +7413,27 @@ fn accidental_width(metrics: &Metrics, glyph: &str, parentheses: bool) -> f32 {
 /// given with whether it is in parentheses.
 fn column_distance(metrics: &Metrics, upper: (Accidental, bool), lower: (Accidental, bool)) -> i32 {
     const SIXTH: i32 = 6;
-    // The other signs overlap their boxes a little a sixth apart without their
-    // ink meeting, so only an arrow is measured.
-    if !upper.0.is_arrowed() && !lower.0.is_arrowed() {
+    // The signs of whole semitones overlap their boxes a little a sixth apart
+    // without their ink meeting, so only a quarter-tone sign is measured: some
+    // do meet there, arrowed or not.
+    if whole_semitones(upper.0) && whole_semitones(lower.0) {
         return SIXTH;
     }
+    SIXTH.max(clearing_distance(metrics, upper, lower, 1.0))
+}
+
+fn whole_semitones(sign: Accidental) -> bool {
+    sign.quarters() % 2 == 0
+}
+
+/// How many staff positions apart two signs drawn at `scale` must stand for
+/// their boxes not to meet.
+fn clearing_distance(
+    metrics: &Metrics,
+    upper: (Accidental, bool),
+    lower: (Accidental, bool),
+    scale: f32,
+) -> i32 {
     let extent = |(sign, parentheses): (Accidental, bool)| {
         let (above, below) = metrics.vertical_extent(sign.glyph_name());
         if !parentheses {
@@ -7386,17 +7443,42 @@ fn column_distance(metrics: &Metrics, upper: (Accidental, bool), lower: (Acciden
         (above.min(paren_above), below.max(paren_below))
     };
     // Two arrowheads tip to tip read as one sign without a gap between them.
-    const CLEARANCE: f32 = 0.1;
+    let clearance = if whole_semitones(upper.0) && whole_semitones(lower.0) {
+        0.0
+    } else {
+        0.1
+    };
     // A position is half a space.
-    let needed = 2.0 * (extent(upper).1 - extent(lower).0 + CLEARANCE);
-    SIXTH.max(needed.ceil() as i32)
+    let needed = 2.0 * (scale * (extent(upper).1 - extent(lower).0) + clearance);
+    needed.ceil() as i32
+}
+
+/// Puts a sign in the first column it may share, or in a new one, and returns
+/// which. `occupied` holds the lowest sign of each column so far with its
+/// position, rightmost first, so signs are given from the highest note down.
+fn take_column(
+    occupied: &mut Vec<(i32, (Accidental, bool))>,
+    position: i32,
+    sign: (Accidental, bool),
+    distance: impl Fn((Accidental, bool), (Accidental, bool)) -> i32,
+) -> usize {
+    let column = occupied
+        .iter()
+        .position(|&(last, above)| (last - position).abs() >= distance(above, sign))
+        .unwrap_or(occupied.len());
+    if column == occupied.len() {
+        occupied.push((position, sign));
+    } else {
+        occupied[column] = (position, sign);
+    }
+    column
 }
 
 /// Assigns every accidental of a measure a stacking column, rightmost first.
 ///
-/// Accidentals closer than a sixth apart would collide, further for some with
-/// an arrow (see [`column_distance`]), so each one that
-/// overlaps the previous is pushed one column further left. Two voices sounding
+/// Accidentals closer than a sixth apart would collide, further for some of
+/// quarter tones (see [`column_distance`]), so each one that overlaps the
+/// previous is pushed one column further left. Two voices sounding
 /// together share that stack rather than each starting again at the rightmost
 /// column, which is what had them writing over each other. This is a
 /// deliberately simple rule; refining it is part of the collision work still
@@ -7515,17 +7597,9 @@ fn accidental_stacks(
                 continue;
             };
             let sign = (sign, chord.notes[*note].accidental_parentheses);
-            let column = occupied
-                .iter()
-                .position(|(last, above)| {
-                    (last - position).abs() >= column_distance(metrics, *above, sign)
-                })
-                .unwrap_or(occupied.len());
-            if column == occupied.len() {
-                occupied.push((*position, sign));
-            } else {
-                occupied[column] = (*position, sign);
-            }
+            let column = take_column(&mut occupied, *position, sign, |above, below| {
+                column_distance(metrics, above, below)
+            });
             stacks.columns[*voice][*event].push((*note, column));
             step =
                 step.max(accidental_width(metrics, sign.0.glyph_name(), sign.1) + ACCIDENTAL_GAP);
@@ -13069,6 +13143,11 @@ fn emit_graces(
         return Vec::new();
     }
     let step = grace_step(metrics, chord);
+    let signs: Vec<GraceSigns> = chord
+        .graces
+        .iter()
+        .map(|grace| grace_signs(metrics, grace))
+        .collect();
     // Laid out leftwards from the note they ornament, then drawn in playing
     // order, so the first grace stands furthest from it.
     let last_width = chord.graces.last().map_or(0.0, |grace| {
@@ -13103,7 +13182,10 @@ fn emit_graces(
         // click on one would set is kept.
         let leader = grace.id;
         let width = metrics.width(grace_head(metrics, grace)) * metrics.grace_scale;
-        let head_x = first + index as f32 * step;
+        // The signs of the graces after this one stand between it and the
+        // chord, and move it further out.
+        let later: f32 = signs[index + 1..].iter().map(GraceSigns::room).sum();
+        let head_x = first + index as f32 * step - later;
         let highest = grace
             .notes
             .iter()
@@ -13111,7 +13193,7 @@ fn emit_graces(
             .max()
             .unwrap_or(0);
 
-        for note in &grace.notes {
+        for (note, &column) in grace.notes.iter().zip(&signs[index].columns) {
             let position = reading.position(note);
             let y = staff_top + staffpos::offset(position);
             let mut marks = marks.on(Source::new(note.id));
@@ -13123,7 +13205,8 @@ fn emit_graces(
                     position: Point::new(
                         head_x
                             - ACCIDENTAL_GAP
-                            - metrics.accidental_sides(accidental_glyph).1 * metrics.grace_scale,
+                            - metrics.accidental_sides(accidental_glyph).1 * metrics.grace_scale
+                            - column as f32 * signs[index].step,
                         y,
                     ),
                     scale: metrics.grace_scale,
@@ -30189,6 +30272,136 @@ mod tests {
             "the grace's accidental should clear the chord before it: {first:?} against {sharp:?}"
         );
         assert_no_overlap(&boxes, "the bar's ink");
+    }
+
+    /// [`grace_before_a_chord_score`] led into by these graces instead, each
+    /// given as its notes: step, octave and printed sign.
+    fn graces_before_a_chord_score(graces: &[&[(Step, i8, Option<Accidental>)]]) -> Score {
+        let mut score = grace_before_a_chord_score(false, false);
+        let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[0].voices[0].events[1]
+        else {
+            unreachable!("the second event is the chord with the grace");
+        };
+        chord.graces = graces
+            .iter()
+            .map(|notes| {
+                let mut grace = Grace::single(Pitch::new(Step::C, 0, 4), NoteValue::Eighth);
+                grace.notes = notes
+                    .iter()
+                    .map(|&(step, octave, sign)| {
+                        let mut note = Note::new(Pitch::new(step, 0, octave));
+                        note.accidental = sign;
+                        note
+                    })
+                    .collect();
+                grace
+            })
+            .collect();
+        score.assign_ids();
+        score
+    }
+
+    /// Whether two boxes have ink room in common.
+    fn overlap(a: Rect, b: Rect) -> bool {
+        a.left < b.right - 1e-4
+            && b.left < a.right - 1e-4
+            && a.top < b.bottom - 1e-4
+            && b.top < a.bottom - 1e-4
+    }
+
+    #[test]
+    fn a_grace_chord_puts_signs_that_would_meet_in_columns() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = unstretched_options();
+        options.spacing.clearance = Clearance::PerStaff;
+        // Each sign of a grace chord of two, lower first, and the right edge of
+        // the head of the chord before the grace.
+        let drawn = |lower: (Step, Accidental), upper: (Step, Accidental)| {
+            let score = graces_before_a_chord_score(&[&[
+                (lower.0, 4, Some(lower.1)),
+                (upper.0, 4, Some(upper.1)),
+            ]]);
+            let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[1]
+            else {
+                unreachable!("the second event is the chord with the grace");
+            };
+            let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+            let staff = &layout.pages[0].systems[0].staves[0];
+            let signs = [0, 1].map(|note| {
+                marks_sourced_by(staff, &[chord.graces[0].notes[note].id])
+                    .into_iter()
+                    .find(|mark| mark.role() == MarkRole::Accidental)
+                    .map(|mark| hit::bounds(mark, &metrics))
+                    .expect("the grace's accidental should be drawn")
+            });
+            (signs, ink_boxes(&layout, &metrics, 0, 0)[0].right)
+        };
+
+        use Accidental::{FlatUp, Sharp, SharpDown};
+        // A third, and for the arrows a fifth, where they would overprint.
+        for (lower, upper) in [
+            ((Step::E, Sharp), (Step::G, Sharp)),
+            ((Step::E, FlatUp), (Step::B, SharpDown)),
+        ] {
+            let ([low, high], before) = drawn(lower, upper);
+            assert!(!overlap(low, high), "{low:?} overprints {high:?}");
+            assert!(
+                low.left >= before - 1e-4,
+                "the second column runs into the chord before: {low:?}"
+            );
+        }
+        // A fifth apart, sharps of this size clear each other in one column.
+        let ([low, high], _) = drawn((Step::E, Sharp), (Step::B, Sharp));
+        assert!(
+            (low.right - high.right).abs() < 1e-3,
+            "{low:?} and {high:?} take two columns"
+        );
+    }
+
+    #[test]
+    fn every_grace_of_a_run_keeps_room_for_its_signs() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let score = graces_before_a_chord_score(&[
+            &[(Step::E, 4, None)],
+            &[(Step::F, 4, Some(Accidental::Sharp))],
+            &[
+                (Step::F, 4, Some(Accidental::Flat)),
+                (Step::A, 4, Some(Accidental::Sharp)),
+            ],
+        ]);
+        let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[1] else {
+            unreachable!("the second event is the chord with the grace");
+        };
+        let mut options = unstretched_options();
+        options.spacing.clearance = Clearance::PerStaff;
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let drawn = |note: Id, role: MarkRole| {
+            marks_sourced_by(staff, &[note])
+                .into_iter()
+                .find(|mark| mark.role() == role)
+                .map(|mark| hit::bounds(mark, &metrics))
+                .expect("the mark should be drawn")
+        };
+        for pair in chord.graces.windows(2) {
+            for note in &pair[1].notes {
+                let sign = drawn(note.id, MarkRole::Accidental);
+                let head = drawn(pair[0].notes[0].id, MarkRole::Notehead);
+                assert!(sign.left >= head.right, "{sign:?} runs into {head:?}");
+            }
+        }
+        // The room is taken before the run, not out of the chord before it.
+        let first = drawn(chord.graces[0].notes[0].id, MarkRole::Notehead);
+        let before = ink_boxes(&layout, &metrics, 0, 0)[0];
+        assert!(first.left >= before.right, "{first:?} runs into {before:?}");
     }
 
     /// The outline of the slur sourced by `note` on `staff`: where it starts,

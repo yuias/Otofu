@@ -6136,6 +6136,117 @@ fn quarter_tone_key_is_read() {
 }
 
 #[test]
+fn quarter_key_sign_over_whole_semitones_names_the_pitch() {
+    // B states a whole flat under its quarter flat, and F no alteration at all
+    // under its quarter sharp.
+    let key = "<key><key-step>B</key-step><key-alter>-1</key-alter>\
+        <key-accidental>quarter-flat</key-accidental><key-step>F</key-step>\
+        <key-accidental>quarter-sharp</key-accidental></key>";
+    let high = altered_note('B', "-1", "").replace("<octave>4", "<octave>5");
+    let tie = |kind: &str| format!("<notations><tied type=\"{kind}\"/></notations>");
+    let first = [
+        altered_note('B', "-1", ""),
+        high,
+        altered_note('F', "", ""),
+        // Another alteration than the key states is the note's own.
+        altered_note('B', "0", ""),
+        // After a sign on its line a note reads as that, not as the key.
+        altered_note('B', "0", &sign("natural")),
+        altered_note('B', "-1", ""),
+    ]
+    .concat();
+    let second = altered_note('B', "-1", &tie("start"));
+    let third = "<attributes><key><fifths>-1</fifths></key></attributes>".to_owned()
+        + &altered_note('B', "-1", &tie("stop"))
+        + &altered_note('B', "-1", "")
+        + &altered_note('F', "", "");
+    let xml = bars(key, &[first, second, third]);
+    assert_eq!(
+        quarter_notes(&parse(&xml).parts[0]),
+        [
+            (-1, None),
+            (-1, None),
+            (1, None),
+            (0, None),
+            (0, Some(Accidental::Natural)),
+            (-2, None),
+            (-1, None),
+            // Tied to a note the key named; the new key names no other.
+            (-1, None),
+            (-2, None),
+            (0, None),
+        ]
+    );
+
+    // A file with no sign anywhere gets none for what the key now covers.
+    let body = altered_note('B', "-1", "") + &altered_note('F', "", "");
+    let score = parse(&bars(key, std::slice::from_ref(&body)));
+    assert_eq!(quarter_notes(&score.parts[0]), [(-1, None), (1, None)]);
+
+    // An export of Otofu's is read as written.
+    let xml = bars(key, &[body]).replace(
+        "<score-partwise>",
+        "<score-partwise><identification><encoding><software>Otofu</software>\
+         </encoding></identification>",
+    );
+    assert_eq!(
+        quarter_notes(&parse(&xml).parts[0]),
+        [(-2, None), (0, None)]
+    );
+}
+
+#[test]
+fn quarter_sign_does_not_reach_a_note_with_a_sign_of_another_system() {
+    let tie = |kind: &str| format!("<notations><tied type=\"{kind}\"/></notations>");
+    let other = sign("other");
+    let body = [
+        altered_note('C', "", &sign("quarter-sharp")),
+        altered_note('C', "", &other),
+        // Nor the note after it, which reads as that sign and not as ours.
+        altered_note('C', "", ""),
+        altered_note('D', "", &(sign("quarter-flat") + &tie("start"))),
+        altered_note('D', "", &(sign("sori") + &tie("stop"))),
+        // Nor does a key.
+        altered_note('F', "", &other),
+        altered_note('F', "", ""),
+    ]
+    .concat();
+    let key = "<key><key-step>F</key-step><key-accidental>quarter-sharp</key-accidental></key>";
+    let score = parse(&bars(key, &[body]));
+    assert_eq!(
+        quarter_notes(&score.parts[0]),
+        [
+            (1, Some(Accidental::QuarterSharp)),
+            (0, None),
+            (0, None),
+            (-1, Some(Accidental::QuarterFlat)),
+            (0, None),
+            (0, None),
+            (0, None),
+        ]
+    );
+    let bracketed = |score: &Score| {
+        score.parts[0].staves[0].measures[0].voices[0]
+            .events
+            .iter()
+            .any(|event| chord(event).notes[0].accidental_parentheses)
+    };
+    assert!(
+        !bracketed(&score),
+        "a sign that is not there has no parentheses"
+    );
+
+    // Nor where the file claims to be an export of Otofu's, whose pitches are
+    // taken as written.
+    let xml = bars("", &[altered_note('C', "", &other)]).replace(
+        "<score-partwise>",
+        "<score-partwise><identification><encoding><software>Otofu</software>\
+         </encoding></identification>",
+    );
+    assert!(!bracketed(&parse(&xml)));
+}
+
+#[test]
 fn quarter_sign_without_an_alter_names_the_pitch() {
     for alter in ["", "0"] {
         let body: String = QUARTER_SIGNS

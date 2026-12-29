@@ -157,9 +157,13 @@ passes a double sharp or flat.
 Some programs print a quarter-tone sign over an `<alter>` that is missing or in
 whole semitones (0, 1, -1). The sign then gives the pitch: to its note, and to
 the notes tied to it or unsigned after it on the same line of the bar that state
-what it states. An `<alter>` of a quarter tone is kept even where the sign says
-another, and `otofu lint` names the note. A sharp, flat or natural never changes
-the pitch, and an export of Otofu's is read as it is written.
+what it states. A `<key-accidental>` over such a `<key-alter>` does the same in
+a key: until the key changes, it gives the pitch to the unsigned notes on its
+step, in every octave, that state what the key states and have no sign before
+them on their line of the bar. A note with an `<accidental>` that is not listed
+above is not an unsigned one. An `<alter>` of a quarter tone is kept even where
+the sign says another, and `otofu lint` names the note. A sharp, flat or natural
+never changes the pitch, and an export of Otofu's is read as it is written.
 
 A file with no `<accidental>` anywhere has the signs written from its pitches
 and keys, as a MIDI import does: some programs write `<alter>` alone. A file
