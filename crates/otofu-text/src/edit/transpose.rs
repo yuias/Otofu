@@ -219,13 +219,15 @@ fn move_ornament(ornament: &mut Ornament, notes: &[Note], by: Transpose, key: &K
 
 /// The signs printed though the page needs none, by note, with whether they
 /// stand in brackets.
-fn reminders(score: &Score) -> HashMap<Id, bool> {
+fn reminders(score: &Score) -> HashMap<Id, (Accidental, bool)> {
     let mut held = HashMap::new();
     score
         .clone()
         .read_signs(QuarterForm::default(), |note, needs| {
-            if needs.is_none() && note.accidental.is_some() {
-                held.insert(note.id, note.accidental_parentheses);
+            if needs.is_none()
+                && let Some(sign) = note.accidental
+            {
+                held.insert(note.id, (sign, note.accidental_parentheses));
             }
         });
     held
@@ -258,12 +260,16 @@ fn remind(work: &mut Work, before: &Score) -> Result<(), Vec<Finding>> {
             graces.chain(&mut chord.notes)
         });
     for note in notes {
-        if let (None, Some(&brackets), Some(pitch)) =
+        if let (None, Some(&(sign, brackets)), Some(pitch)) =
             (note.accidental, held.get(&note.id), note.pitch())
             && was.get(&note.id) != Some(&Some(pitch))
-            && pitch.alter_quarters % 2 == 0
         {
-            note.accidental = Accidental::of_quarters(pitch.alter_quarters, QuarterForm::default());
+            let form = if sign.is_arrowed() {
+                QuarterForm::Arrows
+            } else {
+                QuarterForm::Stein
+            };
+            note.accidental = Accidental::of_quarters(pitch.alter_quarters, form);
             note.accidental_parentheses = brackets;
         }
     }

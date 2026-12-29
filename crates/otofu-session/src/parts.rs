@@ -2161,13 +2161,17 @@ fn start_in(staff: &mut Staff, clef: Clef, alone: bool, own: &[Range<usize>]) {
 }
 
 /// Makes `change`, then gives each note among `ids` the sign it needs where it
-/// stands. A reminder stays one. No session is in hand, so where the score
-/// prints neither form of quarter-tone sign, or both, the default is taken.
+/// stands. A reminder stays one, of the kind it was. A needed quarter-tone sign
+/// that the note's own does not decide is left off: the preference between
+/// the two forms is the session's, whose pass for missing signs adds it.
 fn signed_anew(score: &mut Score, ids: &HashSet<Id>, change: impl FnOnce(&mut Score)) {
-    let mut courtesy = HashSet::new();
+    let mut courtesy = HashMap::new();
     score.read_signs(QuarterForm::default(), |note, needed| {
-        if ids.contains(&note.id) && needed.is_none() && note.accidental.is_some() {
-            courtesy.insert(note.id);
+        if ids.contains(&note.id)
+            && needed.is_none()
+            && let Some(sign) = note.accidental
+        {
+            courtesy.insert(note.id, sign);
         }
     });
     change(score);
@@ -2175,15 +2179,27 @@ fn signed_anew(score: &mut Score, ids: &HashSet<Id>, change: impl FnOnce(&mut Sc
         if !ids.contains(&note.id) {
             return;
         }
-        let kept = note
-            .pitch()
-            .filter(|pitch| courtesy.contains(&note.id) && pitch.alter_quarters % 2 == 0)
-            .and_then(|pitch| {
-                Accidental::of_quarters(pitch.alter_quarters, QuarterForm::default())
+        let kept = courtesy
+            .get(&note.id)
+            .zip(note.pitch())
+            .and_then(|(was, pitch)| {
+                let form = if was.is_arrowed() {
+                    QuarterForm::Arrows
+                } else {
+                    QuarterForm::Stein
+                };
+                Accidental::of_quarters(pitch.alter_quarters, form)
             });
         // Brackets mark a reminder, which a sign that is needed is not.
         note.accidental_parentheses &= needed.is_none() && kept.is_some();
-        note.accidental = needed.or(kept);
+        // The pass for missing signs passes over a hidden note.
+        let left = note.visible
+            && needed.is_some_and(|needed| {
+                needed.quarters() % 2 != 0
+                    && !needed.is_arrowed()
+                    && note.accidental != Some(needed)
+            });
+        note.accidental = if left { None } else { needed.or(kept) };
     });
 }
 

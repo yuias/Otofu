@@ -658,6 +658,63 @@ fn passes_over_a_crossed_note_read_on_the_staff_it_is_drawn_on() {
     nothing(&piano(upper, measure(lower)));
 }
 
+/// A quarter note on C4, `quarters` above it, with the sign given.
+fn quarter_tone(quarters: i8, sign: Option<Accidental>) -> Event {
+    let mut chord = Chord::single(
+        Pitch::altered(Step::C, quarters, 4),
+        Duration::new(NoteValue::Quarter),
+    );
+    chord.notes[0].accidental = sign;
+    Event::Chord(chord)
+}
+
+#[test]
+fn quarter_tone_without_its_sign_is_found() {
+    // The text form writes no quarter tone, so no token is suggested.
+    let bare = measure(vec![
+        quarter_tone(0, None),
+        quarter_tone(1, None),
+        quarter_tone(1, None),
+        quarter_tone(1, Some(Accidental::QuarterSharp)),
+    ]);
+    assert_eq!(
+        only(&one_staff(vec![bare]), "sign-missing").message,
+        "C (a quarter tone)4 is printed without the quarter sharp it needs"
+    );
+
+    // Nor where the note would read as one without its sign.
+    let back = measure(vec![
+        quarter_tone(1, Some(Accidental::QuarterSharp)),
+        quarter_tone(0, None),
+        quarter_tone(0, None),
+        quarter_tone(0, None),
+    ]);
+    assert_eq!(
+        only(&one_staff(vec![back]), "sign-missing").message,
+        "C4 is printed without the natural it needs"
+    );
+}
+
+#[test]
+fn quarter_tone_with_another_sign_is_found() {
+    let with = |sign| {
+        let mut events = vec![quarter_tone(1, Some(sign))];
+        events.extend((0..3).map(|_| quarter_tone(1, None)));
+        one_staff(vec![measure(events)])
+    };
+    nothing(&with(Accidental::QuarterSharp));
+    nothing(&with(Accidental::NaturalUp));
+    nothing(&with(Accidental::SharpDown));
+    assert_eq!(
+        only(&with(Accidental::QuarterFlat), "sign-missing").message,
+        "C (a quarter tone)4 is printed with a quarter flat, which it does not sound"
+    );
+    assert_eq!(
+        only(&with(Accidental::Sharp), "sign-missing").message,
+        "C (a quarter tone)4 is printed with a sharp, which it does not sound"
+    );
+}
+
 #[test]
 fn finds_sign_missing_on_the_staff_drawn_on() {
     let mut upper = measure(vec![

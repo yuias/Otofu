@@ -5199,7 +5199,10 @@ impl Session {
     ) -> Result<Changed, EditError> {
         let parts = reparts(&commands);
         let had: Vec<Id> = self.score.parts.iter().map(|part| part.id).collect();
-        let lacked = lacking_signs(&mut self.score, self.preferred_form);
+        // Taken before the batch changes anything, since it may remove the only
+        // quarter-tone sign the score prints.
+        let form = self.quarter_form();
+        let lacked = lacking_signs(&mut self.score, form);
         // Bars removed from the start make a later instrument the part's own,
         // for which a program chosen for the one before is not.
         let cuts = commands
@@ -5255,9 +5258,15 @@ impl Session {
             mended.append(&mut inverses);
             inverses = mended;
         }
-        let signs = lacking_signs(&mut self.score, self.preferred_form)
+        let signs = lacking_signs(&mut self.score, form)
             .into_iter()
-            .filter(|(note, lack)| lacked.get(note) != Some(lack))
+            // A note left as it was stays unsigned, also where the batch has
+            // changed which form of quarter-tone sign it would get.
+            .filter(|&(note, (placement, sign))| {
+                lacked
+                    .get(&note)
+                    .is_none_or(|&(was, old)| (was, old.quarters()) != (placement, sign.quarters()))
+            })
             .map(|(note, (_, sign))| Command::SetAccidental {
                 note,
                 accidental: Some(sign),

@@ -610,6 +610,10 @@ pub(super) fn places(score: &Score) -> HashMap<Id, Place> {
 /// The ties `cut` says are cut, each with the note it led to and the sign that
 /// note needs once nothing carries its alteration over: a tied note prints no
 /// accidental of its own, even where the key does not hold its alteration.
+///
+/// A quarter tone takes the sign of the note it was tied from. Where that
+/// spells none, it gets `None`, and the session's pass for missing signs, which
+/// knows the form the score prints, gives it one.
 pub(super) fn cut_ties(
     score: &Score,
     places: &HashMap<Id, Place>,
@@ -624,35 +628,53 @@ pub(super) fn cut_ties(
             if !cut(from, to) {
                 continue;
             }
+            let note = |id: Id| {
+                let place = places.get(&id)?;
+                score.parts[place.part].staves[place.staff].measures[place.measure]
+                    .voices
+                    .iter()
+                    .flat_map(|voice| &voice.events)
+                    .filter_map(|event| match event {
+                        Event::Chord(chord) => Some(chord),
+                        Event::Rest(_) => None,
+                    })
+                    .flat_map(|chord| {
+                        chord
+                            .graces
+                            .iter()
+                            .flat_map(|grace| &grace.notes)
+                            .chain(&chord.notes)
+                    })
+                    .find(|note| note.id == id)
+            };
+            // The sign printed where the chain of ties into this one starts.
+            let carried = || {
+                let back = |&id: &Id| {
+                    let mut ties = part.spanners.iter().filter(|s| s.kind == SpannerKind::Tie);
+                    ties.find(|s| s.to == id).map(|s| s.from)
+                };
+                std::iter::successors(Some(tie.from), back)
+                    // A faulty file may tie in a circle.
+                    .take(part.spanners.len())
+                    .find_map(|id| note(id)?.accidental)
+            };
             let staff = &score.parts[to.part].staves[to.staff];
             let key = staff.measures[..=to.measure]
                 .iter()
                 .rev()
                 .find_map(|measure| measure.attributes.key.clone())
                 .unwrap_or(Key::C_MAJOR);
-            let sign = staff.measures[to.measure]
-                .voices
-                .iter()
-                .flat_map(|voice| &voice.events)
-                .filter_map(|event| match event {
-                    Event::Chord(chord) => Some(chord),
-                    Event::Rest(_) => None,
-                })
-                .flat_map(|chord| {
-                    chord
-                        .graces
-                        .iter()
-                        .flat_map(|grace| &grace.notes)
-                        .chain(&chord.notes)
-                })
-                .find(|note| note.id == tie.to)
+            let sign = note(tie.to)
                 .filter(|note| note.accidental.is_none())
                 .and_then(|note| note.pitch())
                 .filter(|pitch| pitch.alter_quarters != key.alteration_quarters(pitch.step))
-                // Quarter tones are given no sign here.
-                .filter(|pitch| pitch.alter_quarters % 2 == 0)
                 .and_then(|pitch| {
-                    Accidental::of_quarters(pitch.alter_quarters, QuarterForm::default())
+                    if pitch.alter_quarters % 2 == 0 {
+                        // A semitone has one sign, whatever the form.
+                        Accidental::of_quarters(pitch.alter_quarters, QuarterForm::default())
+                    } else {
+                        carried().filter(|sign| sign.quarters() == pitch.alter_quarters)
+                    }
                 });
             cuts.push((tie.id, tie.to, sign));
         }

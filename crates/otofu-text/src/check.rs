@@ -1048,8 +1048,13 @@ fn signs(score: &mut Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Find
         let message = match (note.accidental, needed) {
             _ if !note.visible => return,
             // What was lost may be the sign, or the sharp or flat of a note
-            // that the pitch no longer says, so both ways out are told.
-            (None, Some(needed)) if in_force % 2 == 0 && in_force != pitch.alter_quarters => {
+            // that the pitch no longer says, so both ways out are told. The
+            // text form can write neither where a quarter tone is in it.
+            (None, Some(needed))
+                if in_force % 2 == 0
+                    && pitch.alter_quarters % 2 == 0
+                    && in_force != pitch.alter_quarters =>
+            {
                 let read = pitch_name(Pitch {
                     alter_quarters: in_force,
                     ..pitch
@@ -1066,10 +1071,7 @@ fn signs(score: &mut Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Find
                 pitch_name(pitch),
                 sign_name(needed)
             ),
-            // Quarter tones are not held to their signs.
-            (Some(printed), _)
-                if pitch.alter_quarters % 2 == 0 && printed.quarters() != pitch.alter_quarters =>
-            {
+            (Some(printed), _) if printed.quarters() != pitch.alter_quarters => {
                 format!(
                     "{} is printed with a {}, which it does not sound",
                     pitch_name(pitch),

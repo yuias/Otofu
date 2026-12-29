@@ -675,3 +675,35 @@ fn transpose_with_the_key_leaves_bars_of_drums_open() {
     let written = |fifths| Some(Key::Fifths(fifths));
     assert_eq!(keys, [written(4), written(0), written(4)]);
 }
+
+#[test]
+fn quarter_tone_reminder_moves_with_a_transposition() {
+    font_or_skip!();
+    // The second E repeats the sign of the first in brackets.
+    for (printed, moved) in [
+        (Accidental::QuarterSharp, Accidental::ThreeQuarterSharp),
+        (Accidental::NaturalUp, Accidental::SharpUp),
+    ] {
+        let mut before = built("part P1 \"Flute\"\nbar 1 key=C time=4/4\nP1: E4/4 E4 r/2\n");
+        let measure = &mut before.score.parts[0].staves[0].measures[0];
+        for (event, bracketed) in measure.voices[0].events.iter_mut().zip([false, true]) {
+            let Event::Chord(chord) = event else { continue };
+            chord.notes[0].placement = NotePlacement::Pitched(Pitch::altered(Step::E, 1, 4));
+            chord.notes[0].accidental = Some(printed);
+            chord.notes[0].accidental_parentheses = bracketed;
+        }
+
+        // Up a tone, an E a quarter sharp is an F sharp a quarter sharp.
+        let after = edited(&before, "transpose all +M2\n").document;
+        assert_eq!(
+            signs(&after.score, 0, 0, 0),
+            [Some(moved), Some(moved)],
+            "{printed:?}"
+        );
+        let bracketed: Vec<bool> = notes(&after.score, 0, 0, 0)
+            .iter()
+            .map(|note| note.accidental_parentheses)
+            .collect();
+        assert_eq!(bracketed, [false, true]);
+    }
+}
