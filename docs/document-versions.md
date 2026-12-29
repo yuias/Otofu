@@ -255,6 +255,16 @@ Version 22 adds fourteen values to a chord's `articulations`: `Spiccato`,
 A build that knows only version 21 leaves such a mark out, with the warning a
 newer file gives.
 
+## Slides into and out of a note
+
+Version 23 adds four kinds of value to a chord's `articulations`: `Scoop` and
+`Plop`, which lead into the note, and `{ "Doit": "Short" }` and
+`{ "Falloff": "Long" }`, which leave it, each with a length of `Short`,
+`Medium` or `Long`. The step from 22 does nothing.
+
+A build that knows only version 22 leaves such a mark out, with the warning a
+newer file gives.
+
 ## Changing the format
 
 This applies to any change to the JSON a document is written as (`Document::to_json`; `Document::to_file` writes the same fields compact and compressed): a field or

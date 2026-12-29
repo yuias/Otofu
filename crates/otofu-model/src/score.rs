@@ -511,6 +511,14 @@ pub enum LineEnd {
     Down,
 }
 
+/// How long the curve out of a note is: MusicXML `line-length`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SlideLength {
+    Short,
+    Medium,
+    Long,
+}
+
 /// A mark on a single note saying how it is to be played.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Articulation {
@@ -557,14 +565,41 @@ pub enum Articulation {
     Open,
     DoubleTongue,
     TripleTongue,
+    /// A slide into the note from below.
+    Scoop,
+    /// A slide into the note from above.
+    Plop,
+    /// A slide up out of the note.
+    Doit(SlideLength),
+    /// A slide down out of the note: MusicXML `falloff`.
+    Falloff(SlideLength),
 }
 
 impl Articulation {
-    /// Whether the mark is drawn after the note rather than over it. The
-    /// engraver gives such a mark its own place in time, so it is not stacked
-    /// with the marks that sit against the notehead.
+    /// Whether the mark is drawn after the note rather than over it, as a
+    /// mark of its own between this note and the next. A note draws one such
+    /// mark, so one put on takes the place of another.
+    ///
+    /// A doit or a falloff leaves the note rather than follows it, and stands
+    /// with a breath mark; see [`Articulation::ends_the_note`].
     pub const fn follows_the_note(self) -> bool {
         matches!(self, Self::BreathMark(_) | Self::Caesura(_))
+    }
+
+    /// Whether the mark is a curve drawn beside the notehead: a scoop or plop
+    /// into the note, or a doit or falloff out of it.
+    pub const fn is_slide(self) -> bool {
+        matches!(
+            self,
+            Self::Scoop | Self::Plop | Self::Doit(_) | Self::Falloff(_)
+        )
+    }
+
+    /// Whether the mark is heard at the end of the note, so that the last
+    /// piece of a note cut in several takes it. Every other mark stays with
+    /// the attack, on the first piece.
+    pub const fn ends_the_note(self) -> bool {
+        self.follows_the_note() || matches!(self, Self::Doit(_) | Self::Falloff(_))
     }
 
     /// Whether the mark is a sign for a string, wind or percussion player,
@@ -644,6 +679,14 @@ impl Articulation {
             (Self::DoubleTongue, false) => "doubleTongueBelow",
             (Self::TripleTongue, true) => "tripleTongueAbove",
             (Self::TripleTongue, false) => "tripleTongueBelow",
+            (Self::Scoop, _) => "brassScoop",
+            (Self::Plop, _) => "brassPlop",
+            (Self::Doit(SlideLength::Short), _) => "brassDoitShort",
+            (Self::Doit(SlideLength::Medium), _) => "brassDoitMedium",
+            (Self::Doit(SlideLength::Long), _) => "brassDoitLong",
+            (Self::Falloff(SlideLength::Short), _) => "brassFallLipShort",
+            (Self::Falloff(SlideLength::Medium), _) => "brassFallLipMedium",
+            (Self::Falloff(SlideLength::Long), _) => "brassFallLipLong",
         }
     }
 }
@@ -5077,6 +5120,67 @@ mod tests {
             assert_eq!(mark.glyph_name(true), above);
             assert_eq!(mark.glyph_name(false), below);
         }
+    }
+
+    #[test]
+    fn slides_round_trip_and_belong_to_one_end_of_the_note() {
+        use Articulation as A;
+        use SlideLength::{Long, Medium, Short};
+        for (mark, json, glyph, ends) in [
+            (A::Scoop, r#""Scoop""#, "brassScoop", false),
+            (A::Plop, r#""Plop""#, "brassPlop", false),
+            (
+                A::Doit(Short),
+                r#"{"Doit":"Short"}"#,
+                "brassDoitShort",
+                true,
+            ),
+            (
+                A::Doit(Medium),
+                r#"{"Doit":"Medium"}"#,
+                "brassDoitMedium",
+                true,
+            ),
+            (A::Doit(Long), r#"{"Doit":"Long"}"#, "brassDoitLong", true),
+            (
+                A::Falloff(Short),
+                r#"{"Falloff":"Short"}"#,
+                "brassFallLipShort",
+                true,
+            ),
+            (
+                A::Falloff(Medium),
+                r#"{"Falloff":"Medium"}"#,
+                "brassFallLipMedium",
+                true,
+            ),
+            (
+                A::Falloff(Long),
+                r#"{"Falloff":"Long"}"#,
+                "brassFallLipLong",
+                true,
+            ),
+        ] {
+            assert_eq!(
+                serde_json::to_string(&mark).expect("an articulation serialises"),
+                json
+            );
+            let read: Articulation = serde_json::from_str(json).expect("it reads back");
+            assert_eq!(read, mark);
+            assert!(mark.is_slide(), "{mark:?}");
+            assert!(!mark.follows_the_note(), "{mark:?}");
+            assert_eq!(mark.ends_the_note(), ends, "{mark:?}");
+            assert!(!mark.stands_outside_staff(), "{mark:?}");
+            assert_eq!(mark.glyph_name(true), glyph);
+            assert_eq!(mark.glyph_name(false), glyph);
+        }
+        for mark in [
+            A::BreathMark(BreathShape::Comma),
+            A::Caesura(CaesuraShape::Normal),
+        ] {
+            assert!(mark.ends_the_note() && !mark.is_slide(), "{mark:?}");
+        }
+        assert!(!A::Accent.ends_the_note() && !A::Accent.is_slide());
     }
 
     #[test]

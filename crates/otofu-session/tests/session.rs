@@ -13,14 +13,14 @@ use otofu_model::{
     Ensemble, Event, Fermata, FermataShape, Fingering, Grace, GroupSymbol, Hairpin, Harmony,
     HarmonyNote, Id, Instrument, InstrumentSwitch, Key, Located, Lyric, LyricAlign, Measure,
     NameLanguage, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part,
-    PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff,
+    PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, SlideLength, Spanner, SpannerKind, Staff,
     StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
     VoiceRef,
 };
 use otofu_session::parts::rules;
 use otofu_session::{
-    BarAt, BarRange, BarsTaken, Caret, Changed, Entry, EntryMode, Erasure, Marked, NewDocument,
-    PartView, Reading, RhythmRefusal, Session, Toward, View,
+    BarAt, BarChange, BarRange, BarsTaken, Caret, Changed, ChordMark, Entry, EntryMode, Erasure,
+    Marked, NewDocument, PartView, Reading, RhythmRefusal, Session, Toward, View,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12524,4 +12524,291 @@ fn a_switchs_short_name_is_retyped_alone() {
     assert_eq!(later(&session), ["Vc.", "Cl.", "Vc."]);
     session.undo().expect("one step");
     assert_eq!(serde_json::to_string(session.score()).unwrap(), before);
+}
+
+/// What a slide test cuts: a note with a mark of each end, and one that stays
+/// with the attack.
+const SLID: [Articulation; 4] = [
+    Articulation::Accent,
+    Articulation::Scoop,
+    Articulation::Falloff(SlideLength::Long),
+    Articulation::BreathMark(BreathShape::Comma),
+];
+
+/// Each way the program cuts a note at a barline, done to a note carrying
+/// [`SLID`]: the marks of the first and of the last piece, after one Undo has
+/// given the score back.
+fn slid_and_cut() -> Vec<(&'static str, Vec<Articulation>, Vec<Articulation>)> {
+    type Cut = fn(&mut Session, Id);
+    // The marked note ends the bar, except where a change of metre is to cut
+    // it in two.
+    let last = |marked| {
+        let score = scored(vec![
+            vec![
+                quarter_at(Step::C),
+                quarter_at(Step::D),
+                quarter_at(Step::E),
+                articulated(Step::F, marked),
+            ],
+            vec![rest_of(NoteValue::Whole)],
+        ]);
+        let note = event_id(&score, 0, 0, 3);
+        (score, note)
+    };
+    let across = |marked| {
+        let mut half = articulated(Step::F, marked);
+        let Event::Chord(chord) = &mut half else {
+            panic!("a chord")
+        };
+        chord.duration = Duration::new(NoteValue::Half);
+        let score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::D), half]]);
+        let note = event_id(&score, 0, 0, 2);
+        (score, note)
+    };
+    let insert: Cut = |session, _| {
+        let caret = Caret {
+            part: 0,
+            staff: 0,
+            measure: 0,
+            onset: beats(0, 1),
+        };
+        let eighth = Event::Chord(Chord::single(
+            Pitch::new(Step::B, 0, 4),
+            Duration::new(NoteValue::Eighth),
+        ));
+        let entry = session
+            .entry_at(caret, None, eighth, EntryMode::Insert)
+            .expect("enters");
+        session.apply(entry.commands).expect("the edit applies");
+    };
+    let length: Cut = |session, note| {
+        let moved = session
+            .relength(&[note], Duration::new(NoteValue::Half), None)
+            .expect("there is room");
+        session.apply(moved.commands).expect("the edit applies");
+    };
+    let dot: Cut = |session, note| {
+        let moved = session
+            .relength(&[note], Duration::dotted(NoteValue::Quarter, 1), None)
+            .expect("there is room");
+        session.apply(moved.commands).expect("the edit applies");
+    };
+    let metre: Cut = |session, _| {
+        let edit = session
+            .change_bars(
+                &BarRange::one(bar_at(0, 0)),
+                BarChange::Time {
+                    beats: 3,
+                    unit: 4,
+                    symbol: None,
+                },
+            )
+            .expect("the bar can be divided");
+        session.apply(edit.commands).expect("the edit applies");
+    };
+
+    [
+        ("insert", last(&SLID), insert),
+        ("length", last(&SLID), length),
+        ("dot", last(&SLID), dot),
+        ("metre", across(&SLID), metre),
+    ]
+    .into_iter()
+    .map(|(name, (score, note), cut)| {
+        let mut session = opened(score, font().expect("the caller found it"));
+        let before = serde_json::to_string(session.score()).expect("a score");
+        cut(&mut session, note);
+        let pieces: Vec<Chord> = (0..2)
+            .flat_map(|measure| voice_events(&session, measure, 0))
+            .filter_map(|event| match event {
+                Event::Chord(chord) => Some(chord.clone()),
+                Event::Rest(_) => None,
+            })
+            .filter(|chord| chord.notes[0].pitch().is_some_and(|p| p.step == Step::F))
+            .collect();
+        assert_eq!(pieces.len(), 2, "{name} cuts the note");
+        assert_eq!(pieces[0].id, note, "{name}");
+        session.undo().expect("one step");
+        assert_eq!(
+            serde_json::to_string(session.score()).expect("a score"),
+            before,
+            "{name}"
+        );
+        (
+            name,
+            pieces[0].articulations.clone(),
+            pieces[1].articulations.clone(),
+        )
+    })
+    .collect()
+}
+
+#[test]
+fn slide_out_goes_to_the_last_piece_of_a_cut_note() {
+    let _ = font_or_skip!();
+    for (name, _, tail) in slid_and_cut() {
+        assert_eq!(tail, [SLID[2], SLID[3]], "{name}");
+    }
+}
+
+#[test]
+fn slide_in_stays_on_the_first() {
+    let _ = font_or_skip!();
+    for (name, head, _) in slid_and_cut() {
+        assert_eq!(head, [SLID[0], SLID[1]], "{name}");
+    }
+}
+
+#[test]
+fn slide_out_comes_back_when_the_pieces_are_joined() {
+    let metre = |session: &mut Session, beats| {
+        let edit = session
+            .change_bars(
+                &BarRange::one(bar_at(0, 0)),
+                BarChange::Time {
+                    beats,
+                    unit: 4,
+                    symbol: None,
+                },
+            )
+            .expect("the bar can be divided");
+        session.apply(edit.commands).expect("the edit applies");
+    };
+
+    // Cut by a barline that a second change of metre takes away again.
+    let mut half = articulated(Step::F, &SLID);
+    let Event::Chord(chord) = &mut half else {
+        panic!("a chord")
+    };
+    chord.duration = Duration::new(NoteValue::Half);
+    let score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::D), half]]);
+    let note = event_id(&score, 0, 0, 2);
+    let mut session = opened(score, font_or_skip!());
+    metre(&mut session, 3);
+    metre(&mut session, 4);
+    let joined = chord_at(&session, 2);
+    assert_eq!(joined.id, note);
+    assert_eq!(joined.duration, Duration::new(NoteValue::Half));
+    assert_eq!(joined.articulations, SLID);
+
+    // A note tied over a barline, given a length that fits in one bar.
+    let tied = |first: &[Articulation], second: &[Articulation]| {
+        let mut score = scored(vec![
+            vec![
+                quarter_at(Step::C),
+                quarter_at(Step::D),
+                quarter_at(Step::E),
+                articulated(Step::F, first),
+            ],
+            vec![articulated(Step::F, second), rest_of(NoteValue::Half)],
+        ]);
+        let ids = [
+            note_id_at(&score, 0, 0, 3, 0),
+            note_id_at(&score, 1, 0, 0, 0),
+        ];
+        score.parts[0]
+            .spanners
+            .push(Spanner::new(SpannerKind::Tie, ids[0], ids[1]));
+        score.assign_ids();
+        score
+    };
+    let score = tied(&SLID[..2], &SLID[2..]);
+    let first = event_id(&score, 0, 0, 3);
+    let mut session = opened(score, font_or_skip!());
+    let moved = session
+        .relength(&[first], Duration::new(NoteValue::Quarter), None)
+        .expect("there is room");
+    session.apply(moved.commands).expect("the edit applies");
+    let joined = chord_at(&session, 3);
+    assert_eq!(joined.duration, Duration::new(NoteValue::Quarter));
+    assert_eq!(joined.articulations, SLID);
+
+    // A fall a file put on the first of a tied chain is left there, and the
+    // chain is not made one note, which would move it to the end.
+    let fall = [Articulation::Falloff(SlideLength::Short)];
+    let mut session = opened(tied(&fall, &[]), font_or_skip!());
+    metre(&mut session, 5);
+    let held: Vec<&Chord> = voice_events(&session, 0, 0)
+        .iter()
+        .filter_map(chord_of_note)
+        .filter(|chord| chord.notes[0].pitch().is_some_and(|p| p.step == Step::F))
+        .collect();
+    assert_eq!(held.len(), 2, "not joined");
+    assert_eq!(held[0].articulations, fall);
+    assert_eq!(held[1].articulations, []);
+}
+
+#[test]
+fn slide_replaces_the_other_of_its_side_in_any_length() {
+    use Articulation as A;
+    use SlideLength::{Long, Medium, Short};
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        articulated(Step::C, &[A::Accent]),
+        rest_of(NoteValue::Quarter),
+        quarter_at(Step::D),
+    ]]);
+    let ids = bar_ids(&score, 3);
+    let mut session = opened(score, font);
+    let before = serde_json::to_string(session.score()).expect("a score");
+    let breath = A::BreathMark(BreathShape::Comma);
+    let commands = session.breath_toggle(&ids).expect("something changes");
+    session.apply(commands).expect("the edit applies");
+
+    // The way out, pressed first, is stored after the way in all the same.
+    let mut edits = 1;
+    for (mark, held) in [
+        (A::Doit(Short), vec![A::Doit(Short)]),
+        (A::Scoop, vec![A::Scoop, A::Doit(Short)]),
+        (A::Falloff(Long), vec![A::Scoop, A::Falloff(Long)]),
+        (A::Falloff(Short), vec![A::Scoop, A::Falloff(Short)]),
+        (A::Doit(Medium), vec![A::Scoop, A::Doit(Medium)]),
+        (A::Plop, vec![A::Plop, A::Doit(Medium)]),
+        (A::Doit(Long), vec![A::Plop, A::Doit(Long)]),
+        (A::Falloff(Medium), vec![A::Plop, A::Falloff(Medium)]),
+    ] {
+        press_articulation(&mut session, &ids, mark);
+        edits += 1;
+        for (at, accent) in [(0, Some(A::Accent)), (2, None)] {
+            let expected: Vec<A> = accent
+                .into_iter()
+                .chain(held.iter().copied())
+                .chain([breath])
+                .collect();
+            assert_eq!(articulations_at(&session, at), expected, "after {mark:?}");
+        }
+    }
+
+    // A breath mark or caesura put on leaves the curves, and the other way
+    // round.
+    let commands = session.breath_toggle(&ids).expect("something changes");
+    session.apply(commands).expect("the edit applies");
+    let commands = session
+        .chord_mark_toggle(&ids, ChordMark::Caesura)
+        .expect("something changes");
+    session.apply(commands).expect("the edit applies");
+    edits += 2;
+    assert_eq!(
+        articulations_at(&session, 2),
+        [
+            A::Plop,
+            A::Falloff(Medium),
+            A::Caesura(CaesuraShape::Normal)
+        ]
+    );
+
+    for _ in 0..edits {
+        session.undo().expect("one step");
+    }
+    assert_eq!(
+        serde_json::to_string(session.score()).expect("a score"),
+        before
+    );
+}
+
+fn chord_of_note(event: &Event) -> Option<&Chord> {
+    match event {
+        Event::Chord(chord) => Some(chord),
+        Event::Rest(_) => None,
+    }
 }

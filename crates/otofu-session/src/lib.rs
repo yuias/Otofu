@@ -37,8 +37,8 @@ use otofu_model::{
     Fermata, Fingering, Grace, Id, Instrument, InstrumentSwitch, Key, Located, Measure,
     MeasureAttributes, NameLanguage, Note, NotePlacement, NoteValue, NoteheadShape, Ornament,
     OrnamentKind, Part, PartLabel, Pitch, QuarterForm, Rest, RollDirection, Score, ScoreInfo,
-    SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio,
-    VoiceRef, read_bar_through,
+    SlideLength, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo,
+    TupletRatio, VoiceRef, read_bar_through,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -3895,8 +3895,9 @@ impl Session {
     /// Puts `mark` on every held chord that lacks it, or takes it off where
     /// every one has it. It takes the place of the marks it cannot stand with,
     /// those of its set: the short notes, the accents, stress and unstress,
-    /// the bowings, the plus and the rings of open and half stopped, and the
-    /// two tonguings. A mark of no set stands with any.
+    /// the bowings, the plus and the rings of open and half stopped, the two
+    /// tonguings, the slides into a note, and the slides out of it in any
+    /// length. A mark of no set stands with any.
     ///
     /// `None` where nothing would change.
     pub fn articulation_toggle(&self, ids: &[Id], mark: Articulation) -> Option<Vec<Command>> {
@@ -3917,15 +3918,29 @@ impl Session {
             | A::DoubleTongue
             | A::TripleTongue => 3,
             A::UpBow | A::DownBow => 4,
-            A::BreathMark(_) | A::Caesura(_) => 5,
+            // The slides stand last but for a breath, in the order of the
+            // note: a cut note that is joined again lists them the same.
+            A::Scoop | A::Plop => 5,
+            A::Doit(_) | A::Falloff(_) => 6,
+            A::BreathMark(_) | A::Caesura(_) => 7,
         };
-        let sets: [&[Articulation]; 6] = [
+        use SlideLength::{Long, Medium, Short};
+        let sets: [&[Articulation]; 8] = [
             &[A::Staccato, A::Staccatissimo, A::Spiccato],
             &[A::Accent, A::Marcato, A::SoftAccent],
             &[A::Stress, A::Unstress],
             &[A::UpBow, A::DownBow],
             &[A::Stopped, A::HalfStopped, A::Open],
             &[A::DoubleTongue, A::TripleTongue],
+            &[A::Scoop, A::Plop],
+            &[
+                A::Doit(Short),
+                A::Doit(Medium),
+                A::Doit(Long),
+                A::Falloff(Short),
+                A::Falloff(Medium),
+                A::Falloff(Long),
+            ],
         ];
         let replaced = sets
             .into_iter()

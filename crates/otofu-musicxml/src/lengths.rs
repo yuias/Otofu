@@ -296,7 +296,7 @@ fn pieces(event: Event, durations: Vec<Duration>) -> impl Iterator<Item = Event>
                     chord.duration = duration;
                     chord
                         .articulations
-                        .retain(|mark| index == if mark.follows_the_note() { last } else { 0 });
+                        .retain(|mark| index == if mark.ends_the_note() { last } else { 0 });
                     if index > 0 {
                         chord.id = Id::UNASSIGNED;
                         for note in &mut chord.notes {

@@ -1047,7 +1047,7 @@ fn join(
                 head.fermata = tail.fermata;
                 let ending = tail.articulations.into_iter();
                 head.articulations
-                    .extend(ending.filter(|mark| mark.follows_the_note()));
+                    .extend(ending.filter(|mark| mark.ends_the_note()));
                 runs.next();
             }
         }
@@ -1066,10 +1066,7 @@ pub(super) fn continues(held: &Item, next: &Item, source: &Source, ends: &Ends) 
         || is_tuplet_member(&next.event)
         || first.tremolo.is_some()
         || first.fermata.is_some()
-        || first
-            .articulations
-            .iter()
-            .any(|mark| mark.follows_the_note())
+        || first.articulations.iter().any(|mark| mark.ends_the_note())
         || first.notes.len() != later.notes.len()
     {
         return false;
@@ -1127,7 +1124,7 @@ pub(super) fn continues(held: &Item, next: &Item, source: &Source, ends: &Ends) 
     let mut own = later.clone();
     own.notes = order.iter().map(|&at| later.notes[at].clone()).collect();
     own.fermata = None;
-    own.articulations.retain(|mark| !mark.follows_the_note());
+    own.articulations.retain(|mark| !mark.ends_the_note());
     own.beams.clear();
     matches!(split, Some((.., Event::Chord(plain))) if plain == own)
 }

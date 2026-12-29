@@ -13725,7 +13725,10 @@ fn emit_articulations(
     let mut bottom = f32::MIN;
     for (index, articulation) in chord.articulations.iter().enumerate() {
         // The index still counts the skipped marks, so the source matches the list.
-        if articulation.follows_the_note() || articulation.stands_outside_staff() {
+        if articulation.follows_the_note()
+            || articulation.stands_outside_staff()
+            || articulation.is_slide()
+        {
             continue;
         }
         let glyph = articulation.glyph_name(above);

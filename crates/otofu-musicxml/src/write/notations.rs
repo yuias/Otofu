@@ -6,8 +6,8 @@ use std::mem::discriminant;
 use otofu_model::{
     Arpeggio, Articulation, Beats, BreathShape, CaesuraShape, Chord, Event, Fermata, FermataShape,
     Fingering, GlissandoLine, Id, Note, Ornament, OrnamentKind, Part, Placement, Rest,
-    RollDirection, Spanner, SpannerKind, TimeSignature, Tremolo, TupletBracket, TupletNumber,
-    TupletStyle,
+    RollDirection, SlideLength, Spanner, SpannerKind, TimeSignature, Tremolo, TupletBracket,
+    TupletNumber, TupletStyle,
 };
 
 use super::{Xml, accidental_name};
@@ -526,9 +526,25 @@ fn articulations(xml: &mut Xml, marks: &[Articulation]) {
                 Articulation::Open => xml.empty("open", &[]),
                 Articulation::DoubleTongue => xml.empty("double-tongue", &[]),
                 Articulation::TripleTongue => xml.empty("triple-tongue", &[]),
+                Articulation::Scoop => xml.empty("scoop", &[]),
+                Articulation::Plop => xml.empty("plop", &[]),
+                Articulation::Doit(length) => {
+                    xml.empty("doit", &[("line-length", line_length(*length))]);
+                }
+                Articulation::Falloff(length) => {
+                    xml.empty("falloff", &[("line-length", line_length(*length))]);
+                }
             }
         }
         xml.close(group);
+    }
+}
+
+fn line_length(length: SlideLength) -> &'static str {
+    match length {
+        SlideLength::Short => "short",
+        SlideLength::Medium => "medium",
+        SlideLength::Long => "long",
     }
 }
 

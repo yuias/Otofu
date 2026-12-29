@@ -347,6 +347,51 @@ fn playing_marks_open_and_older_files_are_as_they_were() {
 }
 
 #[test]
+fn slides_open_and_older_files_are_as_they_were() {
+    let older = Document::open(&saved_as_version(22)).expect("a version 22 document");
+    assert_eq!(older.origin, Origin::Older { version: 22 });
+    assert_eq!(older.document.to_json(), saved_as_version(VERSION));
+
+    use otofu_model::SlideLength::{Long, Medium, Short};
+    let marks = [
+        Articulation::Scoop,
+        Articulation::Plop,
+        Articulation::Doit(Short),
+        Articulation::Doit(Medium),
+        Articulation::Falloff(Long),
+    ];
+    let mut document = older.document;
+    let chord = document.score.parts[0].staves[0]
+        .measures
+        .iter_mut()
+        .flat_map(|measure| &mut measure.voices)
+        .flat_map(|voice| &mut voice.events)
+        .find_map(|event| match event {
+            Event::Chord(chord) => Some(chord),
+            Event::Rest(_) => None,
+        })
+        .expect("the fixture has a chord");
+    chord.articulations = marks.to_vec();
+
+    let read = Document::open(&document.to_json()).expect("a current document");
+    assert_eq!(read.origin, Origin::Current);
+    assert_eq!(read.document.score, document.score);
+
+    // A length this build does not know costs that mark alone, as the whole
+    // mark costs an older build.
+    let newer = open_newer("rehearsal", |value| {
+        value["score"]["parts"][0]["staves"][0]["measures"][0]["voices"][0]["events"][0]["Chord"]
+            ["articulations"] = json!(["Scoop", {"Falloff": "Endless"}, "Accent"]);
+    })
+    .expect("only the mark is unknown");
+    assert!(matches!(newer.origin, Origin::Newer { .. }));
+    assert_eq!(
+        first_chord(&newer).articulations,
+        [Articulation::Scoop, Articulation::Accent]
+    );
+}
+
+#[test]
 fn switch_with_an_unknown_instrument_keeps_its_transposition() {
     let opened = open_newer("rehearsal", |value| {
         value["score"]["parts"][0]["staves"][0]["measures"][1]["attributes"]["switch"] = json!({

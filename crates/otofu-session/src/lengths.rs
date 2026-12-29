@@ -2051,7 +2051,7 @@ fn one_event(
             first.articulations.extend(
                 tail.articulations
                     .into_iter()
-                    .filter(|mark| mark.follows_the_note()),
+                    .filter(|mark| mark.ends_the_note()),
             );
         }
     }

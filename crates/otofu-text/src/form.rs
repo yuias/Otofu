@@ -9,7 +9,7 @@ use otofu_model::score::{SIGN_WORDS, is_dynamic_name};
 use otofu_model::{
     Accidental, Articulation, Barline, Beats, Break, BreathShape, CaesuraShape, Clef, ClefShape,
     Family, GroupSymbol, Instrument, NameLanguage, NoteValue, OrnamentKind, Pitch, QuarterForm,
-    Step, TimeSignature, TimeSymbol, Transpose, TupletRatio,
+    SlideLength, Step, TimeSignature, TimeSymbol, Transpose, TupletRatio,
 };
 
 use crate::drums;
@@ -671,7 +671,7 @@ impl LineKind {
 
 /// The articulations the form has names for. A breath or a caesura of another
 /// shape has none.
-pub const ARTICULATIONS: [(&str, Articulation); 23] = [
+pub const ARTICULATIONS: [(&str, Articulation); 31] = [
     ("staccato", Articulation::Staccato),
     ("staccatissimo", Articulation::Staccatissimo),
     ("accent", Articulation::Accent),
@@ -693,6 +693,14 @@ pub const ARTICULATIONS: [(&str, Articulation); 23] = [
     ("open", Articulation::Open),
     ("double-tongue", Articulation::DoubleTongue),
     ("triple-tongue", Articulation::TripleTongue),
+    ("scoop", Articulation::Scoop),
+    ("plop", Articulation::Plop),
+    ("doit", Articulation::Doit(SlideLength::Short)),
+    ("doit-medium", Articulation::Doit(SlideLength::Medium)),
+    ("doit-long", Articulation::Doit(SlideLength::Long)),
+    ("falloff", Articulation::Falloff(SlideLength::Short)),
+    ("falloff-medium", Articulation::Falloff(SlideLength::Medium)),
+    ("falloff-long", Articulation::Falloff(SlideLength::Long)),
     ("breath", Articulation::BreathMark(BreathShape::Comma)),
     ("caesura", Articulation::Caesura(CaesuraShape::Normal)),
 ];

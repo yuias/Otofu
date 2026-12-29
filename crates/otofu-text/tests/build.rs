@@ -955,6 +955,38 @@ fn marks(score: &Score, part: usize, staff: usize, voice: usize) -> Vec<Vec<Arti
 }
 
 #[test]
+fn slide_names_build_and_show_the_same() {
+    use Articulation as A;
+    use otofu_model::SlideLength::{Long, Medium, Short};
+    // Stems up and down, a chord, both ends of one note, a breath after a
+    // fall, two voices and a note tied over the barline with a mark at each
+    // end.
+    round_trips(
+        "part Tp clefs=treble\n\
+         bar 1 key=C time=4/4\n\
+         Tp: C5/4!scoop!falloff C4!plop!doit [C4 E4 G4]!scoop!accent D5~!scoop\n\
+         Tpv2: A3/2!doit-medium B3!falloff-medium\n\
+         bar 2 line=final\n\
+         Tp: D5/4!falloff!breath G4!doit-long!caesura G4!falloff-long G4!doit\n\
+         Tpv2: B3/1\n",
+    );
+    let score = built(
+        "part P\nbar 1 time=4/4\n\
+         P: C5/4!scoop!plop D5!doit!doit-medium!doit-long \
+         E5!falloff!falloff-medium!falloff-long F5\n",
+    );
+    assert_eq!(
+        marks(&score, 0, 0, 0),
+        [
+            vec![A::Scoop, A::Plop],
+            vec![A::Doit(Short), A::Doit(Medium), A::Doit(Long)],
+            vec![A::Falloff(Short), A::Falloff(Medium), A::Falloff(Long)],
+            vec![],
+        ]
+    );
+}
+
+#[test]
 fn playing_marks_build_and_show_the_same() {
     use Articulation as A;
     // Stems up and down, a chord, several marks on a note in an order that is

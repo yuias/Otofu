@@ -182,7 +182,7 @@ Marks follow their note unspaced, in the order `~` `)` `(` `!...`: `C5/4)!f!stac
 | Marks | |
 | --- | --- |
 | Dynamics | `!ppp !pp !p !mp !mf !f !ff !fff !sfz !sf !fp !rfz !fz` |
-| On one note | `!staccato !staccatissimo !accent !marcato !tenuto !up-bow !down-bow !breath !caesura !trill !mordent !inverted-mordent !turn !inverted-turn !fermata !arpeggio !tremolo=3 !spiccato !soft-accent !stress !unstress !harmonic !open-string !thumb-position !snap-pizzicato !fingernails !stopped !half-muted !open !double-tongue !triple-tongue`. `!stopped` is the + sign: stopped horn, left-hand pizzicato, closed hi-hat |
+| On one note | `!staccato !staccatissimo !accent !marcato !tenuto !up-bow !down-bow !breath !caesura !trill !mordent !inverted-mordent !turn !inverted-turn !fermata !arpeggio !tremolo=3 !spiccato !soft-accent !stress !unstress !harmonic !open-string !thumb-position !snap-pizzicato !fingernails !stopped !half-muted !open !double-tongue !triple-tongue !scoop !plop !doit !doit-medium !doit-long !falloff !falloff-medium !falloff-long`. `!stopped` is the + sign: stopped horn, left-hand pizzicato, closed hi-hat |
 | Words | `!text"dolce"` italic, `!tech"pizz."` upright |
 | Hairpins, pedal | `!cresc ... !cresc-end`, `!dim ... !dim-end`, `!ped ... !ped-change ... !ped-end`. They end where the `-end` note starts; `-end=after` ends them after it. Start and end one in the same voice, one at a time on a staff |
 | Octave lines | `!8va ... !8va-end`, `!8vb`, `!15ma`, `!15mb`. Write the pitch that sounds |
