@@ -17096,3 +17096,577 @@ fn switch_key_is_announced_at_a_break() {
         .count();
     assert_eq!(sharps, 2);
 }
+
+const ARROWED_SIGNS: [Accidental; 6] = [
+    Accidental::NaturalUp,
+    Accidental::NaturalDown,
+    Accidental::SharpUp,
+    Accidental::SharpDown,
+    Accidental::FlatUp,
+    Accidental::FlatDown,
+];
+
+const UNARROWED_SIGNS: [Accidental; 9] = [
+    Accidental::DoubleFlat,
+    Accidental::Flat,
+    Accidental::Natural,
+    Accidental::Sharp,
+    Accidental::DoubleSharp,
+    Accidental::QuarterSharp,
+    Accidental::ThreeQuarterSharp,
+    Accidental::QuarterFlat,
+    Accidental::ThreeQuarterFlat,
+];
+
+/// A note printing `sign`, at the pitch the sign names.
+fn signed(step: Step, octave: i8, sign: Accidental) -> Note {
+    let mut note = Note::new(Pitch::altered(step, sign.quarters(), octave));
+    note.accidental = Some(sign);
+    note
+}
+
+fn parenthesised(step: Step, octave: i8, sign: Accidental) -> Note {
+    let mut note = signed(step, octave, sign);
+    note.accidental_parentheses = true;
+    note
+}
+
+fn chord_of(duration: Duration, notes: Vec<Note>) -> Chord {
+    let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), duration);
+    chord.notes = notes;
+    chord
+}
+
+fn quarter_chord(notes: Vec<Note>) -> Event {
+    Event::Chord(chord_of(Duration::new(NoteValue::Quarter), notes))
+}
+
+/// Every quarter-tone sign, wherever a sign can stand.
+fn quarter_tone_score() -> Score {
+    use Accidental::{
+        DoubleFlat, DoubleSharp, Flat, FlatDown, FlatUp, NaturalDown, NaturalUp, QuarterFlat,
+        QuarterSharp, Sharp, SharpDown, SharpUp, ThreeQuarterFlat, ThreeQuarterSharp,
+    };
+    use Step::{A, B, C, D, E, F, G};
+
+    let one = |step, octave, sign| quarter_chord(vec![signed(step, octave, sign)]);
+    let two = |low: (Step, i8, Accidental), high: (Step, i8, Accidental)| {
+        quarter_chord(vec![
+            signed(low.0, low.1, low.2),
+            signed(high.0, high.1, high.2),
+        ])
+    };
+    let over_a_head = |step, high: (Step, i8, Accidental)| {
+        quarter_chord(vec![
+            Note::new(Pitch::new(step, 0, 4)),
+            signed(high.0, high.1, high.2),
+        ])
+    };
+    let plain = |step, octave, duration| {
+        Event::Chord(chord_of(
+            duration,
+            vec![Note::new(Pitch::new(step, 0, octave))],
+        ))
+    };
+
+    let rest = || Event::Rest(Rest::new(Duration::new(NoteValue::Quarter)));
+
+    let mut bars: Vec<Vec<Event>> = vec![
+        // Each sign alone, the first of each bar against its barline.
+        vec![
+            one(F, 4, QuarterSharp),
+            one(G, 4, ThreeQuarterSharp),
+            one(A, 4, QuarterFlat),
+            one(B, 4, ThreeQuarterFlat),
+            one(C, 5, NaturalUp),
+        ],
+        vec![
+            one(A, 4, NaturalDown),
+            one(C, 5, SharpUp),
+            one(D, 5, SharpDown),
+            one(E, 5, FlatUp),
+            one(F, 5, FlatDown),
+        ],
+        // Seconds and thirds.
+        vec![
+            two((G, 4, NaturalDown), (A, 4, FlatUp)),
+            two((A, 4, Sharp), (C, 5, SharpDown)),
+            two((F, 4, DoubleSharp), (G, 4, NaturalUp)),
+            two((C, 5, SharpUp), (E, 5, DoubleFlat)),
+            two((E, 4, FlatDown), (G, 4, NaturalDown)),
+        ],
+        // Fourths to octaves, two of them over a plain head.
+        vec![
+            over_a_head(E, (A, 4, NaturalDown)),
+            over_a_head(G, (B, 4, NaturalDown)),
+            two((F, 4, FlatUp), (D, 5, SharpDown)),
+            two((D, 4, SharpUp), (D, 5, FlatDown)),
+            two((F, 4, Sharp), (C, 5, FlatUp)),
+        ],
+        // Stacks.
+        vec![
+            quarter_chord(vec![
+                signed(E, 4, Flat),
+                signed(G, 4, NaturalDown),
+                signed(B, 4, FlatUp),
+                signed(D, 5, Sharp),
+                signed(F, 5, SharpDown),
+            ]),
+            two((F, 4, FlatUp), (A, 5, SharpDown)),
+            two((E, 4, FlatUp), (C, 5, SharpDown)),
+            quarter_chord(vec![
+                signed(C, 4, DoubleSharp),
+                signed(B, 4, SharpDown),
+                signed(A, 5, DoubleFlat),
+            ]),
+            rest(),
+        ],
+    ];
+
+    // Ledger lines.
+    bars.push(vec![
+        one(C, 6, SharpDown),
+        one(A, 3, FlatUp),
+        two((A, 5, NaturalDown), (B, 5, FlatUp)),
+        two((F, 3, SharpUp), (A, 3, NaturalDown)),
+        two((C, 6, FlatDown), (E, 6, NaturalUp)),
+    ]);
+
+    // Graces, cues and parentheses.
+    let mut graced = chord_of(
+        Duration::new(NoteValue::Quarter),
+        vec![Note::new(Pitch::new(C, 0, 5))],
+    );
+    let mut grace = Grace::single(Pitch::new(B, 0, 4), NoteValue::Eighth);
+    grace.notes = vec![signed(B, 4, NaturalDown)];
+    graced.graces = vec![grace];
+    let mut twice_graced = chord_of(
+        Duration::new(NoteValue::Quarter),
+        vec![signed(G, 4, SharpUp)],
+    );
+    // The sign is on the first of the pair: room for one on a later grace is not
+    // kept, whichever sign it is.
+    let mut first = Grace::single(Pitch::new(F, 0, 4), NoteValue::Sixteenth);
+    first.notes = vec![signed(F, 4, FlatUp)];
+    twice_graced.graces = vec![
+        first,
+        Grace::single(Pitch::new(A, 0, 4), NoteValue::Sixteenth),
+    ];
+    let mut cue = chord_of(
+        Duration::new(NoteValue::Quarter),
+        vec![signed(E, 4, NaturalDown), signed(B, 4, SharpDown)],
+    );
+    cue.cue = true;
+    bars.push(vec![
+        Event::Chord(graced),
+        Event::Chord(twice_graced),
+        Event::Chord(cue),
+        quarter_chord(vec![parenthesised(A, 4, NaturalDown)]),
+        quarter_chord(vec![
+            parenthesised(E, 4, FlatDown),
+            parenthesised(G, 4, NaturalUp),
+            parenthesised(C, 5, SharpUp),
+        ]),
+    ]);
+
+    // Ornaments, whose signs stand over and under the note.
+    let ornamented = |step, octave, kind, above, below| {
+        let mut chord = chord_of(
+            Duration::new(NoteValue::Quarter),
+            vec![Note::new(Pitch::new(step, 0, octave))],
+        );
+        chord.ornament = Some(Ornament {
+            accidental_above: above,
+            accidental_below: below,
+            ..Ornament::new(kind)
+        });
+        Event::Chord(chord)
+    };
+    bars.push(vec![
+        ornamented(G, 4, OrnamentKind::Trill, Some(NaturalDown), None),
+        ornamented(C, 5, OrnamentKind::Trill, Some(FlatUp), None),
+        ornamented(E, 5, OrnamentKind::Trill, Some(SharpDown), None),
+        ornamented(A, 4, OrnamentKind::Turn, Some(SharpUp), Some(FlatDown)),
+        ornamented(
+            B,
+            4,
+            OrnamentKind::Turn,
+            Some(QuarterSharp),
+            Some(ThreeQuarterFlat),
+        ),
+    ]);
+
+    // Signs right after the dots of the note before.
+    let dotted = Duration::dotted(NoteValue::Quarter, 1);
+    let eighth = Duration::new(NoteValue::Eighth);
+    bars.push(vec![
+        plain(B, 4, dotted),
+        Event::Chord(chord_of(eighth, vec![signed(B, 4, NaturalUp)])),
+        Event::Chord(chord_of(
+            dotted,
+            vec![
+                Note::new(Pitch::new(G, 0, 4)),
+                Note::new(Pitch::new(D, 0, 5)),
+            ],
+        )),
+        Event::Chord(chord_of(
+            eighth,
+            vec![signed(G, 4, FlatDown), signed(B, 4, SharpDown)],
+        )),
+        rest(),
+    ]);
+
+    // After a clef inside the bar.
+    let mut low = chord_of(
+        Duration::new(NoteValue::Quarter),
+        vec![signed(E, 3, FlatUp)],
+    );
+    low.clef_change = Some(Clef::BASS);
+    bars.push(vec![
+        one(B, 4, QuarterFlat),
+        Event::Chord(low),
+        one(C, 3, NaturalUp),
+        two((D, 3, NaturalDown), (F, 3, SharpDown)),
+        rest(),
+    ]);
+
+    let mut measures: Vec<Measure> = bars
+        .into_iter()
+        .enumerate()
+        .map(|(index, events)| {
+            let mut measure = Measure::new(index as u32 + 1);
+            let mut voice = Voice::new(1);
+            voice.events = events;
+            measure.voices.push(voice);
+            measure
+        })
+        .collect();
+    measures[0].attributes.clef = Some(Clef::TREBLE);
+    measures[0].attributes.key = Some(Key::C_MAJOR);
+    measures[0].attributes.time = Some(TimeSignature::new(5, 4));
+
+    // Two voices, with a unison in two forms and seconds between the voices.
+    let mut both = Measure::new(measures.len() as u32 + 1);
+    both.attributes.clef = Some(Clef::TREBLE);
+    let mut upper = Voice::new(1);
+    upper.events = vec![
+        one(C, 5, NaturalUp),
+        one(E, 5, SharpDown),
+        one(D, 5, FlatUp),
+        one(G, 5, NaturalDown),
+        two((B, 4, SharpDown), (D, 5, NaturalDown)),
+    ];
+    let mut lower = Voice::new(2);
+    lower.events = vec![
+        one(C, 5, QuarterSharp),
+        one(A, 4, FlatDown),
+        one(C, 5, SharpDown),
+        one(E, 4, NaturalUp),
+        two((G, 4, FlatUp), (A, 4, SharpUp)),
+    ];
+    both.voices = vec![upper, lower];
+    measures.push(both);
+
+    // Keys of quarter-tone signs, the second cancelling what it leaves alone.
+    for (key, note) in [
+        (
+            vec![
+                (F, QuarterSharp),
+                (C, ThreeQuarterSharp),
+                (G, NaturalUp),
+                (D, SharpUp),
+                (A, SharpDown),
+                (B, QuarterFlat),
+                (E, NaturalDown),
+            ],
+            one(G, 4, FlatDown),
+        ),
+        (
+            vec![(B, FlatUp), (E, FlatDown), (A, ThreeQuarterFlat)],
+            one(F, 4, NaturalDown),
+        ),
+    ] {
+        let mut measure = Measure::new(measures.len() as u32 + 1);
+        measure.attributes.key = Some(Key::Custom(key));
+        let mut voice = Voice::new(1);
+        // B as both keys have it, so it prints no sign.
+        let kept = chord_of(
+            Duration::new(NoteValue::Whole),
+            vec![Note::new(Pitch::altered(B, -1, 4))],
+        );
+        voice.events = vec![note, Event::Chord(kept)];
+        measure.voices.push(voice);
+        measures.push(measure);
+    }
+    if let Some(last) = measures.last_mut() {
+        last.right_barline = Barline::Final;
+    }
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(measures)],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// Every mark of one role, with the box of its ink.
+fn inked<'a>(layout: &'a Layout, metrics: &Metrics, role: MarkRole) -> Vec<(&'a Mark, Rect)> {
+    layout.pages[0]
+        .systems
+        .iter()
+        .flat_map(|system| system.marks())
+        .filter(|mark| mark.role() == role)
+        .map(|mark| (mark, bounds(mark, metrics)))
+        .collect()
+}
+
+/// Whether two boxes share a point, an edge included: signs that touch read as
+/// one.
+fn touching(a: Rect, b: Rect) -> bool {
+    a.left < b.right + 1e-4
+        && b.left < a.right + 1e-4
+        && a.top < b.bottom + 1e-4
+        && b.top < a.bottom + 1e-4
+}
+
+/// One chord of two signs, `apart` staff positions from the upper to the lower.
+fn pair_score(upper: Accidental, lower: Accidental, apart: i32, parentheses: bool) -> Score {
+    let at = staffpos::diatonic(&Note::new(Pitch::new(Step::G, 0, 5))) - apart;
+    let mut notes = vec![
+        signed(
+            Step::from_diatonic_index(at.rem_euclid(7)),
+            at.div_euclid(7) as i8,
+            lower,
+        ),
+        signed(Step::G, 5, upper),
+    ];
+    for note in &mut notes {
+        note.accidental_parentheses = parentheses;
+    }
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![treble_measure(
+            TimeSignature::new(1, 4),
+            vec![quarter_chord(notes)],
+        )])],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// Each sign of a [`pair_score`], the upper first: where its column ends, and
+/// the box of its ink with any parentheses.
+fn pair_signs(score: &Score, font: &SmuflFont) -> [(f32, Rect); 2] {
+    let metrics = Metrics::new(font, &NominalText);
+    let layout = engrave(score, font, &NominalText, &options());
+    let marks = inked(&layout, &metrics, MarkRole::Accidental);
+    let notes = &chord_at(score, 0, 0, 0, 0).notes;
+    [&notes[1], &notes[0]].map(|note| {
+        let own: Vec<_> = marks
+            .iter()
+            .filter(|(mark, _)| mark.source == Some(Source::new(note.id)))
+            .collect();
+        let ink = own
+            .iter()
+            .map(|(_, rect)| *rect)
+            .reduce(|a, b| {
+                Rect::new(
+                    a.left.min(b.left),
+                    a.top.min(b.top),
+                    a.right.max(b.right),
+                    a.bottom.max(b.bottom),
+                )
+            })
+            .expect("the note prints a sign");
+        // Signs of one column end their boxes at one place, whatever their
+        // widths; the last mark is the sign itself or its right parenthesis.
+        let end = own
+            .iter()
+            .filter_map(|(mark, _)| match &mark.kind {
+                MarkKind::Glyph(glyph) => {
+                    Some(glyph.position.x + metrics.accidental_sides(glyph.glyph).1)
+                }
+                _ => None,
+            })
+            .fold(f32::MIN, f32::max);
+        (end, ink)
+    })
+}
+
+#[test]
+fn every_quarter_tone_glyph_is_in_the_font() {
+    let font = font_or_skip!();
+    for sign in ARROWED_SIGNS.into_iter().chain(UNARROWED_SIGNS) {
+        let name = sign.glyph_name();
+        assert!(font.glyph_id(name).is_ok(), "{name} is not in the font");
+        assert!(font.bbox(name).is_some(), "{name} has no box");
+    }
+}
+
+#[test]
+fn quarter_tones_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("quarter_tones", &quarter_tone_score(), &font);
+}
+
+#[test]
+fn quarter_tone_arrows_clear_each_other_in_a_column() {
+    let font = font_or_skip!();
+    let signs: Vec<_> = ARROWED_SIGNS.into_iter().chain(UNARROWED_SIGNS).collect();
+    for &upper in &signs {
+        for &lower in &signs {
+            if !upper.is_arrowed() && !lower.is_arrowed() {
+                continue;
+            }
+            for apart in 6..=10 {
+                for parentheses in [false, true] {
+                    let [(_, above), (_, below)] =
+                        pair_signs(&pair_score(upper, lower, apart, parentheses), &font);
+                    // Tip to tip, a hair's breadth would still read as one sign.
+                    let closer = Rect {
+                        bottom: above.bottom + 0.09,
+                        ..above
+                    };
+                    assert!(
+                        !touching(closer, below),
+                        "{upper:?} over {lower:?}, {apart} apart, parentheses \
+                         {parentheses}: {above:?} touches {below:?}"
+                    );
+                }
+            }
+            // No pair needs more than this, so it is not merely that arrowed
+            // signs never share a column.
+            let [(above, _), (below, _)] = pair_signs(&pair_score(upper, lower, 10, false), &font);
+            assert!(
+                (above - below).abs() < 1e-3,
+                "{upper:?} over {lower:?} take two columns 10 apart"
+            );
+        }
+    }
+}
+
+#[test]
+fn quarter_tone_arrow_clears_the_head_below() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    for sign in ARROWED_SIGNS {
+        for lower in [Step::G, Step::F] {
+            let mut score = Score {
+                info: ScoreInfo::default(),
+                parts: vec![part(vec![treble_measure(
+                    TimeSignature::new(1, 4),
+                    vec![quarter_chord(vec![
+                        Note::new(Pitch::new(lower, 0, 4)),
+                        signed(Step::B, 4, sign),
+                    ])],
+                )])],
+                ..Score::default()
+            };
+            score.assign_ids();
+            let layout = engrave(&score, &font, &NominalText, &options());
+            let [(_, drawn)] = inked(&layout, &metrics, MarkRole::Accidental)[..] else {
+                panic!("one sign");
+            };
+            let heads = inked(&layout, &metrics, MarkRole::Notehead);
+            assert_eq!(heads.len(), 2);
+            for (_, head) in heads {
+                assert!(
+                    head.left - drawn.right > 0.15,
+                    "{sign:?} over {lower:?}: {drawn:?} against {head:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Beside the chord stacks, a sign is measured and placed for a grace, between
+/// parentheses and in a key signature.
+#[test]
+fn quarter_tone_arrows_stay_inside_their_room() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    for sign in ARROWED_SIGNS {
+        let mut graced = chord_of(
+            Duration::new(NoteValue::Quarter),
+            vec![parenthesised(Step::A, 4, sign)],
+        );
+        let mut grace = Grace::single(Pitch::new(Step::B, 0, 4), NoteValue::Eighth);
+        grace.notes = vec![signed(Step::B, 4, sign)];
+        graced.graces = vec![grace];
+        let mut measure = treble_measure(TimeSignature::new(1, 4), vec![Event::Chord(graced)]);
+        measure.attributes.key = Some(Key::Custom(vec![(Step::F, sign), (Step::C, sign)]));
+        let mut score = Score {
+            info: ScoreInfo::default(),
+            parts: vec![part(vec![measure])],
+            ..Score::default()
+        };
+        score.assign_ids();
+        let layout = engrave(&score, &font, &NominalText, &options());
+
+        let key = inked(&layout, &metrics, MarkRole::KeySignature);
+        let [(_, first), (_, second)] = key[..] else {
+            panic!("two signs in the key");
+        };
+        assert!(second.left - first.right > 0.09, "{sign:?} in a key");
+
+        let chord = chord_at(&score, 0, 0, 0, 0);
+        let drawn = |role, id| {
+            inked(&layout, &metrics, role)
+                .into_iter()
+                .filter(|(mark, _)| mark.source == Some(Source::new(id)))
+                .map(|(_, rect)| rect)
+                .collect::<Vec<_>>()
+        };
+        let grace_note = chord.graces[0].notes[0].id;
+        let [grace_sign] = drawn(MarkRole::Accidental, grace_note)[..] else {
+            panic!("one sign on the grace");
+        };
+        let [grace_head] = drawn(MarkRole::Notehead, grace_note)[..] else {
+            panic!("one grace head");
+        };
+        assert!(grace_head.left > grace_sign.right, "{sign:?} on a grace");
+        assert!(grace_sign.left > second.right, "{sign:?} after the key");
+
+        let [left, inside, right] = drawn(MarkRole::Accidental, chord.notes[0].id)[..] else {
+            panic!("a sign in two parentheses");
+        };
+        assert!(
+            inside.left > left.right - 1e-4 && right.left > inside.right - 1e-4,
+            "{sign:?} crosses a parenthesis"
+        );
+    }
+}
+
+#[test]
+fn quarter_tone_signs_without_arrows_stack_as_sharps_do() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    for sign in UNARROWED_SIGNS {
+        let name = sign.glyph_name();
+        assert_eq!(
+            metrics.accidental_sides(name),
+            (0.0, metrics.width(name)),
+            "{sign:?} takes its advance and no more"
+        );
+    }
+    let shared = |upper, lower, apart| {
+        let [(above, _), (below, _)] = pair_signs(&pair_score(upper, lower, apart, false), &font);
+        (above - below).abs() < 1e-3
+    };
+    for apart in [5, 6] {
+        let sharps = shared(Accidental::Sharp, Accidental::Sharp, apart);
+        assert_eq!(sharps, apart == 6);
+        for upper in UNARROWED_SIGNS {
+            for lower in UNARROWED_SIGNS {
+                assert_eq!(
+                    shared(upper, lower, apart),
+                    sharps,
+                    "{upper:?} over {lower:?}, {apart} apart"
+                );
+            }
+        }
+    }
+}

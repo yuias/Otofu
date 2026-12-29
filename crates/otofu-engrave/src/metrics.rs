@@ -164,6 +164,15 @@ impl<'a> Metrics<'a> {
         self.font.advance_width(glyph).unwrap_or(1.18)
     }
 
+    /// How far a sign's glyph takes room left and right of its origin.
+    ///
+    /// The advance alone is not enough: some arrowheads reach left of the
+    /// origin or past the advance, into whatever stands beside the sign.
+    pub fn accidental_sides(&self, glyph: &str) -> (f32, f32) {
+        let (left, right) = self.horizontal_extent(glyph);
+        ((-left).max(0.0), right.max(self.width(glyph)))
+    }
+
     /// An attachment point converted to the engraver's downward `y` axis.
     pub fn anchor(&self, glyph: &str, anchor: &str) -> Option<(f32, f32)> {
         self.font.anchor(glyph, anchor).map(|[x, y]| (x, -y))

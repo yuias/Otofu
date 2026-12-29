@@ -4765,8 +4765,15 @@ fn clef_width(metrics: &Metrics, clef: &Clef) -> f32 {
 fn key_width(metrics: &Metrics, clef: &Clef, key: &Key) -> f32 {
     key::signature(clef, key)
         .into_iter()
-        .map(|(_, accidental)| metrics.width(accidental.glyph_name()) + 0.1)
+        .map(|(_, accidental)| key_sign_advance(metrics, accidental.glyph_name()))
         .sum()
+}
+
+/// From one sign of a key signature to the next. Shared with emission, which
+/// the measured width has to match term for term.
+fn key_sign_advance(metrics: &Metrics, glyph: &str) -> f32 {
+    let (left, right) = metrics.accidental_sides(glyph);
+    left + right + 0.1
 }
 
 /// Room for the naturals a key change prints in front of its new signature.
@@ -6056,7 +6063,8 @@ fn collect_flag_ink(
                     - column as f32 * accidentals.grid(voice_index, event_index).1;
                 accidental_left = Some(accidental_left.map_or(edge, |left| left.min(edge)));
                 let y = staffpos::offset(positions[note]);
-                let mut rect = span(name, edge, y, scale);
+                let origin = edge + metrics.accidental_sides(name).0 * scale;
+                let mut rect = span(name, origin, y, scale);
                 if parentheses {
                     let paren = span("accidentalParensLeft", edge, y, scale);
                     rect = Rect::new(
@@ -6676,7 +6684,8 @@ fn graces_width(metrics: &Metrics, chord: &Chord) -> f32 {
         .iter()
         .filter_map(|note| note.accidental)
         .map(|accidental| {
-            metrics.width(accidental.glyph_name()) * metrics.grace_scale + ACCIDENTAL_GAP
+            let (left, right) = metrics.accidental_sides(accidental.glyph_name());
+            (left + right) * metrics.grace_scale + ACCIDENTAL_GAP
         })
         .fold(0.0f32, f32::max);
     count * widest_grace_head(metrics, chord)
@@ -7355,12 +7364,38 @@ fn accidental_width(metrics: &Metrics, glyph: &str, parentheses: bool) -> f32 {
     } else {
         0.0
     };
-    metrics.width(glyph) + parentheses
+    let (left, right) = metrics.accidental_sides(glyph);
+    left + right + parentheses
+}
+
+/// How many staff positions apart two signs must stand to share a column, each
+/// given with whether it is in parentheses.
+fn column_distance(metrics: &Metrics, upper: (Accidental, bool), lower: (Accidental, bool)) -> i32 {
+    const SIXTH: i32 = 6;
+    // The other signs overlap their boxes a little a sixth apart without their
+    // ink meeting, so only an arrow is measured.
+    if !upper.0.is_arrowed() && !lower.0.is_arrowed() {
+        return SIXTH;
+    }
+    let extent = |(sign, parentheses): (Accidental, bool)| {
+        let (above, below) = metrics.vertical_extent(sign.glyph_name());
+        if !parentheses {
+            return (above, below);
+        }
+        let (paren_above, paren_below) = metrics.vertical_extent("accidentalParensLeft");
+        (above.min(paren_above), below.max(paren_below))
+    };
+    // Two arrowheads tip to tip read as one sign without a gap between them.
+    const CLEARANCE: f32 = 0.1;
+    // A position is half a space.
+    let needed = 2.0 * (extent(upper).1 - extent(lower).0 + CLEARANCE);
+    SIXTH.max(needed.ceil() as i32)
 }
 
 /// Assigns every accidental of a measure a stacking column, rightmost first.
 ///
-/// Accidentals closer than a sixth apart would collide, so each one that
+/// Accidentals closer than a sixth apart would collide, further for some with
+/// an arrow (see [`column_distance`]), so each one that
 /// overlaps the previous is pushed one column further left. Two voices sounding
 /// together share that stack rather than each starting again at the rightmost
 /// column, which is what had them writing over each other. This is a
@@ -7449,7 +7484,8 @@ fn accidental_stacks(
             .map(|(_, voice, event, _, _)| extent(voice, event))
             .fold(0.0f32, f32::max);
 
-        let mut occupied: Vec<i32> = Vec::new();
+        // The lowest sign of each column so far, which the next has to clear.
+        let mut occupied: Vec<(i32, (Accidental, bool))> = Vec::new();
         let mut step = 0.0f32;
         for (item, (_, voice, event, note, position)) in group.iter().enumerate() {
             let accidental = |voice: &usize, event: &usize, note: &usize| {
@@ -7472,27 +7508,27 @@ fn accidental_stacks(
             if shared {
                 continue;
             }
+            let Event::Chord(chord) = &measure.voices[*voice].events[*event] else {
+                continue;
+            };
+            let Some(sign) = chord.notes[*note].accidental else {
+                continue;
+            };
+            let sign = (sign, chord.notes[*note].accidental_parentheses);
             let column = occupied
                 .iter()
-                .position(|last| (last - position).abs() >= 6)
+                .position(|(last, above)| {
+                    (last - position).abs() >= column_distance(metrics, *above, sign)
+                })
                 .unwrap_or(occupied.len());
             if column == occupied.len() {
-                occupied.push(*position);
+                occupied.push((*position, sign));
             } else {
-                occupied[column] = *position;
+                occupied[column] = (*position, sign);
             }
             stacks.columns[*voice][*event].push((*note, column));
-            if let Event::Chord(chord) = &measure.voices[*voice].events[*event]
-                && let Some(accidental) = chord.notes[*note].accidental
-            {
-                step = step.max(
-                    accidental_width(
-                        metrics,
-                        accidental.glyph_name(),
-                        chord.notes[*note].accidental_parentheses,
-                    ) + ACCIDENTAL_GAP,
-                );
-            }
+            step =
+                step.max(accidental_width(metrics, sign.0.glyph_name(), sign.1) + ACCIDENTAL_GAP);
         }
         for (_, voice, event, _, _) in group {
             stacks.grid[*voice][*event] = (occupied.len(), step);
@@ -11773,11 +11809,14 @@ fn emit_key_signature(
         marks.push(GlyphMark {
             role: MarkRole::KeySignature,
             glyph,
-            position: Point::new(*x, staff_top + staffpos::offset(position)),
+            position: Point::new(
+                *x + metrics.accidental_sides(glyph).0,
+                staff_top + staffpos::offset(position),
+            ),
             scale: 1.0,
             rotation: 0,
         });
-        *x += metrics.width(glyph) + 0.1;
+        *x += key_sign_advance(metrics, glyph);
     };
     if cancel {
         // Naturals for whatever the old signature had and the new one does not,
@@ -12662,6 +12701,8 @@ fn emit_chord(
             });
             glyph_x += metrics.width("accidentalParensLeft") * scale;
         }
+        let (left, right) = metrics.accidental_sides(glyph);
+        glyph_x += left * scale;
         marks.push(GlyphMark {
             role: MarkRole::Accidental,
             glyph,
@@ -12673,7 +12714,7 @@ fn emit_chord(
             marks.push(GlyphMark {
                 role: MarkRole::Accidental,
                 glyph: "accidentalParensRight",
-                position: Point::new(glyph_x + metrics.width(glyph) * scale, y),
+                position: Point::new(glyph_x + right * scale, y),
                 scale,
                 rotation: 0,
             });
@@ -13082,7 +13123,7 @@ fn emit_graces(
                     position: Point::new(
                         head_x
                             - ACCIDENTAL_GAP
-                            - metrics.width(accidental_glyph) * metrics.grace_scale,
+                            - metrics.accidental_sides(accidental_glyph).1 * metrics.grace_scale,
                         y,
                     ),
                     scale: metrics.grace_scale,

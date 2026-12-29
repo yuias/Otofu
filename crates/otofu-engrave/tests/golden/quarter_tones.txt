@@ -1,0 +1,365 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=14.271 right=111.429
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
+      measure 1 left=14.271 right=40.771
+        glyph Clef gClef x=15.271 y=14.429 scale=1.000
+        glyph TimeSignature timeSig5 x=19.089 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=23.211 y=14.929 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpStein x=22.335 y=14.929 scale=1.000
+        line Stem x1=24.350 y1=14.761 x2=24.350 y2=11.429 w=0.083
+        glyph Notehead noteheadBlack x=26.625 y=14.429 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesSharpStein x=25.197 y=14.429 scale=1.000
+        line Stem x1=27.764 y1=14.261 x2=27.764 y2=10.929 w=0.083
+        glyph Notehead noteheadBlack x=30.039 y=13.929 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatStein x=28.971 y=13.929 scale=1.000
+        line Stem x1=31.178 y1=13.761 x2=31.178 y2=10.429 w=0.083
+        glyph Notehead noteheadBlack x=33.643 y=13.429 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesFlatZimmermann x=31.619 y=13.429 scale=1.000
+        line Stem x1=33.685 y1=13.597 x2=33.685 y2=16.929 w=0.083
+        glyph Notehead noteheadBlack x=37.057 y=12.929 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpNaturalArrowUp x=36.049 y=12.929 scale=1.000
+        line Stem x1=37.099 y1=13.097 x2=37.099 y2=16.429 w=0.083
+        line Barline x1=40.677 y1=11.429 x2=40.677 y2=15.429 w=0.188
+      measure 2 left=40.771 right=60.300
+        glyph Notehead noteheadBlack x=42.931 y=13.929 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatNaturalArrowDown x=41.771 y=13.929 scale=1.000
+        line Stem x1=44.069 y1=13.761 x2=44.069 y2=10.429 w=0.083
+        glyph Notehead noteheadBlack x=46.345 y=12.929 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesSharpArrowUp x=45.085 y=12.929 scale=1.000
+        line Stem x1=46.386 y1=13.097 x2=46.386 y2=16.429 w=0.083
+        glyph Notehead noteheadBlack x=49.759 y=12.429 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpArrowDown x=48.603 y=12.429 scale=1.000
+        line Stem x1=49.800 y1=12.597 x2=49.800 y2=15.929 w=0.083
+        glyph Notehead noteheadBlack x=53.172 y=11.929 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatArrowUp x=52.020 y=11.929 scale=1.000
+        line Stem x1=53.214 y1=12.097 x2=53.214 y2=15.429 w=0.083
+        glyph Notehead noteheadBlack x=56.586 y=11.429 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesFlatArrowDown x=55.422 y=11.429 scale=1.000
+        line Stem x1=56.628 y1=11.597 x2=56.628 y2=14.929 w=0.083
+        line Barline x1=60.206 y1=11.429 x2=60.206 y2=15.429 w=0.188
+      measure 3 left=60.300 right=89.481
+        glyph Notehead noteheadBlack x=65.037 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=66.134 y=13.929 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatArrowUp x=63.885 y=13.929 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatNaturalArrowDown x=62.557 y=14.429 scale=1.000
+        line Stem x1=66.175 y1=14.261 x2=66.175 y2=10.429 w=0.083
+        glyph Notehead noteheadBlack x=70.250 y=13.929 scale=1.000
+        glyph Notehead noteheadBlack x=70.250 y=12.929 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpArrowDown x=69.094 y=12.929 scale=1.000
+        glyph Accidental accidentalSharp x=67.826 y=13.929 scale=1.000
+        line Stem x1=70.291 y1=13.097 x2=70.291 y2=17.429 w=0.083
+        glyph Notehead noteheadBlack x=75.246 y=14.929 scale=1.000
+        glyph Notehead noteheadBlack x=76.343 y=14.429 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpNaturalArrowUp x=74.238 y=14.429 scale=1.000
+        glyph Accidental accidentalDoubleSharp x=72.926 y=14.929 scale=1.000
+        line Stem x1=76.385 y1=14.761 x2=76.385 y2=10.929 w=0.083
+        glyph Notehead noteheadBlack x=81.547 y=12.929 scale=1.000
+        glyph Notehead noteheadBlack x=81.547 y=11.929 scale=1.000
+        glyph Accidental accidentalDoubleFlat x=79.735 y=11.929 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesSharpArrowUp x=78.475 y=12.929 scale=1.000
+        line Stem x1=81.589 y1=12.097 x2=81.589 y2=16.429 w=0.083
+        glyph Notehead noteheadBlack x=85.767 y=15.429 scale=1.000
+        glyph Notehead noteheadBlack x=85.767 y=14.429 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatNaturalArrowDown x=84.607 y=14.429 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesFlatArrowDown x=83.283 y=15.429 scale=1.000
+        line Stem x1=86.905 y1=15.261 x2=86.905 y2=10.929 w=0.083
+        line Barline x1=89.387 y1=11.429 x2=89.387 y2=15.429 w=0.188
+      measure 4 left=89.481 right=111.429
+        glyph Notehead noteheadBlack x=91.641 y=15.429 scale=1.000
+        glyph Notehead noteheadBlack x=91.641 y=13.929 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatNaturalArrowDown x=90.481 y=13.929 scale=1.000
+        line Stem x1=92.779 y1=15.261 x2=92.779 y2=10.429 w=0.083
+        glyph Notehead noteheadBlack x=95.055 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=95.055 y=13.429 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatNaturalArrowDown x=93.895 y=13.429 scale=1.000
+        line Stem x1=96.193 y1=14.261 x2=96.193 y2=9.929 w=0.083
+        glyph Notehead noteheadBlack x=99.275 y=14.929 scale=1.000
+        glyph Notehead noteheadBlack x=99.275 y=12.429 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpArrowDown x=98.119 y=12.429 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatArrowUp x=96.803 y=14.929 scale=1.000
+        line Stem x1=100.413 y1=14.761 x2=100.413 y2=8.929 w=0.083
+        glyph Notehead noteheadBlack x=103.495 y=15.929 scale=1.000
+        glyph Notehead noteheadBlack x=103.495 y=12.429 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesFlatArrowDown x=102.331 y=12.429 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesSharpArrowUp x=100.915 y=15.929 scale=1.000
+        line Stem x1=104.633 y1=15.761 x2=104.633 y2=8.929 w=0.083
+        glyph Notehead noteheadBlack x=107.715 y=14.929 scale=1.000
+        glyph Notehead noteheadBlack x=107.715 y=12.929 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatArrowUp x=106.563 y=12.929 scale=1.000
+        glyph Accidental accidentalSharp x=105.239 y=14.929 scale=1.000
+        line Stem x1=108.853 y1=14.761 x2=108.853 y2=9.429 w=0.083
+        line Barline x1=111.335 y1=11.429 x2=111.335 y2=15.429 w=0.188
+  system 1 left=8.571 right=111.429
+    text MeasureNumber "5" x=10.671 y=26.529 size=1.700 align=Start
+    staff part=0 index=0 top=28.429
+      line StaffLine x1=8.571 y1=28.429 x2=111.429 y2=28.429 w=0.125
+      line StaffLine x1=8.571 y1=29.429 x2=111.429 y2=29.429 w=0.125
+      line StaffLine x1=8.571 y1=30.429 x2=111.429 y2=30.429 w=0.125
+      line StaffLine x1=8.571 y1=31.429 x2=111.429 y2=31.429 w=0.125
+      line StaffLine x1=8.571 y1=32.429 x2=111.429 y2=32.429 w=0.125
+      measure 5 left=8.571 right=37.964
+        glyph Clef gClef x=9.571 y=31.429 scale=1.000
+        glyph Notehead noteheadBlack x=19.035 y=32.429 scale=1.000
+        glyph Notehead noteheadBlack x=19.035 y=31.429 scale=1.000
+        glyph Notehead noteheadBlack x=19.035 y=30.429 scale=1.000
+        glyph Notehead noteheadBlack x=19.035 y=29.429 scale=1.000
+        glyph Notehead noteheadBlack x=19.035 y=28.429 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpArrowDown x=17.879 y=28.429 scale=1.000
+        glyph Accidental accidentalSharp x=16.559 y=29.429 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatArrowUp x=15.243 y=30.429 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatNaturalArrowDown x=13.915 y=31.429 scale=1.000
+        glyph Accidental accidentalFlat x=17.971 y=32.429 scale=1.000
+        line Stem x1=19.077 y1=28.597 x2=19.077 y2=35.929 w=0.083
+        glyph Notehead noteheadBlack x=23.255 y=31.929 scale=1.000
+        glyph Notehead noteheadBlack x=23.255 y=27.429 scale=1.000
+        line LedgerLine x1=23.005 y1=27.429 x2=24.685 y2=27.429 w=0.188
+        glyph Accidental accidentalQuarterToneSharpArrowDown x=22.099 y=27.429 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatArrowUp x=20.783 y=31.929 scale=1.000
+        line Stem x1=23.297 y1=27.597 x2=23.297 y2=35.429 w=0.083
+        glyph Notehead noteheadBlack x=27.475 y=32.429 scale=1.000
+        glyph Notehead noteheadBlack x=27.475 y=29.929 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpArrowDown x=26.319 y=29.929 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatArrowUp x=25.003 y=32.429 scale=1.000
+        line Stem x1=28.614 y1=32.261 x2=28.614 y2=26.429 w=0.083
+        glyph Notehead noteheadBlack x=30.872 y=33.429 scale=1.000
+        glyph Notehead noteheadBlack x=30.872 y=30.429 scale=1.000
+        glyph Notehead noteheadBlack x=30.872 y=27.429 scale=1.000
+        line LedgerLine x1=30.622 y1=33.429 x2=32.302 y2=33.429 w=0.188
+        line LedgerLine x1=30.622 y1=27.429 x2=32.302 y2=27.429 w=0.188
+        glyph Accidental accidentalDoubleFlat x=29.060 y=27.429 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpArrowDown x=29.716 y=30.429 scale=1.000
+        glyph Accidental accidentalDoubleSharp x=29.712 y=33.429 scale=1.000
+        line Stem x1=30.913 y1=27.597 x2=30.913 y2=36.929 w=0.083
+        glyph Rest restQuarter x=34.268 y=30.429 scale=1.000
+        line Barline x1=37.870 y1=28.429 x2=37.870 y2=32.429 w=0.188
+      measure 6 left=37.964 right=62.058
+        glyph Notehead noteheadBlack x=40.232 y=26.429 scale=1.000
+        line LedgerLine x1=39.982 y1=27.429 x2=41.662 y2=27.429 w=0.188
+        line LedgerLine x1=39.982 y1=26.429 x2=41.662 y2=26.429 w=0.188
+        glyph Accidental accidentalQuarterToneSharpArrowDown x=39.076 y=26.429 scale=1.000
+        line Stem x1=40.274 y1=26.597 x2=40.274 y2=30.429 w=0.083
+        glyph Notehead noteheadBlack x=43.628 y=34.429 scale=1.000
+        line LedgerLine x1=43.378 y1=33.429 x2=45.058 y2=33.429 w=0.188
+        line LedgerLine x1=43.378 y1=34.429 x2=45.058 y2=34.429 w=0.188
+        glyph Accidental accidentalQuarterToneFlatArrowUp x=42.476 y=34.429 scale=1.000
+        line Stem x1=44.766 y1=34.261 x2=44.766 y2=30.429 w=0.083
+        glyph Notehead noteheadBlack x=47.848 y=27.429 scale=1.000
+        glyph Notehead noteheadBlack x=48.945 y=26.929 scale=1.000
+        line LedgerLine x1=47.598 y1=27.429 x2=50.375 y2=27.429 w=0.188
+        glyph Accidental accidentalQuarterToneFlatArrowUp x=46.696 y=26.929 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatNaturalArrowDown x=45.368 y=27.429 scale=1.000
+        line Stem x1=48.986 y1=27.097 x2=48.986 y2=30.929 w=0.083
+        glyph Notehead noteheadBlack x=54.141 y=35.429 scale=1.000
+        glyph Notehead noteheadBlack x=54.141 y=34.429 scale=1.000
+        line LedgerLine x1=53.891 y1=33.429 x2=55.571 y2=33.429 w=0.188
+        line LedgerLine x1=53.891 y1=34.429 x2=55.571 y2=34.429 w=0.188
+        line LedgerLine x1=53.891 y1=35.429 x2=55.571 y2=35.429 w=0.188
+        glyph Accidental accidentalQuarterToneFlatNaturalArrowDown x=52.981 y=34.429 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesSharpArrowUp x=51.621 y=35.429 scale=1.000
+        line Stem x1=55.280 y1=35.261 x2=55.280 y2=30.429 w=0.083
+        glyph Notehead noteheadBlack x=58.361 y=26.429 scale=1.000
+        glyph Notehead noteheadBlack x=58.361 y=25.429 scale=1.000
+        line LedgerLine x1=58.111 y1=27.429 x2=59.791 y2=27.429 w=0.188
+        line LedgerLine x1=58.111 y1=26.429 x2=59.791 y2=26.429 w=0.188
+        line LedgerLine x1=58.111 y1=25.429 x2=59.791 y2=25.429 w=0.188
+        glyph Accidental accidentalQuarterToneSharpNaturalArrowUp x=57.353 y=25.429 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesFlatArrowDown x=55.877 y=26.429 scale=1.000
+        line Stem x1=58.403 y1=25.597 x2=58.403 y2=30.429 w=0.083
+        line Barline x1=61.964 y1=28.429 x2=61.964 y2=32.429 w=0.188
+      measure 7 left=62.058 right=93.148
+        glyph Notehead noteheadBlack x=65.426 y=29.929 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatNaturalArrowDown x=63.058 y=30.429 scale=0.600
+        glyph Notehead noteheadBlack x=63.818 y=30.429 scale=0.600
+        line Stem x1=64.501 y1=30.429 x2=64.501 y2=28.329 w=0.050
+        glyph Flag flag8thUp x=64.476 y=28.329 scale=0.600
+        path Slur fill M64.501,27.829 C65.361,27.842 65.736,28.275 65.626,29.129 C65.547,28.439 65.172,28.006 64.501,27.829 Z
+        line Stem x1=65.467 y1=30.097 x2=65.467 y2=33.429 w=0.083
+        glyph Notehead noteheadBlack x=72.544 y=31.429 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesSharpArrowUp x=71.284 y=31.429 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatArrowUp x=67.662 y=31.929 scale=0.600
+        glyph Notehead noteheadBlack x=68.418 y=31.929 scale=0.600
+        line Stem x1=69.101 y1=31.929 x2=69.101 y2=28.829 w=0.050
+        glyph Notehead noteheadBlack x=69.676 y=30.929 scale=0.600
+        line Stem x1=70.359 y1=30.929 x2=70.359 y2=28.829 w=0.050
+        line Beam x1=69.076 y1=28.979 x2=70.384 y2=28.979 w=0.300
+        line Beam x1=69.076 y1=29.429 x2=70.384 y2=29.429 w=0.300
+        path Slur fill M68.772,32.429 C70.346,34.082 71.800,33.982 73.134,32.129 C71.783,33.733 70.329,33.833 68.772,32.429 Z
+        line Stem x1=73.682 y1=31.261 x2=73.682 y2=27.929 w=0.083
+        glyph Notehead noteheadBlack x=76.807 y=32.429 scale=0.750
+        glyph Notehead noteheadBlack x=76.807 y=30.429 scale=0.750
+        glyph Accidental accidentalQuarterToneSharpArrowDown x=75.900 y=30.429 scale=0.750
+        glyph Accidental accidentalQuarterToneFlatNaturalArrowDown x=74.629 y=32.429 scale=0.750
+        line Stem x1=77.661 y1=32.303 x2=77.661 y2=27.804 w=0.062
+        glyph Notehead noteheadBlack x=80.528 y=30.929 scale=1.000
+        glyph Accidental accidentalParensLeft x=78.240 y=30.929 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatNaturalArrowDown x=78.804 y=30.929 scale=1.000
+        glyph Accidental accidentalParensRight x=79.804 y=30.929 scale=1.000
+        line Stem x1=81.666 y1=30.761 x2=81.666 y2=27.429 w=0.083
+        glyph Notehead noteheadBlack x=89.452 y=32.429 scale=1.000
+        glyph Notehead noteheadBlack x=89.452 y=31.429 scale=1.000
+        glyph Notehead noteheadBlack x=89.452 y=29.929 scale=1.000
+        glyph Accidental accidentalParensLeft x=87.064 y=29.929 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesSharpArrowUp x=87.628 y=29.929 scale=1.000
+        glyph Accidental accidentalParensRight x=88.728 y=29.929 scale=1.000
+        glyph Accidental accidentalParensLeft x=84.764 y=31.429 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpNaturalArrowUp x=85.432 y=31.429 scale=1.000
+        glyph Accidental accidentalParensRight x=86.280 y=31.429 scale=1.000
+        glyph Accidental accidentalParensLeft x=82.108 y=32.429 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesFlatArrowDown x=82.828 y=32.429 scale=1.000
+        glyph Accidental accidentalParensRight x=83.832 y=32.429 scale=1.000
+        line Stem x1=90.590 y1=32.261 x2=90.590 y2=26.429 w=0.083
+        line Barline x1=93.054 y1=28.429 x2=93.054 y2=32.429 w=0.188
+      measure 8 left=93.148 right=111.429
+        glyph Notehead noteheadBlack x=94.148 y=31.429 scale=1.000
+        line Stem x1=95.286 y1=31.261 x2=95.286 y2=27.929 w=0.083
+        glyph Ornament ornamentTrill x=93.696 y=27.389 scale=1.000
+        glyph Ornament accidentalQuarterToneFlatNaturalArrowDown x=94.533 y=24.325 scale=0.600
+        glyph Notehead noteheadBlack x=97.544 y=29.929 scale=1.000
+        line Stem x1=97.586 y1=30.097 x2=97.586 y2=33.429 w=0.083
+        glyph Ornament ornamentTrill x=97.092 y=27.889 scale=1.000
+        glyph Ornament accidentalQuarterToneFlatArrowUp x=97.836 y=25.704 scale=0.600
+        glyph Notehead noteheadBlack x=100.940 y=28.929 scale=1.000
+        line Stem x1=100.982 y1=29.097 x2=100.982 y2=32.429 w=0.083
+        glyph Ornament ornamentTrill x=100.488 y=27.889 scale=1.000
+        glyph Ornament accidentalQuarterToneSharpArrowDown x=101.231 y=24.847 scale=0.600
+        glyph Notehead noteheadBlack x=104.336 y=30.929 scale=1.000
+        line Stem x1=105.475 y1=30.761 x2=105.475 y2=27.429 w=0.083
+        glyph Ornament accidentalThreeQuarterTonesFlatArrowDown x=104.625 y=25.925 scale=0.600
+        glyph Ornament ornamentTurn x=104.006 y=24.665 scale=1.000
+        glyph Ornament accidentalThreeQuarterTonesSharpArrowUp x=104.627 y=22.760 scale=0.600
+        glyph Notehead noteheadBlack x=107.732 y=30.429 scale=1.000
+        line Stem x1=107.774 y1=30.597 x2=107.774 y2=33.929 w=0.083
+        glyph Ornament accidentalThreeQuarterTonesFlatZimmermann x=107.763 y=27.509 scale=0.600
+        glyph Ornament ornamentTurn x=107.402 y=26.255 scale=1.000
+        glyph Ornament accidentalQuarterToneSharpStein x=108.108 y=24.336 scale=0.600
+        line Barline x1=111.335 y1=28.429 x2=111.335 y2=32.429 w=0.188
+  system 2 left=8.571 right=101.957
+    text MeasureNumber "9" x=10.671 y=43.529 size=1.700 align=Start
+    staff part=0 index=0 top=45.429
+      line StaffLine x1=8.571 y1=45.429 x2=111.429 y2=45.429 w=0.125
+      line StaffLine x1=8.571 y1=46.429 x2=111.429 y2=46.429 w=0.125
+      line StaffLine x1=8.571 y1=47.429 x2=111.429 y2=47.429 w=0.125
+      line StaffLine x1=8.571 y1=48.429 x2=111.429 y2=48.429 w=0.125
+      line StaffLine x1=8.571 y1=49.429 x2=111.429 y2=49.429 w=0.125
+      measure 9 left=8.571 right=30.011
+        glyph Clef gClef x=9.571 y=48.429 scale=1.000
+        glyph Notehead noteheadBlack x=13.755 y=47.429 scale=1.000
+        glyph AugmentationDot augmentationDot x=15.235 y=46.929 scale=1.000
+        line Stem x1=13.797 y1=47.597 x2=13.797 y2=50.929 w=0.083
+        glyph Notehead noteheadBlack x=17.486 y=47.429 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpNaturalArrowUp x=16.478 y=47.429 scale=1.000
+        line Stem x1=17.528 y1=47.597 x2=17.528 y2=50.929 w=0.083
+        glyph Flag flag8thDown x=17.486 y=51.061 scale=1.000
+        glyph Notehead noteheadBlack x=19.227 y=48.429 scale=1.000
+        glyph AugmentationDot augmentationDot x=20.707 y=47.929 scale=1.000
+        glyph Notehead noteheadBlack x=19.227 y=46.429 scale=1.000
+        glyph AugmentationDot augmentationDot x=20.707 y=45.929 scale=1.000
+        line Stem x1=19.268 y1=46.597 x2=19.268 y2=51.929 w=0.083
+        glyph Notehead noteheadBlack x=24.447 y=48.429 scale=1.000
+        glyph Notehead noteheadBlack x=24.447 y=47.429 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpArrowDown x=23.291 y=47.429 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesFlatArrowDown x=21.963 y=48.429 scale=1.000
+        line Stem x1=25.585 y1=48.261 x2=25.585 y2=43.929 w=0.083
+        glyph Flag flag8thUp x=25.543 y=43.889 scale=1.000
+        glyph Rest restQuarter x=26.895 y=47.429 scale=1.000
+        line Barline x1=29.917 y1=45.429 x2=29.917 y2=49.429 w=0.188
+      measure 10 left=30.011 right=52.768
+        glyph Notehead noteheadBlack x=32.079 y=47.429 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatStein x=31.011 y=47.429 scale=1.000
+        line Stem x1=32.121 y1=47.597 x2=32.121 y2=50.929 w=0.083
+        glyph Clef fClef x=33.659 y=46.429 scale=0.750
+        glyph Notehead noteheadBlack x=37.531 y=46.929 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatArrowUp x=36.379 y=46.929 scale=1.000
+        line Stem x1=37.573 y1=47.097 x2=37.573 y2=50.429 w=0.083
+        glyph Notehead noteheadBlack x=40.347 y=47.929 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpNaturalArrowUp x=39.339 y=47.929 scale=1.000
+        line Stem x1=41.485 y1=47.761 x2=41.485 y2=44.429 w=0.083
+        glyph Notehead noteheadBlack x=44.463 y=47.429 scale=1.000
+        glyph Notehead noteheadBlack x=44.463 y=46.429 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpArrowDown x=43.307 y=46.429 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatNaturalArrowDown x=42.035 y=47.429 scale=1.000
+        line Stem x1=44.505 y1=46.597 x2=44.505 y2=50.929 w=0.083
+        glyph Rest restQuarter x=47.279 y=47.429 scale=1.000
+        glyph Clef gClef x=50.207 y=48.429 scale=0.750
+        line Barline x1=52.674 y1=45.429 x2=52.674 y2=49.429 w=0.188
+      measure 11 left=52.768 right=79.898
+        glyph Notehead noteheadBlack x=55.992 y=46.929 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpNaturalArrowUp x=54.984 y=46.929 scale=1.000
+        line Stem x1=57.130 y1=46.761 x2=57.130 y2=43.429 w=0.083
+        glyph Notehead noteheadBlack x=60.212 y=45.929 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpArrowDown x=59.056 y=45.929 scale=1.000
+        line Stem x1=61.350 y1=45.761 x2=61.350 y2=42.429 w=0.083
+        glyph Notehead noteheadBlack x=64.432 y=46.429 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatArrowUp x=63.279 y=46.429 scale=1.000
+        line Stem x1=65.570 y1=46.261 x2=65.570 y2=42.929 w=0.083
+        glyph Notehead noteheadBlack x=68.268 y=44.929 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatNaturalArrowDown x=67.108 y=44.929 scale=1.000
+        line Stem x1=69.407 y1=44.761 x2=69.407 y2=41.429 w=0.083
+        glyph Notehead noteheadBlack x=76.225 y=47.429 scale=1.000
+        glyph Notehead noteheadBlack x=76.225 y=46.429 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatNaturalArrowDown x=73.968 y=46.429 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpArrowDown x=72.652 y=47.429 scale=1.000
+        line Stem x1=77.363 y1=47.261 x2=77.363 y2=42.929 w=0.083
+        glyph Notehead noteheadBlack x=55.992 y=46.929 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpStein x=54.004 y=46.929 scale=1.000
+        line Stem x1=56.033 y1=47.097 x2=56.033 y2=50.429 w=0.083
+        glyph Notehead noteheadBlack x=60.212 y=47.929 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesFlatArrowDown x=57.728 y=47.929 scale=1.000
+        line Stem x1=60.253 y1=48.097 x2=60.253 y2=51.429 w=0.083
+        glyph Notehead noteheadBlack x=65.528 y=46.929 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpArrowDown x=61.955 y=46.929 scale=1.000
+        line Stem x1=65.570 y1=47.097 x2=65.570 y2=50.429 w=0.083
+        glyph Notehead noteheadBlack x=68.268 y=49.429 scale=1.000
+        glyph Accidental accidentalQuarterToneSharpNaturalArrowUp x=67.260 y=49.429 scale=1.000
+        line Stem x1=68.310 y1=49.597 x2=68.310 y2=52.929 w=0.083
+        glyph Notehead noteheadBlack x=76.225 y=48.429 scale=1.000
+        glyph Notehead noteheadBlack x=77.322 y=47.929 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesSharpArrowUp x=71.228 y=47.929 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatArrowUp x=70.016 y=48.429 scale=1.000
+        line Stem x1=77.363 y1=48.097 x2=77.363 y2=51.929 w=0.083
+        line Barline x1=79.805 y1=45.429 x2=79.805 y2=49.429 w=0.188
+      measure 12 left=79.898 right=101.957
+        glyph KeySignature accidentalQuarterToneSharpStein x=80.898 y=45.429 scale=1.000
+        glyph KeySignature accidentalThreeQuarterTonesSharpStein x=81.714 y=46.929 scale=1.000
+        glyph KeySignature accidentalQuarterToneSharpNaturalArrowUp x=83.186 y=44.929 scale=1.000
+        glyph KeySignature accidentalThreeQuarterTonesSharpArrowUp x=84.134 y=46.429 scale=1.000
+        glyph KeySignature accidentalQuarterToneSharpArrowDown x=85.446 y=47.929 scale=1.000
+        glyph KeySignature accidentalQuarterToneFlatStein x=86.542 y=47.429 scale=1.000
+        glyph KeySignature accidentalQuarterToneFlatNaturalArrowDown x=87.550 y=45.929 scale=1.000
+        glyph Notehead noteheadBlack x=91.470 y=48.429 scale=1.000
+        glyph Accidental accidentalThreeQuarterTonesFlatArrowDown x=90.306 y=48.429 scale=1.000
+        line Stem x1=92.609 y1=48.261 x2=92.609 y2=44.929 w=0.083
+        glyph Notehead noteheadWhole x=94.286 y=47.429 scale=1.000
+        line Barline x1=101.863 y1=45.429 x2=101.863 y2=49.429 w=0.188
+        glyph KeySignature accidentalNatural x=102.957 y=45.429 scale=1.000
+        glyph KeySignature accidentalNatural x=103.729 y=46.929 scale=1.000
+        glyph KeySignature accidentalNatural x=104.501 y=44.929 scale=1.000
+        glyph KeySignature accidentalNatural x=105.273 y=46.429 scale=1.000
+        glyph KeySignature accidentalQuarterToneFlatArrowUp x=106.613 y=47.429 scale=1.000
+        glyph KeySignature accidentalThreeQuarterTonesFlatArrowDown x=107.861 y=45.929 scale=1.000
+        glyph KeySignature accidentalThreeQuarterTonesFlatZimmermann x=108.965 y=47.929 scale=1.000
+  system 3 left=8.571 right=111.429
+    text MeasureNumber "13" x=10.671 y=60.529 size=1.700 align=Start
+    staff part=0 index=0 top=62.429
+      line StaffLine x1=8.571 y1=62.429 x2=111.429 y2=62.429 w=0.125
+      line StaffLine x1=8.571 y1=63.429 x2=111.429 y2=63.429 w=0.125
+      line StaffLine x1=8.571 y1=64.429 x2=111.429 y2=64.429 w=0.125
+      line StaffLine x1=8.571 y1=65.429 x2=111.429 y2=65.429 w=0.125
+      line StaffLine x1=8.571 y1=66.429 x2=111.429 y2=66.429 w=0.125
+      measure 13 left=8.571 right=111.429
+        glyph Clef gClef x=9.571 y=65.429 scale=1.000
+        glyph KeySignature accidentalQuarterToneFlatArrowUp x=13.423 y=64.429 scale=1.000
+        glyph KeySignature accidentalThreeQuarterTonesFlatArrowDown x=14.671 y=62.929 scale=1.000
+        glyph KeySignature accidentalThreeQuarterTonesFlatZimmermann x=15.775 y=64.929 scale=1.000
+        glyph Notehead noteheadBlack x=20.399 y=65.929 scale=1.000
+        glyph Accidental accidentalQuarterToneFlatNaturalArrowDown x=19.239 y=65.929 scale=1.000
+        line Stem x1=21.538 y1=65.761 x2=21.538 y2=62.429 w=0.083
+        glyph Notehead noteheadWhole x=45.262 y=64.429 scale=1.000
+        line Barline x1=110.435 y1=62.429 x2=110.435 y2=66.429 w=0.188
+        line Barline x1=111.179 y1=62.429 x2=111.179 y2=66.429 w=0.500
