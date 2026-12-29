@@ -3902,6 +3902,16 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
                             if !attributes.key_hidden && *key != drawn {
                                 next.previous_key = drawn.clone();
                                 next.key_changed = true;
+                            } else if !attributes.key_hidden
+                                && current.clef.is_percussion()
+                                && !next.clef.is_percussion()
+                                && !key.is_open()
+                            {
+                                // Drums are read in no key, so the staff shows
+                                // the one it comes back to, though it is the
+                                // one last drawn. Nothing is there to cancel.
+                                next.previous_key = Key::C_MAJOR;
+                                next.key_changed = true;
                             }
                             next.key = key.clone();
                         }
@@ -24490,6 +24500,37 @@ mod tests {
         };
         let system = &layout.pages[0].systems[0];
         assert_eq!(announced(system, 1), ["timeSig3", "timeSig4"]);
+    }
+
+    #[test]
+    fn a_staff_back_from_drums_shows_its_key_again() {
+        // In `fifths` but for a bar of drums, which are read in no key.
+        let shown = |fifths: i8| {
+            let score = signature_score(1, |_, index, measure| {
+                measure.system_break = None;
+                let (clef, key) = match index {
+                    1 => (Clef::PERCUSSION, Key::C_MAJOR),
+                    _ => (Clef::BASS, Key::Fifths(fifths)),
+                };
+                if index < 3 {
+                    measure.attributes.clef = Some(clef);
+                    measure.attributes.key = Some(key);
+                    measure.attributes.key_hidden = index == 1;
+                }
+            });
+            let layout = engrave_signatures(&score, &EngraveOptions::default())?;
+            let bars = &layout.pages[0].systems[0].staves[0].measures;
+            let signs = signature_glyphs(&bars[2]);
+            Some(
+                signs
+                    .filter(|glyph| glyph.role == MarkRole::KeySignature)
+                    .count(),
+            )
+        };
+        let Some(flats) = shown(-2) else { return };
+        // Two flats, and no naturals before them.
+        assert_eq!(flats, 2);
+        assert_eq!(shown(0), Some(0));
     }
 
     #[test]
