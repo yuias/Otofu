@@ -37,8 +37,8 @@ use otofu_model::{
     Fermata, Fingering, Grace, Id, Instrument, InstrumentSwitch, Key, Located, Measure,
     MeasureAttributes, NameLanguage, Note, NotePlacement, NoteValue, NoteheadShape, Ornament,
     OrnamentKind, Part, PartLabel, Pitch, QuarterForm, Rest, RollDirection, Score, ScoreInfo,
-    SlideLength, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo,
-    TupletRatio, VoiceRef, read_bar_through,
+    SlideLength, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol,
+    Tremolo, TupletRatio, VoiceRef, read_bar_through,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -249,6 +249,10 @@ pub struct NewDocument {
     pub fifths: i8,
     /// The time signature, as it is printed: four over four is `[4, 4]`.
     pub time: (u8, u8),
+    /// The sign printed in place of the numbers. Only the one that stands for
+    /// `time` is taken.
+    #[serde(default)]
+    pub symbol: TimeSymbol,
     pub measures: u32,
     pub page: PageSize,
 }
@@ -260,6 +264,7 @@ impl Default for NewDocument {
             names: NameLanguage::English,
             fifths: 0,
             time: (4, 4),
+            symbol: TimeSymbol::Numeric,
             measures: 8,
             page: PageSize::A4,
         }
@@ -272,10 +277,14 @@ impl NewDocument {
         // The parts are put in under a plain staff, from which each reads the
         // key and the bar lines as its own, also where the first is a drum or
         // transposes. That staff then goes.
+        let (beats, unit) = (self.time.0.max(1), self.time.1.max(1));
+        let symbol = TimeSymbol::standing_for(beats, unit)
+            .filter(|&sign| sign == self.symbol)
+            .unwrap_or_default();
         let mut score = Score::blank(&Blank {
             clefs: vec![Clef::TREBLE],
             key: Key::Fifths(self.fifths),
-            time: TimeSignature::new(self.time.0.max(1), self.time.1.max(1)),
+            time: TimeSignature::new(beats, unit).with_symbol(symbol),
             measures: self.measures,
         });
         let piano = [Instrument::Piano];

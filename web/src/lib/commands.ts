@@ -612,6 +612,8 @@ export type NewDocument = {
   names: NameLanguage;
   fifths: number;
   time: [number, number];
+  /// The sign printed in place of the numbers, where it stands for `time`.
+  symbol: TimeSymbol;
   measures: number;
   page: { width_mm: number; height_mm: number };
 };

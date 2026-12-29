@@ -7,7 +7,7 @@ use eframe::egui::{
     vec2,
 };
 use otofu_drawlist::PageSize;
-use otofu_model::{Ensemble, Instrument, NameLanguage, instrument::placed};
+use otofu_model::{Ensemble, Instrument, NameLanguage, TimeSymbol, instrument::placed};
 use otofu_session::NewDocument;
 
 use crate::{
@@ -116,6 +116,8 @@ pub struct Wanted {
     pub fifths: i8,
     pub beats: String,
     pub unit: String,
+    /// Whether to draw C or its struck form, where one stands for the metre.
+    pub abbreviate: bool,
     pub measures: String,
     /// An index into [`PAPERS`].
     pub paper: usize,
@@ -142,6 +144,7 @@ impl Default for Wanted {
             fifths: 0,
             beats: "4".to_owned(),
             unit: "4".to_owned(),
+            abbreviate: false,
             measures: "8".to_owned(),
             paper: 0,
             landscape: false,
@@ -219,6 +222,20 @@ impl Wanted {
         self.reveal_marked = true;
     }
 
+    /// The metre the typed numbers make.
+    fn metre(&self) -> (u8, u8) {
+        (
+            clamp(&self.beats, 1.0, 32.0) as u8,
+            clamp(&self.unit, 1.0, 64.0) as u8,
+        )
+    }
+
+    /// The sign that stands for the metre, where one does.
+    fn sign(&self) -> Option<TimeSymbol> {
+        let (beats, unit) = self.metre();
+        TimeSymbol::standing_for(beats, unit)
+    }
+
     /// The score these choices ask for.
     pub fn settings(&self) -> NewDocument {
         let (_, width, height) = PAPERS[self.paper];
@@ -227,10 +244,8 @@ impl Wanted {
             instruments: self.instruments.clone(),
             names: self.names.language(),
             fifths: self.fifths,
-            time: (
-                clamp(&self.beats, 1.0, 32.0) as u8,
-                clamp(&self.unit, 1.0, 64.0) as u8,
-            ),
+            time: self.metre(),
+            symbol: self.sign().filter(|_| self.abbreviate).unwrap_or_default(),
             measures: clamp(&self.measures, 1.0, 999.0) as u32,
             page: if self.landscape {
                 page.landscape()
@@ -552,6 +567,50 @@ fn turn(ui: &mut Ui, wanted: &mut Wanted, landscape: bool) {
     }
 }
 
+/// The button that puts C or its struck form in place of the numbers. Off where
+/// neither stands for the metre, with the choice kept for when one does again.
+fn abbreviate(ui: &mut Ui, wanted: &mut Wanted) {
+    let p = palette_of(ui);
+    let name = tr(Msg::TimeAbbreviate);
+    let sign = wanted.sign();
+    let applies = sign.is_some();
+    let on = applies && wanted.abbreviate;
+    let sense = if applies {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), sense);
+    response.widget_info(|| WidgetInfo::selected(Role::Button, applies, on, name));
+    if on {
+        ui.painter().rect_filled(rect, 10, p.accent_soft);
+    }
+    if response.has_focus() {
+        ui.painter()
+            .rect_stroke(rect, 10, Stroke::new(1.5, p.accent), StrokeKind::Inside);
+    }
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        if sign == Some(TimeSymbol::Cut) {
+            "¢"
+        } else {
+            "C"
+        },
+        style::semibold(15.0),
+        match (applies, on) {
+            (false, _) => p.faint,
+            (true, false) => p.muted,
+            (true, true) => p.accent_strong,
+        },
+    );
+    // Enter would also create the score.
+    keep_enter(ui, &response);
+    if on_hover_tip(response, name, &[]).clicked() {
+        wanted.abbreviate = !on;
+    }
+}
+
 /// Shows the dialog over the window until it is answered.
 pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
     let text = SheetText {
@@ -640,10 +699,11 @@ pub fn show(ctx: &egui::Context, wanted: &mut Wanted) -> Option<Outcome> {
                 well(ui, time, tr(Msg::NewTime), |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        let field = (time - 28.0 - 12.0 - 7.0) / 2.0;
+                        let field = (time - 28.0 - 18.0 - 7.0 - 32.0) / 2.0;
                         text_field(ui, &mut wanted.beats, tr(Msg::NewBeats), field);
                         ui.label(RichText::new("/").color(p.muted));
                         text_field(ui, &mut wanted.unit, tr(Msg::NewUnit), field);
+                        abbreviate(ui, wanted);
                     });
                 });
                 well(ui, measures, tr(Msg::NewMeasures), |ui| {

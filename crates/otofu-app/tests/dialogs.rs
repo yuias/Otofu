@@ -232,6 +232,7 @@ fn new_score_clamps_and_builds_the_document() {
         names: NameLanguage::English,
         fifths: -3,
         time: (32, 8),
+        symbol: TimeSymbol::Numeric,
         measures: 12,
         page: NewDocument::default().page.landscape(),
     };
@@ -640,6 +641,89 @@ fn new_score_is_made_by_keyboard_alone() {
     // Escape leaves from the search field too.
     click(&mut harness, Role::TextInput, tr(Msg::PartsSearch));
     type_text(&mut harness, "tu");
+    press(&mut harness, Key::Escape);
+    assert!(!harness.state().dialog_open());
+}
+
+#[test]
+fn new_score_offers_c_for_the_metres_it_stands_for() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    open(&mut harness, Action::New);
+    // Whether the button takes a click, and whether it is on.
+    let button = |harness: &Harness<'_, App>| {
+        let node = harness.get_by_role_and_label(Role::Button, tr(Msg::TimeAbbreviate));
+        let node = node.accesskit_node();
+        (!node.is_disabled(), node.toggled() == Some(Toggled::True))
+    };
+    let focused = |harness: &Harness<'_, App>| {
+        harness
+            .get_by_role_and_label(Role::Button, tr(Msg::TimeAbbreviate))
+            .is_focused()
+    };
+    let time = |harness: &Harness<'_, App>| {
+        let score = harness.state().editor.doc().session().score();
+        score.parts[0].staves[0].measures[0].attributes.time.clone()
+    };
+    let numbers = |harness: &mut Harness<'_, App>, beats: &str, unit: &str| {
+        type_into(harness, tr(Msg::NewBeats), beats);
+        type_into(harness, tr(Msg::NewUnit), unit);
+    };
+
+    assert_eq!(button(&harness), (true, false));
+    // Tab goes from the unit to the button and on to the measures.
+    field(&harness, tr(Msg::NewUnit)).click();
+    harness.run();
+    press(&mut harness, Key::Tab);
+    assert!(focused(&harness));
+    // Enter turns it on and creates nothing.
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().dialog_open());
+    assert_eq!(button(&harness), (true, true));
+    press(&mut harness, Key::Tab);
+    assert!(field(&harness, tr(Msg::NewMeasures)).is_focused());
+
+    // For another metre it is off and no stop for Tab, and the choice is kept.
+    numbers(&mut harness, "3", "4");
+    assert_eq!(button(&harness), (false, false));
+    press(&mut harness, Key::Tab);
+    assert!(!focused(&harness));
+    field(&harness, tr(Msg::NewUnit)).click();
+    harness.run();
+    press(&mut harness, Key::Tab);
+    assert!(field(&harness, tr(Msg::NewMeasures)).is_focused());
+    numbers(&mut harness, "2", "2");
+    assert_eq!(button(&harness), (true, true));
+    click(&mut harness, Role::Button, tr(Msg::NewCreate));
+    assert_eq!(
+        time(&harness),
+        Some(TimeSignature::new(2, 2).with_symbol(TimeSymbol::Cut))
+    );
+
+    // It opens as it was left, and another metre keeps its numbers.
+    open(&mut harness, Action::New);
+    assert_eq!(button(&harness), (true, true));
+    numbers(&mut harness, "3", "4");
+    click(&mut harness, Role::Button, tr(Msg::NewCreate));
+    assert_eq!(time(&harness), Some(TimeSignature::new(3, 4)));
+
+    open(&mut harness, Action::New);
+    numbers(&mut harness, "4", "4");
+    assert_eq!(button(&harness), (true, true));
+    click(&mut harness, Role::Button, tr(Msg::NewCreate));
+    assert_eq!(
+        time(&harness),
+        Some(TimeSignature::new(4, 4).with_symbol(TimeSymbol::Common))
+    );
+
+    // Turned off by a click, and Escape leaves from it.
+    open(&mut harness, Action::New);
+    click(&mut harness, Role::Button, tr(Msg::TimeAbbreviate));
+    assert_eq!(button(&harness), (true, false));
+    harness
+        .get_by_role_and_label(Role::Button, tr(Msg::TimeAbbreviate))
+        .focus();
+    harness.run();
     press(&mut harness, Key::Escape);
     assert!(!harness.state().dialog_open());
 }

@@ -5,7 +5,7 @@
 //! pinned here rather than in a browser.
 
 use otofu_document::Document;
-use otofu_drawlist::{Page, Point};
+use otofu_drawlist::{DrawItem, Page, Point};
 use otofu_engrave::hit::Target;
 use otofu_engrave::layout::Source;
 use otofu_engrave::{EngraveOptions, Layout};
@@ -451,10 +451,17 @@ fn what_a_new_document_asks_for_crosses_both_ways() {
     let json = serde_json::to_string(&settings).expect("writable");
     assert_eq!(
         json,
-        r#"{"instruments":["Piano"],"names":"English","fifths":0,"time":[4,4],"measures":8,"page":{"width_mm":210.0,"height_mm":297.0}}"#
+        r#"{"instruments":["Piano"],"names":"English","fifths":0,"time":[4,4],"symbol":"Numeric","measures":8,"page":{"width_mm":210.0,"height_mm":297.0}}"#
     );
     assert_eq!(
         serde_json::from_str::<NewDocument>(&json).expect("readable"),
+        settings
+    );
+    // A caller that names no sign gets the numbers.
+    let unsigned = json.replace(r#""symbol":"Numeric","#, "");
+    assert_ne!(unsigned, json);
+    assert_eq!(
+        serde_json::from_str::<NewDocument>(&unsigned).expect("readable"),
         settings
     );
 }
@@ -478,6 +485,52 @@ fn a_new_document_is_one_the_engine_will_open() {
     assert_eq!(session.page_count(), 1);
     assert_eq!(session.score().parts[0].staves.len(), 1);
     assert_eq!(session.score().measure_count(), 3);
+}
+
+#[test]
+fn a_new_document_in_common_or_cut_time_is_drawn_with_its_sign() {
+    let font = font_or_skip!();
+    let glyph = |name| font.codepoint(name).expect("a SMuFL name");
+    // The piano's two staves and the violin's one each print the metre.
+    let drawn = |time, symbol| {
+        let document = NewDocument {
+            instruments: vec![Instrument::Violin, Instrument::Piano],
+            time,
+            symbol,
+            ..NewDocument::default()
+        }
+        .document();
+        let opened = self::font().expect("loaded above");
+        let session = Session::open(document, opened, Box::new(NominalText));
+        let count = |code| {
+            session
+                .draw(0)
+                .expect("a first page")
+                .items
+                .iter()
+                .filter(
+                    |item| matches!(&item.draw, DrawItem::Glyph(glyph) if glyph.codepoint == code),
+                )
+                .count()
+        };
+        (
+            count(glyph("timeSigCommon")),
+            count(glyph("timeSigCutCommon")),
+            count(glyph("timeSig2")) + count(glyph("timeSig3")) + count(glyph("timeSig4")),
+        )
+    };
+    assert_eq!(drawn((4, 4), TimeSymbol::Common), (3, 0, 0));
+    assert_eq!(drawn((2, 2), TimeSymbol::Cut), (0, 3, 0));
+    assert_eq!(drawn((4, 4), TimeSymbol::Numeric), (0, 0, 6));
+    // A sign asked for another metre leaves the numbers, two to a staff.
+    for (time, symbol) in [
+        ((3, 4), TimeSymbol::Common),
+        ((4, 4), TimeSymbol::Cut),
+        ((2, 2), TimeSymbol::Common),
+        ((2, 4), TimeSymbol::Cut),
+    ] {
+        assert_eq!(drawn(time, symbol), (0, 0, 6), "{time:?} {symbol:?}");
+    }
 }
 
 #[test]

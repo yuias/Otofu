@@ -15,7 +15,7 @@
   import { Dialog, Select, ToggleGroup } from 'bits-ui';
   import { m } from '../paraglide/messages.js';
   import { getLocale } from '../paraglide/runtime.js';
-  import type { Instrument, NewDocument } from '../lib/commands';
+  import type { Instrument, NewDocument, TimeSymbol } from '../lib/commands';
   import { ensembles, instrumentTable, placed } from '../lib/engine';
   import { focusPage } from '../lib/focus';
   import { KEYS } from '../lib/keys';
@@ -52,6 +52,8 @@
     fifths: '0',
     beats: 4,
     unit: 4,
+    /// Kept while the metre is one that no sign stands for.
+    abbreviate: false,
     measures: 8,
     paper: 'A4',
     orientation: 'portrait',
@@ -74,6 +76,11 @@
   let picked: HTMLElement | undefined = $state();
 
   const picking = $derived(choice === CHOOSE);
+  const beats = $derived(clamp(wanted.beats, 1, 32));
+  const unit = $derived(clamp(wanted.unit, 1, 64));
+  const sign: TimeSymbol = $derived(
+    beats === 4 && unit === 4 ? 'Common' : beats === 2 && unit === 2 ? 'Cut' : 'Numeric',
+  );
   const keyName = $derived(KEYS.find(([fifths]) => `${fifths}` === wanted.fifths)?.[1]() ?? '');
   const languageName = $derived(NAMES.find(([each]) => each === language)?.[1]() ?? '');
 
@@ -179,7 +186,8 @@
         instruments,
         names: nameLanguage(language),
         fifths: Number(wanted.fifths),
-        time: [clamp(wanted.beats, 1, 32), clamp(wanted.unit, 1, 64)],
+        time: [beats, unit],
+        symbol: wanted.abbreviate ? sign : 'Numeric',
         measures: clamp(wanted.measures, 1, 999),
         page: landscape
           ? { width_mm: height, height_mm: width }
@@ -367,22 +375,35 @@
 
             <div class="field">
               <span class="label">{m.new_time()}</span>
-              <div class="inline">
-                <input
-                  type="number"
-                  min="1"
-                  max="32"
-                  aria-label={m.new_beats()}
-                  bind:value={wanted.beats}
-                />
-                <span class="over">/</span>
-                <input
-                  type="number"
-                  min="1"
-                  max="64"
-                  aria-label={m.new_unit()}
-                  bind:value={wanted.unit}
-                />
+              <div class="inline time">
+                <div class="inline numbers">
+                  <input
+                    type="number"
+                    min="1"
+                    max="32"
+                    aria-label={m.new_beats()}
+                    bind:value={wanted.beats}
+                  />
+                  <span class="over">/</span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="64"
+                    aria-label={m.new_unit()}
+                    bind:value={wanted.unit}
+                  />
+                </div>
+                <button
+                  type="button"
+                  class="sign"
+                  aria-label={m.time_abbreviate()}
+                  title={m.time_abbreviate()}
+                  aria-pressed={wanted.abbreviate && sign !== 'Numeric'}
+                  disabled={sign === 'Numeric'}
+                  onclick={() => (wanted.abbreviate = !wanted.abbreviate)}
+                >
+                  {sign === 'Cut' ? '¢' : 'C'}
+                </button>
               </div>
             </div>
 
@@ -743,7 +764,24 @@
     gap: var(--space-1);
   }
 
-  :global(.turn) {
+  /* Where the box is too narrow for both, as on a phone, the sign goes under
+     the numbers. */
+  .time {
+    flex-wrap: wrap;
+  }
+
+  .numbers {
+    flex: 1 1 112px;
+    min-width: 0;
+  }
+
+  /* Where the button wraps, the row grows, and the key's select must not. */
+  .field > :global(.select) {
+    flex-grow: 0;
+  }
+
+  :global(.turn),
+  .sign {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -756,9 +794,22 @@
     cursor: pointer;
   }
 
-  :global(.turn[data-state='on']) {
+  :global(.turn[data-state='on']),
+  .sign[aria-pressed='true'] {
     background: var(--accent-soft);
     color: var(--accent-strong);
+  }
+
+  .sign {
+    flex: none;
+    padding: 0;
+    font-size: var(--text-lg);
+    font-weight: 600;
+  }
+
+  .sign:disabled {
+    color: var(--faint);
+    cursor: default;
   }
 
   /* No room for three lists side by side: the choices go above the two that

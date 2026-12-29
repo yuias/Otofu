@@ -417,6 +417,10 @@ Instrument names. It opens as it was left, except for Instrument names, which
 shows the setting. A language chosen there is that of the new score, and becomes
 the setting once the score is made.
 
+The C button after the two numbers of Time starts the score in common time at
+4/4, or, shown as ¢, in cut time at 2/2. It is off for any other time, and keeps
+its choice until the numbers are 4/4 or 2/2 again.
+
 ### The language of names
 
 **View › Instrument names** is Same as the interface (the default), English,
