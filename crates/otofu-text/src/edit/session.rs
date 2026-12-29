@@ -161,6 +161,7 @@ pub(super) fn refusal_words(refusal: BarRefusal) -> String {
         BarRefusal::EveryBar => "every bar would go, and a score keeps one at least",
         BarRefusal::Uneven => "not every staff has as many bars",
         BarRefusal::Metre => "a bar copied is not as long as the bar it would go in",
+        BarRefusal::Drums => "notes do not go from bars of drums to others, or the reverse",
         BarRefusal::Gone => "these bars cannot be reached",
         BarRefusal::FreeTime => "the bars are in free time, which has no barlines to move",
         BarRefusal::HasNotes => "the first bar has notes, so it cannot be made shorter",

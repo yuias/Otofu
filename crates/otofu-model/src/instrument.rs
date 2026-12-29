@@ -164,6 +164,12 @@ impl Row {
 }
 
 impl Instrument {
+    /// Whether it is of drums, which are read in a percussion clef and sound
+    /// whatever the key is.
+    pub fn is_drums(self) -> bool {
+        self.row().clefs.iter().any(|clef| clef.is_percussion())
+    }
+
     pub fn row(self) -> &'static Row {
         &TABLE[self as usize]
     }

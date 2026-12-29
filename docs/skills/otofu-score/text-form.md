@@ -133,12 +133,15 @@ Fl: G5/4 G4 G4
   `Fl instrument: sounds=-M2`, it names no instrument, and the part's name tells what plays.
 - `short="Picc. 2"` is the name beside later systems. Left out, it is the instrument's, or on the
   way back the part's own. `short=""` prints none, and `short=own` the part's own.
-- Not under the first bar, where `part Fl instrument=` says what plays. Not to or from drums, and
-  not to a plain treble or bass staff.
+- Not under the first bar, where `part Fl instrument=` says what plays. Not to a plain treble or
+  bass staff.
+- Drums: `instrument: "Drum Set"` or `"Percussion"` turns every staff of the part to drums, and
+  its lines take drum names; a pitched instrument turns it back. In `edit` this takes bars
+  without notes: to empty bars that have notes, write them as rests in an edit before this one.
 - `show --bars` that starts under a change does not repeat its line: the last one before it tells
   what the notes are written for.
 - `sounds=` or `instrument=` on the part line changes only the bars of the part's first instrument.
-- A change that no line can state, as one on a drum part that a file may have, is named
+- A change that no line can state, such as a transposition no interval names, is named
   `% P1 also has: a change of instrument`. `edit` leaves it, and `new --from` loses it.
 
 ### Items on the bar line

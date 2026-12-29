@@ -147,6 +147,9 @@ impl std::fmt::Display for EditError {
                 "id {} already names something in the score",
                 id.number()
             ),
+            Self::AcrossDrums => {
+                out.write_str("notes cannot move between bars of drums and other bars")
+            }
             // Counted from one, since it is read by whoever wrote the batch
             // rather than by whatever indexes it.
             Self::InBatch { index, cause } => {
@@ -650,6 +653,10 @@ pub enum EditError {
     /// An inserted thing carries an id something in the score already has,
     /// which would leave two things answering to one id.
     Taken(Id),
+    /// A batch would bring notes from a bar of drums to one that is not, or
+    /// the reverse, where neither can be read. The score's own commands do not
+    /// answer this; whoever plans an edit that moves notes may.
+    AcrossDrums,
     /// Which command of a batch was refused, and what was wrong with it.
     ///
     /// A batch is one gesture and a gesture over a selection is as long as the

@@ -628,8 +628,8 @@ fn switch_is_named_in_a_comment() {
     let bar = || measure(vec![rest(Duration::new(NoteValue::Whole))]);
     let mut score = score(vec![vec![bar(), bar(), bar(), bar()]]);
     let measures = &mut score.parts[0].staves[0].measures;
-    // Neither an instrument of drums nor a transposition that no interval
-    // names can be stated by a line.
+    // A transposition that no interval names cannot be stated by a line, which
+    // an instrument of drums can.
     measures[1].attributes.switch = switch_to(Instrument::DrumSet);
     measures[3].attributes.switch = Some(InstrumentSwitch {
         transpose: Some(Transpose {
@@ -641,13 +641,13 @@ fn switch_is_named_in_a_comment() {
     });
 
     let text = show(&score, 0..4, &[]);
-    assert!(!text.contains("instrument:"), "{text}");
+    assert!(text.contains("P1 instrument: \"Drum Set\""), "{text}");
     let named: Vec<bool> = text
         .split("\nbar ")
         .skip(1)
         .map(|bar| bar.contains("% P1 also has: a change of instrument"))
         .collect();
-    assert_eq!(named, [false, true, false, true], "{text}");
+    assert_eq!(named, [false, false, false, true], "{text}");
 }
 
 /// A clarinet in B flat that takes the one in A in the second of three bars,
@@ -733,4 +733,45 @@ fn switch_line_says_its_clef_where_it_differs() {
         let score = from_text(&text).expect(&text);
         assert_eq!(show(&score, 0..3, &[]), text);
     }
+}
+
+#[test]
+fn a_staff_left_in_the_open_key_after_drums_is_named() {
+    let bar = || measure(vec![rest(Duration::new(NoteValue::Whole))]);
+    let keyed = || {
+        let mut measures = vec![bar(), bar(), bar()];
+        measures[0].attributes.key = Some(Key::Fifths(4));
+        measures
+    };
+    // As a file may have it: the upper part is of drums in its second bar,
+    // and states no key after them.
+    let mut held = score(vec![keyed(), keyed()]);
+    let upper = &mut held.parts[0].staves[0].measures;
+    upper[1].attributes.clef = Some(Clef::PERCUSSION);
+    upper[1].attributes.key = Some(Key::Fifths(0));
+    upper[1].attributes.key_hidden = true;
+    upper[2].attributes.clef = Some(Clef::TREBLE);
+
+    assert_eq!(
+        keys_said(&held),
+        ["1 key=4#", "3 % P1 also has: a key signature of its own"]
+    );
+}
+
+#[test]
+fn the_key_is_told_by_a_staff_pitched_in_the_bar() {
+    // Drums above a cello that is of drums in the third and fourth bars.
+    let script = "part D \"Drum Set\" clefs=percussion\npart C \"Cello\" clefs=bass\n\
+                  bar 1 key=1b time=4/4\nbar 2 key=1#\nbar 3\n\
+                  C instrument: \"Percussion\"\nbar 4\nbar 5\nC instrument: \"Cello\"\n\
+                  bar 6\nD instrument: \"Piano\"\n";
+    let held = from_text(script).expect("sound");
+    assert_eq!(keys_said(&held), ["1 key=1b", "2 key=1#"]);
+    // And the cello reads in it after its drums.
+    let keys: Vec<Option<Key>> = held.parts[1].staves[0]
+        .measures
+        .iter()
+        .map(|measure| measure.attributes.key.clone())
+        .collect();
+    assert_eq!(keys[4], Some(Key::Fifths(1)));
 }

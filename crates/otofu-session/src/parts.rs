@@ -17,7 +17,7 @@ use otofu_model::score::{host_rank, is_for_the_score, is_sign_words, is_tempo_wo
 use otofu_model::{
     Accidental, Barline, BeamAction, Beats, Clef, ClefShape, Command, Direction, DirectionKind,
     Duration, Event, Id, Instrument, InstrumentSwitch, Key, Measure, MeasureAttributes,
-    NameLanguage, NotePlacement, Part, PartGroup, PartLabel, Rest, Score, SpannerKind, Staff,
+    NameLanguage, Note, NotePlacement, Part, PartGroup, PartLabel, Rest, Score, SpannerKind, Staff,
     StemDirection, TimeSignature, Transpose, Voice,
 };
 use serde::{Deserialize, Serialize};
@@ -316,7 +316,7 @@ impl Session {
                     | PartEdit::PlaySwitch { instrument, .. } => {
                         play(&mut after, at, bars, instrument, language)?
                     }
-                    _ => drop_switch(&mut after, at, start),
+                    _ => drop_switch(&mut after, at, start)?,
                 };
                 octaves = made.octaves;
                 parted = made.parted.curves > 0;
@@ -752,13 +752,24 @@ pub fn set_staves(
         // The part's own key may be written otherwise than the score's, its
         // staff may be of its own size, and its breaks are its own.
         if let Some(own) = score.parts[at].staves.first() {
-            let pitched = !percussion(first_clef(own));
+            let pitched = !first_clef(own).is_percussion();
+            let drums = own.drum_bars();
+            // Bars that turn to drums or back do so on every staff.
+            let mixed = drums.contains(&true) && drums.contains(&false);
             for (staff, &clef) in added.iter_mut().zip(&clefs[held..]) {
+                if mixed {
+                    let turned = runs(drums.iter().map(|&drum| drum != clef.is_percussion()));
+                    let other = match clef.is_percussion() {
+                        true => Clef::TREBLE,
+                        false => Clef::PERCUSSION,
+                    };
+                    start_in(staff, other, true, &turned);
+                }
                 for (measure, own) in staff.measures.iter_mut().zip(&own.measures) {
                     measure.staff_size = own.staff_size;
                     measure.part_break = own.part_break;
                     measure.attributes.switch.clone_from(&own.attributes.switch);
-                    if pitched && !percussion(clef) {
+                    if mixed || pitched && !clef.is_percussion() {
                         measure.attributes.key.clone_from(&own.attributes.key);
                         measure.attributes.key_hidden = own.attributes.key_hidden;
                     }
@@ -1003,9 +1014,15 @@ fn part_off(score: &mut Score, at: usize, kept: usize, parted: &mut Parted) {
             numbers.dedup();
             // The breaks of the part it leaves are not those of its own, nor
             // are the names. Its notes go on sounding as they did.
-            for measure in &mut staff.measures {
+            let drums = staff.drum_bars();
+            for (bar, measure) in staff.measures.iter_mut().enumerate() {
                 measure.part_break = None;
-                if let Some(switch) = &mut measure.attributes.switch {
+                // A change to drums or back still says what plays: without its
+                // instrument it could say nothing new and be dropped.
+                let turns = drums[bar] || bar > 0 && drums[bar - 1];
+                if let Some(switch) = &mut measure.attributes.switch
+                    && !turns
+                {
                     switch.instrument = None;
                     switch.short = None;
                 }
@@ -1063,6 +1080,8 @@ fn fit_bars(score: &mut Score, at: usize, bars: &[Range<usize>], range: (u8, u8)
     let part = &score.parts[at];
     let range = i32::from(range.0)..=i32::from(range.1);
     let transposes = part.transposes();
+    // A drum that a file writes as a pitch stays on its line.
+    let struck: HashSet<Id> = part.staves.iter().flat_map(Staff::drum_notes).collect();
     let heard: Vec<i32> = part
         .staves
         .iter()
@@ -1082,6 +1101,7 @@ fn fit_bars(score: &mut Score, at: usize, bars: &[Range<usize>], range: (u8, u8)
             let notes = graces.chain(&chord.notes);
             notes.map(move |note| (note, transpose))
         })
+        .filter(|(note, _)| !struck.contains(&note.id))
         .filter_map(|(note, transpose)| Some(Transpose::sounding(transpose, note.pitch()?)))
         .collect();
     let octaves = (-4i8..=4)
@@ -1110,7 +1130,9 @@ fn fit_bars(score: &mut Score, at: usize, bars: &[Range<usize>], range: (u8, u8)
     for chord in chords {
         let graces = chord.graces.iter_mut().flat_map(|grace| &mut grace.notes);
         for note in graces.chain(&mut chord.notes) {
-            if let NotePlacement::Pitched(pitch) = &mut note.placement {
+            if let NotePlacement::Pitched(pitch) = &mut note.placement
+                && !struck.contains(&note.id)
+            {
                 pitch.octave = pitch.octave.saturating_add(octaves);
             }
         }
@@ -1219,7 +1241,16 @@ fn change_part(
                 opening != clef && !(opening.shape == ClefShape::C && clef == Clef::BASS)
             });
         if before != Some(&clef) || unread {
-            start_in(staff, clef, before.is_some(), &own);
+            // Bars of the other kind, as a file may have without a change of
+            // instrument, keep their clef: notes there could not be read by
+            // the new one.
+            let (drums, struck) = (staff.drum_bars(), staff.drum_notes());
+            let other = |bar: usize| {
+                let turned = |note: &Note| struck.contains(&note.id) != clef.is_percussion();
+                drums[bar] != clef.is_percussion() || notes_of(&staff.measures[bar]).any(turned)
+            };
+            let same = runs((0..drums.len()).map(|bar| within(&own, bar) && !other(bar)));
+            start_in(staff, clef, before.is_some(), &same);
         }
     }
     drop_unchanged(part);
@@ -1266,6 +1297,10 @@ fn rename_to(part: &mut Part, instrument: Instrument, names: NameLanguage) {
 /// what played after them comes back there. From the first bar it becomes the
 /// part's own, with the names that go with it, and over every bar this is
 /// [`change_to`]. Bars that play it already are left as they are.
+///
+/// Bars go to drums or from them only without notes. They then read a percussion
+/// clef on every staff of the part and are in an open key that is not printed,
+/// and the bar after them states its clef and key again.
 pub fn play(
     score: &mut Score,
     at: usize,
@@ -1281,9 +1316,7 @@ pub fn play(
         return Err(PartRefusal::Gone);
     }
     let row = instrument.row();
-    if row.clefs.iter().any(|&clef| percussion(clef)) || drums(part) {
-        return Err(PartRefusal::Drums);
-    }
+    let to_drums = instrument.is_drums();
     let moved: Vec<Range<usize>> = players_in(score, at, bars.clone())
         .into_iter()
         .filter(|&(_, held)| held != Some(instrument))
@@ -1292,12 +1325,35 @@ pub fn play(
     if moved.is_empty() {
         return Ok(InstrumentChange::default());
     }
+    // Looked at before anything is changed, since a caller keeps the score it
+    // gave also where this refuses.
+    refuse_turning(part, bars.clone(), |_| to_drums)?;
+    let own_drums = part
+        .staves
+        .iter()
+        .any(|staff| first_clef(staff).is_percussion());
+    // A part that itself turns, with notes only in bars that do not, cannot
+    // change as a whole, which would write every staff anew.
+    let turns_around_notes = (a, b) == (0, len) && own_drums != to_drums && sounding(part);
     let joined = split_ties(score);
 
     store_instrument(score, at);
 
     let part = &score.parts[at];
-    let made = if (a, b) == (0, len) {
+    let made = if turns_around_notes {
+        let new = InstrumentSwitch {
+            instrument: Some(instrument),
+            transpose: row.transpose,
+            short: Some(row.short_name(names).to_owned()),
+        };
+        lead(score, at, len, instrument, &new, names);
+        let octaves = row
+            .range
+            .map_or(0, |range| fit_bars(score, at, &moved, range));
+        // The staves of the new instrument, which no bar turns for now.
+        let parted = set_staves(score, at, row.clefs, &HashSet::new())?;
+        InstrumentChange { octaves, parted }
+    } else if (a, b) == (0, len) {
         // Every stretch goes back to the part's own, which then changes.
         let own = own_state(part);
         let told = played(score, at);
@@ -1307,6 +1363,7 @@ pub fn play(
             .filter(|&(_, switch)| plays(part, switch) != plays(part, None))
             .map(|(run, _)| run)
             .collect();
+        let told = told.filter(|&told| told.is_drums() == own_drums);
         for run in others {
             restage(score, at, run, &own, told);
         }
@@ -1382,18 +1439,32 @@ pub fn restate_switch(score: &mut Score, at: usize, bars: Range<usize>, new: Ins
 /// Takes off the change of instrument the measure at `measure` of the part at
 /// `at` states: what plays before it goes on, to where the stretch ended, and
 /// the music there is written for that as [`play`] writes it. Nothing where the
-/// measure states none.
-pub fn drop_switch(score: &mut Score, at: usize, measure: usize) -> InstrumentChange {
+/// measure states none. Refused, as [`play`] refuses, where bars with notes
+/// would turn to drums or back.
+pub fn drop_switch(
+    score: &mut Score,
+    at: usize,
+    measure: usize,
+) -> Result<InstrumentChange, PartRefusal> {
     let stretch = score.parts.get(at).and_then(|part| {
         let mut stretches = part.stretches().into_iter().skip(1);
         stretches.find(|(run, _)| run.start == measure)
     });
     let (Some((bars, _)), Some(before)) = (stretch, measure.checked_sub(1)) else {
-        return InstrumentChange::default();
+        return Ok(InstrumentChange::default());
     };
     let end = bars.end;
     let new = state_at(&score.parts[at], before);
-    let instrument = playing(score, at, before);
+    // What plays before goes on, so the stretch is of drums where the bar
+    // before it is, whatever a file says plays there.
+    let drums: Vec<bool> = score.parts[at]
+        .staves
+        .iter()
+        .map(|staff| staff.drum_bars().get(before) == Some(&true))
+        .collect();
+    refuse_turning(&score.parts[at], bars.clone(), |staff| drums[staff])?;
+    let instrument = playing(score, at, before)
+        .filter(|&instrument| drums.first() == Some(&instrument.is_drums()));
     let held = playing(score, at, measure);
     let joined = split_ties(score);
     restage(score, at, bars.clone(), &new, instrument);
@@ -1403,10 +1474,10 @@ pub fn drop_switch(score: &mut Score, at: usize, measure: usize) -> InstrumentCh
     let octaves = range.map_or(0, |range| fit_bars(score, at, &[bars], range));
     untie(score, at, &[measure, end], &joined);
     part_rests(score, at, &[measure, end]);
-    InstrumentChange {
+    Ok(InstrumentChange {
         octaves,
         ..InstrumentChange::default()
-    }
+    })
 }
 
 /// Writes the bars `bars` of the part at `at`, not the first among them, for
@@ -1422,13 +1493,15 @@ fn restage(
     let part = &score.parts[at];
     let after = (bars.end < part.measure_count()).then(|| state_at(part, bars.end));
     let held = players_in(score, at, bars.clone());
+    let was = Was::of(score, at);
     respell_to(score, at, &bars, new.transpose);
     switch_over(&mut score.parts[at], &bars, Some(new), after);
     clef_over(score, at, &bars, instrument, &held);
+    turn_keys(score, at, &bars, &was);
 }
 
-/// [`restage`] from the first bar to the bar `end`, not the last: what states
-/// the change there is the part's own, and `end` states what was.
+/// [`restage`] from the first bar to the bar `end`: what states the change there
+/// is the part's own, and `end`, where there is such a bar, states what was.
 fn lead(
     score: &mut Score,
     at: usize,
@@ -1453,6 +1526,7 @@ fn lead(
         pin_names(&mut score.parts[at], &told);
     }
     let mut after = state_at(&score.parts[at], end);
+    let was = Was::of(score, at);
     respell_to(score, at, &bars, new.transpose);
 
     let part = &mut score.parts[at];
@@ -1478,6 +1552,7 @@ fn lead(
     restate(&mut after);
     switch_over(part, &bars, None, Some(after));
     clef_over(score, at, &bars, Some(instrument), &held);
+    turn_keys(score, at, &bars, &was);
 }
 
 /// What the switches that start at the bars `of` picks read and print by the
@@ -1575,18 +1650,33 @@ fn clef_over(
     held: &[(Range<usize>, Option<Instrument>)],
 ) {
     for (index, staff) in score.parts[at].staves.iter_mut().enumerate() {
+        let drums = staff.drum_bars();
         let clef = match instrument {
-            // A staff the instrument has no clef for keeps its own.
-            Some(instrument) => instrument.row().clefs.get(index).copied(),
+            Some(instrument) => {
+                let clefs = instrument.row().clefs;
+                let own = clefs.get(index).copied();
+                // Drums take every staff of the part.
+                let own = own.or_else(|| instrument.is_drums().then_some(Clef::PERCUSSION));
+                // A staff the instrument has no clef for keeps its own, which
+                // where it was of drums is what it read around them.
+                own.or_else(|| {
+                    let turned = bars.clone().any(|bar| drums.get(bar) == Some(&true));
+                    turned.then(|| pitched_clef(staff, index, &drums, bars.start))
+                })
+            }
             None => bars.start.checked_sub(1).map(|bar| clefs_at(staff, bar).1),
         };
         let Some(clef) = clef else {
             continue;
         };
+        let turns = bars
+            .clone()
+            .any(|bar| drums.get(bar) == Some(&!clef.is_percussion()));
         let read = clefs_at(staff, bars.start).0;
         // A bass instrument reads a C clef too, as in `change_to`.
         let reads = read == clef || read.shape == ClefShape::C && clef == Clef::BASS;
-        let stays = reads
+        let stays = !turns
+            && reads
             && held.iter().all(|&(_, held)| {
                 held.is_some_and(|held| {
                     let other = held.row().clefs.get(index);
@@ -1595,6 +1685,164 @@ fn clef_over(
             });
         if !stays {
             start_in(staff, clef, true, slice::from_ref(bars));
+        }
+    }
+}
+
+/// The clef of the pitched bars of the staff at `index` next to those from
+/// `from`: the last before them, else the first after.
+fn pitched_clef(staff: &Staff, index: usize, drums: &[bool], from: usize) -> Clef {
+    let before = (0..from).rev().find(|&bar| drums.get(bar) == Some(&false));
+    if let Some(bar) = before {
+        return clefs_at(staff, bar).1;
+    }
+    match (from..drums.len()).find(|&bar| !drums[bar]) {
+        Some(bar) => clefs_at(staff, bar).0,
+        None if index == 0 => Clef::TREBLE,
+        None => Clef::BASS,
+    }
+}
+
+/// Whether the part has a note.
+fn sounding(part: &Part) -> bool {
+    events(part).any(|event| matches!(event, Event::Chord(_)))
+}
+
+/// Refuses to take the bars `bars` of `part` to drums or from them, `to` saying
+/// which each staff is to be of, where a note there would turn with them: a
+/// pitch cannot be read as a drum, nor a drum as a pitch.
+fn refuse_turning(
+    part: &Part,
+    bars: Range<usize>,
+    to: impl Fn(usize) -> bool,
+) -> Result<(), PartRefusal> {
+    for (index, staff) in part.staves.iter().enumerate() {
+        let (struck, to) = (staff.drum_notes(), to(index));
+        let turns = bars
+            .clone()
+            .filter_map(|bar| staff.measures.get(bar))
+            .flat_map(notes_of)
+            .any(|note| struck.contains(&note.id) != to);
+        if turns {
+            return Err(PartRefusal::Drums);
+        }
+    }
+    Ok(())
+}
+
+/// The runs of the places at which `within` says yes.
+fn runs(within: impl Iterator<Item = bool>) -> Vec<Range<usize>> {
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for (at, _) in within.enumerate().filter(|&(_, within)| within) {
+        match runs.last_mut() {
+            Some(run) if run.end == at => run.end += 1,
+            _ => runs.push(at..at + 1),
+        }
+    }
+    runs
+}
+
+/// The key in force in each bar of a staff, and whether the statement that
+/// brought it is hidden.
+fn keys_of(staff: &Staff) -> Vec<(Key, bool)> {
+    let mut running = (Key::default(), false);
+    staff
+        .measures
+        .iter()
+        .map(|measure| {
+            if let Some(key) = &measure.attributes.key {
+                running = (key.clone(), measure.attributes.key_hidden);
+            }
+            running.clone()
+        })
+        .collect()
+}
+
+/// How the staves of a part read before bars of it change, for putting the keys
+/// right where bars turn to drums or back.
+struct Was {
+    drums: Vec<Vec<bool>>,
+    keys: Vec<Vec<(Key, bool)>>,
+    /// What sounds as the key of each bar.
+    concert: Vec<Key>,
+}
+
+impl Was {
+    fn of(score: &Score, at: usize) -> Self {
+        let part = &score.parts[at];
+        let drums: Vec<Vec<bool>> = part.staves.iter().map(Staff::drum_bars).collect();
+        // What the other parts say, and where none is pitched there, what this
+        // one did.
+        let told = bar_keys(score, Some(at));
+        let concert = told.into_iter().map(|bar| bar.concert).collect();
+        Self {
+            keys: part.staves.iter().map(keys_of).collect(),
+            drums,
+            concert,
+        }
+    }
+}
+
+/// Where bars of the part at `at` have turned to drums or back since `was`,
+/// states their keys: an open one that is not printed for drums, the concert
+/// key as the instrument writes it for bars that are no longer, and for the bar
+/// after `bars` the key it had. Chord names in bars that are no longer of drums
+/// are put in the written pitch.
+fn turn_keys(score: &mut Score, at: usize, bars: &Range<usize>, was: &Was) {
+    let part = &mut score.parts[at];
+    let transposes = part.transposes();
+    let written = |bar: usize, key: &Key| {
+        transposes[bar].map_or_else(|| key.clone(), |by| by.written_key(key))
+    };
+    for (index, staff) in part.staves.iter_mut().enumerate() {
+        let drums = staff.drum_bars();
+        let (before, keys) = (&was.drums[index], &was.keys[index]);
+        if drums == *before {
+            continue;
+        }
+        let now = keys_of(staff);
+        let last = (bars.end + 1).min(staff.measures.len());
+        let mut said = bars.start.checked_sub(1).map(|bar| now[bar].0.clone());
+        for bar in bars.start..last {
+            let turned = before[bar] && !drums[bar];
+            let after_drums = !drums[bar] && bar > 0 && drums[bar - 1];
+            let (key, hidden) = if drums[bar] {
+                (Key::default(), true)
+            } else if turned {
+                (written(bar, &was.concert[bar]), false)
+            } else if bar < bars.end {
+                now[bar].clone()
+            } else {
+                keys[bar].clone()
+            };
+            // Said at the head of every run of drums, so that a later change of
+            // the key before it does not run on into the run.
+            let head = drums[bar] && (bar == 0 || !drums[bar - 1]);
+            // The first pitched bar after drums states its key even where that
+            // is the open one they were in, since what looks for a change of
+            // key looks for a statement.
+            let states = head || after_drums || said.as_ref() != Some(&key);
+            let measure = &mut staff.measures[bar];
+            let hidden = hidden && !(after_drums && measure.attributes.key.is_none());
+            measure.attributes.key = states.then(|| key.clone());
+            measure.attributes.key_hidden = states && hidden;
+            said = Some(key);
+            if !turned || bar >= bars.end {
+                continue;
+            }
+            let Some(by) = Transpose::between(None, transposes[bar]) else {
+                continue;
+            };
+            let by = spelled_in(by, &was.concert[bar], &written(bar, &was.concert[bar]));
+            let events = measure
+                .voices
+                .iter_mut()
+                .flat_map(|voice| &mut voice.events);
+            for direction in events.flat_map(Event::directions_mut) {
+                if let DirectionKind::Harmony(harmony) = &mut direction.kind {
+                    *harmony = harmony.transposed(by);
+                }
+            }
         }
     }
 }
@@ -1663,13 +1911,6 @@ fn stretch_of(part: &Part, measure: Id) -> Option<Range<usize>> {
         held.is_some_and(|held| held.id == measure)
     })?;
     Some(bars)
-}
-
-/// Whether a part has a staff of drums.
-pub(crate) fn drums(part: &Part) -> bool {
-    part.staves
-        .iter()
-        .any(|staff| percussion(first_clef(staff)))
 }
 
 /// The ties whose two notes do not sound one pitch.
@@ -2035,21 +2276,129 @@ pub fn first_clef(staff: &Staff) -> Clef {
     }
 }
 
-/// The staff the concert key is read from: a pitched one that sounds as
-/// written in every bar where there is one.
-pub fn key_reference(score: &Score) -> Option<(usize, usize)> {
-    let staves = || {
-        score.parts.iter().enumerate().flat_map(|(part, held)| {
+/// The key of one bar of the score, and the staff that tells it.
+#[derive(Debug, Clone)]
+pub struct BarKey {
+    /// By part and staff, counted from 0. `None` where no staff is pitched in
+    /// the bar.
+    pub staff: Option<(usize, usize)>,
+    /// The key that staff writes in the bar, and what it transposes by there.
+    pub written: Key,
+    pub transpose: Option<Transpose>,
+    /// Whether the bar states a key on that staff, and its flag that keeps a
+    /// key from being printed.
+    pub stated: bool,
+    pub hidden: bool,
+    /// What sounds. An instrument that writes the key as its enharmonic twin
+    /// does not change it. A bar that no staff is pitched in has that of the
+    /// bar before it, or else of the first after.
+    pub concert: Key,
+}
+
+/// The key of every bar, told in each by a staff that is pitched in it: one
+/// pitched throughout that sounds as written where there is one. A staff that
+/// is of drums in some bars tells only in its others, after those that never
+/// are, and the staves of the part `last` only where no other part's can.
+pub fn bar_keys(score: &Score, last: Option<usize>) -> Vec<BarKey> {
+    struct Teller<'a> {
+        at: (usize, usize),
+        staff: &'a Staff,
+        drums: Vec<bool>,
+        transposes: Vec<Option<Transpose>>,
+        written: Key,
+    }
+    let mut tellers: Vec<Teller> = score
+        .parts
+        .iter()
+        .enumerate()
+        .flat_map(|(part, held)| {
             held.staves
                 .iter()
                 .enumerate()
-                .filter(|(_, staff)| !percussion(first_clef(staff)))
-                .map(move |(staff, _)| (part, staff))
+                .filter_map(move |(staff, measures)| {
+                    let drums = measures.drum_bars();
+                    let pitched = drums.is_empty() || drums.contains(&false);
+                    pitched.then(|| Teller {
+                        at: (part, staff),
+                        staff: measures,
+                        drums,
+                        transposes: held.transposes(),
+                        written: Key::default(),
+                    })
+                })
         })
-    };
-    staves()
-        .find(|&(part, _)| sounds_as_written(&score.parts[part]))
-        .or_else(|| staves().next())
+        .collect();
+    // Stable, so that of equals the first of the score tells.
+    tellers.sort_by_key(|teller| {
+        let part = teller.at.0;
+        (
+            Some(part) == last,
+            teller.drums.contains(&true),
+            !sounds_as_written(&score.parts[part]),
+        )
+    });
+
+    let mut concert: Option<Key> = None;
+    // The staff that told the last key, with what it wrote and transposed by.
+    let mut before: Option<((usize, usize), Option<Transpose>, Key)> = None;
+    let mut keys: Vec<(BarKey, Option<Key>)> = Vec::new();
+    for bar in 0..score.measure_count() {
+        for teller in &mut tellers {
+            let measure = teller.staff.measures.get(bar);
+            if let Some(key) = measure.and_then(|measure| measure.attributes.key.as_ref()) {
+                teller.written = key.clone();
+            }
+        }
+        let teller = tellers
+            .iter()
+            .find(|teller| teller.drums.get(bar) != Some(&true));
+        let mut key = BarKey {
+            staff: None,
+            written: Key::default(),
+            transpose: None,
+            stated: false,
+            hidden: false,
+            concert: Key::default(),
+        };
+        if let Some(teller) = teller {
+            let attributes = teller.staff.measures.get(bar).map(|held| &held.attributes);
+            key.staff = Some(teller.at);
+            key.written = teller.written.clone();
+            key.transpose = teller.transposes.get(bar).copied().flatten();
+            key.stated = attributes.is_some_and(|held| held.key.is_some());
+            key.hidden = attributes.is_some_and(|held| held.key_hidden);
+            let told = key
+                .transpose
+                .map_or_else(|| key.written.clone(), |by| by.concert_key(&key.written));
+            let keeps = before.as_ref().zip(concert.as_ref()).is_some_and(
+                |((staff, by, written), concert)| {
+                    let other = *by != key.transpose || *staff != teller.at;
+                    *by == key.transpose && *written == key.written
+                        || other && same_sound(&told, concert)
+                },
+            );
+            if !keeps {
+                concert = Some(told);
+            }
+            before = Some((teller.at, key.transpose, key.written.clone()));
+        }
+        let told = concert.clone().filter(|_| key.staff.is_some());
+        keys.push((key, told.or_else(|| concert.clone())));
+    }
+
+    let mut held = keys
+        .iter()
+        .find_map(|(_, concert)| concert.clone())
+        .unwrap_or_default();
+    keys.into_iter()
+        .map(|(key, concert)| {
+            held = concert.unwrap_or_else(|| held.clone());
+            BarKey {
+                concert: held.clone(),
+                ..key
+            }
+        })
+        .collect()
 }
 
 /// Whether a part writes every key as it sounds, under each of its instruments.
@@ -2089,17 +2438,19 @@ fn resting(
         .collect();
     let head = &score.parts[top].staves[0];
     let head_times = metres(head);
-    let reference = key_reference(score);
+    let told = bar_keys(score, None);
     let written_of = |key: &Key| transpose.map_or_else(|| key.clone(), |by| by.written_key(key));
-    let transposes = reference.map_or_else(Vec::new, |(part, _)| score.parts[part].transposes());
-    let transposed = |bar: usize| transposes.get(bar).copied().flatten();
-    let concert_of = |bar: usize, key: &Key| {
-        transposed(bar).map_or_else(|| key.clone(), |by| by.concert_key(key))
-    };
-    // The key the reference writes, what sounds there, and what the new staves
-    // state last, with whether that is printed.
-    let mut written = Key::default();
-    let mut concert = concert_of(0, &written);
+    let concert_of =
+        |by: Option<Transpose>, key: &Key| by.map_or_else(|| key.clone(), |by| by.concert_key(key));
+    // What sounds, and what the new staves state last, with whether that is
+    // printed.
+    let mut concert = told.first().map_or_else(Key::default, |first| {
+        match first.staff {
+            Some(_) => concert_of(first.transpose, &Key::default()),
+            // No staff is pitched there.
+            None => first.concert.clone(),
+        }
+    });
     let (mut said, mut hidden) = (Key::default(), false);
     let mut built: Vec<Staff> = clefs.iter().map(|_| Staff::new(Vec::new())).collect();
     let mut short = Vec::new();
@@ -2110,31 +2461,31 @@ fn resting(
         else {
             continue;
         };
-        let held = reference.and_then(|(part, staff)| {
-            let measure = score.parts[part].staves[staff].measures.get(index)?;
-            Some(&measure.attributes)
-        });
-        let stated = held.and_then(|held| held.key.as_ref());
-        if let Some(key) = stated {
-            written = key.clone();
-        }
-        // Where the reference changes instrument, it may write the same key
-        // otherwise, or another key with the same signature.
-        let turns = index > 0 && transposed(index) != transposed(index - 1);
-        if stated.is_some() || turns {
-            let now = concert_of(index, &written);
-            if !(turns && same_sound(&now, &concert)) {
-                concert = now;
+        // Where the staff that tells the key changes instrument, or another
+        // takes over, the same key may be written otherwise, or another with
+        // the same signature.
+        let now = &told[index];
+        let teller = now.staff.map(|staff| (staff, now.transpose));
+        let turns = index > 0
+            && teller.is_some()
+            && teller
+                != told[index - 1]
+                    .staff
+                    .map(|staff| (staff, told[index - 1].transpose));
+        if teller.is_some() && (now.stated || turns) {
+            let sounds = concert_of(now.transpose, &now.written);
+            if !(turns && same_sound(&sounds, &concert)) {
+                concert = sounds;
             }
         }
         let key = written_of(&concert);
         let states = match turns {
             true => key != said,
-            false => stated.is_some() || index == 0 && key != Key::default(),
+            false => now.stated || index == 0 && key != Key::default(),
         };
-        let key_hidden = match turns && stated.is_none() {
+        let key_hidden = match turns && !now.stated {
             true => states && hidden,
-            false => held.is_some_and(|held| held.key_hidden),
+            false => now.hidden,
         };
         if states {
             (said, hidden) = (key.clone(), key_hidden);
@@ -2399,38 +2750,6 @@ fn rehome(
     homeless
 }
 
-/// The concert key of each bar as the other parts have it, from a staff chosen
-/// as [`key_reference`] chooses one.
-fn concert_keys(score: &Score, but: usize) -> Vec<Option<Key>> {
-    let staves = || {
-        score
-            .parts
-            .iter()
-            .enumerate()
-            .filter(|&(part, _)| part != but)
-            .flat_map(|(_, part)| part.staves.iter().map(move |staff| (part, staff)))
-            .filter(|(_, staff)| !percussion(first_clef(staff)))
-    };
-    let Some((part, staff)) = staves()
-        .find(|&(part, _)| sounds_as_written(part))
-        .or_else(|| staves().next())
-    else {
-        return Vec::new();
-    };
-    let mut written = Key::default();
-    staff
-        .measures
-        .iter()
-        .zip(part.transposes())
-        .map(|(measure, transpose)| {
-            if let Some(key) = &measure.attributes.key {
-                written = key.clone();
-            }
-            Some(transpose.map_or_else(|| written.clone(), |by| by.concert_key(&written)))
-        })
-        .collect()
-}
-
 /// Puts the part at `at` in the transposition `new` and writes its notes, chord
 /// names and keys so that it sounds as it did. A stretch of another instrument
 /// stays as it is.
@@ -2461,7 +2780,18 @@ pub(super) fn spelled_in(mut by: Transpose, from: &Key, to: &Key) -> Transpose {
 /// `at` for the transposition `new`, so that they sound as they did. Giving the
 /// part or its switches that transposition is left to the caller.
 fn respell(score: &mut Score, at: usize, bars: &[Range<usize>], new: Option<Transpose>) {
-    let others = concert_keys(score, at);
+    // As the other parts have it, where one is pitched.
+    let others: Vec<Option<Key>> = bar_keys(score, Some(at))
+        .into_iter()
+        .map(|bar| {
+            let theirs = bar.staff.filter(|&(part, _)| part != at);
+            let written = &bar.written;
+            theirs.map(|_| {
+                bar.transpose
+                    .map_or_else(|| written.clone(), |by| by.concert_key(written))
+            })
+        })
+        .collect();
     let ids: HashSet<Id> = score.parts[at]
         .staves
         .iter()
@@ -2476,9 +2806,8 @@ fn respell(score: &mut Score, at: usize, bars: &[Range<usize>], new: Option<Tran
         let old = part.transposes();
         let becomes = |bar: usize| if within(bars, bar) { new } else { old[bar] };
         for staff in &mut part.staves {
-            if percussion(first_clef(staff)) {
-                continue;
-            }
+            let drums = staff.drum_bars();
+            let struck = staff.drum_notes();
             // The key in force in each bar, as the staff is now.
             let mut running = Key::default();
             let keys: Vec<Key> = staff
@@ -2501,6 +2830,16 @@ fn respell(score: &mut Score, at: usize, bars: &[Range<usize>], new: Option<Tran
                     written = key.clone();
                 }
                 let (from, mine) = (old[index], within(bars, index));
+                // A bar of drums has no key or transposition. The bar after
+                // them is held against their open key, and states a printed
+                // one. A file may go back to pitches inside such a bar.
+                if drums[index] {
+                    (said, hidden) = (written.clone(), false);
+                    if mine && let Some(by) = Transpose::between(from, new) {
+                        repitch(measure, &struck, by, &written);
+                    }
+                    continue;
+                }
                 let mut key = written.clone();
                 if mine {
                     let mut concert =
@@ -2523,6 +2862,7 @@ fn respell(score: &mut Score, at: usize, bars: &[Range<usize>], new: Option<Tran
                         .into_iter()
                         .flat_map(|run| [run.start.checked_sub(1), Some(run.end)])
                         .flatten()
+                        .filter(|&bar| drums.get(bar) == Some(&false))
                         .find_map(|bar| {
                             let (theirs, &by) = (keys.get(bar)?, old.get(bar)?);
                             let sounds =
@@ -2539,11 +2879,16 @@ fn respell(score: &mut Score, at: usize, bars: &[Range<usize>], new: Option<Tran
                 }
                 // Where one transposition gives way to another, before or after
                 // this, what was not stated may have to be, and the reverse.
-                let turns =
-                    index > 0 && (from != old[index - 1] || becomes(index) != becomes(index - 1));
+                let turns = index > 0
+                    && (from != old[index - 1]
+                        || becomes(index) != becomes(index - 1)
+                        || drums[index - 1]);
                 if turns {
                     let one = slice::from_mut(measure);
-                    state_keys(one, Some(&said), slice::from_ref(&key));
+                    // After drums the key is stated even where it is theirs.
+                    let after_drums = index > 0 && drums[index - 1];
+                    let said = (!after_drums).then_some(&said);
+                    state_keys(one, said, slice::from_ref(&key));
                     if stated.is_none() || measure.attributes.key.is_none() {
                         measure.attributes.key_hidden = measure.attributes.key.is_some() && hidden;
                     }
@@ -2570,17 +2915,31 @@ fn respell(score: &mut Score, at: usize, bars: &[Range<usize>], new: Option<Tran
                             *harmony = harmony.transposed(by);
                         }
                     }
-                    let Event::Chord(chord) = event else {
-                        continue;
-                    };
-                    let graces = chord.graces.iter_mut().flat_map(|grace| &mut grace.notes);
-                    for note in graces.chain(&mut chord.notes) {
-                        if let NotePlacement::Pitched(pitch) = &mut note.placement {
-                            *pitch = pitch.transposed(by, &key);
-                        }
-                    }
                 }
+                repitch(measure, &struck, by, &key);
             }
         }
     });
+}
+
+/// Moves the pitches of a bar by `by`, spelled by `key`, leaving the notes of
+/// `struck`, which are drums.
+fn repitch(measure: &mut Measure, struck: &HashSet<Id>, by: Transpose, key: &Key) {
+    let events = measure
+        .voices
+        .iter_mut()
+        .flat_map(|voice| &mut voice.events);
+    for event in events {
+        let Event::Chord(chord) = event else {
+            continue;
+        };
+        let graces = chord.graces.iter_mut().flat_map(|grace| &mut grace.notes);
+        for note in graces.chain(&mut chord.notes) {
+            if let NotePlacement::Pitched(pitch) = &mut note.placement
+                && !struck.contains(&note.id)
+            {
+                *pitch = pitch.transposed(by, key);
+            }
+        }
+    }
 }

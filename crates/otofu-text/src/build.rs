@@ -520,17 +520,10 @@ pub(crate) fn first_bar_switch(part: &str, instrument: Option<Instrument>) -> St
     )
 }
 
-/// Why a change of instrument is refused.
-pub(crate) const PERCUSSION_SWITCH: &str = "a change of instrument inside a piece cannot go to or \
-     from percussion; give the drums a part of their own";
-
-/// Whether the line names an instrument of drums.
-pub(crate) fn names_drums(spec: &SwitchSpec) -> bool {
-    spec.instrument.is_some_and(|instrument| {
-        let clefs = instrument.row().clefs;
-        clefs.iter().any(|clef| clef.shape == ClefShape::Percussion)
-    })
-}
+/// Why a change of instrument that moves notes between drums and pitches is
+/// refused.
+pub(crate) const PERCUSSION_SWITCH: &str = "bars with notes do not change to or from percussion; \
+     empty them in an edit before this one";
 
 /// The change that the line `spec` states for the part at `at`, where `before`
 /// is what plays up to its bar and `heard` the instrument of that. What the line
@@ -1048,23 +1041,10 @@ fn draft<'a>(
                     findings.push(script_error("part-unknown", number, message));
                     continue;
                 };
-                let held = &drafts.parts[at];
-                let drums = held
-                    .clefs
-                    .iter()
-                    .any(|clef| clef.shape == ClefShape::Percussion);
-                let message = match switch {
-                    _ if index == 0 => {
-                        let named = switch.as_ref().and_then(|switch| switch.instrument);
-                        Some(("bad-item", first_bar_switch(part, named)))
-                    }
-                    Some(switch) if drums || names_drums(switch) => {
-                        Some(("bad-item", PERCUSSION_SWITCH.to_string()))
-                    }
-                    _ => None,
-                };
-                if let Some((code, message)) = message {
-                    findings.push(script_error(code, number, message));
+                if index == 0 {
+                    let named = switch.as_ref().and_then(|switch| switch.instrument);
+                    let message = first_bar_switch(part, named);
+                    findings.push(script_error("bad-item", number, message));
                     continue;
                 }
                 // A new score has no change for `-` to take off.
@@ -1301,6 +1281,14 @@ impl Assembly<'_> {
             }
             self.times.push(time.clone());
             self.concerts.push(key);
+
+            // An instrument line turns its bar to drums or back, on every staff
+            // of its part.
+            for &(at, spec) in &bar.switches {
+                if let Some(instrument) = spec.instrument {
+                    percussion[at].fill(instrument.is_drums());
+                }
+            }
 
             // A clef that opens a line is the bar's, for every voice of it.
             for line in &bar.voices {
@@ -2552,33 +2540,60 @@ fn switches(score: &mut Score, drafts: &Drafts, times: &[TimeSignature], concert
 
         let transposes = part.transposes();
         for (index, staff) in part.staves.iter_mut().enumerate() {
-            let drums = drafts.parts[at].clefs[index].shape == ClefShape::Percussion;
-            let mut running = drafts.parts[at].clefs[index];
+            let draft = drafts.parts[at].clefs[index];
+            let mut running = draft;
+            // What a staff goes back to after drums, where the instrument has
+            // no clef for it.
+            let mut pitched = match draft.is_percussion() {
+                false => draft,
+                true if index == 0 => Clef::TREBLE,
+                true => Clef::BASS,
+            };
             let mut written = None;
+            let mut after_drums = false;
             for (bar, measure) in staff.measures.iter_mut().enumerate() {
                 let instrument = stated.iter().find(|held| held.0 == bar);
                 let instrument = instrument.and_then(|held| held.1);
                 // A clef that opens a line of the bar stays.
                 if measure.attributes.clef.is_none()
-                    && let Some(&clef) = instrument.and_then(|held| held.row().clefs.get(index))
-                    && clef != running
+                    && let Some(instrument) = instrument
                 {
-                    measure.attributes.clef = Some(clef);
+                    let own = instrument.row().clefs.get(index).copied();
+                    // Drums take every staff of the part.
+                    let own = own.or_else(|| instrument.is_drums().then_some(Clef::PERCUSSION));
+                    let own = own.or_else(|| running.is_percussion().then_some(pitched));
+                    if let Some(clef) = own
+                        && clef != running
+                    {
+                        measure.attributes.clef = Some(clef);
+                    }
                 }
                 running = measure.attributes.clef.unwrap_or(running);
+                let drum = running.is_percussion();
                 let changes = measure.clef_changes(&times[bar]);
                 running = changes.last().map_or(running, |&(_, clef)| clef);
                 running = measure.closing_clef.unwrap_or(running);
 
-                if drums {
+                if drum {
+                    // A staff of drums throughout states no key. A run of drums
+                    // further on states an open one that is not printed.
+                    let head = bar > 0 && !after_drums;
+                    measure.attributes.key = head.then_some(Key::C_MAJOR);
+                    measure.attributes.key_hidden = head;
+                    written = Some(Key::C_MAJOR);
+                    after_drums = true;
                     continue;
                 }
+                pitched = running;
                 let concert = Key::Fifths(concerts[bar]);
                 let key = transposes[bar].map_or(concert.clone(), |by| by.written_key(&concert));
-                let changed = bar == 0 || concerts[bar] != concerts[bar - 1];
+                // The first pitched bar after drums states its key, even the
+                // open one, as a change of instrument does.
+                let changed = after_drums || bar == 0 || concerts[bar] != concerts[bar - 1];
                 measure.attributes.key =
                     (changed || written.as_ref() != Some(&key)).then(|| key.clone());
                 written = Some(key);
+                after_drums = false;
             }
         }
     }

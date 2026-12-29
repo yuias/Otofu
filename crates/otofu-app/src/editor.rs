@@ -163,6 +163,18 @@ enum Status {
     },
     /// A part with notes was asked to change to or from drums.
     DrumsRefused,
+    /// Bars with notes would go to or from drums.
+    SwitchDrumsRefused,
+}
+
+impl Status {
+    /// What an edit that could not be applied says.
+    fn failed(error: EditError) -> Self {
+        match error {
+            EditError::AcrossDrums => Self::SwitchDrumsRefused,
+            _ => Self::Failed(error.to_string()),
+        }
+    }
 }
 
 /// Where the chord or rest an id names, or a note or grace of which it names,
@@ -725,6 +737,7 @@ impl Editor {
                     BarRefusal::Uneven => Msg::StatusUnevenBars,
                     BarRefusal::NotBars => Msg::StatusNotBars,
                     BarRefusal::Metre => Msg::StatusBarsMetre,
+                    BarRefusal::Drums => Msg::StatusSwitchDrums,
                     // `perform` never stores this one, since it says nothing.
                     BarRefusal::Gone => Msg::StatusNothing,
                     BarRefusal::NoFirstEnding => Msg::StatusNoFirstEnding,
@@ -806,6 +819,7 @@ impl Editor {
                 said.join(" \u{b7} ")
             }
             Status::DrumsRefused => tr(Msg::StatusPartsDrums).to_owned(),
+            Status::SwitchDrumsRefused => tr(Msg::StatusSwitchDrums).to_owned(),
         }
     }
 
@@ -1090,7 +1104,7 @@ impl Editor {
                 redraw
             }
             Err(error) => {
-                self.status = Status::Failed(error.to_string());
+                self.status = Status::failed(error);
                 false
             }
         }
@@ -1364,7 +1378,7 @@ impl Editor {
             }
             Ok(Graced::Refused(GraceRefusal::NoNote)) => self.status = Status::GraceNoNote,
             Ok(Graced::Refused(GraceRefusal::NoPlace)) => self.status = Status::Refused,
-            Err(error) => self.status = Status::Failed(error.to_string()),
+            Err(error) => self.status = Status::failed(error),
         }
         false
     }
@@ -1389,7 +1403,7 @@ impl Editor {
             }
             Ok(Pressed::Ignored) => return false,
             Err(error) => {
-                self.status = Status::Failed(error.to_string());
+                self.status = Status::failed(error);
                 return false;
             }
         };
@@ -1497,7 +1511,7 @@ impl Editor {
         match self.doc.apply(commands?) {
             Ok(changed) => Some(changed),
             Err(error) => {
-                self.status = Status::Failed(error.to_string());
+                self.status = Status::failed(error);
                 None
             }
         }
@@ -2377,7 +2391,12 @@ impl Editor {
         let done = match self.doc.edit_parts(edit, names) {
             Ok(done) => done?,
             Err(PartRefusal::Drums) => {
-                self.status = Status::DrumsRefused;
+                self.status = match edit {
+                    PartEdit::PlayBars { .. }
+                    | PartEdit::PlaySwitch { .. }
+                    | PartEdit::DropSwitch { .. } => Status::SwitchDrumsRefused,
+                    _ => Status::DrumsRefused,
+                };
                 return None;
             }
             // The only part's remove is off, and a part that is gone has no
@@ -2998,7 +3017,7 @@ impl Editor {
                         None
                     }
                     Some(Err(error)) => {
-                        self.status = Status::Failed(error.to_string());
+                        self.status = Status::failed(error);
                         None
                     }
                 }

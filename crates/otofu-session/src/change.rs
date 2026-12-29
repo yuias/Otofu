@@ -16,7 +16,7 @@ use super::bars::stronger;
 use super::breaks::Wanted;
 use super::insert::written_rests;
 use super::keys::{notes_of, sign_context};
-use super::parts::{drums, playing};
+use super::parts::playing;
 use super::{
     BarEdit, BarRange, BarRefusal, EventAt, InForce, Located, Session, View, filled_value, rehomed,
 };
@@ -535,7 +535,7 @@ impl Session {
         let top = self.rows(range).first().map(|&(part, _)| part);
         BarMarks {
             instrument: top.and_then(|part| playing(&self.score, part, span.start)),
-            takes_instrument: top.is_some_and(|part| !drums(&self.score.parts[part])),
+            takes_instrument: top.is_some(),
             takes_previous: last_line.is_some_and(|nth| nth > 0),
             takes_next: first_line
                 .is_some_and(|nth| starts[nth] != span.start && nth + 1 < starts.len()),
@@ -566,7 +566,7 @@ impl Session {
             }),
             times: (closes && !in_ending).then(|| last.repeat_times.unwrap_or(2)),
             clef: self.shared_clef(range, span.start),
-            takes_clef: !self.clef_rows(range, span.start).is_empty(),
+            takes_clef: !self.pitched_rows(range, span).is_empty(),
             key: self
                 .key_staff(range, span.start)
                 .and_then(|(part, staff)| Some(self.in_force(part, staff, span.start)?.key)),
@@ -918,6 +918,17 @@ impl Session {
             .collect()
     }
 
+    /// The selected staves that have a bar of `span` with no drums in it. The
+    /// bars that read drums keep their clefs.
+    fn pitched_rows(&self, range: &BarRange, span: &Range<usize>) -> Vec<(usize, usize)> {
+        let mut rows = self.rows(range);
+        rows.retain(|&(part, staff)| {
+            let drums = self.score.parts[part].staves[staff].bars_reading_drums();
+            span.clone().any(|bar| drums.get(bar) == Some(&false))
+        });
+        rows
+    }
+
     /// The clef every selected staff that takes one has at the measure `at`.
     fn shared_clef(&self, range: &BarRange, at: usize) -> Option<Clef> {
         let rows = self.clef_rows(range, at);
@@ -938,11 +949,7 @@ impl Session {
         cuts: &mut Vec<usize>,
     ) {
         let a = span.start;
-        let rows: Vec<_> = self
-            .clef_rows(range, a)
-            .into_iter()
-            .map(|(row, _)| row)
-            .collect();
+        let rows = self.pitched_rows(range, span);
         // What each staff has in force after the first bar, which a later bar
         // has to differ from to change it.
         let running: Vec<_> = rows
@@ -1010,6 +1017,26 @@ impl Session {
             } else {
                 restate(&mut bars[..over], over, &clef, opening, None, field);
                 end_clef(&mut bars[over..], after, onset, clef);
+            }
+
+            // Bars that read drums stay as they are, since a clef written over
+            // them would turn their notes, and the bar that follows one states
+            // the chosen clef again.
+            let drums = self.score.parts[part].staves[staff].bars_reading_drums();
+            for (nth, bar) in bars.iter_mut().enumerate().take(over) {
+                let at = a + nth;
+                if drums[at] {
+                    *bar = held[nth].clone();
+                } else if nth > 0 && drums[at - 1] {
+                    bar.attributes.clef = Some(clef);
+                }
+            }
+            let beside = |at: usize| drums.get(at) == Some(&true);
+            if over > 0
+                && (beside(end) || beside(end - 1))
+                && let Some(bar) = bars.get_mut(over)
+            {
+                bar.attributes.clef = held[over].attributes.clef;
             }
 
             clef_commands(held, &bars, a, before, commands, &mut written);
@@ -1159,7 +1186,24 @@ impl Session {
         let Some((reference, _)) = self.key_staff(range, a) else {
             return;
         };
-        let rows = self.key_rows(a);
+        // Every staff that is pitched from here on, with the bars it is of
+        // drums in and the first from here that it is not.
+        let rows: Vec<((usize, usize), Vec<bool>, usize)> = self
+            .score
+            .parts
+            .iter()
+            .enumerate()
+            .flat_map(|(part, held)| {
+                held.staves
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(staff, held)| {
+                        let drums = held.drum_bars();
+                        let first = (a..drums.len()).find(|&at| !drums[at])?;
+                        Some(((part, staff), drums, first))
+                    })
+            })
+            .collect();
         // What each bar of each part transposes by.
         let transposes: Vec<Vec<Transpose>> = self
             .score
@@ -1177,21 +1221,23 @@ impl Session {
         // As for a clef: what each staff has in force after the first bar.
         let running: Vec<_> = rows
             .iter()
-            .filter_map(|&(part, staff)| Some(self.entering(part, staff, a + 1)?.key))
+            .filter_map(|&((part, staff), _, first)| Some(self.in_force(part, staff, first)?.key))
             .collect();
         let (end, _) = range_end(span, len, |at| {
             rows.iter()
                 .zip(&running)
-                .any(|(&(part, staff), force)| {
+                .any(|(&((part, staff), ref drums, first), force)| {
                     let bar = &self.score.parts[part].staves[staff].measures[at];
-                    bar.attributes.key.as_ref().is_some_and(|stated| {
-                        if class(part, at) == class(part, a) {
+                    // The open key of a bar of drums is no change of key.
+                    let stated = bar.attributes.key.as_ref().filter(|_| !drums[at]);
+                    stated.is_some_and(|stated| {
+                        if class(part, at) == class(part, first) {
                             return stated != force;
                         }
                         // Another instrument writes the same key otherwise,
                         // which is no change of it.
                         let now = transposes[part][at].concert_key(stated);
-                        let was = transposes[part][a].concert_key(force);
+                        let was = transposes[part][first].concert_key(force);
                         match (now.fifths(), was.fifths()) {
                             (Some(now), Some(was)) => (now - was).rem_euclid(12) != 0,
                             _ => now != was,
@@ -1217,7 +1263,7 @@ impl Session {
         let mut written = BTreeSet::new();
         // The key of each bar of each staff that gets one, as it will stand.
         let mut keys: HashMap<(usize, usize), Vec<Key>> = HashMap::new();
-        for &(part, staff) in &rows {
+        for &((part, staff), ref drums, _) in &rows {
             let Some(before) = self.entering(part, staff, a) else {
                 continue;
             };
@@ -1226,7 +1272,9 @@ impl Session {
             // enharmonic twin.
             let mut wanted: Vec<Key> = (a..end)
                 .map(|at| {
-                    if class(part, at) == class(reference, a) {
+                    if drums[at] {
+                        Key::default()
+                    } else if class(part, at) == class(reference, a) {
                         chosen.clone()
                     } else {
                         transposes[part][at].written_key(&concert)
@@ -1242,6 +1290,17 @@ impl Session {
             }
             let new = &mut bars[part][staff];
             state_keys(new, (a > 0).then_some(&before.key), &wanted);
+            // A run of drums states its open key at its head, whatever leads
+            // into it now, and the bar after it its own, even where that is
+            // the open one.
+            for ((at, new), key) in (a..).zip(new.iter_mut()).zip(&wanted) {
+                if drums[at] && (at == 0 || !drums[at - 1]) {
+                    new.attributes.key = Some(Key::default());
+                    new.attributes.key_hidden = true;
+                } else if !drums[at] && at > 0 && drums[at - 1] {
+                    new.attributes.key = Some(key.clone());
+                }
+            }
 
             let (_, measures) = sign_context(&self.score, part, staff);
             let mut new_key = before.key;
@@ -1250,7 +1309,7 @@ impl Session {
                     new_key = stated.clone();
                 }
                 if new.attributes.key != old.attributes.key {
-                    new.attributes.key_hidden = false;
+                    new.attributes.key_hidden = drums[at] && new.attributes.key.is_some();
                     if new.attributes.key.is_some() {
                         written.insert(at);
                     }
@@ -1261,7 +1320,11 @@ impl Session {
 
         // The signs are written a part at a time, since a chord drawn on
         // another staff is read by that staff's key and notes.
-        for part in rows.iter().map(|&(part, _)| part).collect::<BTreeSet<_>>() {
+        for part in rows
+            .iter()
+            .map(|&((part, _), ..)| part)
+            .collect::<BTreeSet<_>>()
+        {
             let tied = self.score.parts[part].tied_to();
             let held: Vec<Vec<_>> = (0..bars[part].len())
                 .map(|staff| {
@@ -1311,7 +1374,7 @@ impl Session {
                 }
             }
         }
-        for &(part, staff) in &rows {
+        for &((part, staff), ..) in &rows {
             let old = &self.score.parts[part].staves[staff].measures[a..];
             changed.extend(
                 (0..)

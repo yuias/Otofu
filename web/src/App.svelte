@@ -437,7 +437,7 @@
         answer = engine.key(bytes, accept, shownValue, voice ?? undefined, entryMode);
       }
     } catch (error) {
-      status = `${error}`;
+      status = failed(error);
       return;
     }
     if (settingLengths) stepped(answer);
@@ -451,7 +451,7 @@
     try {
       answer = engine.keysRest(shownValue, voice ?? undefined, entryMode);
     } catch (error) {
-      status = `${error}`;
+      status = failed(error);
       return;
     }
     answered(answer, true);
@@ -1309,6 +1309,13 @@
     previous: 'Previous',
   };
 
+  /// What the status line says of an edit the engine threw back. The one it
+  /// refuses on purpose has a message of ours, and is known by its words.
+  function failed(error: unknown): string {
+    const said = `${error}`;
+    return said.includes('between bars of drums') ? m.status_switch_drums() : said;
+  }
+
   /// Gives the lengths mode `action`, and says whether it took it.
   function toLengths(action: Action): boolean {
     const wanted = lengthKey(action);
@@ -1317,7 +1324,7 @@
     try {
       answer = engine.lengthsAct(pickedIds, JSON.stringify(wanted));
     } catch (error) {
-      status = `${error}`;
+      status = failed(error);
       return true;
     }
     stepped(answer);
@@ -2358,7 +2365,7 @@
       settle(changed, select);
       return changed;
     } catch (error) {
-      status = `${error}`;
+      status = failed(error);
       return null;
     }
   }
@@ -2625,6 +2632,9 @@
       case 'Metre':
         status = m.status_bars_metre();
         break;
+      case 'Drums':
+        status = m.status_switch_drums();
+        break;
       case 'NoFirstEnding':
         status = m.status_no_first_ending();
         break;
@@ -2745,7 +2755,7 @@
     try {
       graced = JSON.parse(engine.keysGrace(pickedIds, entering));
     } catch (error) {
-      status = `${error}`;
+      status = failed(error);
       return;
     }
     if (typeof graced === 'string') {
@@ -2868,7 +2878,10 @@
     }
     if ('Err' in answer) {
       // The only part's remove is off, and a part that is gone has no row.
-      if (answer.Err === 'Drums') status = m.status_parts_drums();
+      const bars = 'PlayBars' in edit || 'PlaySwitch' in edit || 'DropSwitch' in edit;
+      if (answer.Err === 'Drums') {
+        status = bars ? m.status_switch_drums() : m.status_parts_drums();
+      }
       return;
     }
     const done = answer.Ok;

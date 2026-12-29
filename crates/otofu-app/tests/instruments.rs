@@ -1218,8 +1218,11 @@ fn switch_row_changes_and_goes() {
     // be given to, which the part's own list keeps.
     click(&mut harness, Role::ComboBox, &field);
     assert_eq!(item(&harness, Piccolo), Some(true));
-    for refused in [Percussion, DrumSet, TrebleStaff, BassStaff] {
+    for refused in [TrebleStaff, BassStaff] {
         assert_eq!(item(&harness, refused), None, "{refused:?}");
+    }
+    for offered in [Percussion, DrumSet] {
+        assert_eq!(item(&harness, offered), Some(false), "{offered:?}");
     }
     press(&mut harness, Key::Escape);
     assert!(!search_field(&harness));

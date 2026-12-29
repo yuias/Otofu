@@ -4,8 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use otofu_model::{
-    Clef, ClefShape, Command, Event, Id, Key, NotePlacement, Part, Pitch, Score, SpannerKind,
-    Transpose,
+    Command, Event, Id, Key, NotePlacement, Part, Pitch, Score, SpannerKind, Staff, Transpose,
 };
 
 use crate::bars::{cut_ties, places, plays};
@@ -38,18 +37,18 @@ fn standing(score: &Score) -> HashMap<Id, Standing> {
     for part in &score.parts {
         let transposes = part.transposes();
         for staff in &part.staves {
-            let (mut key, mut clef) = (Key::default(), Clef::TREBLE);
+            let mut key = Key::default();
+            let drums = staff.drum_notes();
             for (measure, &transpose) in staff.measures.iter().zip(&transposes) {
                 if let Some(stated) = &measure.attributes.key {
                     key = stated.clone();
                 }
-                clef = measure.attributes.clef.unwrap_or(clef);
                 notes.extend(notes_of(measure).map(|note| {
                     let standing = Standing {
                         measure: measure.id,
                         transpose,
                         key: key.clone(),
-                        drum: clef.shape == ClefShape::Percussion,
+                        drum: drums.contains(&note.id),
                         placement: note.placement,
                     };
                     (note.id, standing)
@@ -58,6 +57,17 @@ fn standing(score: &Score) -> HashMap<Id, Standing> {
         }
     }
     notes
+}
+
+/// The note each tie of the score leads from, by the one it leads to.
+fn tied_from(score: &Score) -> HashMap<Id, Id> {
+    score
+        .parts
+        .iter()
+        .flat_map(|part| &part.spanners)
+        .filter(|spanner| spanner.kind == SpannerKind::Tie)
+        .map(|tie| (tie.to, tie.from))
+        .collect()
 }
 
 /// Whether two placements differ by whole octaves at most, which is how a
@@ -95,10 +105,15 @@ pub(crate) struct Before {
 }
 
 impl Before {
-    /// `None` where no part changes its instrument, and nothing can come over a
-    /// change.
+    /// `None` where no part changes its instrument and no staff turns to drums
+    /// or back, and nothing can come over a change.
     pub(crate) fn of(score: &Score) -> Option<Self> {
-        if !score.parts.iter().any(Part::switches) {
+        let turns = |part: &Part| part.staves.iter().any(Staff::turns_drums);
+        if !score
+            .parts
+            .iter()
+            .any(|part| part.switches() || turns(part))
+        {
             return None;
         }
         let places = places(score);
@@ -116,6 +131,36 @@ impl Before {
     /// the rest of the batch to put in again.
     pub(crate) fn taken_back(&mut self, score: &Score) {
         self.notes.extend(standing(score));
+    }
+
+    /// Whether the batch has brought a note, in `score` as it has left it,
+    /// from a bar of drums to one that is not, or the reverse: one that stands
+    /// in another measure than it did, or a new piece that a tie leads to from
+    /// one of the other kind. Neither a drum nor a pitch can be read there.
+    pub(crate) fn brought_across(&self, score: &Score) -> bool {
+        let now = standing(score);
+        let tied = tied_from(score);
+        now.iter().any(|(&id, is)| match self.notes.get(&id) {
+            Some(was) => was.measure != is.measure && was.drum != is.drum,
+            None => {
+                let head = self.head_of(id, &tied);
+                head != id && now.get(&head).is_some_and(|head| head.drum != is.drum)
+            }
+        })
+    }
+
+    /// The first note of the chain of ties that leads to `id` through notes the
+    /// batch has put in.
+    fn head_of(&self, id: Id, tied: &HashMap<Id, Id>) -> Id {
+        let mut source = id;
+        // Bounded, since a faulty file may tie in a circle.
+        for _ in 0..tied.len() {
+            match tied.get(&source) {
+                Some(&from) if !self.notes.contains_key(&source) => source = from,
+                _ => break,
+            }
+        }
+        source
     }
 
     /// Writes again, in `score` as the batch has left it, the notes that now
@@ -174,22 +219,9 @@ impl Before {
 
         // A new note a tie leads to may be a piece cut off a longer one, still
         // written for the bar that one was in.
-        let tied: HashMap<Id, Id> = score
-            .parts
-            .iter()
-            .flat_map(|part| &part.spanners)
-            .filter(|spanner| spanner.kind == SpannerKind::Tie)
-            .map(|tie| (tie.to, tie.from))
-            .collect();
+        let tied = tied_from(score);
         for (&id, is) in now.iter().filter(|(id, _)| !self.notes.contains_key(id)) {
-            let mut source = id;
-            // Bounded, since a faulty file may tie in a circle.
-            for _ in 0..tied.len() {
-                match tied.get(&source) {
-                    Some(&from) if !self.notes.contains_key(&source) => source = from,
-                    _ => break,
-                }
-            }
+            let source = self.head_of(id, &tied);
             let Some(head) = now.get(&source).filter(|_| source != id) else {
                 continue;
             };

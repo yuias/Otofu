@@ -20,9 +20,9 @@ use std::slice;
 
 use otofu_engrave::staffpos;
 use otofu_model::{
-    Beats, Chord, ClefShape, Command, Direction, Duration, EditError, Event, EventAt, Id, Located,
-    Note, NotePlacement, NoteValue, Pitch, Rest, Spanner, SpannerKind, Step, TimeSignature,
-    TupletRatio, TupletStyle, Voice, VoiceRef,
+    Beats, Chord, Command, Direction, Duration, EditError, Event, EventAt, Id, Located, Note,
+    NotePlacement, NoteValue, Pitch, Rest, Spanner, SpannerKind, Step, TimeSignature, TupletRatio,
+    TupletStyle, Voice, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1444,12 +1444,7 @@ impl Session {
     /// The sign each note of the part needs in the first `count` bars of the
     /// run, where the staff reads pitches.
     fn signs_needed(&self, run: &Run, count: usize) -> HashMap<Id, bool> {
-        if self
-            .in_force(run.part, run.staff, run.first)
-            .is_some_and(|force| force.clef.shape == ClefShape::Percussion)
-        {
-            return HashMap::new();
-        }
+        let drums = self.score.parts[run.part].staves[run.staff].drum_bars();
         let tied = self.score.parts[run.part].tied_to();
         let staves: Vec<Vec<_>> = (0..self.score.parts[run.part].staves.len())
             .map(|staff| {
@@ -1461,6 +1456,7 @@ impl Session {
             })
             .collect();
         (0..count)
+            .filter(|&bar| drums.get(run.first + bar) != Some(&true))
             .flat_map(|bar| {
                 needed(
                     staves

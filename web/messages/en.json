@@ -557,6 +557,7 @@
   "status_parts_lost_bar": "No place for the tempo, rehearsal mark or sign of measure {bar}",
   "status_parts_lost_bars": "No place for the tempo, rehearsal mark or sign of measures {bars}",
   "status_parts_drums": "A part with notes cannot change to or from drums. Add a new instrument instead",
+  "status_switch_drums": "Measures with notes cannot change to or from drums",
   "new_choose": "Choose instruments…",
   "new_ensemble": "Ensemble",
   "names_language": "Instrument names",

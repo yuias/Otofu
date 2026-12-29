@@ -8,7 +8,7 @@ use eframe::egui::{
     text_edit::TextEditState,
     vec2,
 };
-use otofu_model::{ClefShape, Family, Instrument};
+use otofu_model::{Family, Instrument};
 
 use crate::{
     dialogs::new_score::interface_names,
@@ -24,15 +24,10 @@ fn family_name(family: Family) -> &'static str {
     }]
 }
 
-/// Whether bars of a part can be given to `instrument`: not drums, and not a
-/// plain staff, which is only a choice of a new one.
+/// Whether bars of a part can be given to `instrument`: not a plain staff,
+/// which is only a choice of a new one.
 fn plays_bars(instrument: Instrument) -> bool {
     !matches!(instrument, Instrument::TrebleStaff | Instrument::BassStaff)
-        && instrument
-            .row()
-            .clefs
-            .iter()
-            .all(|clef| clef.shape != ClefShape::Percussion)
 }
 
 /// Keeps the keys of an input method from a list and what it stands in: the
@@ -71,6 +66,8 @@ pub struct InstrumentList {
     current: Option<Instrument>,
     /// Whether to take the focus and select the text at the next frame.
     focus: bool,
+    /// Whether it was asked for at the last frame.
+    asked: bool,
     /// Whether to bring the marked row into view.
     reveal: bool,
     /// Whether Tab passes the rows by.
@@ -123,6 +120,7 @@ impl InstrumentList {
             marked: current,
             current,
             focus: true,
+            asked: false,
             reveal: true,
             pointer_only: false,
             for_bars: false,
@@ -134,8 +132,13 @@ impl InstrumentList {
     /// a word, whose keys are its own.
     pub fn show(&mut self, ui: &mut Ui, height: f32, composing: bool) -> Option<Instrument> {
         // Not in the frame that sizes a menu, whose widgets cannot hold it.
-        let focus = !ui.is_sizing_pass() && std::mem::take(&mut self.focus);
-        if focus {
+        // Asked for until it is there: the page menu that a dialog opens from
+        // takes it away again as it closes.
+        if self.asked && ui.memory(|memory| memory.has_focus(self.field)) {
+            (self.focus, self.asked) = (false, false);
+        }
+        if self.focus && !ui.is_sizing_pass() {
+            self.asked = true;
             ui.memory_mut(|memory| memory.request_focus(self.field));
             let end = CCursor::new(self.search.chars().count());
             let mut state = TextEditState::load(ui.ctx(), self.field).unwrap_or_default();

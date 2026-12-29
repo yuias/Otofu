@@ -5862,3 +5862,30 @@ fn switch_is_chosen_alike_in_the_first_bar() {
         vec![(1, switch(None, Some((-5, -9))))]
     );
 }
+
+#[test]
+fn switch_is_not_made_of_a_drum_part_that_restates_its_transposition() {
+    let bar = |number: u32| {
+        format!(
+            "<measure number=\"{number}\"><attributes><divisions>1</divisions>{}\
+             <transpose><chromatic>0</chromatic></transpose></attributes>\
+             <note><unpitched><display-step>C</display-step><display-octave>5</display-octave>\
+             </unpitched><duration>4</duration><type>whole</type></note></measure>",
+            if number == 1 {
+                "<time><beats>4</beats><beat-type>4</beat-type></time>\
+                 <clef><sign>percussion</sign></clef>"
+            } else {
+                ""
+            }
+        )
+    };
+    let xml = format!(
+        "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">\
+         <part-name>Reed 1</part-name></score-part></part-list><part id=\"P1\">{}{}</part>\
+         </score-partwise>",
+        bar(1),
+        bar(2)
+    );
+    let score = parse(&xml);
+    assert!(!score.parts[0].switches());
+}

@@ -511,6 +511,71 @@ fn switched(score: &Score) -> Vec<String> {
 }
 
 #[test]
+fn switch_line_round_trips_to_and_from_drums() {
+    let text = r#"part P1 "Flute" clefs=treble
+part P2 "Timpani" clefs=bass instrument="Timpani"
+part P3 "Piano" clefs=treble,bass
+bar 1 key=1# time=4/4
+P1: G4/1
+P2: G2/1
+P3.1: G4/1
+P3.2: G2/1
+bar 2
+P2 instrument: "Drum Set"
+P2: sn/4 sn sn sn
+P3 instrument: "Percussion"
+P3.1: sn/1
+P3.2: clef=percussion sn/1
+P1: G4/1
+bar 3 key=2#
+P1: A4/1
+P2: sn/1
+P3.1: sn/1
+P3.2: sn/1
+bar 4
+P2 instrument: "Timpani"
+P3 instrument: "Piano"
+P1: A4/1
+P2: A2/1
+P3.1: A4/1
+P3.2: clef=bass A2/1
+"#;
+    let score = built(text);
+    let drums = [false, true, true, false];
+    for (part, staff) in [(1, 0), (2, 0), (2, 1)] {
+        let held = &score.parts[part].staves[staff];
+        assert_eq!(held.drum_bars(), drums, "part {part} staff {staff}");
+        // An open key that is not printed, and the key again after it: the
+        // one chosen under the drums.
+        let keys: Vec<_> = held
+            .measures
+            .iter()
+            .map(|measure| {
+                let attributes = &measure.attributes;
+                (attributes.key.clone(), attributes.key_hidden)
+            })
+            .collect();
+        let written = |fifths| (Some(Key::Fifths(fifths)), false);
+        let open = (Some(Key::Fifths(0)), true);
+        assert_eq!(keys, [written(1), open, (None, false), written(2)]);
+    }
+    let again = built(&shown(&score));
+    assert_eq!(shown(&again), shown(&score));
+    assert_eq!(again, score);
+}
+
+#[test]
+fn switch_line_states_the_key_after_drums_even_where_it_is_open() {
+    let score = built(
+        "part P1 \"Flute\" clefs=treble\nbar 1 key=2# time=4/4\nbar 2\n\
+         P1 instrument: \"Drum Set\"\nbar 3 key=C\nbar 4\nP1 instrument: \"Flute\"\n",
+    );
+    let measures = &score.parts[0].staves[0].measures;
+    assert_eq!(measures[3].attributes.key, Some(Key::Fifths(0)));
+    assert!(!measures[3].attributes.key_hidden);
+}
+
+#[test]
 fn switch_line_round_trips() {
     let text = r#"part P1 "Flute" clefs=treble short="Fl."
 part P2 "Clarinet in Bb" clefs=treble short="Cl." sounds=-M2

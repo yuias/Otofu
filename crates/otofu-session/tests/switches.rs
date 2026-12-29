@@ -6,9 +6,9 @@ use otofu_engrave::EngraveOptions;
 use otofu_engrave::layout::Source;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Beats, Chord, Clef, Direction, DirectionKind, Duration, Event, Harmony, Id,
-    Instrument, InstrumentSwitch, Key, Measure, NameLanguage, Note, NotePlacement, NoteValue, Part,
-    Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, TimeSignature, Transpose, Voice,
+    Accidental, Beats, Chord, Clef, Direction, DirectionKind, Duration, EditError, Event, Harmony,
+    Id, Instrument, InstrumentSwitch, Key, Measure, NameLanguage, Note, NotePlacement, NoteValue,
+    Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, TimeSignature, Transpose, Voice,
 };
 use otofu_session::{
     BarAt, BarChange, BarRange, Caret, EntryMode, Graced, KeyEntry, KeyEvent, LengthKey, Lengths,
@@ -916,4 +916,113 @@ fn sound_is_spelled_by_an_enharmonic_key() {
     assert_eq!(written(held), Pitch::new(Step::A, -1, 5));
     assert_eq!(held.accidental, None);
     assert!(matches!(held.placement, NotePlacement::Pitched(_)));
+}
+
+/// A quarter on the snare drum.
+fn snare() -> Event {
+    let mut held = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+    held.notes = vec![Note::placed(NotePlacement::Unpitched {
+        display: Some((Step::C, 5)),
+        sound: Some(38),
+    })];
+    Event::Chord(held)
+}
+
+/// Two bars of flute, two of the drum set and two of flute again, with room at
+/// the end for what is pushed there.
+fn around_drums() -> Score {
+    let mut score = six_bars();
+    for (at, measure) in score.parts[0].staves[0].measures.iter_mut().enumerate() {
+        match at {
+            2 => {
+                measure.attributes.switch = Some(InstrumentSwitch {
+                    instrument: Some(Instrument::DrumSet),
+                    transpose: None,
+                    short: Some("Dr.".to_owned()),
+                });
+                measure.attributes.clef = Some(Clef::PERCUSSION);
+                measure.attributes.key = Some(Key::C_MAJOR);
+                measure.attributes.key_hidden = true;
+            }
+            4 => measure.attributes.clef = Some(Clef::TREBLE),
+            _ => {}
+        }
+        if at == 2 || at == 3 {
+            measure.voices[0].events = (0..4).map(|_| snare()).collect();
+        }
+    }
+    score.assign_ids();
+    score
+}
+
+#[test]
+fn notes_are_not_moved_to_or_from_drums() {
+    let mut session = open_or_skip!(around_drums());
+    let before = json(&session);
+    let refused = |session: &mut Session, commands| {
+        assert_eq!(session.apply(commands), Err(EditError::AcrossDrums));
+        assert_eq!(json(session), before);
+        assert!(!session.can_undo());
+    };
+
+    // Insert mode, from a pitched bar into drums and from drums out of them.
+    for (bar, event) in [(1, quarter(Step::C)), (3, snare())] {
+        let entry = session
+            .entry_at(caret(bar, 0), None, event, EntryMode::Insert)
+            .expect("it goes there");
+        refused(&mut session, entry.commands);
+    }
+    // A longer note cut at the barline before the drums.
+    let last = id(&session, 1, 3);
+    let moved = session
+        .relength(&[last], Duration::new(NoteValue::Half), None)
+        .expect("there is room");
+    refused(&mut session, moved.commands);
+
+    // Within the drums, and within the pitched bars, they move.
+    let entry = session
+        .entry_at(caret(2, 0), None, snare(), EntryMode::Overwrite)
+        .expect("it goes there");
+    session.apply(entry.commands).expect("drums on drums");
+    enter(
+        &mut session,
+        caret(4, 0),
+        quarter(Step::C),
+        EntryMode::Insert,
+    );
+}
+
+#[test]
+fn notes_are_judged_by_the_clef_where_they_stand() {
+    // As a file may have it: drums from the middle of the second bar on.
+    let mut score = six_bars();
+    let measures = &mut score.parts[0].staves[0].measures;
+    for (at, measure) in measures.iter_mut().enumerate() {
+        measure.attributes.switch = None;
+        if at > 0 {
+            measure.attributes.key = None;
+        }
+        let drums = match at {
+            0 => 4..4,
+            1 => 2..4,
+            _ => 0..measure.voices[0].events.len(),
+        };
+        for event in &mut measure.voices[0].events[drums] {
+            if let Event::Chord(_) = event {
+                *event = snare();
+            }
+        }
+    }
+    *measures[1].voices[0].events[2].clef_change_mut() = Some(Clef::PERCUSSION);
+    score.assign_ids();
+    let mut session = open_or_skip!(score);
+    let drums = session.score().parts[0].staves[0].drum_notes();
+    let last = id(&session, 1, 3);
+
+    // A drum put in among them pushes drums into the next bar, which is of
+    // drums too.
+    enter(&mut session, caret(1, 2), snare(), EntryMode::Insert);
+    let held = &session.score().parts[0].staves[0];
+    assert_eq!(bar_of(session.score(), last), 2);
+    assert!(drums.iter().all(|id| held.drum_notes().contains(id)));
 }

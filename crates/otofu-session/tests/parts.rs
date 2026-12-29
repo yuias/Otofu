@@ -14,7 +14,10 @@ use otofu_model::{
     Syllabic, TimeSignature, Transpose, Voice,
 };
 use otofu_session::parts::{self, InstrumentChange, NewPart, PartRefusal};
-use otofu_session::{BarAt, BarRange, NewDocument, PartEdit, PartsDone, Session, SwitchRow, View};
+use otofu_session::{
+    BarAt, BarChange, BarRange, EntryMode, KeyEntry, KeyEvent, NewDocument, PartEdit, PartsDone,
+    Session, SwitchRow, View, With,
+};
 
 macro_rules! font_or_skip {
     () => {
@@ -2016,7 +2019,7 @@ fn switched_part_gives_a_new_part_the_concert_key() {
         keys(&oboe, 1, 0),
         [Some(-1), None, None, Some(-2), None, None]
     );
-    assert_eq!(parts::key_reference(&oboe), Some((1, 0)));
+    assert_eq!(parts::bar_keys(&oboe, None)[0].staff, Some((1, 0)));
     let clarinet = added(&score, Instrument::ClarinetBFlat);
     assert_eq!(
         keys(&clarinet, 1, 0),
@@ -2791,40 +2794,525 @@ fn play_keeps_a_chosen_sound() {
     assert_eq!(session.sound(part), chosen);
 }
 
-#[test]
-fn play_drums_is_refused() {
-    let font = font_or_skip!();
-    let drums = {
-        let bars = (0..4).map(|_| rest()).collect();
-        part(Some("Drums"), vec![staff(Clef::PERCUSSION, 1, bars)])
+/// A flute in D, which turns to G at the fourth bar, over a timpani part that
+/// plays in the first two bars and the last two of six.
+fn band_with_timpani() -> Score {
+    let mut top = flute(6).parts.remove(0);
+    top.staves[0].measures[3].attributes.key = Some(Key::Fifths(1));
+    let bars = [true, true, false, false, true, true]
+        .map(|sounds| match sounds {
+            true => whole(Step::A, 2),
+            false => rest(),
+        })
+        .to_vec();
+    let mut low = part(Some("Timpani"), vec![staff(Clef::BASS, 1, bars)]);
+    low.instrument = Some(Instrument::Timpani);
+    low.abbreviation = Some("Timp.".to_owned());
+    low.staves[0].measures[0].attributes.key = Some(Key::Fifths(2));
+    low.staves[0].measures[3].attributes.key = Some(Key::Fifths(1));
+    scored(vec![top, low])
+}
+
+/// The bars from `first` to `last`, counted from 0, of the staff `staff` of the
+/// part at `part`.
+fn bars_of(part: usize, staff: usize, first: usize, last: usize) -> BarRange {
+    let bar = |measure| BarAt {
+        part,
+        staff,
+        measure,
     };
-    let mut before = scored(vec![flute(4).parts.remove(0), drums]);
+    BarRange {
+        from: bar(first),
+        to: bar(last),
+        stack: false,
+    }
+}
+
+fn played_by(part: usize, first: usize, last: usize, instrument: Instrument) -> PartEdit {
+    PartEdit::PlayBars {
+        bars: bars_of(part, 0, first, last),
+        instrument,
+    }
+}
+
+/// Whether each bar of a staff states a key that is not printed.
+fn hidden_keys(score: &Score, part: usize, staff: usize) -> Vec<bool> {
+    score.parts[part].staves[staff]
+        .measures
+        .iter()
+        .map(|measure| measure.attributes.key_hidden)
+        .collect()
+}
+
+fn drum_bars(score: &Score, part: usize, staff: usize) -> Vec<bool> {
+    score.parts[part].staves[staff].drum_bars()
+}
+
+#[test]
+fn play_drums_in_empty_bars() {
+    let font = font_or_skip!();
+    let before = band_with_timpani();
+    let mut session = opened(before.clone(), font);
+    let range = bars_of(1, 0, 2, 3);
+    assert!(session.bar_marks(&range).expect("drawn").takes_instrument);
+    played_edit(&mut session, &played_by(1, 2, 3, Instrument::DrumSet));
+
+    let score = session.score();
+    let held = &score.parts[1];
+    assert_eq!(held.instrument, Some(Instrument::Timpani));
+    assert_eq!(held.switch_at(2), Some(&switch(Instrument::DrumSet)));
+    assert_eq!(held.switch_at(4), Some(&back(Instrument::Timpani)));
+    assert_eq!(
+        drum_bars(score, 1, 0),
+        [false, false, true, true, false, false]
+    );
+    // The other part is as it was.
+    assert_eq!(
+        format!("{:?}", score.parts[0]),
+        format!("{:?}", before.parts[0])
+    );
+    // A drum part takes the item too.
+    assert!(session.bar_marks(&range).expect("drawn").takes_instrument);
+
+    // A key played under the drums is a drum, one after them a pitch.
+    let written = |session: &mut Session, bar: usize, key: u8| {
+        let pick = session.score().parts[1].staves[0].measures[bar].voices[0].events[0].id();
+        let mut keys = KeyEntry::default();
+        keys.start(session, &[pick], None, 0);
+        let with = With {
+            value: NoteValue::Whole,
+            voice: None,
+            mode: EntryMode::Overwrite,
+        };
+        keys.key(session, KeyEvent::Down(key), true, with)
+            .expect("a good batch");
+        match &session.score().parts[1].staves[0].measures[bar].voices[0].events[0] {
+            Event::Chord(chord) => chord.notes[0].placement,
+            Event::Rest(_) => panic!("no note in bar {bar}"),
+        }
+    };
+    assert!(matches!(
+        written(&mut session, 2, 38),
+        NotePlacement::Unpitched {
+            sound: Some(38),
+            ..
+        }
+    ));
+    assert_eq!(
+        written(&mut session, 4, 45),
+        NotePlacement::Pitched(Pitch::new(Step::A, 0, 2))
+    );
+}
+
+#[test]
+fn play_drums_state_no_printed_key() {
+    let font = font_or_skip!();
+    let mut session = opened(band_with_timpani(), font);
+    played_edit(&mut session, &played_by(1, 2, 3, Instrument::DrumSet));
+    let score = session.score();
+    assert_eq!(
+        keys(score, 1, 0),
+        [Some(2), None, Some(0), None, Some(1), None]
+    );
+    assert_eq!(
+        hidden_keys(score, 1, 0),
+        [false, false, true, false, false, false]
+    );
+    let clefs = stated_clefs(score, 1, 0);
+    let (bass, drum) = (Some(Clef::BASS), Some(Clef::PERCUSSION));
+    assert_eq!(clefs, [bass, None, drum, None, bass, None]);
+
+    // A key chosen over the drums leaves them in none, and the pitched bars on
+    // both sides of them take it.
+    let set = |session: &mut Session, first, last, fifths| {
+        let range = bars_of(0, 0, first, last);
+        let edit = session.change_bars(&range, BarChange::Key(fifths));
+        session
+            .apply(edit.expect("a key").commands)
+            .expect("applies");
+    };
+    set(&mut session, 0, 5, -1);
+    let score = session.score();
+    assert_eq!(
+        keys(score, 1, 0),
+        [Some(-1), None, Some(0), None, Some(-1), None]
+    );
+    assert_eq!(
+        hidden_keys(score, 1, 0),
+        [false, false, true, false, false, false]
+    );
+    // One chosen at a single bar holds up to the next change, which the drums
+    // are not.
+    set(&mut session, 1, 1, 3);
+    let score = session.score();
+    assert_eq!(
+        keys(score, 1, 0),
+        [Some(-1), Some(3), Some(0), None, Some(3), None]
+    );
+    assert_eq!(
+        hidden_keys(score, 1, 0),
+        [false, false, true, false, false, false]
+    );
+    session.undo().expect("a step");
+    session.undo().expect("another");
+
+    // A clef chosen over them leaves theirs.
+    let range = bars_of(1, 0, 1, 5);
+    let edit = session.change_bars(&range, BarChange::Clef(Clef::ALTO));
+    session
+        .apply(edit.expect("a clef").commands)
+        .expect("applies");
+    let score = session.score();
+    let alto = Some(Clef::ALTO);
+    assert_eq!(
+        stated_clefs(score, 1, 0),
+        [bass, alto, drum, None, alto, None]
+    );
+    assert_eq!(
+        drum_bars(score, 1, 0),
+        [false, false, true, true, false, false]
+    );
+}
+
+#[test]
+fn play_drums_comes_back_with_clef_and_key() {
+    let font = font_or_skip!();
+    let mut session = opened(band_with_timpani(), font);
+    let whole_score = exact(session.score());
+    played_edit(&mut session, &played_by(1, 2, 3, Instrument::DrumSet));
+
+    // Given back by the bars, the key that changed under the drums is there.
+    played_edit(&mut session, &played_by(1, 2, 3, Instrument::Timpani));
+    assert_eq!(exact(session.score()), whole_score);
+
+    // And by taking the change off.
+    played_edit(&mut session, &played_by(1, 2, 3, Instrument::DrumSet));
+    let part = &session.score().parts[1];
+    let off = PartEdit::DropSwitch {
+        part: part.id,
+        measure: part.staves[0].measures[2].id,
+    };
+    played_edit(&mut session, &off);
+    assert_eq!(exact(session.score()), whole_score);
+
+    // To another instrument than it had, which reads another clef.
+    played_edit(&mut session, &played_by(1, 2, 3, Instrument::Percussion));
+    played_edit(&mut session, &played_by(1, 2, 3, Instrument::ClarinetBFlat));
+    let score = session.score();
+    assert_eq!(drum_bars(score, 1, 0), [false; 6]);
+    assert_eq!(
+        keys(score, 1, 0),
+        [Some(2), None, Some(4), Some(3), Some(1), None]
+    );
+    assert_eq!(hidden_keys(score, 1, 0), [false; 6]);
+    let (bass, treble) = (Some(Clef::BASS), Some(Clef::TREBLE));
+    assert_eq!(
+        stated_clefs(score, 1, 0),
+        [bass, None, treble, None, bass, None]
+    );
+}
+
+#[test]
+fn play_drums_from_the_first_bar_and_in_a_part_alone() {
+    let font = font_or_skip!();
+    // With no other part to tell it, the key after the drums is the one that
+    // was in force there.
+    let mut before = band_with_timpani();
+    before.parts.remove(0);
+    for bar in [0, 1] {
+        before.parts[0].staves[0].measures[bar].voices[0].events = vec![rest()];
+    }
+    before.parts[0].staves[0].measures[2].voices[0].events = vec![whole(Step::A, 2)];
     before.assign_ids();
     let mut session = opened(before, font);
-    let saved = bytes(&session);
-    let on_drums = BarRange::one(BarAt {
-        part: 1,
-        staff: 0,
-        measure: 1,
-    });
-    for edit in [
-        given(1, 2, Instrument::DrumSet),
-        given(0, 3, Instrument::Percussion),
-        PartEdit::PlayBars {
-            bars: on_drums,
-            instrument: Instrument::Flute,
-        },
-    ] {
-        let done = session.edit_parts(&edit, NameLanguage::English);
-        assert_eq!(done, Err(PartRefusal::Drums), "{edit:?}");
+    played_edit(&mut session, &played_by(0, 0, 1, Instrument::DrumSet));
+    let score = session.score();
+    let held = &score.parts[0];
+    assert_eq!(held.instrument, Some(Instrument::DrumSet));
+    assert_eq!(held.name.as_deref(), Some("Drum Set"));
+    assert_eq!(
+        drum_bars(score, 0, 0),
+        [true, true, false, false, false, false]
+    );
+    assert_eq!(
+        keys(score, 0, 0),
+        [Some(0), None, Some(2), Some(1), None, None]
+    );
+    assert!(hidden_keys(score, 0, 0)[0]);
+    assert_eq!(
+        held.switch_at(2).and_then(|at| at.instrument),
+        Some(Instrument::Timpani)
+    );
+
+    // And back, to the key of the bar after.
+    played_edit(&mut session, &played_by(0, 0, 1, Instrument::Timpani));
+    let score = session.score();
+    assert_eq!(drum_bars(score, 0, 0), [false; 6]);
+    assert_eq!(
+        keys(score, 0, 0),
+        [Some(2), None, None, Some(1), None, None]
+    );
+}
+
+#[test]
+fn play_drums_on_both_staves_of_a_piano() {
+    let font = font_or_skip!();
+    // Notes around the empty bars, which would otherwise be gathered into one.
+    let empty = |clef| {
+        let bars = vec![whole(Step::C, 4), rest(), rest(), whole(Step::C, 4)];
+        staff(clef, 1, bars)
+    };
+    let mut piano = part(Some("Piano"), vec![empty(Clef::TREBLE), empty(Clef::BASS)]);
+    piano.instrument = Some(Instrument::Piano);
+    let mut session = opened(scored(vec![piano]), font);
+    let whole_score = exact(session.score());
+    played_edit(&mut session, &played_by(0, 1, 2, Instrument::DrumSet));
+    for staff in 0..2 {
+        assert_eq!(
+            drum_bars(session.score(), 0, staff),
+            [false, true, true, false]
+        );
     }
-    let choice = given(1, 2, Instrument::BassStaff);
+    played_edit(&mut session, &played_by(0, 1, 2, Instrument::Piano));
+    assert_eq!(exact(session.score()), whole_score);
+    // An instrument of one staff leaves the lower one its own clef.
+    played_edit(&mut session, &played_by(0, 1, 2, Instrument::Percussion));
+    played_edit(&mut session, &played_by(0, 1, 2, Instrument::Flute));
+    let score = session.score();
+    assert_eq!(drum_bars(score, 0, 1), [false; 4]);
+    assert_eq!(
+        stated_clefs(score, 0, 1),
+        [Some(Clef::BASS), None, None, None]
+    );
+}
+
+#[test]
+fn play_drums_with_notes_is_refused() {
+    let font = font_or_skip!();
+    let mut session = opened(band_with_timpani(), font);
+    let refused = |session: &mut Session, edit: &PartEdit| {
+        let saved = bytes(session);
+        let done = session.edit_parts(edit, NameLanguage::English);
+        assert_eq!(done, Err(PartRefusal::Drums), "{edit:?}");
+        assert_eq!(bytes(session), saved);
+    };
+    // Some bars, from one bar on, and all of them.
+    refused(&mut session, &played_by(1, 1, 2, Instrument::DrumSet));
+    refused(&mut session, &played_by(1, 3, 3, Instrument::DrumSet));
+    refused(&mut session, &played_by(1, 0, 5, Instrument::DrumSet));
+    let choice = played_by(1, 2, 3, Instrument::BassStaff);
     let done = session.edit_parts(&choice, NameLanguage::English);
     assert_eq!(done, Err(PartRefusal::Gone));
     assert!(!session.can_undo());
-    assert_eq!(bytes(&session), saved);
-    let marks = session.bar_marks(&on_drums).expect("drawn");
-    assert!(!marks.takes_instrument);
+
+    // Drums with notes go to other drums, but not to pitches.
+    played_edit(&mut session, &played_by(1, 2, 3, Instrument::DrumSet));
+    let snare = session.score().parts[1].staves[0].measures[2].voices[0].events[0].id();
+    let mut keys = KeyEntry::default();
+    keys.start(&session, &[snare], None, 0);
+    let with = With {
+        value: NoteValue::Quarter,
+        voice: None,
+        mode: EntryMode::Overwrite,
+    };
+    keys.key(&mut session, KeyEvent::Down(38), true, with)
+        .expect("a good batch");
+    let part = &session.score().parts[1];
+    let (id, measure) = (part.id, part.staves[0].measures[2].id);
+    for edit in [
+        played_by(1, 2, 3, Instrument::Timpani),
+        played_by(1, 0, 5, Instrument::Timpani),
+        PartEdit::PlaySwitch {
+            part: id,
+            measure,
+            instrument: Instrument::Flute,
+        },
+        PartEdit::DropSwitch { part: id, measure },
+        PartEdit::Change {
+            part: id,
+            instrument: Instrument::DrumSet,
+        },
+    ] {
+        refused(&mut session, &edit);
+    }
+    played_edit(&mut session, &played_by(1, 2, 3, Instrument::Percussion));
+}
+
+#[test]
+fn play_drums_keep_through_a_change_of_the_whole_part() {
+    let font = font_or_skip!();
+    let mut session = opened(band_with_timpani(), font);
+    played_edit(&mut session, &played_by(1, 2, 3, Instrument::DrumSet));
+    // Another pitched instrument for the part leaves the drum bars as they are,
+    // and a staff it adds is of drums where the first is.
+    let part = session.score().parts[1].id;
+    let change = |instrument| PartEdit::Change { part, instrument };
+    played_edit(&mut session, &change(Instrument::Piano));
+    let score = session.score();
+    for staff in 0..2 {
+        assert_eq!(
+            drum_bars(score, 1, staff),
+            [false, false, true, true, false, false]
+        );
+    }
+    assert_eq!(keys(score, 1, 1), keys(score, 1, 0));
+    session.undo().expect("a step");
+
+    // One of drums turns every staff, which needs a part with no note.
+    let done = session.edit_parts(&change(Instrument::DrumSet), NameLanguage::English);
+    assert_eq!(done, Err(PartRefusal::Drums));
+}
+
+#[test]
+fn play_drums_stay_on_a_staff_that_leaves_its_part() {
+    let font = font_or_skip!();
+    let held = |clef| {
+        let bars = vec![whole(Step::C, 4), rest(), rest(), whole(Step::C, 4)];
+        staff(clef, 1, bars)
+    };
+    let mut piano = part(Some("Piano"), vec![held(Clef::TREBLE), held(Clef::BASS)]);
+    piano.instrument = Some(Instrument::Piano);
+    let mut session = opened(scored(vec![piano]), font);
+    played_edit(&mut session, &played_by(0, 1, 2, Instrument::DrumSet));
+    let change = |session: &Session, at: usize, instrument| PartEdit::Change {
+        part: part_id(session, at),
+        instrument,
+    };
+    let edit = change(&session, 0, Instrument::Flute);
+    played_edit(&mut session, &edit);
+    let drums = [false, true, true, false];
+    let score = session.score();
+    assert_eq!(drum_bars(score, 1, 0), drums);
+    let switched = score.parts[1].switch_at(1).and_then(|at| at.instrument);
+    assert_eq!(switched, Some(Instrument::DrumSet));
+
+    // Another instrument for the new part leaves them of drums.
+    let edit = change(&session, 1, Instrument::ClarinetBFlat);
+    played_edit(&mut session, &edit);
+    assert_eq!(drum_bars(session.score(), 1, 0), drums);
+}
+
+#[test]
+fn play_drums_end_on_a_staff_that_leaves_its_part() {
+    let font = font_or_skip!();
+    // Two staves of drums with two empty bars for the piano in the middle.
+    let held = || {
+        let struck = || {
+            let mut chord =
+                Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Whole));
+            chord.notes[0].placement = NotePlacement::Unpitched {
+                display: Some((Step::C, 5)),
+                sound: Some(38),
+            };
+            Event::Chord(chord)
+        };
+        staff(
+            Clef::PERCUSSION,
+            1,
+            vec![struck(), rest(), rest(), struck()],
+        )
+    };
+    let mut drums = part(Some("Percussion"), vec![held(), held()]);
+    drums.instrument = Some(Instrument::Percussion);
+    let mut session = opened(scored(vec![drums]), font);
+    played_edit(&mut session, &played_by(0, 1, 2, Instrument::Piano));
+    let edit = PartEdit::Change {
+        part: part_id(&session, 0),
+        instrument: Instrument::DrumSet,
+    };
+    played_edit(&mut session, &edit);
+    let score = session.score();
+    assert_eq!(drum_bars(score, 1, 0), [true, false, false, true]);
+    let stated = |bar: usize| {
+        score.parts[1].staves[0].measures[bar]
+            .attributes
+            .switch
+            .is_some()
+    };
+    assert_eq!([0, 1, 2, 3].map(stated), [false, true, false, true]);
+}
+
+#[test]
+fn play_drums_without_a_change_keep_their_clef() {
+    let font = font_or_skip!();
+    // As a file may have it: a percussion clef inside a part and no change.
+    let mut before = flute(3);
+    let measures = &mut before.parts[0].staves[0].measures;
+    measures[1].attributes.clef = Some(Clef::PERCUSSION);
+    measures[2].attributes.clef = Some(Clef::TREBLE);
+    let drum = NotePlacement::Unpitched {
+        display: Some((Step::C, 5)),
+        sound: Some(38),
+    };
+    chord_at(&mut before, 0, 0, 1).notes[0].placement = drum;
+    before.assign_ids();
+    let mut session = opened(before, font);
+    let edit = PartEdit::Change {
+        part: part_id(&session, 0),
+        instrument: Instrument::Cello,
+    };
+    played_edit(&mut session, &edit);
+    let score = session.score();
+    assert_eq!(drum_bars(score, 0, 0), [false, true, false]);
+    assert_eq!(
+        chord_at(&mut score.clone(), 0, 0, 1).notes[0].placement,
+        drum
+    );
+}
+
+#[test]
+fn play_drums_written_inside_a_bar_keep_their_clef() {
+    let font = font_or_skip!();
+    // As a file may have it: drums from the middle of the second bar on.
+    let mut before = flute(4);
+    let measures = &mut before.parts[0].staves[0].measures;
+    let half = Duration::new(NoteValue::Half);
+    let drum = |events: &mut Vec<Event>| {
+        for event in events {
+            let Event::Chord(chord) = event else {
+                unreachable!("a note");
+            };
+            chord.notes[0].placement = NotePlacement::Unpitched {
+                display: Some((Step::C, 5)),
+                sound: Some(38),
+            };
+        }
+    };
+    let pitched = Event::Chord(Chord::single(Pitch::new(Step::D, 0, 5), half));
+    let mut struck = vec![pitched.clone()];
+    drum(&mut struck);
+    *struck[0].clef_change_mut() = Some(Clef::PERCUSSION);
+    measures[1].voices[0].events = vec![pitched, struck.remove(0)];
+    drum(&mut measures[2].voices[0].events);
+    before.assign_ids();
+    let mut session = opened(before.clone(), font);
+    let edit = session.change_bars(&selected(0, 2), BarChange::Clef(Clef::ALTO));
+    session
+        .apply(edit.expect("a clef").commands)
+        .expect("applies");
+    let held = &session.score().parts[0].staves[0];
+    let was = &before.parts[0].staves[0];
+    assert_eq!(held.drum_notes(), was.drum_notes());
+    assert_eq!(held.measures[0].attributes.clef, Some(Clef::ALTO));
+}
+
+#[test]
+fn play_drums_survive_bars_taken_out() {
+    let font = font_or_skip!();
+    let mut session = opened(band_with_timpani(), font);
+    played_edit(&mut session, &played_by(1, 2, 3, Instrument::DrumSet));
+    let take = |session: &mut Session, first, last| {
+        let edit = session
+            .remove_bars(&bars_of(0, 0, first, last))
+            .expect("removed");
+        session.apply(edit.commands).expect("applies");
+    };
+    // The second bar of the drums comes to head them.
+    take(&mut session, 1, 2);
+    let score = session.score();
+    assert_eq!(drum_bars(score, 1, 0), [false, true, false, false]);
+    assert_eq!(keys(score, 1, 0), [Some(2), Some(0), Some(1), None]);
+    assert!(hidden_keys(score, 1, 0)[1]);
 }
 
 #[test]
@@ -3130,4 +3618,204 @@ fn play_back_keeps_the_keys_spelling() {
         [Some(-6), None, Some(6), None, None, None]
     );
     assert_eq!(exact(session.score()), whole);
+}
+
+/// [`opened`], with every bar of rest drawn by itself, so that a selection is
+/// the bars it names.
+fn ungathered(score: Score, font: SmuflFont) -> Session {
+    let mut options = EngraveOptions::default();
+    options.rests.consolidate = false;
+    Session::open(Document::new(score, options), font, Box::new(NominalText))
+}
+
+/// Parts of one instrument each, resting for `bars` bars but for a whole note
+/// in the first, in the concert key of `keys`, stated at the bars it names.
+fn resting_parts(instruments: &[Instrument], bars: usize, stated_at: &[(usize, i8)]) -> Score {
+    let parts = instruments
+        .iter()
+        .map(|&instrument| {
+            let row = instrument.row();
+            let mut events = vec![rest(); bars];
+            if !instrument.is_drums() {
+                events[0] = whole(Step::D, 4);
+            }
+            let mut held = part(
+                Some(row.name(NameLanguage::English)),
+                vec![staff(row.clefs[0], 1, events)],
+            );
+            held.instrument = Some(instrument);
+            held.transpose = row.transpose;
+            if !instrument.is_drums() {
+                for &(bar, fifths) in stated_at {
+                    held.staves[0].measures[bar].attributes.key = Some(Key::Fifths(fifths));
+                }
+            }
+            held
+        })
+        .collect();
+    scored(parts)
+}
+
+/// What each bar of a staff reads in.
+fn read_in(score: &Score, part: usize) -> Vec<i8> {
+    let mut running = 0;
+    keys(score, part, 0)
+        .into_iter()
+        .map(|stated| {
+            running = stated.unwrap_or(running);
+            running
+        })
+        .collect()
+}
+
+#[test]
+fn play_drums_back_to_pitches_keeps_the_key_where_no_part_tells_it() {
+    let font = font_or_skip!();
+    let before = resting_parts(&[Instrument::Flute, Instrument::DrumSet], 6, &[(0, -3)]);
+    let mut session = ungathered(before, font);
+    played_edit(&mut session, &played_by(0, 2, 3, Instrument::Percussion));
+    // The flute is of drums where the drum set turns to the timpani.
+    played_edit(&mut session, &played_by(1, 2, 3, Instrument::Timpani));
+    assert_eq!(read_in(session.score(), 1)[2..4], [-3, -3]);
+}
+
+#[test]
+fn play_drums_leave_the_key_to_the_parts_pitched_there() {
+    let font = font_or_skip!();
+    let instruments = [Instrument::Flute, Instrument::Cello];
+    let before = resting_parts(&instruments, 9, &[(0, 0), (3, 3)]);
+    let mut session = ungathered(before, font);
+    played_edit(&mut session, &played_by(0, 2, 5, Instrument::DrumSet));
+    played_edit(&mut session, &played_by(1, 6, 7, Instrument::Percussion));
+    edited(&mut session, add_of(Instrument::Piano));
+    let score = session.score();
+    let piano = score
+        .parts
+        .iter()
+        .position(|part| part.instrument == Some(Instrument::Piano))
+        .expect("added");
+    assert_eq!(read_in(score, piano), [0, 0, 0, 3, 3, 3, 3, 3, 3]);
+}
+
+#[test]
+fn play_drums_end_in_a_stated_key_even_where_it_is_open() {
+    let font = font_or_skip!();
+    let before = resting_parts(&[Instrument::Flute], 9, &[(0, 2), (6, 0)]);
+    let mut session = ungathered(before, font);
+    played_edit(&mut session, &played_by(0, 2, 5, Instrument::DrumSet));
+    assert_eq!(keys(session.score(), 0, 0)[6], Some(0));
+
+    // A part that comes in reads the change to C.
+    edited(&mut session, add_of(Instrument::Cello));
+    let read = read_in(session.score(), 1);
+    assert_eq!(read, [2, 2, 2, 2, 2, 2, 0, 0, 0]);
+    session.undo().expect("a step");
+
+    // A key chosen on one bar before the drums ends at it.
+    let range = bars_of(0, 0, 1, 1);
+    let edit = session.change_bars(&range, BarChange::Key(-3));
+    session
+        .apply(edit.expect("a key").commands)
+        .expect("applies");
+    let read = read_in(session.score(), 0);
+    assert_eq!(read, [2, -3, 0, 0, 0, 0, 0, 0, 0]);
+    session.undo().expect("a step");
+
+    // The clarinet writes the two sharps of B flat there as no signature.
+    let before = resting_parts(&[Instrument::Flute], 6, &[(0, -2)]);
+    let mut session = ungathered(before, font_or_skip!());
+    played_edit(&mut session, &played_by(0, 2, 3, Instrument::DrumSet));
+    let part = part_id(&session, 0);
+    let instrument = Instrument::ClarinetBFlat;
+    played_edit(&mut session, &PartEdit::Change { part, instrument });
+    assert_eq!(keys(session.score(), 0, 0)[4], Some(0));
+
+    // And one chosen over the drums states it after them too.
+    let range = bars_of(0, 0, 0, 5);
+    let edit = session.change_bars(&range, BarChange::Key(0));
+    session
+        .apply(edit.expect("a key").commands)
+        .expect("applies");
+    assert_eq!(keys(session.score(), 0, 0)[4], Some(0));
+}
+
+#[test]
+fn play_drums_of_a_file_keep_their_key_when_bars_go() {
+    let font = font_or_skip!();
+    // Two sharps, a percussion clef at the fourth bar and treble at the sixth,
+    // with no key of their own and no change of instrument.
+    let mut before = flute(8);
+    let measures = &mut before.parts[0].staves[0].measures;
+    measures[3].attributes.clef = Some(Clef::PERCUSSION);
+    measures[5].attributes.clef = Some(Clef::TREBLE);
+    before.assign_ids();
+    let mut session = ungathered(before, font);
+    let edit = session.remove_bars(&bars_of(0, 0, 2, 2)).expect("removed");
+    session.apply(edit.commands).expect("applies");
+    assert_eq!(read_in(session.score(), 0), [2; 7]);
+}
+
+#[test]
+fn play_drums_over_every_bar_around_drums_with_notes() {
+    let font = font_or_skip!();
+    let before = resting_parts(&[Instrument::Flute], 6, &[(0, 0)]);
+    let mut session = ungathered(before, font);
+    let empty = |session: &Session| {
+        let mut score = session.score().clone();
+        score.parts[0].staves[0].measures[0].voices[0].events = vec![rest()];
+        score
+    };
+    let mut held = empty(&session);
+    held.assign_ids();
+    session = ungathered(held, font_or_skip!());
+    played_edit(&mut session, &played_by(0, 2, 3, Instrument::DrumSet));
+    let rest_id = session.score().parts[0].staves[0].measures[2].voices[0].events[0].id();
+    let mut keys = KeyEntry::default();
+    keys.start(&session, &[rest_id], None, 0);
+    let with = With {
+        value: NoteValue::Quarter,
+        voice: None,
+        mode: EntryMode::Overwrite,
+    };
+    keys.key(&mut session, KeyEvent::Down(38), true, with)
+        .expect("a good batch");
+
+    // Every bar turns to drums but the two with the note, which are of them.
+    played_edit(&mut session, &played_by(0, 0, 5, Instrument::DrumSet));
+    let score = session.score();
+    assert_eq!(drum_bars(score, 0, 0), [true; 6]);
+    assert_eq!(score.parts[0].instrument, Some(Instrument::DrumSet));
+    assert!(!score.parts[0].switches());
+}
+
+#[test]
+fn play_drums_inside_a_bar_are_not_moved_with_the_pitches() {
+    let font = font_or_skip!();
+    // As a file may have it: a pitch written for a drum, from the middle of a
+    // bar on.
+    let mut before = flute(3);
+    let half = Duration::new(NoteValue::Half);
+    let pitched = Event::Chord(Chord::single(Pitch::new(Step::D, 0, 5), half));
+    let mut struck = pitched.clone();
+    *struck.clef_change_mut() = Some(Clef::PERCUSSION);
+    let measures = &mut before.parts[0].staves[0].measures;
+    measures[1].voices[0].events = vec![pitched, struck];
+    measures[2].attributes.clef = Some(Clef::TREBLE);
+    before.assign_ids();
+    let mut session = ungathered(before, font);
+    let part = part_id(&session, 0);
+    let instrument = Instrument::ClarinetBFlat;
+    played_edit(&mut session, &PartEdit::Change { part, instrument });
+    let events = &session.score().parts[0].staves[0].measures[1].voices[0].events;
+    let written: Vec<Pitch> = events
+        .iter()
+        .flat_map(|event| match event {
+            Event::Chord(chord) => chord.notes.iter().filter_map(|note| note.pitch()),
+            Event::Rest(_) => unreachable!("a note"),
+        })
+        .collect();
+    assert_eq!(
+        written,
+        [Pitch::new(Step::E, 0, 5), Pitch::new(Step::D, 0, 5)]
+    );
 }

@@ -1695,3 +1695,65 @@ fn paste_over_a_switch_drops_a_tie_a_file_had_over_it() {
     assert_eq!(sounding(session.score()), heard);
     assert_eq!(session.score().parts[0].spanners, []);
 }
+
+#[test]
+fn paste_does_not_move_notes_between_drums_and_pitches() {
+    assets_or_skip!();
+    // Six bars of a flute whose third and fourth are of drums, the third with
+    // a drum and the fourth empty.
+    let drummed = || {
+        let mut score = switched();
+        let measures = &mut score.parts[0].staves[0].measures;
+        measures[2].attributes.switch = Some(InstrumentSwitch {
+            instrument: Some(Instrument::DrumSet),
+            transpose: None,
+            short: None,
+        });
+        measures[2].attributes.clef = Some(Clef::PERCUSSION);
+        measures[2].attributes.key = Some(Key::C_MAJOR);
+        measures[2].attributes.key_hidden = true;
+        for note in &mut measures[2].voices[0].events {
+            let Event::Chord(chord) = note else {
+                unreachable!("a note");
+            };
+            chord.notes[0].placement = NotePlacement::Unpitched {
+                display: Some((Step::C, 5)),
+                sound: Some(38),
+            };
+        }
+        measures[3].voices[0].events = vec![Event::Rest(Rest::new(Duration::Measure))];
+        score
+    };
+    let from = opened(drummed());
+    let copied = |first, last| {
+        from.copy_bars(&range(0, first, last))
+            .expect("bars are drawn")
+    };
+    let session = opened(drummed());
+    let refused = |at: usize, text: &str| {
+        let done = session.paste_bars(&range(0, at, at), text);
+        assert_eq!(done.err(), Some(BarRefusal::Drums), "at {at}");
+    };
+    // A pitched bar onto the drums, a drum bar onto pitches, and a block that
+    // would end up shifted against the change.
+    refused(2, &copied(0, 0));
+    refused(3, &copied(1, 1));
+    refused(0, &copied(2, 2));
+    refused(1, &copied(2, 3));
+
+    // Drums onto drums, and empty bars across the change either way.
+    let drum_bars = |score: &Score| score.parts[0].staves[0].drum_bars();
+    let wanted = [false, false, true, true, false, false];
+    for (at, text) in [
+        (3, copied(2, 2)),
+        (3, copied(3, 3)),
+        (2, copied(2, 3)),
+        (1, copied(3, 3)),
+    ] {
+        let mut session = opened(drummed());
+        // Over a pitched bar the empty one empties it.
+        pasted(&mut session, &range(0, at, at), &text);
+        assert_eq!(drum_bars(session.score()), wanted, "at {at}");
+        assert_eq!(lint(session.score()), Vec::new());
+    }
+}

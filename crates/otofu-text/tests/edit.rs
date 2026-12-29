@@ -1564,6 +1564,53 @@ fn switch_line_dash_takes_it_off() {
 }
 
 #[test]
+fn switch_line_takes_empty_bars_to_drums_and_back() {
+    font_or_skip!();
+    let before = built(
+        "part P1 \"Timpani\" clefs=bass instrument=\"Timpani\"\nbar 1 key=1# time=4/4\n\
+         P1: G2/1\nbar 2\nP1: r/1\nbar 3\nP1: G2/1\n",
+    );
+    let drums = edited(
+        &before,
+        "bar 2\nP1 instrument: \"Drum Set\"\nP1: sn/4 sn sn sn\nbar 3\nP1 instrument: \"Timpani\"\n",
+    )
+    .document;
+    let part = &drums.score.parts[0];
+    assert_eq!(part.staves[0].drum_bars(), [false, true, false]);
+    assert!(part.staves[0].measures[1].attributes.key_hidden);
+    assert_eq!(
+        lines(&drums, 1),
+        ["P1 instrument: \"Drum Set\"", "P1: sn/4 sn sn sn"]
+    );
+
+    // With notes in it the stretch does not turn back, until they are gone.
+    let findings = refused(&drums, "bar 2\nP1 instrument: -\n");
+    assert!(
+        said(&findings).contains("bars with notes do not change to or from percussion"),
+        "{}",
+        said(&findings)
+    );
+    let emptied = edited(&drums, "bar 2\nP1: r/1\n").document;
+    let back = edited(&emptied, "bar 2\nP1 instrument: -\n").document;
+    assert_eq!(shown(&back), shown(&before));
+}
+
+#[test]
+fn a_key_item_is_written_on_a_staff_pitched_in_its_bar() {
+    font_or_skip!();
+    // Each part is of drums in one bar, the upper one in the second.
+    let before = built(
+        "part P1 \"Flute\" clefs=treble\npart P2 \"Clarinet in Bb\" clefs=treble sounds=-M2\n\
+         bar 1 key=C time=4/4\nbar 2\nP1 instrument: \"Drum Set\"\nbar 3\n\
+         P1 instrument: \"Flute\"\nP2 instrument: \"Drum Set\"\nbar 4\n\
+         P2 instrument: \"Clarinet in Bb\"\n",
+    );
+    let after = edited(&before, "bar 2 key=1#\n").document;
+    let text = shown(&after);
+    assert!(text.contains("bar 2 key=1#"), "{text}");
+}
+
+#[test]
 fn switch_line_refusals_of_an_edit() {
     font_or_skip!();
     let before = built(DUO);
@@ -1578,7 +1625,7 @@ fn switch_line_refusals_of_an_edit() {
         ),
         (
             "bar 2\nP1 instrument: \"Percussion\"\n",
-            "cannot go to or from percussion",
+            "bars with notes do not change to or from percussion",
         ),
         (
             "bar 2\nQ instrument: \"Oboe\"\n",

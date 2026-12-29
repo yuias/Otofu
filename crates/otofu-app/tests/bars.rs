@@ -1300,16 +1300,64 @@ fn switch_menu_is_offered_for_bars_only() {
     assert!(!offers_instrument(&harness), "a note is not a bar");
     assert!(!asked(&mut harness));
 
-    // The part of the top staff counts, and drums take no other instrument.
+    // The part of the top staff counts, a drum part's bars too.
     two_parts(&mut harness, [Flute, DrumSet]);
-    select(&mut harness, 1, 2);
-    assert!(offers_instrument(&harness));
     let below = on_bar(&harness, 1, 1);
     harness.state_mut().editor.click(below, false, false);
     harness.run();
     assert!(harness.state().editor.holds_bars(), "premise");
-    assert!(!offers_instrument(&harness), "a drum part");
-    assert!(!asked(&mut harness));
+    assert!(offers_instrument(&harness), "a drum part");
+    assert!(asked(&mut harness));
+}
+
+#[test]
+fn switch_drums_says_why() {
+    use Instrument::{Cello, DrumSet, Flute};
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    two_parts(&mut harness, [Flute, Cello]);
+    let note = enter_note(&mut harness, 1);
+    select(&mut harness, 1, 2);
+    let (start, revision_before) = (json(&harness), revision(&harness));
+
+    choose(&mut harness, 0, 1, Msg::CtxInstrument);
+    answer(&mut harness, "drum set");
+    assert_eq!(harness.state().editor.status(), tr(Msg::StatusSwitchDrums));
+    assert_eq!(json(&harness), start);
+    assert_eq!(revision(&harness), revision_before);
+
+    // Without the note they go.
+    undo(&mut harness);
+    let score = harness.state().editor.doc().session().score();
+    assert!(score.note(note).is_none(), "premise");
+    select(&mut harness, 1, 2);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().perform(&ctx, Action::ChangeInstrument);
+    harness.run();
+    answer(&mut harness, "drum set");
+    assert_eq!(
+        playing(&harness, 0),
+        [Some(Flute), Some(DrumSet), Some(DrumSet), Some(Flute)]
+    );
+}
+
+#[test]
+fn switch_dialog_opened_again_takes_the_keyboard() {
+    use Instrument::{Cello, Flute, Piccolo};
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    two_parts(&mut harness, [Flute, Cello]);
+    select(&mut harness, 1, 2);
+    choose(&mut harness, 0, 1, Msg::CtxInstrument);
+    harness.key_press(Key::Escape);
+    harness.run();
+
+    choose(&mut harness, 0, 1, Msg::CtxInstrument);
+    answer(&mut harness, "piccolo");
+    assert_eq!(
+        playing(&harness, 0),
+        [Some(Flute), Some(Piccolo), Some(Piccolo), Some(Flute)]
+    );
 }
 
 #[test]

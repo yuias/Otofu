@@ -15,9 +15,9 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Break, BreathShape,
     CaesuraShape, Chord, Clef, Direction, DirectionKind, Duration, Enclosure, EndingStop, Event,
     Fermata, FermataShape, Fingering, Grace, Hairpin, Harmony, Id, Instrument, InstrumentSwitch,
-    Key, Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue, Ornament, OrnamentKind, Part,
-    Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, Step, Syllabic,
-    TimeSignature, Tremolo, Voice,
+    Key, Lyric, LyricAlign, Measure, NameLanguage, Note, NotePlacement, NoteValue, Ornament,
+    OrnamentKind, Part, Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff,
+    Step, Syllabic, TimeSignature, Tremolo, Voice,
 };
 use otofu_musicxml::{parse_score, parse_score_with_layout, write_score};
 use serde_json::Value;
@@ -2023,6 +2023,110 @@ fn layout_an_empty_layout_writes_no_defaults() {
     assert!(!xml.contains("<print"), "{xml}");
     let read = parse_score_with_layout(&xml).expect("the export reads back");
     assert_eq!(read.layout, SourceLayout::default());
+}
+
+/// Three bars of a `own` part, the second of them given to `theirs`, with a
+/// drum on a known sound and one without in the bar of drums.
+fn drummed(own: Instrument, theirs: Instrument) -> Score {
+    let drums = |instrument: Instrument| instrument.is_drums();
+    let mut part = whole_note_part("P1");
+    part.instrument = Some(own);
+    part.name = Some(own.row().name(NameLanguage::English).to_owned());
+    let mut measures: Vec<Measure> = (1..=3)
+        .map(|number| {
+            let mut measure = part.staves[0].measures[0].clone();
+            measure.number = number;
+            measure
+        })
+        .collect();
+    for (at, measure) in measures.iter_mut().enumerate() {
+        let instrument = if at == 1 { theirs } else { own };
+        if at > 0 {
+            measure.attributes = Default::default();
+            measure.attributes.switch = Some(InstrumentSwitch {
+                instrument: Some(instrument),
+                transpose: None,
+                short: (at == 1).then(|| instrument.row().short_name(NameLanguage::English).into()),
+            });
+        }
+        let was = if at == 2 { theirs } else { own };
+        if at == 0 || drums(instrument) != drums(was) {
+            measure.attributes.clef = Some(instrument.row().clefs[0]);
+            // Drums are in an open key that is not printed, which a part of
+            // drums states nowhere.
+            let key = match drums(instrument) {
+                false => Some((Key::Fifths(2), false)),
+                true => (at > 0).then_some((Key::Fifths(0), true)),
+            };
+            measure.attributes.key_hidden = key.as_ref().is_some_and(|key| key.1);
+            measure.attributes.key = key.map(|key| key.0);
+        }
+        if drums(instrument) {
+            let struck = |sound| {
+                let mut note = Note::placed(NotePlacement::Unpitched {
+                    display: Some((Step::C, 5)),
+                    sound,
+                });
+                note.head = otofu_model::NoteheadShape::Normal;
+                note
+            };
+            let half = Duration::new(NoteValue::Half);
+            measure.voices[0].events = [Some(38), None]
+                .map(|sound| {
+                    let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), half);
+                    chord.notes = vec![struck(sound)];
+                    Event::Chord(chord)
+                })
+                .to_vec();
+        }
+    }
+    part.staves[0].measures = measures;
+    let mut score = Score {
+        parts: vec![part],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+#[test]
+fn switch_to_and_from_drums_survives() {
+    for (name, own, theirs) in [
+        (
+            "drums_in_a_pitched_part",
+            Instrument::Timpani,
+            Instrument::DrumSet,
+        ),
+        (
+            "pitches_in_a_drum_part",
+            Instrument::DrumSet,
+            Instrument::Timpani,
+        ),
+        (
+            "pitches_in_a_percussion_part",
+            Instrument::Percussion,
+            Instrument::Timpani,
+        ),
+    ] {
+        let score = drummed(own, theirs);
+        assert_round_trips(name, &score);
+    }
+    // An instrument without a sound name is declared by nothing, and comes back
+    // as the percussion its clef shows.
+    let score = drummed(Instrument::Timpani, Instrument::Percussion);
+    assert_round_trips("percussion_in_a_pitched_part", &score);
+}
+
+#[test]
+fn switch_to_percussion_to_the_end_keeps_the_parts_instrument() {
+    // Nothing names Percussion, so no change states an instrument, and the
+    // name of the part does not tell it either.
+    let mut score = drummed(Instrument::Timpani, Instrument::Percussion);
+    score.parts[0].name = Some("Solo 1".to_owned());
+    for staff in &mut score.parts[0].staves {
+        staff.measures.truncate(2);
+    }
+    assert_round_trips("percussion_to_the_end", &score);
 }
 
 #[test]

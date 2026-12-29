@@ -235,7 +235,8 @@ bars keep their instruments.
   notes cannot change to or from drums. Add a new instrument instead". A part
   without notes can change, and loses its changes of instrument. On a percussion
   staff it loses its key signatures too, and on a pitched one it gets the
-  score's again.
+  score's again. To give only some bars to drums, see
+  [Drums for some bars](#drums-for-some-bars).
 - **Staves.** The part gets the new instrument's staves. From a flute to a piano,
   the music stays on the upper staff and the lower one rests. From a piano to a
   flute, the upper staff becomes the flute, and a lower staff with notes or
@@ -335,10 +336,43 @@ the part's name does not tell which it is.
   notes move only where the instrument that takes over cannot play them. Undo
   gives the old octaves back.
 
-A change cannot go to or from drums: Change Instrument… is not offered on a
-drum part, and neither its list nor the list of a change's row has Percussion,
-Drum Set, Treble staff or Bass staff. A change starts at a barline, and the part
-keeps its number of staves.
+Neither list has Treble staff or Bass staff, which are only choices of a new
+staff. A change starts at a barline, and the part keeps its number of staves.
+
+#### Drums for some bars
+
+Percussion and Drum Set can be chosen for bars like any other instrument, and a
+drum part's bars can be given to a pitched one. A timpani player who takes the
+drum set for eight bars is one example. Drums and pitched notes cannot be read
+as each other, so this takes bars without notes: where a bar that would turn has
+a note, nothing changes and the status line says "Measures with notes cannot
+change to or from drums". So does the × of a change whose bars would turn with
+notes in them. Empty the bars first. Notes in bars that do not turn are no
+obstacle: with every bar selected, a flute part whose only notes are in bars of
+drums can become a drum part. Another instrument chosen in the part's own row
+needs a part with no notes at all to go to or from drums.
+
+- The bars read a percussion clef on every staff of the part and are in an open
+  key that is not printed. The bar after them states its clef and key, also
+  where that key has no sharps or flats, and a key change of the score that fell
+  among them is stated there. Naturals are printed there only where the key last
+  printed calls for them.
+- Notes entered in them are drum notes, by click or by MIDI keyboard, and sound
+  on the drum channel.
+- A clef or key chosen over them and pitched bars changes the pitched bars
+  alone.
+- No edit moves a note from a bar of drums to one that is not, or back. One
+  that would, such as a note entered in insert mode or a longer value in
+  [Setting lengths](#setting-lengths) that is cut at that barline, is refused
+  with the same message, and so is a paste that would put a note in a bar of the
+  other kind.
+- Another instrument chosen in the part's own row leaves the bars of drums as
+  they are where it is pitched.
+
+The key of the score is read in each bar from a part that is pitched there.
+Where none is, a key change among the bars of drums is not kept while they are
+drums: they come back in the key that was in force before them, and the bar
+after them keeps its key. Undo gives the change back.
 
 Afterwards a change stays with its bar:
 
@@ -826,7 +860,8 @@ A third group of the page menu, menu only, sets what stands on the selected
 bars, on every staff but for the clef and the instrument:
 
 - Clef sets the clef of the selected staves, and Key the key signature of every
-  staff but the percussion ones. With one bar selected they hold up to the next
+  staff but the percussion ones. A bar of drums among the selected bars keeps its
+  percussion clef and takes no key. With one bar selected they hold up to the next
   change, with several over those bars alone, and what was in force before comes
   back. Choosing the value in force before the bars takes a change off. No pitch
   changes: accidentals are written again for the new key. The key is the one the

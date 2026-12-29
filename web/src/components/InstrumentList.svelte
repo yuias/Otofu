@@ -32,10 +32,9 @@
   let marked: Instrument | null = $state(untrack(() => current));
   let search: HTMLInputElement;
 
-  /// Drums, and the plain staves, which are only a choice of a new one. The
-  /// engine refuses these for bars, and the table it hands over does not say
-  /// which they are.
-  const NOT_FOR_BARS: Instrument[] = ['Percussion', 'DrumSet', 'TrebleStaff', 'BassStaff'];
+  /// The plain staves, which are only a choice of a new one. The engine refuses
+  /// these for bars, and the table it hands over does not say which they are.
+  const NOT_FOR_BARS: Instrument[] = ['TrebleStaff', 'BassStaff'];
 
   const found = $derived(
     new Set(

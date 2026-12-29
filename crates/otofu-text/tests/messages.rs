@@ -485,10 +485,13 @@ fn switch_line_mistakes_are_told() {
             "\"Treble staff\" is a choice of a staff, not an instrument to change to",
         ),
         (
-            "P1 instrument: \"Drum Set\"",
-            "cannot go to or from percussion",
+            "P1 instrument: \"Drum Set\"\nP1: C5/1",
+            "is a pitch on a percussion staff",
         ),
-        ("D instrument: \"Oboe\"", "cannot go to or from percussion"),
+        (
+            "D instrument: \"Oboe\"\nD: sn/1",
+            "is a drum, which stands only on a staff with clefs=percussion",
+        ),
         (
             "K.2 instrument: \"Cello\"",
             "an instrument is the whole part's: write K instrument:",

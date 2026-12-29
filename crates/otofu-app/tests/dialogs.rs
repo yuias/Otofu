@@ -1218,13 +1218,15 @@ fn switch_dialog_marks_what_plays() {
         "{piano:?} under {search:?}"
     );
 
-    // Drums and the plain staves cannot take bars, though the timpani can.
-    for refused in [Percussion, DrumSet, TrebleStaff, BassStaff] {
+    // The plain staves cannot take bars, which drums can.
+    for refused in [TrebleStaff, BassStaff] {
         assert!(offer(&harness, refused).is_none(), "{refused:?}");
     }
-    assert!(offer(&harness, Timpani).is_some());
+    for offered in [Percussion, DrumSet, Timpani] {
+        assert!(offer(&harness, offered).is_some(), "{offered:?}");
+    }
     type_text(&mut harness, "drum");
-    assert!(offer(&harness, DrumSet).is_none());
+    assert!(offer(&harness, DrumSet).is_some());
     press(&mut harness, Key::Escape);
 
     // What plays already changes nothing, and the dialog closes.

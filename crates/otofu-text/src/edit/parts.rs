@@ -709,6 +709,7 @@ pub(super) fn switch(
     at: usize,
     spec: Option<&SwitchSpec>,
     line: usize,
+    next: Option<usize>,
     lost: &mut Lost,
 ) -> Result<Option<Clefs>, Finding> {
     let score = work.score();
@@ -719,14 +720,6 @@ pub(super) fn switch(
         let message = build::first_bar_switch(&id, named);
         return Err(script_error("bad-item", line, message));
     };
-    if part
-        .staves
-        .iter()
-        .any(|staff| percussion(show::first_clef(staff)))
-        || spec.is_some_and(build::names_drums)
-    {
-        return Err(script_error("bad-item", line, build::PERCUSSION_SWITCH));
-    }
     let count = part.measure_count();
     // A bar that the part's staves do not reach has nothing to change.
     if bar >= count {
@@ -742,6 +735,16 @@ pub(super) fn switch(
         .map(|(run, _)| run.start)
         .find(|&start| start > bar)
         .unwrap_or(count);
+    // A change to drums or from them is refused over notes, so it reaches no
+    // further than to where the script says another thing.
+    let drums = part
+        .staves
+        .iter()
+        .any(|staff| staff.drum_bars().get(bar) == Some(&true));
+    let end = match spec.and_then(|spec| spec.instrument) {
+        Some(instrument) if instrument.is_drums() != drums => end.min(next.unwrap_or(end)),
+        _ => end,
+    };
     let bars = bar..end;
     let held = score.clone();
 
@@ -753,7 +756,8 @@ pub(super) fn switch(
         if stated.is_none_or(|measure| measure.attributes.switch.is_none()) {
             return Ok(None);
         }
-        let made = change_parts(work, line, |score| parts::drop_switch(score, at, bar))?;
+        let made = change_parts(work, line, |score| parts::drop_switch(score, at, bar))?
+            .map_err(|refusal| switch_refused(refusal, line))?;
         let heard = parts::playing(work.score(), at, bar);
         tell_clefs(work, at, &held, bar + 1..end, lost);
         if let Some(heard) = heard {
@@ -806,7 +810,7 @@ pub(super) fn switch(
         let made = change_parts(work, line, |score| {
             parts::play(score, at, bars.clone(), instrument, language)
         })?
-        .map_err(|refusal| staves_refused(refusal, line))?;
+        .map_err(|refusal| switch_refused(refusal, line))?;
         octaves = made.octaves;
     }
     // `play` states what the instrument does, and passes over bars that play it.
@@ -896,6 +900,15 @@ fn clef_change_bars(staff: &Staff) -> Vec<usize> {
         })
         .map(|(bar, _)| bar)
         .collect()
+}
+
+/// Why a line that changes the instrument inside a piece cannot be carried out.
+fn switch_refused(refusal: PartRefusal, line: usize) -> Finding {
+    let why = match refusal {
+        PartRefusal::Drums => build::PERCUSSION_SWITCH,
+        PartRefusal::LastPart | PartRefusal::Gone => "the instrument there cannot change",
+    };
+    script_error("bad-item", line, why)
 }
 
 fn staves_refused(refusal: PartRefusal, line: usize) -> Finding {

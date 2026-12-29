@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::duration::{Beats, Duration, NoteValue, NoteheadShape, TupletRatio};
@@ -111,6 +111,11 @@ impl Clef {
         line: 3,
         octave_change: 0,
     };
+
+    /// Whether what is read in it are drums.
+    pub const fn is_percussion(self) -> bool {
+        matches!(self.shape, ClefShape::Percussion)
+    }
 
     /// The SMuFL glyph, with the small 8 or 15 that tells an octave clef from
     /// the plain one.
@@ -2136,6 +2141,114 @@ impl Staff {
             measures,
         }
     }
+
+    /// The clef each measure opens in.
+    pub fn opening_clefs(&self) -> Vec<Clef> {
+        self.clefs_in_force().map(|(opening, _)| opening).collect()
+    }
+
+    /// Whether each measure is one of drums, opening in a percussion clef. A
+    /// part that changes to drums and back does so at barlines, so a staff can
+    /// be of drums in some measures and not in others.
+    pub fn drum_bars(&self) -> Vec<bool> {
+        if !self.names_percussion() {
+            return vec![false; self.measures.len()];
+        }
+        self.clefs_in_force()
+            .map(|(opening, _)| opening.is_percussion())
+            .collect()
+    }
+
+    /// Whether drums are read anywhere in each measure, which a file may take
+    /// up or leave inside one.
+    pub fn bars_reading_drums(&self) -> Vec<bool> {
+        if !self.names_percussion() {
+            return vec![false; self.measures.len()];
+        }
+        self.clefs_in_force()
+            .map(|(opening, changes)| {
+                opening.is_percussion() || changes.iter().any(|&(_, clef)| clef.is_percussion())
+            })
+            .collect()
+    }
+
+    /// Whether the staff is of drums in some places and pitched in others.
+    pub fn turns_drums(&self) -> bool {
+        if !self.names_percussion() {
+            return false;
+        }
+        let kinds: Vec<bool> = self
+            .clefs_in_force()
+            .flat_map(|(opening, changes)| {
+                let changes = changes.into_iter().map(|(_, clef)| clef);
+                std::iter::once(opening).chain(changes)
+            })
+            .map(Clef::is_percussion)
+            .collect();
+        kinds.contains(&true) && kinds.contains(&false)
+    }
+
+    /// The ids of the notes that are drums: those read in a percussion clef
+    /// where they stand, which a file may change inside a measure.
+    pub fn drum_notes(&self) -> HashSet<Id> {
+        let mut drums = HashSet::new();
+        if !self.names_percussion() {
+            return drums;
+        }
+        let mut time = TimeSignature::new(4, 4);
+        for (measure, (opening, changes)) in self.measures.iter().zip(self.clefs_in_force()) {
+            if let Some(stated) = &measure.attributes.time {
+                time = stated.clone();
+            }
+            for voice in &measure.voices {
+                let mut onset = Beats::from_integer(0);
+                for event in &voice.events {
+                    let change = changes.iter().rev().find(|&&(at, _)| at <= onset);
+                    if change.map_or(opening, |&(_, clef)| clef).is_percussion()
+                        && let Event::Chord(chord) = event
+                    {
+                        let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+                        drums.extend(graces.chain(&chord.notes).map(|note| note.id));
+                    }
+                    onset += event.whole_notes(&time);
+                }
+            }
+        }
+        drums
+    }
+
+    /// Whether a percussion clef stands anywhere on the staff. Nearly no staff
+    /// names one, and what asks for drums asks it of every staff of a score.
+    fn names_percussion(&self) -> bool {
+        let drum = |clef: Option<Clef>| clef.is_some_and(Clef::is_percussion);
+        self.measures.iter().any(|measure| {
+            drum(measure.attributes.clef)
+                || measure
+                    .voices
+                    .iter()
+                    .flat_map(|voice| &voice.events)
+                    .any(|event| drum(event.clef_change()))
+        })
+    }
+
+    /// The clef each measure opens in, with the changes inside it. A closing
+    /// clef with a measure after it is passed over, as the engraver does.
+    fn clefs_in_force(&self) -> impl Iterator<Item = (Clef, Vec<(Beats, Clef)>)> {
+        let mut running = Clef::TREBLE;
+        let mut time = TimeSignature::new(4, 4);
+        self.measures.iter().map(move |measure| {
+            if let Some(stated) = &measure.attributes.time {
+                time = stated.clone();
+            }
+            let changes = measure.clef_changes(&time);
+            let opening = match changes.first() {
+                Some(&(onset, clef)) if onset == Beats::from_integer(0) => clef,
+                _ => measure.attributes.clef.unwrap_or(running),
+            };
+            running = changes.last().map_or(opening, |&(_, clef)| clef);
+            (opening, changes)
+        })
+    }
 }
 
 /// Ornamental notes crushed in before the chord they belong to.
@@ -2774,6 +2887,19 @@ mod identity_tests {
     use super::*;
     use crate::duration::NoteValue;
     use crate::pitch::Step;
+
+    #[test]
+    fn a_closing_clef_does_not_turn_the_next_bar_to_drums() {
+        // As the engraver reads it: a closing clef with a bar after it says
+        // nothing of that bar.
+        let mut first = Measure::new(1);
+        first.closing_clef = Some(Clef::PERCUSSION);
+        let mut last = Measure::new(3);
+        last.attributes.clef = Some(Clef::PERCUSSION);
+        let staff = Staff::new(vec![first, Measure::new(2), last]);
+        assert_eq!(staff.drum_bars(), [false, false, true]);
+        assert!(staff.turns_drums());
+    }
 
     #[test]
     fn equality_sees_a_staff_shift_a_closing_clef_and_whether_names_print() {

@@ -13,7 +13,7 @@ use eframe::egui::{
     containers::PopupCloseBehavior, style::HandleShape, vec2,
 };
 use otofu_document::Sound;
-use otofu_model::{ClefShape, Event, Id as PartId, NotePlacement, Part};
+use otofu_model::{Event, Id as PartId, NotePlacement, Part};
 use otofu_playback::part_sound;
 use otofu_session::View;
 
@@ -456,18 +456,22 @@ fn toggle(ui: &mut Ui, letter: &str, on: bool, name: &str) -> bool {
     on_hover_tip(response, name, &[]).clicked()
 }
 
-/// Whether a part is written for drums: a percussion clef on one of its
-/// staves, or a note with no pitch. The instrument of such a part is not a
-/// choice, since drums sound from the drum channel whatever the program is.
+/// Whether a part is written for drums where it plays its own instrument: a
+/// bar there is of drums, or has a note with no pitch. That instrument is then
+/// not a choice, since drums sound from the drum channel whatever the program
+/// is. Bars given to drums for a while leave the choice for the rest.
 fn plays_drums(part: &Part) -> bool {
-    part.staves.iter().flat_map(|staff| &staff.measures).any(|measure| {
-        measure
-            .attributes
-            .clef
-            .is_some_and(|clef| clef.shape == ClefShape::Percussion)
-            || measure.voices.iter().flat_map(|voice| &voice.events).any(|event| {
+    let own = |measure: usize| {
+        part.switch_at(measure)
+            .is_none_or(|switch| switch.instrument == part.instrument)
+    };
+    part.staves.iter().any(|staff| {
+        let bars = staff.measures.iter().zip(staff.drum_bars());
+        bars.enumerate().filter(|&(at, _)| own(at)).any(|(_, (measure, drum))| {
+            drum || measure.voices.iter().flat_map(|voice| &voice.events).any(|event| {
                 matches!(event, Event::Chord(chord)
                     if chord.notes.iter().any(|note| matches!(note.placement, NotePlacement::Unpitched { .. })))
             })
+        })
     })
 }

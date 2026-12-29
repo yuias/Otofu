@@ -642,3 +642,36 @@ fn switch_takes_a_key_item() {
     assert_eq!(head(&after, 2), "bar 3 key=1# line=final");
     moved_by(&before, &after, 0);
 }
+
+#[test]
+fn transpose_with_the_key_leaves_bars_of_drums_open() {
+    font_or_skip!();
+    let before = built(
+        "part P1 \"Flute\" clefs=treble\nbar 1 key=2# time=4/4\nP1: D5/1\nbar 2\n\
+         P1 instrument: \"Drum Set\"\nP1: sn/1\nbar 3\nP1 instrument: \"Flute\"\nP1: D5/1\n",
+    );
+    let after = edited(&before, "transpose all -M2 with-key\n").document;
+    let held = &after.score.parts[0].staves[0];
+    let keys: Vec<(Option<Key>, bool)> = held
+        .measures
+        .iter()
+        .map(|measure| {
+            let attributes = &measure.attributes;
+            (attributes.key.clone(), attributes.key_hidden)
+        })
+        .collect();
+    let written = (Some(Key::Fifths(0)), false);
+    let open = (Some(Key::Fifths(0)), true);
+    assert_eq!(keys, [written.clone(), open, written]);
+    assert_eq!(held.drum_bars(), [false, true, false]);
+    assert_eq!(lines(&after, 1)[1], "P1: sn/1");
+
+    let after = edited(&before, "transpose all +M2 with-key\n").document;
+    let keys: Vec<Option<Key>> = after.score.parts[0].staves[0]
+        .measures
+        .iter()
+        .map(|measure| measure.attributes.key.clone())
+        .collect();
+    let written = |fifths| Some(Key::Fifths(fifths));
+    assert_eq!(keys, [written(4), written(0), written(4)]);
+}

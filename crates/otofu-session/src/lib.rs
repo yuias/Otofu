@@ -5219,6 +5219,18 @@ impl Session {
             }
         };
         inverses.append(&mut first);
+        // Only an edit that moves notes can do that, and a script states where
+        // its notes stand.
+        if keep_sound
+            && before
+                .as_ref()
+                .is_some_and(|before| before.brought_across(&self.score))
+        {
+            self.score
+                .apply_all(inverses)
+                .expect("what was just applied is taken back");
+            return Err(EditError::AcrossDrums);
+        }
         if let Some(before) = before {
             let mut mended = before.mend(&mut self.score, keep_sound);
             mended.append(&mut inverses);

@@ -69,8 +69,7 @@ fn read(score: &Score) -> Staves<Read> {
                 .collect()
         })
         .collect();
-    let concert = show::key_reference(score).map(|at| show::concert_keys(score, at));
-    let concert = concert.unwrap_or_default();
+    let concert = show::concert_keys(score);
     for staff in staves.iter_mut().flatten() {
         for (bar, key) in staff.iter_mut().zip(&concert) {
             if bar.drums {
@@ -137,7 +136,9 @@ fn key_commands(
                     None => was.is_some() || *want(bar) != Key::default(),
                     // A signature the source says again is said again.
                     Some(before) => {
-                        want(bar) != want(before)
+                        // The first pitched bar after drums states its key.
+                        old[before].drums
+                            || want(bar) != want(before)
                             || was.is_some() && old[bar].key == old[before].key
                     }
                 };
@@ -352,7 +353,7 @@ pub(super) fn carry(
     // back, so that octaves cancel.
     let delta = 7 * i32::from(by.chromatic) - 12 * i32::from(by.diatonic);
     let old = read(&before);
-    let concert = show::key_reference(&before).map(|at| show::concert_keys(&before, at));
+    let concert = show::concert_keys(&before);
     let mut keys: Staves<Key> = old
         .iter()
         .map(|part| {
@@ -365,9 +366,11 @@ pub(super) fn carry(
         for (part, held) in before.parts.iter().enumerate() {
             for staff in 0..held.staves.len() {
                 for bar in span.clone() {
-                    let concert = concert
-                        .as_ref()
-                        .map_or_else(Key::default, |keys| keys[bar].clone());
+                    // A bar of drums stays in its open key.
+                    if old[part][staff][bar].drums {
+                        continue;
+                    }
+                    let concert = concert.get(bar).cloned().unwrap_or_default();
                     let Some(key) = new_key(&old[part][staff][bar], &concert, delta) else {
                         let why = "with-key cannot move a key signature of its own; leave \
                                    with-key off, or name other bars";

@@ -1,8 +1,11 @@
 use otofu_model::{
-    Beats, Chord, Direction, DirectionKind, Duration, Event, Id, Instrument, InstrumentSwitch,
-    Measure, NoteValue, Part, Pitch, Score, Spanner, SpannerKind, Staff, Step, Voice,
+    Beats, Chord, Clef, Direction, DirectionKind, Duration, Event, Id, Instrument,
+    InstrumentSwitch, Measure, NotePlacement, NoteValue, Part, Pitch, Score, Spanner, SpannerKind,
+    Staff, Step, Voice,
 };
-use otofu_playback::{PPQ, Performance, Seat, perform, played_order, seat_parts, seats, sound_of};
+use otofu_playback::{
+    Key, PPQ, Performance, Seat, perform, played_order, seat_parts, seats, sound_of,
+};
 
 /// A bar of four quarter notes, all of one bar long.
 const BAR: u64 = 4 * PPQ;
@@ -151,6 +154,37 @@ fn seat_of_an_unknown_instrument_is_the_parts() {
     let score = score(vec![unnamed]);
     assert_eq!(seats(&score), [seat(0, 73)]);
     assert_eq!(by_bar(&score, &play(&score), 0), [0, 0, 0]);
+}
+
+#[test]
+fn seat_of_drums_is_the_parts_and_their_notes_are_drums() {
+    let mut timpani = part(
+        Instrument::Timpani,
+        3,
+        &[
+            (1, Some(Instrument::DrumSet)),
+            (2, Some(Instrument::Timpani)),
+        ],
+    );
+    let measures = &mut timpani.staves[0].measures;
+    measures[1].attributes.clef = Some(Clef::PERCUSSION);
+    measures[2].attributes.clef = Some(Clef::BASS);
+    for event in &mut measures[1].voices[0].events {
+        let Event::Chord(chord) = event else {
+            unreachable!("a note");
+        };
+        chord.notes[0].placement = NotePlacement::Unpitched {
+            display: Some((Step::C, 5)),
+            sound: Some(38),
+        };
+    }
+    let score = score(vec![timpani]);
+    assert_eq!(seats(&score), [seat(0, 47)]);
+    let performance = play(&score);
+    assert_eq!(by_bar(&score, &performance, 0), [0, 0, 0]);
+    let keys: Vec<Key> = performance.notes.iter().map(|note| note.key).collect();
+    let pitch = [Key::Pitch(72); 4];
+    assert_eq!(keys, [pitch, [Key::Drum(38); 4], pitch].concat());
 }
 
 #[test]

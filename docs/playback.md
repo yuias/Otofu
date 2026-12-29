@@ -123,9 +123,12 @@ app on other systems have no playback and show no control for it.
     which fades in about a second, and a drum that was already struck, such as
     a cymbal, which sounds to its own end.
   - A drum part has no instrument to choose: its row says "Drums". A part is
-    a drum part when a staff of it has a percussion clef or it has a note
-    without a pitch; a part that mixes pitched and drum notes counts as one,
-    and its pitched notes keep the instrument they had. Drums share the
+    a drum part when, in a bar that its first instrument plays, a staff of it
+    has a percussion clef or it has a note without a pitch; a part that mixes
+    pitched and drum notes there counts as one, and its pitched notes keep the
+    instrument they had. A part that takes up drums only
+    [for some bars](web-editor.md#drums-for-some-bars) keeps its choice, and
+    those bars sound as drums whatever it is. Drums share the
     channel of the instrument, so their volume is in the strength of each note:
     it acts on the notes that begin after the change, the music is set up
     again at the moment heard for each step of the slider, and notes that

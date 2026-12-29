@@ -2,6 +2,7 @@
 
 use otofu_model::{Barline, Beats, Break, Key, Score};
 use otofu_session::BarChange;
+use otofu_session::parts::bar_keys;
 
 use super::barlines;
 use super::blocks::Block;
@@ -154,8 +155,11 @@ fn set_break(work: &mut Work, bar: usize, kind: Option<Break>) -> Result<(), Str
 /// Puts the concert key of `fifths` from the bar at `bar` to the next change.
 fn set_key(work: &mut Work, bar: usize, fifths: i8) -> Result<(), String> {
     let score = work.score();
-    // The staff `show` reads the key from, so that it reads back as written.
-    let staff = show::key_reference(score).ok_or("no staff takes a key")?;
+    // The staff `show` reads the key from in that bar, so that it reads back as
+    // written.
+    let told = bar_keys(score, None);
+    let staff = told.get(bar).and_then(|told| told.staff);
+    let staff = staff.ok_or("no staff takes a key")?;
     let concert = Key::Fifths(fifths);
     let written = match score.parts[staff.0].transpose_at(bar) {
         Some(by) => by.written_key(&concert),

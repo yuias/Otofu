@@ -438,6 +438,7 @@ export type BarRefusal =
   | 'Uneven'
   | 'NotBars'
   | 'Metre'
+  | 'Drums'
   | 'Gone'
   | 'NoFirstEnding'
   | { Crosses: { number: number } }

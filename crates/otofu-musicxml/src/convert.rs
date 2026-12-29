@@ -65,7 +65,18 @@ pub(crate) fn score_from_root(root: &Element) -> Result<(Score, Vec<Curves>), Mu
             }
         };
         let drums = declared_drums(root, id);
+        // A part that changes instrument and has drums declares them beside
+        // the instrument it changes.
+        let beside = beside_drums(root, id, &drums);
         let (read, stated) = read_part(element, &mut parts[index], drums, from_moment)?;
+        // A change to an instrument with no sound name states its transposition
+        // alone.
+        if stated
+            .values()
+            .any(|stated| stated.instrument.is_some() || stated.transpose.is_some())
+        {
+            parts[index].instrument = parts[index].instrument.or(beside);
+        }
         changes[index] = stated;
         curves[index].ends.extend(read.ends);
         curves[index].octave_lines.extend(read.octave_lines);
@@ -224,6 +235,31 @@ fn declared_parts(root: &Element) -> Vec<Part> {
 fn declared_instrument(part: &Element) -> Option<Instrument> {
     let mut sounds = part
         .children("score-instrument")
+        .map(|instrument| instrument.child_text("instrument-sound"));
+    let sound = sounds.next()??;
+    if !sounds.all(|other| other == Some(sound)) {
+        return None;
+    }
+    instrument_by_sound(sound)
+}
+
+/// The instrument the part `id` declares beside its drums, which are those
+/// with a key in `drums`: `None` unless all the others name one sound.
+fn beside_drums(
+    root: &Element,
+    id: &str,
+    drums: &BTreeMap<String, Option<u8>>,
+) -> Option<Instrument> {
+    let part = root
+        .child("part-list")?
+        .children("score-part")
+        .find(|part| part.attribute("id") == Some(id))?;
+    let mut sounds = part
+        .children("score-instrument")
+        .filter(|instrument| {
+            let id = instrument.attribute("id");
+            id.is_none_or(|id| drums.get(id).copied().flatten().is_none())
+        })
         .map(|instrument| instrument.child_text("instrument-sound"));
     let sound = sounds.next()??;
     if !sounds.all(|other| other == Some(sound)) {
@@ -622,6 +658,11 @@ fn state_switches(score: &mut Score, at: usize, mut stated: BTreeMap<usize, Stat
         short: None,
     };
     let count = part.measure_count();
+    let drums = part
+        .staves
+        .first()
+        .map(Staff::drum_bars)
+        .unwrap_or_default();
     let mut switches = Vec::new();
     let mut named = false;
     for (measure, stated) in stated.into_iter().take_while(|&(from, _)| from < count) {
@@ -636,7 +677,14 @@ fn state_switches(score: &mut Score, at: usize, mut stated: BTreeMap<usize, Stat
         let transpose = transposed.or(running.transpose);
         // Another transposition with no instrument named leaves the part's
         // name to tell which it is.
-        let named_here = stated.instrument.map(|(_, instrument)| instrument);
+        // An instrument with no sound name is told by the clef it brings: a
+        // transposition stated where the part turns to drums is percussion.
+        let turns = drums.get(measure) == Some(&true)
+            && measure.checked_sub(1).is_some_and(|before| !drums[before]);
+        let named_here = stated
+            .instrument
+            .map(|(_, instrument)| instrument)
+            .or_else(|| (turns && stated.transpose.is_some()).then_some(Instrument::Percussion));
         let instrument = named_here.or_else(|| running.instrument.filter(|_| transposed.is_none()));
         let back = Transpose::between(part.transpose, transpose).is_none()
             && instrument.is_none_or(|instrument| playing == Some(instrument));
@@ -1402,7 +1450,8 @@ impl<'a> PartReader<'a> {
     /// sounds names one Otofu knows. In a part that declares several
     /// instruments it changes one of them, not what plays the part.
     fn read_instrument_change(&mut self, sound: &Element, at: Beats) {
-        if self.drums.len() > 1 {
+        // A drum is a sound of the part rather than an instrument of its own.
+        if self.drums.values().filter(|key| key.is_none()).count() > 1 {
             return;
         }
         let mut named = sound.children("instrument-change").map(|change| {

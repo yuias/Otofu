@@ -308,6 +308,9 @@ impl Session {
         let mut times = Vec::new();
         let mut rewrites: Vec<Vec<Option<Key>>> = Vec::new();
         let mut moves: Vec<Vec<Option<Transpose>>> = Vec::new();
+        // Where a staff is of drums in some bars only, here or in the copy:
+        // whether each of its bars the copy lands on is, and each of the copy's.
+        let mut turning: Vec<Option<(Vec<bool>, Vec<bool>)>> = Vec::new();
         for &(staff, from, (part, row)) in &pairs {
             let target = &self.score.parts[part].staves[row];
             let (copied, played) = (from.transposes(), self.score.parts[part].transposes());
@@ -316,6 +319,11 @@ impl Session {
             let drums = self
                 .in_force(part, row, at)
                 .is_some_and(|force| force.clef == Clef::PERCUSSION);
+            let (here, copy) = (target.drum_bars(), staff.drum_bars());
+            let mixed = [&here, &copy]
+                .iter()
+                .any(|bars| bars.contains(&true) && bars.contains(&false));
+            turning.push(mixed.then_some((here, copy)));
             let mut was = TimeSignature::new(4, 4);
             let mut was_key = Key::C_MAJOR;
             let entering = self.entering(part, row, at).ok_or(BarRefusal::Gone)?;
@@ -341,6 +349,16 @@ impl Session {
                     return Err(BarRefusal::Metre);
                 }
                 bars.push(now.clone());
+                let drums = match turning.last().and_then(Option::as_ref) {
+                    Some((here, copy)) => {
+                        let drum = lands_on_drums(here, at + nth);
+                        if drum != copy[nth] && notes_of(bar).next().is_some() {
+                            return Err(BarRefusal::Drums);
+                        }
+                        drum
+                    }
+                    None => drums,
+                };
                 // A bar past the end plays what the last one does.
                 let there = played.get(at + nth).or(played.last()).copied().flatten();
                 let by = Transpose::between(copied[nth], there);
@@ -392,8 +410,12 @@ impl Session {
 
         // Each old id with its new one and the part it was pasted into.
         let mut renamed: HashMap<Id, (Id, usize)> = HashMap::new();
-        for (((&(staff, _, (part, row)), times), rewrites), moves) in
-            pairs.iter().zip(&times).zip(&rewrites).zip(&moves)
+        for ((((&(staff, _, (part, row)), times), rewrites), moves), turning) in pairs
+            .iter()
+            .zip(&times)
+            .zip(&rewrites)
+            .zip(&moves)
+            .zip(&turning)
         {
             let target = &self.score.parts[part].staves[row];
             let old_bars: Vec<&Measure> = block
@@ -436,6 +458,16 @@ impl Session {
                 }
 
                 let mut voices = bar.voices.clone();
+                // A clef change of the copy would end the drums, or start
+                // them, within the bar.
+                if turning
+                    .as_ref()
+                    .is_some_and(|(here, copy)| lands_on_drums(here, at + nth) != copy[nth])
+                {
+                    for event in voices.iter_mut().flat_map(|voice| &mut voice.events) {
+                        *event.clef_change_mut() = None;
+                    }
+                }
                 if let Some(key) = &rewrites[nth] {
                     let mut written = Measure {
                         voices,
@@ -492,8 +524,19 @@ impl Session {
                 // opened in is not carried. So does one where another
                 // instrument starts, whose clef it is. A later bar takes the
                 // copy's, or states none and reads as the bar before.
+                // Which bars are of drums stays as it is here.
+                let (turns, heads) = match turning {
+                    Some((here, copy)) => {
+                        let drum = lands_on_drums(here, at + nth);
+                        let before = (at + nth).checked_sub(1);
+                        let heads = before.is_some_and(|bar| lands_on_drums(here, bar) != drum);
+                        let other = bar.attributes.clef.map(Clef::is_percussion) == Some(!drum);
+                        (drum != copy[nth], heads || other)
+                    }
+                    None => (false, false),
+                };
                 let mut attributes = old.attributes.clone();
-                if nth > 0 && attributes.switch.is_none() {
+                if nth > 0 && attributes.switch.is_none() && !heads {
                     attributes.clef = bar.attributes.clef;
                 }
                 if attributes != old.attributes {
@@ -505,7 +548,9 @@ impl Session {
                 if let Some(stated) = attributes.clef {
                     clef = stated;
                 }
-                if let Some(&(_, change)) = bar.clef_changes(&times[nth]).last() {
+                if let Some(&(_, change)) = bar.clef_changes(&times[nth]).last()
+                    && !turns
+                {
                     clef = change;
                 }
             }
@@ -590,6 +635,12 @@ impl Session {
             }),
         })
     }
+}
+
+/// Whether the bar at `bar` of a staff with `drums` is of drums, one past its
+/// end being as the last.
+fn lands_on_drums(drums: &[bool], bar: usize) -> bool {
+    drums.get(bar).or(drums.last()) == Some(&true)
 }
 
 impl Session {

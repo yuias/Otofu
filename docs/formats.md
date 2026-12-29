@@ -219,8 +219,8 @@ cargo test -p otofu-musicxml --test round_trip samples_round_trip -- --nocapture
 There are three exceptions. A part whose `source_id` is not a valid, unique XML
 name is written as `P<n>` and reads back with that id. A part with an instrument
 that MusicXML has no way to state here (Percussion, Synthesizer, or any on a
-part with unpitched notes) reads back without it; a Finale score with drums is
-one. A change of instrument that no `<instrument-change>` can name reads back
+part with unpitched notes that does not change instrument) reads back without
+it; a Finale score with drums is one. A change of instrument that no `<instrument-change>` can name reads back
 without its instrument (see below).
 
 Output is deterministic: writing the same score twice gives the same bytes,
@@ -238,7 +238,11 @@ writer handles it.
 
 A part that holds an instrument declares it as a `<score-instrument>`, with the
 instrument's English name and its `<instrument-sound>`. A drum part declares
-its drums instead.
+its drums instead. One that changes instrument inside the piece declares both,
+so that an `<instrument-change>` has an instrument to name; reading such a part,
+the `<score-instrument>`s that state a drum key are passed over. A Percussion
+part that changes instrument declares it without a sound name for the same
+reason.
 
 A measure where the instrument changes states its `<transpose>`, concert pitch
 included, and a `<sound><instrument-change>` with the new instrument's sound.
@@ -373,19 +377,20 @@ back as, where there is one:
 - **A change of instrument that no `<instrument-change>` can name:** one to an
   instrument with no sound name, or any in a part that declares no instrument
   (its instrument has no sound name, or neither the file nor its name tells
-  one, or it has unpitched notes). It reads back without the instrument. If it
-  also transposes as the stretch before it, it reads back as no change, or
-  with the instrument before; if as the part's own, as the part's own. Reading
-  a file can produce this, where a part whose name tells no instrument changes
-  to one.
+  one). It reads back without the instrument. If it also transposes as the
+  stretch before it, it reads back as no change, or with the instrument before;
+  if as the part's own, as the part's own. Reading a file can produce this,
+  where a part whose name tells no instrument changes to one. Where the change
+  turns the part to drums, which its percussion clef shows, it reads back as
+  one to Percussion.
 - **A change back to the part's own that writes the part's short name out**
   reads back as stating none. **A change that only takes back a short name of
   its own**, with the instrument and transposition of the stretch before it,
   reads back as no change.
 - **An instrument with no sound name (Percussion, Synthesizer), and the
-  instrument of a part with unpitched notes** (a Drum Set). Nothing is written
-  for it, so the part reads back with no instrument. Unlike the states above,
-  reading a file can produce these.
+  instrument of a part with unpitched notes that changes none** (a Drum Set).
+  Nothing is written for it, so the part reads back with no instrument. Unlike
+  the states above, reading a file can produce these.
 
 ### Validation
 

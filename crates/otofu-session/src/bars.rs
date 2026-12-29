@@ -45,6 +45,9 @@ pub enum BarRefusal {
     FreeTime,
     /// The bar has notes, so it cannot be made shorter.
     HasNotes,
+    /// Notes would come from a bar of drums to one that is not, or the
+    /// reverse, on a staff that changes between them.
+    Drums,
     /// The bars from the one with this number do not fit on one system.
     NoRoom { number: u32 },
 }
@@ -198,6 +201,34 @@ impl Session {
                     }
                     if attributes.time.is_none() && moved(after.time != before.time) {
                         attributes.time = Some(after.time);
+                    }
+                    // A run of drums that states an open key, which is not
+                    // printed, goes on stating it at its head; and the pitched
+                    // bar after such a run states its key, even the open one.
+                    let drums = held.drum_bars();
+                    let open = |bars: &[Measure]| {
+                        bars.iter().any(|bar| {
+                            let attributes = &bar.attributes;
+                            attributes.key_hidden && attributes.key == Some(Key::C_MAJOR)
+                        })
+                    };
+                    let comes_after = a > 0 && drums[a - 1];
+                    if drums[b] && !comes_after {
+                        let head = (0..b).rev().take_while(|&bar| drums[bar]).last();
+                        if open(&held.measures[head.unwrap_or(b)..b]) {
+                            attributes.key = Some(Key::C_MAJOR);
+                            attributes.key_hidden = true;
+                        }
+                    } else if !drums[b] && comes_after && attributes.key.is_none() {
+                        let head = (0..a).rev().take_while(|&bar| drums[bar]).last();
+                        if whole.switches()
+                            || head.is_some_and(|head| open(&held.measures[head..a]))
+                        {
+                            attributes.key = Some(
+                                self.entering(part, staff, b)
+                                    .map_or(Key::C_MAJOR, |force| force.key),
+                            );
+                        }
                     }
                     if attributes != next.attributes {
                         commands.push(Command::SetAttributes {

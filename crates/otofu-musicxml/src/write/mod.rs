@@ -15,7 +15,7 @@ use std::io::{Cursor, Write};
 
 use otofu_format::SourceLayout;
 use otofu_model::{
-    Accidental, Barline, Beats, Break, Clef, ClefShape, EndingStop, Event, GroupSymbol, Instrument,
+    Accidental, Barline, Beats, Break, Clef, ClefShape, EndingStop, Event, GroupSymbol,
     InstrumentSwitch, Key, Measure, MeasureAttributes, NameLanguage, NotePlacement, Part,
     PartGroup, Score, ScoreInfo, Staff, TimeSignature, TimeSymbol, Transpose, Voice,
 };
@@ -357,15 +357,18 @@ fn score_part(xml: &mut Xml, part: &Part, id: &str) {
         }
     }
     let (drums, unknown) = drums_of(staves);
-    if let Some((name, sound)) = sole_instrument(part) {
+    let sole = sole_instrument(part);
+    if let Some((name, sound)) = sole {
         xml.open("score-instrument", &[("id", &sole_id(id))]);
         xml.text("instrument-name", &[], name);
-        xml.text("instrument-sound", &[], sound);
+        if let Some(sound) = sound {
+            xml.text("instrument-sound", &[], sound);
+        }
         xml.close("score-instrument");
     }
     // A reader takes a part's only instrument for that of every note, so a
     // drum with no known sound needs a second one beside it.
-    if unknown && !drums.is_empty() {
+    if unknown && !drums.is_empty() && sole.is_none() {
         xml.open("score-instrument", &[("id", &format!("{id}-I0"))]);
         xml.text("instrument-name", &[], "Drum");
         xml.close("score-instrument");
@@ -438,13 +441,21 @@ fn drums_of(staves: &[Staff]) -> (BTreeSet<u8>, bool) {
     (drums, unknown)
 }
 
-/// The name and sound of the one instrument a part declares, which a change of
-/// instrument refers to. A drum part declares its drums instead.
-fn sole_instrument(part: &Part) -> Option<(&'static str, &'static str)> {
-    let row = part.instrument.map(Instrument::row)?;
-    let sound = row.sound_id?;
+/// The name and sound of the instrument a part declares for itself, which a
+/// change of instrument refers to. A drum part declares its drums instead,
+/// unless it changes instrument. Percussion has no sound name, and is declared
+/// without one where the part changes from it, so that the others can be named.
+fn sole_instrument(part: &Part) -> Option<(&'static str, Option<&'static str>)> {
+    let instrument = part.instrument?;
+    let row = instrument.row();
+    let sound = row.sound_id;
+    if sound.is_none() && !(instrument.is_drums() && part.switches()) {
+        return None;
+    }
     let (drums, unknown) = drums_of(&part.staves);
-    (drums.is_empty() && !unknown).then(|| (row.name(NameLanguage::English), sound))
+    // The id of the drum on key 0 is the one the instrument takes.
+    let declares = drums.is_empty() && !unknown || part.switches() && !drums.contains(&0);
+    declares.then(|| (row.name(NameLanguage::English), sound))
 }
 
 fn sole_id(part: &str) -> String {

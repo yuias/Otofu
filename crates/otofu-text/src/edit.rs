@@ -282,8 +282,13 @@ fn segment(
         })
     };
     let mut stated = Vec::new();
-    for (bar, part, spec, line) in switches {
-        match parts::switch(work, bar, part, spec, line, &mut run.lost) {
+    for (nth, &(bar, part, spec, line)) in switches.iter().enumerate() {
+        // Where the script itself ends what this line starts.
+        let next = switches[nth + 1..]
+            .iter()
+            .find(|&&(later, held, ..)| held == part && later > bar)
+            .map(|&(later, ..)| later);
+        match parts::switch(work, bar, part, spec, line, next, &mut run.lost) {
             // At once, so that a later line finds the clef its bar follows.
             Ok(Some(clefs)) => stated.extend(parts::state_clefs(work, &clefs, earlier)?),
             Ok(None) => {}
