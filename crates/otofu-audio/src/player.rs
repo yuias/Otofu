@@ -53,7 +53,8 @@ pub struct Output {
 
 pub trait Instruments {
     /// The instrument for one unit's seats, ready to play. A seat takes the
-    /// MIDI channel that `place` gives it, with the program of its sound.
+    /// MIDI channel that `place` gives it, with the program and tuning of its
+    /// sound.
     fn load(&mut self, seats: &[PartSound], config: &EngineConfig) -> Result<Loaded, PlayError>;
 }
 
@@ -759,7 +760,7 @@ impl Player {
     /// False, with the player stopped or ended, when the moment is at the end
     /// of the new performance, when nothing plays, or when the number of
     /// sounds differs, since the instruments cannot be set up again without
-    /// loading them. The same number with other programs keeps the
+    /// loading them. The same number with other programs or tunings keeps the
     /// instruments it has until the next `play`.
     pub fn replace(&mut self, start: Start, was: Tick, now: f64) -> Result<bool, PlayError> {
         let result = self.swap(&start, was, now);

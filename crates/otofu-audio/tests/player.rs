@@ -23,7 +23,10 @@ use otofu_playback::{Key, PPQ, PartSound, Pedal, Performance, PlayedNote, Tempo,
 static ALLOCATOR: AllocDisabler = AllocDisabler;
 
 const ALL: &dyn Fn(usize, usize) -> bool = &|_, _| true;
-const PIANO: [PartSound; 1] = [PartSound { program: 0 }];
+const PIANO: [PartSound; 1] = [PartSound {
+    program: 0,
+    raised: false,
+}];
 /// A quarter note at 120 to the minute, in samples at 48 kHz.
 const QUARTER: u64 = 24_000;
 const BUFFER: usize = 256;
@@ -413,7 +416,10 @@ fn another_list_of_sounds_reopens() {
     let piece = quarter();
     player.play(start(&piece, 0), 0.0).unwrap();
 
-    let flute = [PartSound { program: 73 }];
+    let flute = [PartSound {
+        program: 73,
+        raised: false,
+    }];
     player
         .play(
             Start {
@@ -429,7 +435,13 @@ fn another_list_of_sounds_reopens() {
     );
 
     // 16 parts take two units.
-    let many = vec![PartSound { program: 0 }; 16];
+    let many = vec![
+        PartSound {
+            program: 0,
+            raised: false
+        };
+        16
+    ];
     player
         .play(
             Start {
@@ -762,7 +774,13 @@ fn assert_released(probe: &Probe, manual: &Manual) {
 fn the_stream_goes_before_the_engine_and_the_engine_before_the_instruments() {
     let (mut player, manual, probe) = probed();
     let piece = quarter();
-    let many = vec![PartSound { program: 0 }; 16];
+    let many = vec![
+        PartSound {
+            program: 0,
+            raised: false
+        };
+        16
+    ];
 
     player
         .play(
@@ -799,7 +817,13 @@ fn the_stream_goes_before_the_engine_and_the_engine_before_the_instruments() {
 fn a_load_that_fails_half_way_releases_what_was_made() {
     let (mut player, manual, probe) = probed();
     let piece = quarter();
-    let many = vec![PartSound { program: 0 }; 16];
+    let many = vec![
+        PartSound {
+            program: 0,
+            raised: false
+        };
+        16
+    ];
     probe.fail_on.store(1, Ordering::Relaxed);
     let error = player
         .play(
@@ -1112,7 +1136,10 @@ fn replace_goes_on_with_the_instruments_it_has_unless_their_number_changed() {
     let here = heard(&mut player);
 
     // A renamed part: another program for the same parts.
-    let flute = [PartSound { program: 73 }];
+    let flute = [PartSound {
+        program: 73,
+        raised: false,
+    }];
     let renamed = Start {
         sounds: &flute,
         ..start(&piece, here)
@@ -1123,7 +1150,10 @@ fn replace_goes_on_with_the_instruments_it_has_unless_their_number_changed() {
 
     // Another number of parts would put them on other channels: it stops, as
     // it does for a stop, and nothing is loaded.
-    let two = [PartSound { program: 0 }; 2];
+    let two = [PartSound {
+        program: 0,
+        raised: false,
+    }; 2];
     let more = Start {
         sounds: &two,
         ..start(&piece, here)
@@ -1234,7 +1264,13 @@ fn audition_sounds_and_ends() {
 fn a_second_audition_ends_the_first() {
     let (mut player, manual, heard) = tapped();
     // 16 parts take two units; part 15 is the first of the second.
-    let many = vec![PartSound { program: 0 }; 16];
+    let many = vec![
+        PartSound {
+            program: 0,
+            raised: false
+        };
+        16
+    ];
     let chord = [
         (0, Key::Pitch(60)),
         (15, Key::Pitch(62)),
@@ -1392,7 +1428,10 @@ fn audition_opens_again_for_other_sounds_or_another_device() {
         .unwrap();
     assert_eq!((manual.opened(), sines.loads()), (1, 1));
 
-    let flute = [PartSound { program: 73 }];
+    let flute = [PartSound {
+        program: 73,
+        raised: false,
+    }];
     player
         .audition(&flute, &[(0, Key::Pitch(62))], 2.0)
         .unwrap();
@@ -1744,7 +1783,13 @@ fn pedal_of_each_part_goes_to_its_unit_and_channel() {
     let (mut player, manual, ears) = tapped();
     // Sixteen parts take two units. Part 2 plays drums only, which have no
     // pedal of their own; part 15 is the first of the second unit.
-    let sounds = vec![PartSound { program: 0 }; 16];
+    let sounds = vec![
+        PartSound {
+            program: 0,
+            raised: false
+        };
+        16
+    ];
     let mut piece = performance(
         vec![
             note(60, 80, 0, 2 * PPQ),
@@ -2065,7 +2110,10 @@ const QUARTER_CALLBACKS: usize = 94;
 #[test]
 fn levels_lower_a_part() {
     let (mut player, manual, log) = voiced(1);
-    let sounds = [PartSound { program: 0 }; 2];
+    let sounds = [PartSound {
+        program: 0,
+        raised: false,
+    }; 2];
     // Part 0 holds a note for a long while; part 1 has none.
     let piece = performance(vec![note(69, 100, 0, 16 * PPQ)], 16 * PPQ);
     let full = unity(100) * MAIN_GAIN;
@@ -2129,7 +2177,10 @@ fn levels_lower_a_part() {
 #[test]
 fn levels_lower_a_drum_part_by_the_velocity_of_its_notes() {
     let (mut player, manual, log) = voiced(1);
-    let sounds = [PartSound { program: 0 }; 2];
+    let sounds = [PartSound {
+        program: 0,
+        raised: false,
+    }; 2];
     // A snare on every quarter from each of two drum parts, one after the
     // other, on a channel that they share.
     let drum = |part: usize, key: u8, quarter: u64| PlayedNote {
@@ -2210,7 +2261,10 @@ fn levels_lower_a_drum_part_by_the_velocity_of_its_notes() {
 #[test]
 fn levels_mute_and_solo() {
     let (mut player, manual, log) = voiced(1);
-    let sounds = [PartSound { program: 0 }; 3];
+    let sounds = [PartSound {
+        program: 0,
+        raised: false,
+    }; 3];
     // Each part sounds on every quarter, on its own channel and key.
     let mut notes = each_quarter(0, 60, 16);
     notes.extend(each_quarter(1, 64, 16));
@@ -2302,7 +2356,10 @@ fn levels_mute_and_solo() {
 #[test]
 fn levels_a_muted_part_falls_silent_at_once_whatever_holds_its_note() {
     let (mut player, manual, log) = voiced(1);
-    let sounds = [PartSound { program: 0 }; 2];
+    let sounds = [PartSound {
+        program: 0,
+        raised: false,
+    }; 2];
     // Part 0 holds a note for eight quarters under the pedal, as a fermata
     // would hold it; part 1 plays on.
     let mut piece = performance(vec![note(69, 100, 0, 8 * PPQ)], 8 * PPQ);
@@ -2363,7 +2420,10 @@ fn levels_a_muted_part_falls_silent_at_once_whatever_holds_its_note() {
 fn levels_survive_a_new_device() {
     let (mut player, manual, log) = voiced(2);
     // 17 parts take two units: part 15 is the first channel of the second.
-    let sounds = [PartSound { program: 0 }; SEATS_PER_UNIT + 2];
+    let sounds = [PartSound {
+        program: 0,
+        raised: false,
+    }; SEATS_PER_UNIT + 2];
     let mut levels = vec![Level::default(); SEATS_PER_UNIT + 2];
     levels[0] = lowered(-6.0);
     levels[1] = muted();
@@ -2496,7 +2556,10 @@ fn levels_survive_a_new_device() {
     // Another number of parts needs units again, and the parts that are
     // there keep their levels; those without are the default. A level beyond
     // the parts is ignored, a solo included.
-    let two = [PartSound { program: 0 }; 2];
+    let two = [PartSound {
+        program: 0,
+        raised: false,
+    }; 2];
     let mut few = levels.clone();
     few[SEATS_PER_UNIT] = soloed();
     player.stop();
@@ -2547,7 +2610,10 @@ fn levels_survive_a_new_device() {
 #[test]
 fn levels_a_fast_drag_neither_fills_the_queue_nor_fails_the_play() {
     let (mut player, manual, log) = voiced(1);
-    let sounds = [PartSound { program: 0 }; 3];
+    let sounds = [PartSound {
+        program: 0,
+        raised: false,
+    }; 3];
     let piece = performance(each_quarter(0, 60, 32), 32 * PPQ);
     let start_with = |from| Start {
         sounds: &sounds,
@@ -2630,7 +2696,10 @@ fn levels_a_fast_drag_neither_fills_the_queue_nor_fails_the_play() {
 #[test]
 fn levels_go_with_a_speed_a_view_and_a_pedal() {
     let (mut player, manual, log) = voiced(1);
-    let sounds = [PartSound { program: 0 }; 2];
+    let sounds = [PartSound {
+        program: 0,
+        raised: false,
+    }; 2];
     // Part 0 is written on two staves, part 1 on one; both have the pedal.
     let mut notes = each_quarter(0, 60, 16);
     notes.extend(each_quarter(1, 64, 16));
@@ -2718,7 +2787,10 @@ fn levels_go_with_a_speed_a_view_and_a_pedal() {
 #[test]
 fn levels_all_muted_play_to_the_end_in_silence() {
     let (mut player, manual, log) = voiced(1);
-    let sounds = [PartSound { program: 0 }; 2];
+    let sounds = [PartSound {
+        program: 0,
+        raised: false,
+    }; 2];
     let mut notes = each_quarter(0, 60, 4);
     notes.extend(each_quarter(1, 64, 4));
     let piece = performance(notes, 4 * PPQ);
@@ -2752,7 +2824,10 @@ fn levels_all_muted_play_to_the_end_in_silence() {
 #[test]
 fn levels_decide_what_an_audition_sounds() {
     let (mut player, manual, log) = voiced(1);
-    let sounds = [PartSound { program: 0 }; 3];
+    let sounds = [PartSound {
+        program: 0,
+        raised: false,
+    }; 3];
     let notes = [(0, Key::Pitch(60)), (1, Key::Pitch(64)), (2, Key::Drum(38))];
     let wide = |velocity: u8| scale_up(u32::from(velocity), 7, 16) as u16;
     let heard = |log: &Log| {
@@ -2789,7 +2864,10 @@ fn levels_decide_what_an_audition_sounds() {
 #[test]
 fn levels_a_drag_of_a_drum_part_asks_for_few_replaces_and_never_fills_the_queue() {
     let (mut player, manual, log) = voiced(1);
-    let sounds = [PartSound { program: 0 }];
+    let sounds = [PartSound {
+        program: 0,
+        raised: false,
+    }];
     let drums: Vec<PlayedNote> = (0..32)
         .map(|quarter| PlayedNote {
             key: Key::Drum(38),

@@ -3,66 +3,100 @@ use otofu_model::{
     percussion::DRUM_KEYS,
 };
 
-/// What plays a part or a seat: a General MIDI program, counted from 0.
+use crate::notes::raised_measures;
+
+/// What plays a part or a seat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PartSound {
+    /// A General MIDI program, counted from 0.
     pub program: u8,
+    /// Tuned a quarter tone up.
+    pub raised: bool,
 }
 
-/// A MIDI channel with one sound, which is what notes and pedals are played on.
-/// A part that changes to another sound inside the piece has one for each, so
-/// that no program changes while the music plays: a start anywhere, a repeat or
-/// a jump needs nothing, and a note that rings over a change keeps its sound.
+/// A MIDI channel with one sound and one tuning, which is what notes and pedals
+/// are played on. A part that changes to another sound inside the piece has one
+/// for each, and a sound that plays quarter tones has one more, tuned a quarter
+/// tone up. So no program changes and no pitch bends while the music plays: a
+/// start anywhere, a repeat or a jump needs nothing, and a note that rings over
+/// a change keeps its sound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Seat {
     pub part: usize,
     pub program: u8,
+    /// Plays the notes that lie a quarter tone above a key, on that key.
+    pub raised: bool,
+    /// Has the part's own program, which a sound chosen by hand replaces.
+    pub own: bool,
 }
 
 /// The seats of a score. The first of each part come first, in score order, so
-/// that without a change of instrument a seat's number is its part's. Then one
-/// for each further program a part changes to, part by part.
+/// that without a change of instrument or a quarter tone a seat's number is its
+/// part's. Then, part by part, one for each further program the part changes to,
+/// and one raised for each of its programs that plays a quarter tone, its own
+/// first.
+///
+/// Reads every note, so a caller that asks on every frame keeps the answer.
 pub fn seats(score: &Score) -> Vec<Seat> {
-    let parts = 0..score.parts.len();
-    parts
-        .clone()
+    let mut seats: Vec<Seat> = (0..score.parts.len())
         .map(|part| Seat {
             part,
             program: part_sound(score, part).program,
+            raised: false,
+            own: true,
         })
-        .chain(parts.flat_map(|part| {
-            further(score, part)
-                .into_iter()
-                .map(move |program| Seat { part, program })
-        }))
-        .collect()
+        .collect();
+    for part in 0..score.parts.len() {
+        let own = seats[part];
+        let first = seats.len();
+        seats.extend(further(score, part).into_iter().map(|program| Seat {
+            program,
+            own: false,
+            ..own
+        }));
+        let measures = raised_measures(score, part);
+        if measures.is_empty() {
+            continue;
+        }
+        let mut plays = Vec::new();
+        for (stretch, _) in score.parts[part].stretches() {
+            if measures[stretch.clone()].contains(&true) {
+                plays.push(changed_program(score, part, stretch.start).unwrap_or(own.program));
+            }
+        }
+        let raised: Vec<Seat> = std::iter::once(own)
+            .chain(seats[first..].iter().copied())
+            .filter(|seat| plays.contains(&seat.program))
+            .map(|seat| Seat {
+                raised: true,
+                ..seat
+            })
+            .collect();
+        seats.extend(raised);
+    }
+    seats
 }
 
-/// The part of each of [`seats`], without working out what the parts that never
-/// change play, for a caller that asks on every frame.
+/// The part of each of [`seats`].
 pub fn seat_parts(score: &Score) -> Vec<usize> {
-    let parts = 0..score.parts.len();
-    parts
-        .clone()
-        .chain(parts.flat_map(|part| std::iter::repeat_n(part, further(score, part).len())))
-        .collect()
+    seats(score).into_iter().map(|seat| seat.part).collect()
 }
 
-/// The number of the seat that plays `measure` of the part at `part`, which the
-/// score has.
-pub(crate) fn seat_at(score: &Score, part: usize, measure: usize) -> usize {
-    let Some(program) = changed_program(score, part, measure) else {
-        return part;
-    };
-    // The part's own program is not among these, so it keeps the first seat.
-    let Some(nth) = further(score, part)
+/// The number in `seats`, those of the score, of the seat that plays a note in
+/// `measure` of the part at `part`, raised or not. The part's first where there
+/// is none, which is where there is no such note.
+pub(crate) fn seat_at(
+    score: &Score,
+    seats: &[Seat],
+    part: usize,
+    measure: usize,
+    raised: bool,
+) -> usize {
+    let program = changed_program(score, part, measure).unwrap_or(seats[part].program);
+    seats
         .iter()
-        .position(|&held| held == program)
-    else {
-        return part;
-    };
-    let before: usize = (0..part).map(|part| further(score, part).len()).sum();
-    score.parts.len() + before + nth
+        .position(|seat| seat.part == part && seat.program == program && seat.raised == raised)
+        .unwrap_or(part)
 }
 
 /// The programs the part at `part` needs beside its own, each once, in the order
@@ -490,10 +524,16 @@ const DRUMS: &[(u8, &[&str])] = &[
 /// numbers. Piano where nothing matches.
 pub fn part_sound(score: &Score, part: usize) -> PartSound {
     let Some(found) = score.parts.get(part) else {
-        return PartSound { program: 0 };
+        return PartSound {
+            program: 0,
+            raised: false,
+        };
     };
     if let Some(program) = found.instrument.and_then(|own| own.row().program) {
-        return PartSound { program };
+        return PartSound {
+            program,
+            raised: false,
+        };
     }
     let words = name_words(&part_name(score, part));
     let program = longest(&words, PROGRAMS).unwrap_or_else(|| {
@@ -505,7 +545,10 @@ pub fn part_sound(score: &Score, part: usize) -> PartSound {
             0
         }
     });
-    PartSound { program }
+    PartSound {
+        program,
+        raised: false,
+    }
 }
 
 /// The General MIDI drum key of a note of the part at `part`.

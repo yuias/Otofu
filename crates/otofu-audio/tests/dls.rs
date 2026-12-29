@@ -85,6 +85,7 @@ fn programs(first: u8, count: usize) -> Vec<PartSound> {
     (0..count)
         .map(|index| PartSound {
             program: first + index as u8,
+            raised: false,
         })
         .collect()
 }
@@ -122,7 +123,13 @@ fn every_part_has_its_own_program_whatever_its_channel() {
     let piano = render(&programs(0, 1), vec![note(0, Key::Pitch(60))]);
     // Part 1 takes channel 2, part 10 channel 11, which comes after drums'.
     for (count, part) in [(2, 1), (10, 9), (SEATS_PER_UNIT, SEATS_PER_UNIT - 1)] {
-        let mut sounds = vec![PartSound { program: 0 }; count];
+        let mut sounds = vec![
+            PartSound {
+                program: 0,
+                raised: false
+            };
+            count
+        ];
         sounds[part].program = 73;
         let heard = render(&sounds, vec![note(part, Key::Pitch(60))]);
         assert!(difference(&heard, &flute) < 0.01, "part {part} of {count}");
@@ -139,14 +146,26 @@ fn a_part_of_the_second_unit_plays_its_own_program() {
     let piano = render(&programs(0, 1), vec![note(0, Key::Pitch(60))]);
     // Part 16 is the first of the second unit; part 17 the second.
     for part in [SEATS_PER_UNIT, SEATS_PER_UNIT + 1] {
-        let mut sounds = vec![PartSound { program: 0 }; SEATS_PER_UNIT + 2];
+        let mut sounds = vec![
+            PartSound {
+                program: 0,
+                raised: false
+            };
+            SEATS_PER_UNIT + 2
+        ];
         sounds[part].program = 73;
         let heard = render(&sounds, vec![note(part, Key::Pitch(60))]);
         assert!(difference(&heard, &flute) < 0.01, "part {part}");
         assert!(difference(&heard, &piano) > 0.5, "part {part}");
     }
     // A drum part of the second unit sounds as it does in the first.
-    let mut sounds = vec![PartSound { program: 0 }; SEATS_PER_UNIT + 1];
+    let mut sounds = vec![
+        PartSound {
+            program: 0,
+            raised: false
+        };
+        SEATS_PER_UNIT + 1
+    ];
     sounds[SEATS_PER_UNIT].program = 73;
     let drum = render(&sounds, vec![note(SEATS_PER_UNIT, Key::Drum(38))]);
     let alone = render(&programs(0, 1), vec![note(0, Key::Drum(38))]);
@@ -699,4 +718,194 @@ fn levels_a_drum_part_is_lowered_by_its_velocity_and_leaves_the_others_on_its_ch
     let after = peaks(&manual, 600);
     assert!(hit(&after, at_2) > 0.05);
     assert!(hit(&after, at_3) < 0.1 * hit(&plain, at_3));
+}
+
+/// Flute, and a second seat of it that is raised or not.
+fn flutes(raised: bool) -> Vec<PartSound> {
+    let flute = PartSound {
+        program: 73,
+        raised: false,
+    };
+    vec![flute, PartSound { raised, ..flute }]
+}
+
+/// The left channel of the next `seconds`.
+fn left(manual: &Manual, seconds: f64) -> Vec<f32> {
+    let mut heard = Vec::new();
+    for _ in 0..(seconds * 48_000.0 / BUFFER as f64).ceil() as usize {
+        let mut block = vec![f32::NAN; BUFFER * 2];
+        assert!(manual.run_into(&mut block, BUFFER, 2));
+        heard.extend(block.iter().step_by(2));
+    }
+    heard
+}
+
+/// The amplitude of `x` at `hz`.
+fn magnitude(x: &[f64], hz: f64) -> f64 {
+    let (turn_sin, turn_cos) = (std::f64::consts::TAU * hz / 48_000.0).sin_cos();
+    let (mut sin, mut cos) = (0.0, 1.0);
+    let (mut re, mut im) = (0.0, 0.0);
+    for &value in x {
+        re += value * cos;
+        im += value * sin;
+        (sin, cos) = (
+            sin * turn_cos + cos * turn_sin,
+            cos * turn_cos - sin * turn_sin,
+        );
+    }
+    re.hypot(im)
+}
+
+fn raise(hz: f64, cents: f64) -> f64 {
+    hz * (cents / 1200.0).exp2()
+}
+
+/// The strongest frequency from `from` to `to` cents off `hz`, and its
+/// amplitude.
+fn peak_near(x: &[f64], hz: f64, from: f64, to: f64) -> (f64, f64) {
+    const STEP: f64 = 2.0;
+    let best = (0..=((to - from) / STEP) as usize)
+        .map(|step| from + step as f64 * STEP)
+        .map(|cents| (cents, magnitude(x, raise(hz, cents))))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap()
+        .0;
+    let (mut low, mut high) = (best - STEP, best + STEP);
+    while high - low > 0.01 {
+        let third = (high - low) / 3.0;
+        if magnitude(x, raise(hz, low + third)) < magnitude(x, raise(hz, high - third)) {
+            low += third;
+        } else {
+            high -= third;
+        }
+    }
+    let found = raise(hz, (low + high) / 2.0);
+    (found, magnitude(x, found))
+}
+
+/// How many cents `tuned` lies above `plain`, two renders of `key`, in the
+/// harmonic that is strongest in `plain`.
+fn cents_above(plain: &[f32], tuned: &[f32], key: u8) -> f64 {
+    let windowed = |x: &[f32]| -> Vec<f64> {
+        let n = x.len() as f64;
+        x.iter()
+            .enumerate()
+            .map(|(i, &value)| {
+                let window = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n).cos();
+                f64::from(value) * window * 4.0 / n
+            })
+            .collect()
+    };
+    let (plain, tuned) = (windowed(plain), windowed(tuned));
+    let nominal = 440.0 * ((f64::from(key) - 69.0) / 12.0).exp2();
+    let (hz, amplitude) = (1..=5)
+        .map(|harmonic| peak_near(&plain, nominal * f64::from(harmonic), -60.0, 60.0))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    assert!(amplitude > 1e-4, "no tone: {amplitude}");
+    let (found, there) = peak_near(&tuned, hz, -120.0, 160.0);
+    assert!(there > amplitude * 0.02, "no tone near {hz}: {there}");
+    1200.0 * (found / hz).log2()
+}
+
+/// A note of key 60 on `seat`, from the quarter `start` for four quarters,
+/// which is two seconds.
+fn held(seat: usize, start: u64) -> PlayedNote {
+    PlayedNote {
+        start: start * PPQ,
+        length: 4 * PPQ,
+        ..note(seat, Key::Pitch(60))
+    }
+}
+
+/// A second of a note that began at the start of `heard`, from a tenth of a
+/// second in.
+fn body(heard: &[f32]) -> &[f32] {
+    &heard[4_800..52_800]
+}
+
+/// What `seat` of `sounds` gives for key 60.
+fn tone(sounds: &[PartSound], seat: usize) -> Vec<f32> {
+    let piece = performance(vec![held(seat, 0)], Vec::new(), 4 * PPQ);
+    let (mut player, manual) = player();
+    player.play(start(&piece, sounds, 0), 0.0).unwrap();
+    body(&left(&manual, 1.2)).to_vec()
+}
+
+fn assert_cents(found: f64, wanted: f64) {
+    assert!(
+        (found - wanted).abs() < 5.0,
+        "{found:.2} cents, not {wanted}"
+    );
+}
+
+#[test]
+fn quarter_seat_sounds_fifty_cents_up() {
+    let cents = cents_above(&tone(&flutes(false), 1), &tone(&flutes(true), 1), 60);
+    println!("raised seat: {cents:.2} cents");
+    assert_cents(cents, 50.0);
+    // The other seat of the unit is in tune.
+    let other = cents_above(&tone(&flutes(false), 0), &tone(&flutes(true), 0), 60);
+    println!("the seat beside it: {other:.2} cents");
+    assert_cents(other, 0.0);
+
+    // A replace that moves the music: the note that starts a quarter after
+    // the place moved to, half a second later.
+    let piece = performance(vec![held(1, 0), held(1, 8)], Vec::new(), 12 * PPQ);
+    let after_replace = |raised: bool| {
+        let sounds = flutes(raised);
+        let (mut player, manual) = player();
+        player.play(start(&piece, &sounds, 0), 0.0).unwrap();
+        left(&manual, 0.3);
+        let was = heard(&mut player);
+        assert!(
+            player
+                .replace(start(&piece, &sounds, 7 * PPQ), was, 0.0)
+                .unwrap()
+        );
+        left(&manual, 1.7)[28_800..76_800].to_vec()
+    };
+    let moved = cents_above(&after_replace(false), &after_replace(true), 60);
+    println!("after a replace: {moved:.2} cents");
+    assert_cents(moved, 50.0);
+}
+
+#[test]
+fn quarter_seat_stays_in_tune_after_stop_and_play() {
+    let piece = performance(vec![held(1, 0), held(1, 4)], Vec::new(), 8 * PPQ);
+    let again = |raised: bool| {
+        let sounds = flutes(raised);
+        let (mut player, manual) = player();
+        player.play(start(&piece, &sounds, 0), 0.0).unwrap();
+        left(&manual, 0.5);
+        player.stop();
+        left(&manual, 1.0);
+        player.play(start(&piece, &sounds, 4 * PPQ), 0.0).unwrap();
+        // The same instrument: nothing was loaded again.
+        assert_eq!(manual.opened(), 1);
+        body(&left(&manual, 1.2)).to_vec()
+    };
+    let cents = cents_above(&again(false), &again(true), 60);
+    println!("after stop and play: {cents:.2} cents");
+    assert_cents(cents, 50.0);
+}
+
+#[test]
+fn quarter_seat_past_fifteen_opens_another_unit() {
+    let sounds = |raised: bool| {
+        let mut sounds = vec![flutes(false)[0]; SEATS_PER_UNIT + 1];
+        sounds[SEATS_PER_UNIT].raised = raised;
+        sounds
+    };
+    let cents = cents_above(
+        &tone(&sounds(false), SEATS_PER_UNIT),
+        &tone(&sounds(true), SEATS_PER_UNIT),
+        60,
+    );
+    println!("in the second unit: {cents:.2} cents");
+    assert_cents(cents, 50.0);
+    // The first seat of the first unit takes the same channel there.
+    let first = cents_above(&tone(&sounds(false), 0), &tone(&sounds(true), 0), 60);
+    println!("the same channel of the first unit: {first:.2} cents");
+    assert_cents(first, 0.0);
 }

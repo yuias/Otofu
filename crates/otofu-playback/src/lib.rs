@@ -68,7 +68,7 @@ pub struct PlayedNote {
     /// The written note, or for a chain the first of them.
     pub id: Id,
     /// The number of its seat in [`seats`], which is its part's where the part
-    /// plays its own sound.
+    /// plays its own sound and no quarter tone.
     pub seat: usize,
     /// The staff the note's voice is on, whatever staff the chord is drawn on.
     pub staff: usize,

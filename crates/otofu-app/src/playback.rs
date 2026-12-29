@@ -24,6 +24,10 @@ pub struct Playback {
     /// document to the next, so `close` forgets them.
     muted: HashSet<Id>,
     soloed: HashSet<Id>,
+    /// The part of each seat, with the music revision it was found for. Finding
+    /// the seats reads every note, and the levels are asked for on every frame.
+    /// Revisions repeat from one document to the next, so `close` forgets it.
+    seated: Option<(u64, Vec<usize>)>,
 }
 
 /// What the user selected that a Play starts from.
@@ -61,9 +65,11 @@ struct PlayedPart {
     id: Id,
     stated: Option<Instrument>,
     plays: Option<Instrument>,
-    /// The programs of its seats after the first. Their instruments are loaded
-    /// under the seats' numbers, which the music refers to.
-    changes: Vec<u8>,
+    /// Its seats after the first: the program, `None` for the part's own, and
+    /// whether it is raised. Their instruments are loaded under the seats'
+    /// numbers, which the music refers to. The own program is left out since a
+    /// rename may change it, and a renamed part goes on with what it has.
+    changes: Vec<(Option<u8>, bool)>,
 }
 
 fn players(score: &Score) -> Vec<PlayedPart> {
@@ -80,17 +86,18 @@ fn players(score: &Score) -> Vec<PlayedPart> {
             changes: further
                 .iter()
                 .filter(|seat| seat.part == index)
-                .map(|seat| seat.program)
+                .map(|seat| ((!seat.own).then_some(seat.program), seat.raised))
                 .collect(),
         })
         .collect()
 }
 
 /// Whether the parts of the score are no longer the ones `had`: others, in
-/// another order, one with another instrument, or one whose changes inside the
-/// piece need other sounds. A name alone does not count for a part's own,
-/// whether it reads as another instrument or a rename states the one it read
-/// as, since a renamed part goes on with the instrument it has.
+/// another order, one with another instrument, or one that needs other seats,
+/// for a change inside the piece or for quarter tones. A name alone does not
+/// count for a part's own, whether it reads as another instrument or a rename
+/// states the one it read as, since a renamed part goes on with the instrument
+/// it has.
 fn parts_differ(had: &[PlayedPart], score: &Score) -> bool {
     let now = players(score);
     had.len() != now.len()
@@ -237,8 +244,13 @@ fn order(score: &Score, measures: &[Id], scope: &Scope) -> Option<Vec<usize>> {
 
 /// Whether the staff `(seat, staff)`, a staff of the seat's part, is heard: a
 /// part view plays that part alone, and a run of bars only the staves it took.
-fn audible(score: &Score, view: View, scope: &Scope) -> impl Fn(usize, usize) -> bool + use<> {
-    let parts = seat_parts(score);
+/// `parts` has the part of each seat.
+fn audible(
+    score: &Score,
+    parts: Vec<usize>,
+    view: View,
+    scope: &Scope,
+) -> impl Fn(usize, usize) -> bool + use<> {
     let alone = match view {
         View::Score => None,
         View::Part(id) => score.parts.iter().position(|part| part.id == id),
@@ -285,6 +297,7 @@ impl Playback {
             speed: 100,
             muted: HashSet::new(),
             soloed: HashSet::new(),
+            seated: None,
         }
     }
 
@@ -322,21 +335,33 @@ impl Playback {
             .any(|part| self.muted(part.id) || self.soloed(part.id))
     }
 
-    /// The level of each seat, which is its part's: the volume the document
-    /// keeps, and mute and solo from here.
-    fn levels(&self, session: &Session) -> Vec<Level> {
-        let score = session.score();
-        seat_parts(score)
-            .into_iter()
-            .map(|part| {
-                let part = score.parts[part].id;
+    /// The part of each seat of the score.
+    fn seat_parts(&mut self, session: &Session) -> &[usize] {
+        let revision = session.music_revision();
+        if self.seated.as_ref().is_none_or(|(at, _)| *at != revision) {
+            self.seated = Some((revision, seat_parts(session.score())));
+        }
+        &self.seated.as_ref().expect("found above").1
+    }
+
+    /// Gives the player the level of each seat, which is its part's: the volume
+    /// the document keeps, and mute and solo from here. True when the music
+    /// that plays has to be set up again for them.
+    fn set_levels(&mut self, session: &Session) -> bool {
+        self.seat_parts(session);
+        let parts = &self.seated.as_ref().expect("found above").1;
+        let levels: Vec<Level> = parts
+            .iter()
+            .map(|&part| {
+                let part = session.score().parts[part].id;
                 Level {
                     gain_db: session.sound(part).gain_db,
-                    mute: self.muted(part),
-                    solo: self.soloed(part),
+                    mute: self.muted.contains(&part),
+                    solo: self.soloed.contains(&part),
                 }
             })
-            .collect()
+            .collect();
+        self.player.set_levels(&levels)
     }
 
     pub fn speed(&self) -> u32 {
@@ -398,7 +423,8 @@ impl Playback {
         };
         let performance = perform(score, &order);
         let sounds = sounds(session);
-        self.player.set_levels(&self.levels(session));
+        self.set_levels(session);
+        let parts = self.seat_parts(session).to_vec();
         let from = match &selected {
             // The first pass: a note is not in one pass more than another. A
             // measure that is never played leaves the choice to the rule below.
@@ -415,7 +441,7 @@ impl Playback {
             Start {
                 performance: &performance,
                 sounds: &sounds,
-                audible: &audible(score, session.view(), &scope),
+                audible: &audible(score, parts, session.view(), &scope),
                 from,
                 speed: factor(self.speed),
             },
@@ -452,7 +478,7 @@ impl Playback {
         if notes.is_empty() {
             return;
         }
-        self.player.set_levels(&self.levels(session));
+        self.set_levels(session);
         if let Err(error) = self.player.audition(&sounds(session), &notes, now) {
             eprintln!("Could not sound the note: {error}");
         }
@@ -538,6 +564,7 @@ impl Playback {
         self.stopped = None;
         self.muted.clear();
         self.soloed.clear();
+        self.seated = None;
         self.player.close();
     }
 
@@ -573,7 +600,7 @@ impl Playback {
         // before its notes. True where the music that plays has to be set up
         // again: a drum part's volume is in its notes, and a part that is
         // left out has none.
-        let stale = self.player.set_levels(&self.levels(session));
+        let stale = self.set_levels(session);
         if self.run.as_ref().is_some_and(|run| {
             stale
                 || run.revision != session.music_revision()
@@ -611,11 +638,12 @@ impl Playback {
         };
 
         let sounds = sounds(session);
+        let parts = self.seat_parts(session).to_vec();
         let kept = self.player.replace(
             Start {
                 performance: &performance,
                 sounds: &sounds,
-                audible: &audible(score, session.view(), &run.scope),
+                audible: &audible(score, parts, session.view(), &run.scope),
                 from,
                 speed: factor(self.speed),
             },
@@ -674,18 +702,19 @@ fn factor(percent: u32) -> f64 {
 }
 
 /// What plays each seat. The sound the document keeps for a part was chosen for
-/// its own instrument, so only its first seat takes it.
+/// its own instrument, so only the seats of that take it.
 fn sounds(session: &Session) -> Vec<PartSound> {
     let score = session.score();
     seats(score)
         .into_iter()
-        .enumerate()
-        .map(|(number, seat)| {
-            let chosen = (number == seat.part)
+        .map(|seat| {
+            let chosen = seat
+                .own
                 .then(|| session.sound(score.parts[seat.part].id).program)
                 .flatten();
             PartSound {
                 program: chosen.unwrap_or(seat.program),
+                raised: seat.raised,
             }
         })
         .collect()

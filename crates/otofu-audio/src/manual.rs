@@ -255,8 +255,8 @@ pub struct Notes {
     volumes: Levels,
     starts: Starts,
     loads: Arc<AtomicUsize>,
-    /// The programs each load was asked for, in order.
-    programs: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// The sounds each load was asked for, in order.
+    sounds: Arc<Mutex<Vec<Vec<PartSound>>>>,
 }
 
 /// A list with room for what a test gives it, locked once: the audio thread
@@ -297,17 +297,29 @@ impl Notes {
             volumes: warmed(),
             starts: warmed(),
             loads: Arc::default(),
-            programs: Arc::default(),
+            sounds: Arc::default(),
         }
     }
 
     /// The programs of the seats of each instrument loaded so far, in the
     /// order they were loaded.
     pub fn programs(&self) -> Vec<Vec<u8>> {
-        self.programs
+        self.loaded(|sound| sound.program)
+    }
+
+    /// Which seats of each instrument loaded so far are tuned a quarter tone
+    /// up.
+    pub fn raised(&self) -> Vec<Vec<bool>> {
+        self.loaded(|sound| sound.raised)
+    }
+
+    fn loaded<T>(&self, of: impl Fn(&PartSound) -> T) -> Vec<Vec<T>> {
+        self.sounds
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .iter()
+            .map(|seats| seats.iter().map(&of).collect())
+            .collect()
     }
 
     /// The volume events since the last call, as (unit, channel, controller
@@ -412,10 +424,10 @@ impl Node for Noting {
 
 impl Instruments for Notes {
     fn load(&mut self, seats: &[PartSound], _config: &EngineConfig) -> Result<Loaded, PlayError> {
-        self.programs
+        self.sounds
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(seats.iter().map(|seat| seat.program).collect());
+            .push(seats.to_vec());
         let unit = self.loads.fetch_add(1, Ordering::Relaxed);
         Ok(Loaded {
             node: Box::new(Noting {

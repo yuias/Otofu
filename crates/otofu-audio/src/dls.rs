@@ -16,6 +16,10 @@ const DLS_MUSIC_DEVICE: ComponentId = ComponentId {
     manufacturer: APPLE,
 };
 
+/// Half of the way up in the unit's bend range, which is two semitones unless
+/// it is told otherwise.
+const QUARTER_TONE_UP: u32 = 0xA000_0000;
+
 /// The system's default output device and the built-in instrument.
 pub fn system() -> Output {
     Output {
@@ -39,20 +43,27 @@ fn load(id: &ComponentId, seats: &[PartSound], config: &EngineConfig) -> Result<
     let mut instance = AuInstance::new(id).map_err(instrument)?;
     let mut node = instance.activate(config).map_err(instrument)?;
 
-    // A note does not carry its program, and `Locate` does not send earlier
-    // events again, so the programs go in before the node enters the graph. A
-    // unit's slots are the same whichever unit it is, so `place` is asked for
-    // slots, not for the seats' numbers.
-    let programs: Vec<Event> = seats
+    // A note carries neither its program nor its tuning, and `Locate` does not
+    // send earlier events again, so both go in before the node enters the
+    // graph. The unit keeps them unless told controller 121, which nothing here
+    // sends. A unit's slots are the same whichever unit it is, so `place` is
+    // asked for slots, not for the seats' numbers.
+    let setup: Vec<Event> = seats
         .iter()
         .enumerate()
-        .map(|(slot, sound)| Event {
-            offset: 0,
-            kind: EventKind::ProgramChange {
-                channel: place(slot, Key::Pitch(0)).1,
+        .flat_map(|(slot, sound)| {
+            let channel = place(slot, Key::Pitch(0)).1;
+            let program = EventKind::ProgramChange {
+                channel,
                 program: sound.program,
-            },
+            };
+            let tuning = sound.raised.then_some(EventKind::PitchBend {
+                channel,
+                value: QUARTER_TONE_UP,
+            });
+            std::iter::once(program).chain(tuning)
         })
+        .map(|kind| Event { offset: 0, kind })
         .collect();
     // The unit applies them when it renders, so one block is rendered and
     // dropped. It is as long as the unit was prepared for, and has no note.
@@ -60,7 +71,7 @@ fn load(id: &ComponentId, seats: &[PartSound], config: &EngineConfig) -> Result<
     let silence = vec![0.0; frames * config.channels];
     let mut discarded = vec![0.0; frames * config.channels];
     node.process(
-        &ProcessContext::new(config.sample_rate as f32, frames, &programs),
+        &ProcessContext::new(config.sample_rate as f32, frames, &setup),
         &Block::new(&silence, config.channels, frames),
         &mut BlockMut::new(&mut discarded, config.channels, frames),
     );

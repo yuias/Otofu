@@ -7,7 +7,7 @@ use otofu_model::{
 
 use crate::dynamics::Dynamics;
 use crate::order::ticks;
-use crate::sounds::{drum_key, seat_at};
+use crate::sounds::{drum_key, seat_at, seats};
 use crate::{Key, PPQ, PlayedBar, PlayedNote, Tick};
 
 /// What one grace chord lasts, at most: a 32nd note.
@@ -160,6 +160,8 @@ struct WrittenEvent {
 struct Written {
     id: Id,
     key: Key,
+    /// A quarter tone above its key.
+    raised: bool,
     velocity: u8,
     /// The index of its event in the measure.
     event: usize,
@@ -262,16 +264,19 @@ pub(crate) fn played_notes(
         passes[bar.measure].push(index);
     }
 
+    let seats = seats(score);
     let mut sounding = Vec::new();
     for (part_index, part) in score.parts.iter().enumerate() {
         let slurs = slurs_of(part, &dynamics.starts);
         let transposes = part.transposes();
-        let seats: Vec<usize> = part
+        // The plain and the raised seat of each measure.
+        let seated: Vec<[usize; 2]> = part
             .stretches()
             .into_iter()
             .flat_map(|(measures, _)| {
-                let seat = seat_at(score, part_index, measures.start);
-                std::iter::repeat_n(seat, measures.len())
+                let pair = [false, true]
+                    .map(|raised| seat_at(score, &seats, part_index, measures.start, raised));
+                std::iter::repeat_n(pair, measures.len())
             })
             .collect();
         // A drum key off the table is looked up by the part's name, which is
@@ -334,10 +339,11 @@ pub(crate) fn played_notes(
                             let transpose = transposes[measure_index];
                             for (nth, grace) in chord.graces.iter().enumerate() {
                                 for note in &grace.notes {
-                                    if let Some(key) = key_of(note, clef, transpose) {
+                                    if let Some((key, raised)) = key_of(note, clef, transpose) {
                                         notes[measure_index].push(Written {
                                             id: note.id,
                                             key,
+                                            raised,
                                             velocity: velocity(true),
                                             event: index,
                                             grace: Some(nth as Tick),
@@ -348,10 +354,11 @@ pub(crate) fn played_notes(
                             }
                             let accented = velocity(false).saturating_add(marks.accent).min(127);
                             for note in &chord.notes {
-                                if let Some(key) = key_of(note, clef, transpose) {
+                                if let Some((key, raised)) = key_of(note, clef, transpose) {
                                     notes[measure_index].push(Written {
                                         id: note.id,
                                         key,
+                                        raised,
                                         velocity: accented,
                                         event: index,
                                         grace: None,
@@ -402,7 +409,7 @@ pub(crate) fn played_notes(
                         sounding.push(Sounding {
                             note: PlayedNote {
                                 id: note.id,
-                                seat: seats[measure_index],
+                                seat: seated[measure_index][usize::from(note.raised)],
                                 staff: staff_index,
                                 key: note.key,
                                 velocity: note.velocity,
@@ -433,7 +440,8 @@ pub(crate) fn played_notes(
 type Drums = HashMap<(Option<(Step, i8)>, NoteheadShape), u8>;
 
 /// What a note of `part` sounds as, with `clef` in force at it and `transpose`
-/// in its bar. A note that sounds outside the MIDI range has none.
+/// in its bar: the key, and whether it lies a quarter tone above that. A note
+/// that sounds outside the MIDI range has none.
 fn note_key(
     score: &Score,
     part_index: usize,
@@ -441,17 +449,17 @@ fn note_key(
     clef: Clef,
     transpose: Option<Transpose>,
     drums: &mut Drums,
-) -> Option<Key> {
+) -> Option<(Key, bool)> {
     let mut drum = |position: Option<(Step, i8)>| {
         let key = *drums
             .entry((position, note.head))
             .or_insert_with(|| drum_key(score, part_index, position, note.head));
-        Some(Key::Drum(key))
+        Some((Key::Drum(key), false))
     };
     match note.placement {
         NotePlacement::Unpitched {
             sound: Some(key), ..
-        } if DRUM_KEYS.contains(&key) => Some(Key::Drum(key)),
+        } if DRUM_KEYS.contains(&key) => Some((Key::Drum(key), false)),
         NotePlacement::Unpitched { display, .. } => drum(display),
         // The staff position of a pitched note, which is what the drum is on,
         // read as in a treble clef like an unpitched one.
@@ -464,14 +472,75 @@ fn note_key(
                     .map(|octave| (Step::from_diatonic_index(diatonic), octave)),
             )
         }
-        // There is no key for a quarter tone, which sounds as the one below.
+        // There is no key for a quarter tone: it is the key below, on a seat
+        // that is tuned up.
         NotePlacement::Pitched(pitch) => {
-            u8::try_from(Transpose::sounding_quarters(transpose, pitch).div_euclid(2))
+            let quarters = Transpose::sounding_quarters(transpose, pitch);
+            let key = u8::try_from(quarters.div_euclid(2))
                 .ok()
-                .filter(|key| *key <= 127)
-                .map(Key::Pitch)
+                .filter(|key| *key <= 127)?;
+            Some((Key::Pitch(key), quarters.rem_euclid(2) == 1))
         }
     }
+}
+
+/// Which measures of the part at `part` have a note that is played on a raised
+/// seat. Empty for a part without an altered pitch of an odd count, which is
+/// told without following its clefs.
+pub(crate) fn raised_measures(score: &Score, part_index: usize) -> Vec<bool> {
+    let part = &score.parts[part_index];
+    // A transposition is whole semitones, so the written pitch tells.
+    let odd = |note: &Note| matches!(note.placement, NotePlacement::Pitched(pitch) if pitch.quarters().rem_euclid(2) == 1);
+    let notes = |chord: &Chord| {
+        let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+        chord.notes.iter().chain(graces).any(odd)
+    };
+    let written = part
+        .staves
+        .iter()
+        .flat_map(|staff| &staff.measures)
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .any(|event| matches!(event, Event::Chord(chord) if notes(chord)));
+    if !written {
+        return Vec::new();
+    }
+
+    let transposes = part.transposes();
+    let mut found = vec![false; part.measure_count()];
+    let mut drums = Drums::new();
+    for staff in &part.staves {
+        let fallback = TimeSignature::new(4, 4);
+        let mut carry = Carry::new(&fallback);
+        for (index, measure) in staff.measures.iter().enumerate() {
+            let (entering, changes) = carry.enter(measure);
+            for voice in &measure.voices {
+                let mut onset = Beats::default();
+                for event in &voice.events {
+                    if let Event::Chord(chord) = event
+                        && (!chord.cue || chord.cue_sounds)
+                    {
+                        let clef = clef_at(entering, &changes, onset);
+                        let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+                        found[index] |= chord.notes.iter().chain(graces).any(|note| {
+                            odd(note)
+                                && note_key(
+                                    score,
+                                    part_index,
+                                    note,
+                                    clef,
+                                    transposes[index],
+                                    &mut drums,
+                                )
+                                .is_some_and(|(_, raised)| raised)
+                        });
+                    }
+                    onset += event.whole_notes(carry.time);
+                }
+            }
+        }
+    }
+    found
 }
 
 /// The metre and the clef a staff carries from one measure to the next.
@@ -552,9 +621,17 @@ pub fn sound_of(score: &Score, id: Id) -> Option<(usize, Key)> {
         None => chord.notes.get(nth)?,
     };
     let clef = clef_at(entering, &changes, onset);
-    let transpose = score.parts[at.part].transpose_at(at.measure);
-    let key = note_key(score, at.part, note, clef, transpose, &mut Drums::new())?;
-    Some((seat_at(score, at.part, at.measure), key))
+    let part = &score.parts[at.part];
+    let transpose = part.transpose_at(at.measure);
+    let (key, raised) = note_key(score, at.part, note, clef, transpose, &mut Drums::new())?;
+    // The seats are worked out only where the part's first may not do, since
+    // that reads every note.
+    let seat = if raised || part.switch_at(at.measure).is_some() {
+        seat_at(score, &seats(score), at.part, at.measure, raised)
+    } else {
+        at.part
+    };
+    Some((seat, key))
 }
 
 /// A note that a tie leads to adds its length to the note it comes from, when

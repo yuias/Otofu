@@ -55,8 +55,10 @@ app on other systems have no playback and show no control for it.
   on from there. So does a change of instrument inside the piece that is put
   in, chosen anew or taken off, also with its bars, where the part then needs
   another sound: a change between instruments of one sound, as from a B♭ to an
-  A clarinet, does not stop it. A rename in the editor keeps what the part
-  plays. Only a part whose instrument nothing told before is played as its new
+  A clarinet, does not stop it. So does an edit that gives a sound of a part
+  its first [quarter tone](#what-is-played), or takes off its last, since the
+  instruments have to be loaded again for it; further quarter tones do not stop
+  it. A rename in the editor keeps what the part plays. Only a part whose instrument nothing told before is played as its new
   name says, from the next Play, unless an instrument was chosen for it.
 - A note sounds for half a second when it is entered, clicked or moved, with
   the instrument that plays its bar. Entering sounds the note put in, from a
@@ -69,7 +71,10 @@ app on other systems have no playback and show no control for it.
   redo, and a cue note that is silent in Play make no sound, and nothing
   sounds while the score plays. "Play notes while editing" in Settings turns it
   off; it is on by default. A Play right after a note starts a moment later
-  than usual, at most one frame.
+  than usual, at most one frame. A quarter tone sounds in tune. Where a note
+  gives a part its first one, or the part has just lost its last, the
+  instruments are loaded again before the note, which takes about as long as the
+  wait for the first note; other notes load nothing.
 - The percentage beside the Play button sets the speed, from 50 % to 150 % of
   the written tempo, and applies at once, also while it plays: the music goes
   on at the moment heard, and the notes that sound go on to their ends. The
@@ -183,6 +188,12 @@ error output, and no note tries the device again for five seconds.
 - Ties as one note, also into an ending, when the two notes are played one after
   the other.
 - Tuplets, and transposing parts at their sounding pitch.
+- Quarter tones, in tune. One is played as the key below it, on a MIDI channel
+  that is tuned 50 cents up: C a quarter flat is B and 50 cents. A part has such
+  a channel for each of its sounds that plays one, tuned when the instruments
+  are loaded, so no pitch is bent while the music plays: a chord can mix them
+  with other notes, and a note that rings on keeps its pitch. A tie between two
+  spellings of one pitch is one note.
 - Grace notes, ahead of the beat: the note they lead to starts on its beat with
   its whole length, and they sound right before it, a 32nd note each.
   - They take their time from what stands before the beat in their voice, as
@@ -349,7 +360,6 @@ error output, and no note tries the device again for five seconds.
 
 - Trills, mordents, turns, rolled chords, glissandi and tremolos: the written
   note sounds plainly.
-- Quarter tones, which sound as a semitone beside them.
 - Notes that started before the point playback starts from.
 
 ## Where it lives
@@ -358,8 +368,9 @@ error output, and no note tries the device again for five seconds.
 tempos. It depends on `otofu-model` only and builds for the browser.
 `otofu-audio` plays the result through the private `nod` engine. It builds on
 every system, but only macOS has an output and an instrument for it. Each part
-has a MIDI channel of its own, and one more for each further sound it changes
-to. Up to 15 of these share one instrument, with their drums on its channel 10,
+has a MIDI channel of its own, one more for each further sound it changes to,
+and one for each of its sounds that plays quarter tones. Up to 15 of these share
+one instrument, with their drums on its channel 10,
 and more of them open another instrument.
 
 Every Cargo build of the workspace needs access to the `nod` repository; see

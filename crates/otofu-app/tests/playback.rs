@@ -4863,3 +4863,210 @@ fn the_sounds_panel_takes_escape_before_the_instruments() {
     assert!(rig.harness.query_by_label(tr(Msg::SoundsPanel)).is_none());
     assert!(rig.app().instruments_open());
 }
+
+/// Raises the written note at `event` of the flute's measure by a quarter tone.
+fn raise(score: &mut Score, measure: usize, event: usize) {
+    match &mut score.parts[0].staves[0].measures[measure].voices[0].events[event] {
+        Note::Chord(chord) => chord.notes[0].placement = NotePlacement::Pitched(a_quarter_up()),
+        other => panic!("not a chord: {other:?}"),
+    }
+}
+
+/// C a quarter sharp, at the octave of the other notes.
+fn a_quarter_up() -> Pitch {
+    Pitch {
+        alter_quarters: 1,
+        ..Pitch::new(Step::C, 0, 5)
+    }
+}
+
+impl Rig {
+    /// Selects the notehead `nth` from the left and toggles a quarter sharp on
+    /// it, as the key does.
+    fn quarter_on(&mut self, nth: usize) {
+        let head = mark(self, MarkRole::Notehead, nth);
+        self.click(head, false);
+        self.perform(Action::Quarter(1));
+    }
+
+    fn raised(&self) -> Vec<bool> {
+        self.notes.raised().last().cloned().unwrap_or_default()
+    }
+}
+
+#[test]
+fn quarter_tone_takes_the_sound_chosen_for_its_part() {
+    let mut score = doubling();
+    // One in the flute's bar and one in the piccolo's.
+    raise(&mut score, 0, 1);
+    raise(&mut score, 1, 1);
+    let flute = score.parts[0].id;
+    let mut document = Document::new(score, EngraveOptions::default());
+    document.sounds = vec![Sound {
+        program: Some(40),
+        ..Sound::new(flute)
+    }];
+    let Some(mut rig) = rig_document(document, true, 0.25, Theme::Light, WINDOW) else {
+        return;
+    };
+    rig.space();
+    rig.listen(7);
+    assert_eq!(rig.programs(), [40, 42, 72, 40, 72]);
+    assert_eq!(rig.raised(), [false, false, false, true, true]);
+    // The flute, its quarter tone and the cello.
+    assert_eq!(rig.channels_begun(), [0, 1, 3], "the first bar");
+    rig.listen(10);
+    assert_eq!(rig.channels_begun(), [1, 2, 4], "the second");
+}
+
+#[test]
+fn quarter_tone_follows_mute_and_volume() {
+    let mut score = flute_and_cello();
+    raise(&mut score, 0, 1);
+    raise(&mut score, 1, 1);
+    let flute = score.parts[0].id;
+    let mut document = Document::new(score, EngraveOptions::default());
+    document.sounds = vec![Sound {
+        gain_db: -6.0,
+        ..Sound::new(flute)
+    }];
+    let Some(mut rig) = rig_document(document, true, 0.25, Theme::Light, WINDOW) else {
+        return;
+    };
+    let sorted = |rig: &mut Rig| {
+        let mut sent = rig.volumes_sent();
+        sent.sort_unstable();
+        sent
+    };
+    rig.speed(50);
+    rig.space();
+    rig.listen(1);
+    // Controller 7 is 71 at -6 dB, on the raised channel too.
+    let mut volumes = rig.notes.take_volumes();
+    volumes.sort_unstable();
+    volumes.dedup();
+    assert_eq!(volumes, [(0, 0, 71), (0, 2, 71)]);
+
+    rig.open_sounds();
+    rig.tap_live("Mute Flute");
+    assert_eq!(sorted(&mut rig), [(0, 0), (2, 0)]);
+    rig.tap_live("Mute Flute");
+    assert_eq!(sorted(&mut rig), [(0, 71), (2, 71)]);
+    rig.tap_live("Solo Cello");
+    assert_eq!(sorted(&mut rig), [(0, 0), (2, 0)]);
+    // Neither of the flute's channels has notes while the cello is soloed.
+    rig.channels_begun();
+    rig.shift_space();
+    rig.listen(34);
+    assert_eq!(rig.channels_begun(), [1]);
+}
+
+#[test]
+fn first_quarter_tone_stops_the_music_in_its_place() {
+    let Some(mut rig) = rig(flute_and_cello(), true) else {
+        return;
+    };
+    let stopped = |rig: &Rig| {
+        assert_eq!(rig.playing(), Some(false));
+        let line = rig.app().line().expect("the place is kept");
+        assert!(!line.playing);
+    };
+    rig.space();
+    rig.listen(9);
+    assert_eq!(rig.raised(), [false, false]);
+    // The flute's second note of the second bar.
+    rig.quarter_on(10);
+    stopped(&rig);
+    // The next Play goes on in that bar, with the seat.
+    rig.channels_begun();
+    rig.space();
+    assert_eq!(rig.raised(), [false, false, true]);
+    rig.listen(9);
+    assert_eq!(rig.channels_begun(), [0, 1, 2]);
+    assert_eq!(rig.playing(), Some(false));
+
+    // Taking the last one off stops it too.
+    rig.space();
+    rig.listen(2);
+    rig.quarter_on(10);
+    stopped(&rig);
+    rig.space();
+    assert_eq!(rig.raised(), [false, false]);
+}
+
+#[test]
+fn second_quarter_tone_does_not() {
+    let mut score = flute_and_cello();
+    raise(&mut score, 1, 1);
+    // Nothing but the name tells what plays the flute.
+    score.parts[0].instrument = None;
+    let flute = score.parts[0].id;
+    let Some(mut rig) = rig(score, true) else {
+        return;
+    };
+    rig.speed(50);
+    rig.space();
+    rig.listen(2);
+    assert_eq!(rig.raised(), [false, false, true]);
+
+    rig.quarter_on(2);
+    assert_eq!(rig.playing(), Some(true), "a second one");
+    rig.edit();
+    assert_eq!(rig.playing(), Some(true), "an edit elsewhere");
+    // A name that reads as another program: the part keeps what it plays.
+    let label = PartLabel::of(&rig.app().editor.doc().session().score().parts[0]);
+    rig.apply(vec![Command::SetPartLabel {
+        part: flute,
+        label: PartLabel {
+            name: Some("Violin".to_owned()),
+            ..label
+        },
+    }]);
+    assert_eq!(rig.playing(), Some(true), "a rename");
+    // The one that was entered is heard on that seat: the flute's second
+    // quarter, a second in at this speed.
+    rig.channels_begun();
+    rig.shift_space();
+    rig.listen(6);
+    assert_eq!(rig.channels_begun(), [0, 1, 2]);
+}
+
+#[test]
+fn quarter_tone_entered_is_heard_tuned_and_loaded_once() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    // A score without one: the click loads it as it is.
+    let head = mark(&rig, MarkRole::Notehead, 0);
+    rig.click(head, false);
+    assert_eq!(rig.notes.raised(), [[false, false]]);
+    sounded(&mut rig, 3);
+
+    // The first quarter tone needs a seat, so the instruments load again, and
+    // it sounds on the channel that is tuned: nothing has played.
+    rig.perform(Action::Quarter(-1));
+    assert_eq!(rig.notes.raised().len(), 2);
+    assert_eq!(rig.raised(), [false, false, true]);
+    assert_eq!(begun(&sounded(&mut rig, 3)), [(2, 71)]);
+    let opened = rig.manual.opened();
+
+    // A second one, and a click on the first, load nothing.
+    rig.quarter_on(1);
+    assert_eq!(begun(&sounded(&mut rig, 3)), [(0, 72), (2, 72)]);
+    let head = mark(&rig, MarkRole::Notehead, 0);
+    rig.click(head, false);
+    assert_eq!(begun(&sounded(&mut rig, 3)), [(2, 71)]);
+    assert_eq!(rig.notes.raised().len(), 2);
+    assert_eq!(rig.manual.opened(), opened);
+
+    // The first sound of a document that has one already.
+    let mut score = duet();
+    raise(&mut score, 0, 0);
+    let Some(mut rig) = self::rig(score, true) else {
+        return;
+    };
+    let head = mark(&rig, MarkRole::Notehead, 0);
+    rig.click(head, false);
+    assert_eq!(rig.notes.raised(), [[false, false, true]]);
+    assert_eq!(begun(&sounded(&mut rig, 3)), [(2, 72)]);
+}
