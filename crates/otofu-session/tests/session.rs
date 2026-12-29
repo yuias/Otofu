@@ -7220,6 +7220,27 @@ fn erasure_takes_off_every_kind_of_mark() {
         assert_eq!(session.score(), &before, "{name}");
     }
 
+    // One curve beside a note goes alone, by the role it is drawn with.
+    let held = [
+        Articulation::Accent,
+        Articulation::Scoop,
+        Articulation::Falloff(SlideLength::Long),
+    ];
+    let score = marked_bar(|chord| chord.articulations = held.to_vec());
+    let chord = event_id(&score, 0, 0, 0);
+    let before = score.clone();
+    let mut session = opened(score, font_or_skip!());
+    let fall = (
+        Source::attached(chord, Attached::Articulation, 2),
+        MarkRole::Slide,
+    );
+    assert!(picks_of(&session, chord, Attached::Articulation).contains(&fall));
+    let erasure = session.erasure(&[fall]).expect("a curve is erasable");
+    session.apply(erasure.commands).expect("the batch applies");
+    assert_eq!(first_chord(&session).articulations, held[..2]);
+    session.undo().expect("undoable");
+    assert_eq!(session.score(), &before);
+
     let score = marked_bar(|chord| {
         chord.notes[1].fingering = Some(Fingering {
             text: "3".into(),

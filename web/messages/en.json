@@ -350,6 +350,7 @@
   "role_Ornament": "ornament",
   "role_Fingering": "fingering",
   "role_BreathMark": "breath mark or caesura",
+  "role_Slide": "scoop, plop, doit or fall",
   "role_Glissando": "glissando",
   "new_title": "A new score",
   "new_description": "Every bar rests until a note is entered.",

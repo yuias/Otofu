@@ -58,6 +58,9 @@ pub enum MarkRole {
     Fingering,
     BreathMark,
     Glissando,
+    /// A scoop, plop, doit or falloff. A role of its own, since slurs and ties
+    /// pass it where they make way for an articulation.
+    Slide,
 }
 
 /// A music glyph placed at its SMuFL origin.
@@ -188,8 +191,8 @@ impl Source {
 /// not light the stem, the note or another mark under the same id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Attached {
-    /// An index into `Chord::articulations`, bowings, breath marks and
-    /// caesuras included.
+    /// An index into `Chord::articulations`, bowings, breath marks, caesuras
+    /// and the curves beside a note included.
     Articulation = 1,
     /// An index into the chord's or rest's directions.
     Direction = 2,

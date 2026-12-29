@@ -1,0 +1,308 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=14.271 right=111.429
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
+      measure 1 left=14.271 right=43.016
+        glyph Clef gClef x=15.271 y=14.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=24.111 y=14.929 scale=1.000
+        glyph Slide brassScoop x=22.581 y=14.929 scale=1.000
+        line Stem x1=25.250 y1=14.761 x2=25.250 y2=11.429 w=0.083
+        glyph Notehead noteheadBlack x=28.763 y=11.929 scale=1.000
+        glyph Slide brassScoop x=27.233 y=11.929 scale=1.000
+        line Stem x1=28.804 y1=12.097 x2=28.804 y2=15.429 w=0.083
+        glyph Notehead noteheadBlack x=33.414 y=14.929 scale=1.000
+        glyph Slide brassPlop x=31.992 y=14.929 scale=1.000
+        line Stem x1=34.552 y1=14.761 x2=34.552 y2=11.429 w=0.083
+        glyph Notehead noteheadBlack x=38.065 y=11.929 scale=1.000
+        glyph Slide brassPlop x=36.643 y=11.929 scale=1.000
+        line Stem x1=38.106 y1=12.097 x2=38.106 y2=15.429 w=0.083
+        line Barline x1=42.922 y1=11.429 x2=42.922 y2=15.429 w=0.188
+      measure 2 left=43.016 right=62.920
+        glyph Notehead noteheadBlack x=44.016 y=14.929 scale=1.000
+        line Stem x1=45.154 y1=14.761 x2=45.154 y2=11.429 w=0.083
+        glyph Slide brassDoitShort x=45.442 y=14.929 scale=1.000
+        glyph Notehead noteheadBlack x=48.667 y=11.929 scale=1.000
+        line Stem x1=48.709 y1=12.097 x2=48.709 y2=15.429 w=0.083
+        glyph Slide brassDoitShort x=50.093 y=11.929 scale=1.000
+        glyph Notehead noteheadBlack x=53.318 y=14.929 scale=1.000
+        line Stem x1=54.456 y1=14.761 x2=54.456 y2=11.429 w=0.083
+        glyph Slide brassDoitMedium x=54.748 y=14.929 scale=1.000
+        glyph Notehead noteheadBlack x=57.969 y=11.929 scale=1.000
+        line Stem x1=58.011 y1=12.097 x2=58.011 y2=15.429 w=0.083
+        glyph Slide brassDoitMedium x=59.399 y=11.929 scale=1.000
+        line Barline x1=62.826 y1=11.429 x2=62.826 y2=15.429 w=0.188
+      measure 3 left=62.920 right=87.374
+        glyph Notehead noteheadBlack x=63.920 y=14.929 scale=1.000
+        line Stem x1=65.059 y1=14.761 x2=65.059 y2=11.429 w=0.083
+        glyph Slide brassDoitLong x=65.350 y=14.929 scale=1.000
+        glyph Notehead noteheadBlack x=70.846 y=11.929 scale=1.000
+        line Stem x1=70.888 y1=12.097 x2=70.888 y2=15.429 w=0.083
+        glyph Slide brassDoitLong x=72.276 y=11.929 scale=1.000
+        glyph Notehead noteheadBlack x=77.772 y=14.929 scale=1.000
+        line Stem x1=78.911 y1=14.761 x2=78.911 y2=11.429 w=0.083
+        glyph Slide brassFallLipShort x=79.198 y=14.929 scale=1.000
+        glyph Notehead noteheadBlack x=82.423 y=11.929 scale=1.000
+        line Stem x1=82.465 y1=12.097 x2=82.465 y2=15.429 w=0.083
+        glyph Slide brassFallLipShort x=83.849 y=11.929 scale=1.000
+        line Barline x1=87.281 y1=11.429 x2=87.281 y2=15.429 w=0.188
+      measure 4 left=87.374 right=111.429
+        glyph Notehead noteheadBlack x=88.374 y=14.929 scale=1.000
+        line Stem x1=89.513 y1=14.761 x2=89.513 y2=11.429 w=0.083
+        glyph Slide brassFallLipMedium x=89.804 y=14.929 scale=1.000
+        glyph Notehead noteheadBlack x=93.025 y=11.929 scale=1.000
+        line Stem x1=93.067 y1=12.097 x2=93.067 y2=15.429 w=0.083
+        glyph Slide brassFallLipMedium x=94.455 y=11.929 scale=1.000
+        glyph Notehead noteheadBlack x=97.677 y=14.929 scale=1.000
+        line Stem x1=98.815 y1=14.761 x2=98.815 y2=11.429 w=0.083
+        glyph Slide brassFallLipLong x=99.107 y=14.929 scale=1.000
+        glyph Notehead noteheadBlack x=104.603 y=11.929 scale=1.000
+        line Stem x1=104.644 y1=12.097 x2=104.644 y2=15.429 w=0.083
+        glyph Slide brassFallLipLong x=106.033 y=11.929 scale=1.000
+        line Barline x1=111.335 y1=11.429 x2=111.335 y2=15.429 w=0.188
+  system 1 left=8.571 right=111.429
+    text MeasureNumber "5" x=10.671 y=26.529 size=1.700 align=Start
+    staff part=0 index=0 top=28.429
+      line StaffLine x1=8.571 y1=28.429 x2=111.429 y2=28.429 w=0.125
+      line StaffLine x1=8.571 y1=29.429 x2=111.429 y2=29.429 w=0.125
+      line StaffLine x1=8.571 y1=30.429 x2=111.429 y2=30.429 w=0.125
+      line StaffLine x1=8.571 y1=31.429 x2=111.429 y2=31.429 w=0.125
+      line StaffLine x1=8.571 y1=32.429 x2=111.429 y2=32.429 w=0.125
+      measure 5 left=8.571 right=111.429
+        glyph Clef gClef x=9.571 y=31.429 scale=1.000
+        glyph Notehead noteheadBlack x=16.628 y=33.429 scale=1.000
+        glyph Notehead noteheadBlack x=17.725 y=32.929 scale=1.000
+        glyph Notehead noteheadBlack x=16.628 y=32.429 scale=1.000
+        line LedgerLine x1=16.378 y1=33.429 x2=19.155 y2=33.429 w=0.188
+        glyph Slide brassScoop x=14.754 y=32.429 scale=1.000
+        line Stem x1=17.766 y1=33.261 x2=17.766 y2=28.929 w=0.083
+        glyph Slide brassDoitShort x=19.151 y=32.429 scale=1.000
+        glyph Notehead noteheadBlack x=39.240 y=30.929 scale=1.000
+        glyph AugmentationDot augmentationDot x=41.816 y=30.929 scale=1.000
+        glyph Notehead noteheadBlack x=40.336 y=30.429 scale=1.000
+        glyph AugmentationDot augmentationDot x=41.816 y=29.929 scale=1.000
+        glyph Slide brassPlop x=37.818 y=30.429 scale=1.000
+        line Stem x1=40.378 y1=30.761 x2=40.378 y2=26.929 w=0.083
+        glyph Slide brassFallLipShort x=42.462 y=30.429 scale=1.000
+        glyph Notehead noteheadBlack x=69.201 y=29.929 scale=1.000
+        glyph Accidental accidentalSharp x=68.045 y=29.929 scale=1.000
+        glyph Slide brassScoop x=66.515 y=29.929 scale=1.000
+        line Stem x1=69.243 y1=30.097 x2=69.243 y2=33.429 w=0.083
+        glyph Flag flag8thDown x=69.201 y=33.561 scale=1.000
+        glyph Notehead noteheadBlack x=83.177 y=31.929 scale=1.000
+        line Stem x1=83.218 y1=32.097 x2=83.218 y2=35.429 w=0.083
+        glyph Slide brassFallLipShort x=84.603 y=31.929 scale=1.000
+        glyph Notehead noteheadBlack x=97.153 y=27.429 scale=1.000
+        line LedgerLine x1=96.903 y1=27.429 x2=98.583 y2=27.429 w=0.188
+        glyph Slide brassScoop x=95.279 y=27.429 scale=1.000
+        line Stem x1=97.194 y1=27.597 x2=97.194 y2=34.929 w=0.083
+        glyph Slide brassFallLipShort x=98.922 y=27.429 scale=1.000
+        path Beam fill M83.177,35.430 L97.236,34.927 L97.236,34.427 L83.177,34.930 Z
+        line Barline x1=111.335 y1=28.429 x2=111.335 y2=32.429 w=0.188
+  system 2 left=8.571 right=111.429
+    text MeasureNumber "6" x=10.671 y=43.529 size=1.700 align=Start
+    staff part=0 index=0 top=45.429
+      line StaffLine x1=8.571 y1=45.429 x2=111.429 y2=45.429 w=0.125
+      line StaffLine x1=8.571 y1=46.429 x2=111.429 y2=46.429 w=0.125
+      line StaffLine x1=8.571 y1=47.429 x2=111.429 y2=47.429 w=0.125
+      line StaffLine x1=8.571 y1=48.429 x2=111.429 y2=48.429 w=0.125
+      line StaffLine x1=8.571 y1=49.429 x2=111.429 y2=49.429 w=0.125
+      measure 6 left=8.571 right=85.832
+        glyph Clef gClef x=9.571 y=48.429 scale=1.000
+        glyph Notehead noteheadBlack x=16.437 y=48.929 scale=1.000
+        glyph Accidental accidentalSharp x=15.281 y=48.929 scale=1.000
+        glyph Slide brassScoop x=13.751 y=48.929 scale=1.000
+        line Stem x1=17.576 y1=48.761 x2=17.576 y2=44.429 w=0.083
+        glyph Notehead noteheadBlack x=19.173 y=48.429 scale=1.000
+        glyph Accidental accidentalSharp x=18.017 y=48.429 scale=1.000
+        line Stem x1=20.312 y1=48.261 x2=20.312 y2=44.340 w=0.083
+        glyph Slide brassDoitShort x=20.599 y=48.429 scale=1.000
+        glyph Notehead noteheadBlack x=24.876 y=47.929 scale=1.000
+        glyph Accidental accidentalFlat x=23.812 y=47.929 scale=1.000
+        line Stem x1=26.014 y1=47.761 x2=26.014 y2=44.156 w=0.083
+        glyph Slide brassFallLipShort x=26.302 y=47.929 scale=1.000
+        glyph Notehead noteheadBlack x=31.889 y=47.429 scale=1.000
+        glyph Accidental accidentalFlat x=30.825 y=47.429 scale=1.000
+        glyph Slide brassPlop x=29.403 y=47.429 scale=1.000
+        line Stem x1=33.027 y1=47.261 x2=33.027 y2=43.929 w=0.083
+        glyph Notehead noteheadBlack x=33.469 y=46.929 scale=1.000
+        line Stem x1=33.510 y1=47.097 x2=33.510 y2=50.929 w=0.083
+        glyph Slide brassFallLipShort x=34.895 y=46.929 scale=1.000
+        glyph Notehead noteheadBlack x=39.776 y=47.429 scale=1.000
+        glyph Slide brassScoop x=38.246 y=47.429 scale=1.000
+        line Stem x1=39.817 y1=47.597 x2=39.817 y2=50.929 w=0.083
+        glyph Notehead noteheadBlack x=42.512 y=46.929 scale=1.000
+        glyph Accidental accidentalSharp x=41.356 y=46.929 scale=1.000
+        line Stem x1=42.553 y1=47.097 x2=42.553 y2=50.929 w=0.083
+        glyph Slide brassDoitShort x=43.938 y=46.929 scale=1.000
+        glyph Notehead noteheadBlack x=48.818 y=46.429 scale=1.000
+        glyph Slide brassPlop x=47.396 y=46.429 scale=1.000
+        line Stem x1=48.860 y1=46.597 x2=48.860 y2=50.929 w=0.083
+        glyph Notehead noteheadBlack x=50.398 y=51.429 scale=1.000
+        line LedgerLine x1=50.148 y1=50.429 x2=51.828 y2=50.429 w=0.188
+        line LedgerLine x1=50.148 y1=51.429 x2=51.828 y2=51.429 w=0.188
+        line Stem x1=51.537 y1=51.261 x2=51.537 y2=46.929 w=0.083
+        glyph Slide brassFallLipShort x=52.168 y=51.429 scale=1.000
+        glyph Notehead noteheadBlack x=56.705 y=50.929 scale=1.000
+        line LedgerLine x1=56.455 y1=50.429 x2=58.135 y2=50.429 w=0.188
+        glyph Slide brassScoop x=55.175 y=50.929 scale=1.000
+        line Stem x1=57.843 y1=50.761 x2=57.843 y2=46.706 w=0.083
+        glyph Notehead noteheadBlack x=58.285 y=50.429 scale=1.000
+        line LedgerLine x1=58.035 y1=50.429 x2=59.715 y2=50.429 w=0.188
+        line Stem x1=59.423 y1=50.261 x2=59.423 y2=46.651 w=0.083
+        glyph Slide brassDoitShort x=60.055 y=50.429 scale=1.000
+        glyph Notehead noteheadBlack x=64.592 y=49.929 scale=1.000
+        glyph Slide brassPlop x=63.170 y=49.929 scale=1.000
+        line Stem x1=65.730 y1=49.761 x2=65.730 y2=46.429 w=0.083
+        glyph Notehead noteheadBlack x=66.172 y=45.929 scale=1.000
+        line Stem x1=66.213 y1=46.097 x2=66.213 y2=49.429 w=0.083
+        glyph Slide brassFallLipLong x=67.602 y=45.929 scale=1.000
+        glyph Notehead noteheadBlack x=75.286 y=45.429 scale=1.000
+        glyph Accidental accidentalSharp x=74.130 y=45.429 scale=1.000
+        line Stem x1=75.328 y1=45.597 x2=75.328 y2=49.174 w=0.083
+        glyph Notehead noteheadBlack x=76.866 y=44.929 scale=1.000
+        line Stem x1=76.908 y1=45.097 x2=76.908 y2=49.130 w=0.083
+        glyph Slide brassDoitShort x=78.292 y=44.929 scale=1.000
+        glyph Notehead noteheadBlack x=84.095 y=44.429 scale=1.000
+        line LedgerLine x1=83.845 y1=44.429 x2=85.525 y2=44.429 w=0.188
+        glyph Accidental accidentalFlat x=83.031 y=44.429 scale=1.000
+        glyph Slide brassScoop x=81.501 y=44.429 scale=1.000
+        line Stem x1=84.137 y1=44.597 x2=84.137 y2=48.929 w=0.083
+        path Beam fill M17.534,44.430 L33.069,43.927 L33.069,44.427 L17.534,44.930 Z
+        path Beam fill M17.534,45.180 L33.069,44.677 L33.069,45.177 L17.534,45.680 Z
+        path Beam fill M33.469,50.929 L48.902,50.929 L48.902,50.429 L33.469,50.429 Z
+        path Beam fill M33.469,50.179 L48.902,50.179 L48.902,49.679 L33.469,49.679 Z
+        path Beam fill M51.495,46.930 L65.772,46.427 L65.772,46.927 L51.495,47.430 Z
+        path Beam fill M51.495,47.680 L65.772,47.177 L65.772,47.677 L51.495,48.180 Z
+        path Beam fill M66.172,49.430 L84.178,48.927 L84.178,48.427 L66.172,48.930 Z
+        path Beam fill M66.172,48.680 L84.178,48.177 L84.178,47.677 L66.172,48.180 Z
+        line Barline x1=85.738 y1=45.429 x2=85.738 y2=49.429 w=0.188
+      measure 7 left=85.832 right=111.429
+        glyph Notehead noteheadBlack x=91.474 y=45.429 scale=1.000
+        glyph Slide brassScoop x=89.944 y=45.429 scale=1.000
+        glyph Notehead noteheadBlack x=87.082 y=46.429 scale=0.600
+        line Stem x1=87.765 y1=46.429 x2=87.765 y2=43.829 w=0.050
+        glyph Notehead noteheadBlack x=88.340 y=45.929 scale=0.600
+        line Stem x1=89.023 y1=45.929 x2=89.023 y2=43.829 w=0.050
+        line Beam x1=87.740 y1=43.979 x2=89.048 y2=43.979 w=0.300
+        path Slur fill M87.765,43.329 C89.136,42.347 90.439,42.431 91.674,43.579 C90.423,42.680 89.120,42.597 87.765,43.329 Z
+        line Stem x1=91.515 y1=45.597 x2=91.515 y2=48.929 w=0.083
+        glyph Notehead noteheadBlack x=96.512 y=50.429 scale=1.000
+        glyph Notehead noteheadBlack x=96.512 y=49.429 scale=1.000
+        glyph Notehead noteheadBlack x=96.512 y=48.429 scale=1.000
+        line LedgerLine x1=96.262 y1=50.429 x2=97.942 y2=50.429 w=0.188
+        glyph Accidental accidentalSharp x=95.356 y=50.429 scale=1.000
+        glyph Arpeggio wiggleArpeggiatoUp x=95.056 y=50.827 scale=1.000 rotation=1
+        glyph Arpeggio wiggleArpeggiatoUp x=95.056 y=49.807 scale=1.000 rotation=1
+        glyph Arpeggio wiggleArpeggiatoUp x=95.056 y=48.787 scale=1.000 rotation=1
+        glyph Slide brassScoop x=93.050 y=48.429 scale=1.000
+        line Stem x1=97.650 y1=50.261 x2=97.650 y2=44.929 w=0.083
+        glyph Notehead noteheadBlack x=100.273 y=46.429 scale=1.000
+        line Stem x1=100.314 y1=46.597 x2=100.314 y2=49.929 w=0.083
+        glyph Slide brassFallLipShort x=101.699 y=46.429 scale=1.000
+        glyph BreathMark breathMarkComma x=103.371 y=44.937 scale=1.000
+        glyph Notehead noteheadBlack x=105.383 y=47.429 scale=1.000
+        line Stem x1=105.424 y1=47.597 x2=105.424 y2=50.929 w=0.083
+        glyph Slide brassDoitShort x=106.809 y=47.429 scale=1.000
+        glyph BreathMark caesura x=108.589 y=46.425 scale=1.000
+        line Barline x1=111.335 y1=45.429 x2=111.335 y2=49.429 w=0.188
+  system 3 left=8.571 right=111.429
+    text MeasureNumber "8" x=10.671 y=60.529 size=1.700 align=Start
+    staff part=0 index=0 top=62.429
+      line StaffLine x1=8.571 y1=62.429 x2=111.429 y2=62.429 w=0.125
+      line StaffLine x1=8.571 y1=63.429 x2=111.429 y2=63.429 w=0.125
+      line StaffLine x1=8.571 y1=64.429 x2=111.429 y2=64.429 w=0.125
+      line StaffLine x1=8.571 y1=65.429 x2=111.429 y2=65.429 w=0.125
+      line StaffLine x1=8.571 y1=66.429 x2=111.429 y2=66.429 w=0.125
+      path Tie fill M40.894,63.629 C42.161,62.879 43.428,63.179 44.694,63.929 C43.428,63.429 42.161,63.129 40.894,63.629 Z
+      path Tie fill M53.073,66.429 C53.867,67.179 54.661,67.179 55.456,66.429 C54.661,66.929 53.867,66.929 53.073,66.429 Z
+      path Slur fill M62.926,66.429 C64.720,68.266 66.513,71.258 68.307,69.421 C66.513,71.008 64.720,68.016 62.926,66.429 Z
+      path Slur fill M73.687,69.309 C75.481,71.014 77.274,68.134 79.068,66.429 C77.274,67.884 75.481,70.764 73.687,69.309 Z
+      measure 8 left=8.571 right=38.514
+        glyph Clef gClef x=9.571 y=65.429 scale=1.000
+        glyph Notehead noteheadBlack x=17.139 y=63.929 scale=1.000
+        glyph Slide brassScoop x=15.609 y=63.929 scale=1.000
+        glyph Notehead noteheadBlack x=14.005 y=63.429 scale=0.600
+        line Stem x1=14.688 y1=63.429 x2=14.688 y2=61.329 w=0.050
+        glyph Flag flag8thUp x=14.663 y=61.329 scale=0.600
+        path Slur fill M14.359,63.929 C14.484,65.631 15.344,66.178 16.939,65.571 C15.479,65.967 14.619,65.420 14.359,63.929 Z
+        line Stem x1=17.181 y1=64.097 x2=17.181 y2=67.429 w=0.083
+        glyph Notehead noteheadBlack x=24.128 y=66.429 scale=1.000
+        glyph Slide brassPlop x=22.706 y=66.429 scale=1.000
+        glyph Notehead noteheadBlack x=21.102 y=62.429 scale=0.600
+        line Stem x1=21.785 y1=62.429 x2=21.785 y2=60.329 w=0.050
+        glyph Flag flag8thUp x=21.760 y=60.329 scale=0.600
+        path Slur fill M21.194,63.090 C20.431,65.405 21.255,66.738 23.666,67.090 C21.467,66.607 20.643,65.273 21.194,63.090 Z
+        line Stem x1=25.266 y1=66.261 x2=25.266 y2=62.929 w=0.083
+        glyph Notehead noteheadHalf x=29.509 y=63.929 scale=1.000
+        line Stem x1=29.550 y1=64.097 x2=29.550 y2=67.429 w=0.083
+        glyph Slide brassFallLipLong x=30.939 y=63.929 scale=1.000
+        line Barline x1=38.420 y1=62.429 x2=38.420 y2=66.429 w=0.188
+      measure 9 left=38.514 right=61.336
+        glyph Notehead noteheadBlack x=39.514 y=63.929 scale=1.000
+        line Stem x1=39.555 y1=64.097 x2=39.555 y2=67.429 w=0.083
+        glyph Slide brassFallLipShort x=40.940 y=63.929 scale=1.000
+        glyph Notehead noteheadBlack x=44.894 y=63.929 scale=1.000
+        line Stem x1=44.936 y1=64.097 x2=44.936 y2=67.429 w=0.083
+        glyph Notehead noteheadBlack x=50.275 y=66.429 scale=1.000
+        line Stem x1=51.413 y1=66.261 x2=51.413 y2=62.929 w=0.083
+        glyph Slide brassFallLipShort x=51.701 y=66.429 scale=1.000
+        glyph Notehead noteheadBlack x=55.656 y=66.429 scale=1.000
+        line Stem x1=56.794 y1=66.261 x2=56.794 y2=62.929 w=0.083
+        line Barline x1=61.242 y1=62.429 x2=61.242 y2=66.429 w=0.188
+      measure 10 left=61.336 right=84.158
+        glyph Notehead noteheadBlack x=62.336 y=65.429 scale=1.000
+        line Stem x1=63.475 y1=65.261 x2=63.475 y2=61.929 w=0.083
+        glyph Notehead noteheadBlack x=67.717 y=67.429 scale=1.000
+        line LedgerLine x1=67.467 y1=67.429 x2=69.147 y2=67.429 w=0.188
+        glyph Slide brassScoop x=65.843 y=67.429 scale=1.000
+        line Stem x1=68.855 y1=67.261 x2=68.855 y2=63.929 w=0.083
+        glyph Notehead noteheadBlack x=73.097 y=67.429 scale=1.000
+        line LedgerLine x1=72.847 y1=67.429 x2=74.527 y2=67.429 w=0.188
+        line Stem x1=74.236 y1=67.261 x2=74.236 y2=63.929 w=0.083
+        glyph Slide brassFallLipShort x=74.867 y=67.429 scale=1.000
+        glyph Notehead noteheadBlack x=78.478 y=65.429 scale=1.000
+        line Stem x1=79.616 y1=65.261 x2=79.616 y2=61.929 w=0.083
+        line Barline x1=84.065 y1=62.429 x2=84.065 y2=66.429 w=0.188
+      measure 11 left=84.158 right=111.429
+        glyph Notehead noteheadBlack x=86.934 y=63.429 scale=1.000
+        glyph Slide brassScoop x=85.404 y=63.429 scale=1.000
+        line Stem x1=88.073 y1=63.261 x2=88.073 y2=59.929 w=0.083
+        glyph Slide brassFallLipShort x=88.360 y=63.429 scale=1.000
+        glyph Notehead noteheadBlack x=93.256 y=63.929 scale=1.000
+        glyph Slide brassPlop x=90.678 y=63.929 scale=1.000
+        line Stem x1=94.395 y1=63.761 x2=94.395 y2=60.429 w=0.083
+        glyph Slide brassDoitShort x=94.682 y=63.929 scale=1.000
+        glyph Notehead noteheadBlack x=98.638 y=64.929 scale=1.000
+        glyph Slide brassScoop x=97.108 y=64.929 scale=1.000
+        line Stem x1=99.777 y1=64.761 x2=99.777 y2=61.429 w=0.083
+        glyph Slide brassFallLipShort x=100.064 y=64.929 scale=1.000
+        glyph Notehead noteheadBlack x=104.960 y=63.429 scale=1.000
+        glyph Slide brassPlop x=103.538 y=63.429 scale=1.000
+        line Stem x1=106.099 y1=63.261 x2=106.099 y2=59.929 w=0.083
+        glyph Slide brassDoitShort x=106.386 y=63.429 scale=1.000
+        glyph Notehead noteheadBlack x=86.934 y=64.429 scale=1.000
+        glyph Slide brassScoop x=85.404 y=64.429 scale=1.000
+        line Stem x1=86.976 y1=64.597 x2=86.976 y2=67.929 w=0.083
+        glyph Slide brassFallLipShort x=88.360 y=64.429 scale=1.000
+        glyph Notehead noteheadBlack x=93.256 y=64.929 scale=1.000
+        glyph Accidental accidentalSharp x=92.100 y=64.929 scale=1.000
+        glyph Slide brassPlop x=90.678 y=64.929 scale=1.000
+        line Stem x1=93.298 y1=65.097 x2=93.298 y2=68.429 w=0.083
+        glyph Slide brassDoitShort x=94.682 y=64.929 scale=1.000
+        glyph Notehead noteheadBlack x=98.638 y=66.429 scale=1.000
+        glyph Slide brassScoop x=97.108 y=66.429 scale=1.000
+        line Stem x1=98.680 y1=66.597 x2=98.680 y2=69.929 w=0.083
+        glyph Slide brassFallLipShort x=100.064 y=66.429 scale=1.000
+        glyph Notehead noteheadBlack x=104.960 y=65.929 scale=1.000
+        glyph Accidental accidentalSharp x=103.804 y=65.929 scale=1.000
+        glyph Slide brassPlop x=102.382 y=65.929 scale=1.000
+        line Stem x1=105.002 y1=66.097 x2=105.002 y2=69.429 w=0.083
+        glyph Slide brassDoitShort x=106.386 y=65.929 scale=1.000
+        line Barline x1=110.435 y1=62.429 x2=110.435 y2=66.429 w=0.188
+        line Barline x1=111.179 y1=62.429 x2=111.179 y2=66.429 w=0.500

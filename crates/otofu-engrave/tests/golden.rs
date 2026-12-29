@@ -21,7 +21,8 @@ use otofu_engrave::staffpos;
 use otofu_engrave::{
     BrokenWordHyphen, EndingStyle, EngraveOptions, GapFloors, HideEmptyStaves, Layout,
     LeftOpenEnding, LyricStyle, Margins, MeasureNumbers, MeasureWidthMode, PageStyle, PartNames,
-    Parts, StaffStyle, SystemBreaks, SystemStyle, SystemsPerPage, engrave, to_drawlist,
+    Parts, SpacingRule, StaffStyle, SystemBreaks, SystemStyle, SystemsPerPage, engrave,
+    to_drawlist,
 };
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
@@ -31,9 +32,9 @@ use otofu_model::{
     DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, Fingering,
     GlissandoLine, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LineEnd, Lyric,
     LyricAlign, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind,
-    Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind,
-    Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio,
-    Voice,
+    Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, SlideLength, Spanner,
+    SpannerKind, Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo,
+    TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -18157,5 +18158,914 @@ fn plain_signs_share_a_column_a_sixth_apart() {
                 );
             }
         }
+    }
+}
+
+const SLIDES: [Articulation; 8] = [
+    Articulation::Scoop,
+    Articulation::Plop,
+    Articulation::Doit(SlideLength::Short),
+    Articulation::Doit(SlideLength::Medium),
+    Articulation::Doit(SlideLength::Long),
+    Articulation::Falloff(SlideLength::Short),
+    Articulation::Falloff(SlideLength::Medium),
+    Articulation::Falloff(SlideLength::Long),
+];
+
+const SCOOP: Articulation = Articulation::Scoop;
+const PLOP: Articulation = Articulation::Plop;
+const DOIT: Articulation = Articulation::Doit(SlideLength::Short);
+const FALL: Articulation = Articulation::Falloff(SlideLength::Short);
+const LONG_FALL: Articulation = Articulation::Falloff(SlideLength::Long);
+
+/// A 4/4 score of `bars`, each a voice of its own list of events, with the
+/// last barline final.
+fn slide_bars(bars: Vec<Vec<Event>>) -> Score {
+    let mut measures: Vec<Measure> = bars
+        .into_iter()
+        .map(|events| treble_measure(TimeSignature::new(4, 4), events))
+        .collect();
+    let last = measures.len() - 1;
+    for (number, measure) in measures.iter_mut().enumerate() {
+        measure.number = number as u32 + 1;
+        if number < last {
+            measure.right_barline = Barline::Regular;
+        }
+    }
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(measures)],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// One event of `value` on each pitch of `pitches`, with `marks`; a sharp or
+/// flat prints its sign.
+fn slid(value: NoteValue, pitches: &[(Step, i8, i8)], marks: &[Articulation]) -> Event {
+    let note = |&(step, alter, octave): &(Step, i8, i8)| {
+        let mut note = Note::new(Pitch::new(step, alter, octave));
+        note.accidental = match alter {
+            1 => Some(Accidental::Sharp),
+            -1 => Some(Accidental::Flat),
+            _ => None,
+        };
+        note
+    };
+    let mut chord = Chord::single(
+        Pitch::new(pitches[0].0, pitches[0].1, pitches[0].2),
+        Duration::new(value),
+    );
+    chord.notes = pitches.iter().map(note).collect();
+    chord.articulations = marks.to_vec();
+    Event::Chord(chord)
+}
+
+fn chord_mut(event: &mut Event) -> &mut Chord {
+    match event {
+        Event::Chord(chord) => chord,
+        Event::Rest(_) => panic!("a chord was expected"),
+    }
+}
+
+fn with(mut event: Event, change: impl FnOnce(&mut Chord)) -> Event {
+    change(chord_mut(&mut event));
+    event
+}
+
+/// Every curve on notes with stems either way, then what they stand beside:
+/// seconds, dots, flags, beams, accidentals, ledger lines, graces, an
+/// arpeggio, breath marks, two voices, ties and slurs.
+fn slides_score() -> Score {
+    use NoteValue::{Eighth, Half, Quarter, Sixteenth};
+    let one = |step, alter, octave, value, marks: &[Articulation]| {
+        slid(value, &[(step, alter, octave)], marks)
+    };
+    let pairs: Vec<Event> = SLIDES
+        .iter()
+        .flat_map(|&mark| {
+            [(Step::F, 4), (Step::E, 5)]
+                .map(|(step, octave)| one(step, 0, octave, Quarter, &[mark]))
+        })
+        .collect();
+    let mut bars: Vec<Vec<Event>> = pairs.chunks(4).map(<[Event]>::to_vec).collect();
+
+    let dotted = |event| {
+        with(event, |chord| {
+            chord.duration = Duration::dotted(Quarter, 1);
+        })
+    };
+    bars.push(vec![
+        slid(
+            Quarter,
+            &[(Step::C, 0, 4), (Step::D, 0, 4), (Step::E, 0, 4)],
+            &[SCOOP, DOIT],
+        ),
+        dotted(slid(
+            Quarter,
+            &[(Step::A, 0, 4), (Step::B, 0, 4)],
+            &[PLOP, FALL],
+        )),
+        one(Step::C, 1, 5, Eighth, &[SCOOP]),
+        one(Step::F, 0, 4, Eighth, &[FALL]),
+        one(Step::A, 0, 5, Eighth, &[SCOOP, FALL]),
+    ]);
+    bars.push(
+        [
+            (Step::F, 1, 4, [SCOOP].as_slice()),
+            (Step::G, 1, 4, &[DOIT]),
+            (Step::A, -1, 4, &[FALL]),
+            (Step::B, -1, 4, &[PLOP]),
+            (Step::C, 0, 5, &[FALL]),
+            (Step::B, 0, 4, &[SCOOP]),
+            (Step::C, 1, 5, &[DOIT]),
+            (Step::D, 0, 5, &[PLOP]),
+            (Step::A, 0, 3, &[FALL]),
+            (Step::B, 0, 3, &[SCOOP]),
+            (Step::C, 0, 4, &[DOIT]),
+            (Step::D, 0, 4, &[PLOP]),
+            (Step::E, 0, 5, &[LONG_FALL]),
+            (Step::F, 1, 5, &[]),
+            (Step::G, 0, 5, &[DOIT]),
+            (Step::A, -1, 5, &[SCOOP]),
+        ]
+        .map(|(step, alter, octave, marks)| one(step, alter, octave, Sixteenth, marks))
+        .to_vec(),
+    );
+    let graced = |event, pitches: &[Step]| {
+        with(event, |chord| {
+            chord.graces = pitches
+                .iter()
+                .map(|&step| Grace::single(Pitch::new(step, 0, 5), NoteValue::Eighth))
+                .collect();
+        })
+    };
+    let breath = Articulation::BreathMark(BreathShape::Comma);
+    let caesura = Articulation::Caesura(CaesuraShape::Normal);
+    bars.push(vec![
+        graced(one(Step::F, 0, 5, Quarter, &[SCOOP]), &[Step::D, Step::E]),
+        with(
+            slid(
+                Quarter,
+                &[(Step::C, 1, 4), (Step::E, 0, 4), (Step::G, 0, 4)],
+                &[SCOOP],
+            ),
+            |chord| chord.arpeggio = Some(Arpeggio::Rolled { direction: None }),
+        ),
+        one(Step::D, 0, 5, Quarter, &[FALL, breath]),
+        one(Step::B, 0, 4, Quarter, &[DOIT, caesura]),
+    ]);
+    bars.push(vec![
+        graced(one(Step::C, 0, 5, Quarter, &[SCOOP]), &[Step::D]),
+        graced(one(Step::E, 0, 4, Quarter, &[PLOP]), &[Step::F]),
+        one(Step::C, 0, 5, Half, &[LONG_FALL]),
+    ]);
+    bars.push(vec![
+        one(Step::C, 0, 5, Quarter, &[FALL]),
+        one(Step::C, 0, 5, Quarter, &[]),
+        one(Step::E, 0, 4, Quarter, &[FALL]),
+        one(Step::E, 0, 4, Quarter, &[]),
+    ]);
+    bars.push(vec![
+        one(Step::G, 0, 4, Quarter, &[]),
+        one(Step::C, 0, 4, Quarter, &[SCOOP]),
+        one(Step::C, 0, 4, Quarter, &[FALL]),
+        one(Step::G, 0, 4, Quarter, &[]),
+    ]);
+    let slurred = bars.len() - 1;
+    let tied = slurred - 1;
+    let mut score = slide_bars(bars);
+
+    let voice = |number: u8, pitches: [(Step, i8, i8); 4]| {
+        let mut voice = Voice::new(number);
+        voice.events = pitches
+            .into_iter()
+            .zip([[SCOOP, FALL], [PLOP, DOIT], [SCOOP, FALL], [PLOP, DOIT]])
+            .map(|(pitch, marks)| slid(Quarter, &[pitch], &marks))
+            .collect();
+        voice
+    };
+    let mut two_voices = Measure::new(score.parts[0].staves[0].measures.len() as u32 + 1);
+    two_voices.voices = vec![
+        voice(
+            1,
+            [
+                (Step::D, 0, 5),
+                (Step::C, 0, 5),
+                (Step::A, 0, 4),
+                (Step::D, 0, 5),
+            ],
+        ),
+        voice(
+            2,
+            [
+                (Step::B, 0, 4),
+                (Step::A, 1, 4),
+                (Step::E, 0, 4),
+                (Step::F, 1, 4),
+            ],
+        ),
+    ];
+    two_voices.right_barline = Barline::Final;
+    let measures = &mut score.parts[0].staves[0].measures;
+    measures[slurred].right_barline = Barline::Regular;
+    measures.push(two_voices);
+    score.assign_ids();
+
+    for (from, to) in [(0, 1), (2, 3)] {
+        span(
+            &mut score,
+            SpannerKind::Tie,
+            (0, tied, 0, from),
+            (0, tied, 0, to),
+        );
+        span(
+            &mut score,
+            SpannerKind::Slur,
+            (0, slurred, 0, from),
+            (0, slurred, 0, to),
+        );
+    }
+    score
+}
+
+/// The layout of one system of `score` at its natural width.
+fn slide_layout(score: &Score, font: &SmuflFont) -> Layout {
+    let mut options = options();
+    options.system.justify_last = false;
+    engrave(score, font, &NominalText, &options)
+}
+
+/// Every mark of the first staff, its curves included.
+fn staff_marks(layout: &Layout) -> Vec<&Mark> {
+    layout
+        .pages
+        .iter()
+        .flat_map(|page| &page.systems)
+        .flat_map(|system| {
+            let staff = &system.staves[0];
+            staff
+                .marks
+                .iter()
+                .chain(staff.measures.iter().flat_map(|measure| &measure.marks))
+        })
+        .collect()
+}
+
+/// The ink of the curve drawn for `mark` on the chord at event `event` of the
+/// first bar.
+fn slide_ink(
+    layout: &Layout,
+    score: &Score,
+    metrics: &Metrics,
+    event: usize,
+    mark: Articulation,
+) -> Rect {
+    let chord = chord_at(score, 0, 0, 0, event);
+    let index = chord
+        .articulations
+        .iter()
+        .position(|&held| held == mark)
+        .expect("the chord holds the mark");
+    let staff = &layout.pages[0].systems[0].staves[0];
+    let drawn = articulation_mark(staff, chord.id, index);
+    assert_eq!(drawn.role(), MarkRole::Slide);
+    bounds(drawn, metrics)
+}
+
+/// The box of all the marks of `role` sourced by `id`.
+fn ink_of(layout: &Layout, metrics: &Metrics, role: MarkRole, id: Id) -> Rect {
+    let found = staff_marks(layout)
+        .into_iter()
+        .filter(|mark| mark.role() == role && mark.source.is_some_and(|source| source.id == id))
+        .map(|mark| bounds(mark, metrics))
+        .reduce(|a, b| {
+            Rect::new(
+                a.left.min(b.left),
+                a.top.min(b.top),
+                a.right.max(b.right),
+                a.bottom.max(b.bottom),
+            )
+        });
+    found.unwrap_or_else(|| panic!("no {role:?} of {}", id.number()))
+}
+
+/// A curve beside a note as points along it: a quarter of an ellipse across its
+/// box, which is near the shape of all eight.
+fn slide_points(glyph: &str, ink: Rect) -> Vec<Point> {
+    let rises = glyph == "brassScoop" || glyph.starts_with("brassDoit");
+    (0..=40)
+        .map(|step| {
+            let angle = std::f32::consts::FRAC_PI_2 * step as f32 / 40.0;
+            let y = if rises {
+                ink.top + ink.height() * angle.cos()
+            } else {
+                ink.bottom - ink.height() * angle.cos()
+            };
+            Point::new(ink.left + ink.width() * angle.sin(), y)
+        })
+        .collect()
+}
+
+/// The points of a drawn tie, slur or glissando.
+fn curve_points(mark: &Mark) -> Vec<Point> {
+    let along = |from: Point, to: Point| {
+        (0..=100).map(move |step| {
+            let t = step as f32 / 100.0;
+            Point::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t)
+        })
+    };
+    match &mark.kind {
+        MarkKind::Line(line) if line.role == MarkRole::Glissando => {
+            along(line.from, line.to).collect()
+        }
+        MarkKind::Path(shape) => {
+            let mut points = Vec::new();
+            let mut from = Point::new(0.0, 0.0);
+            for command in &shape.path.commands {
+                match *command {
+                    PathCommand::MoveTo(to) => from = to,
+                    PathCommand::CubicTo {
+                        control1,
+                        control2,
+                        to,
+                    } => {
+                        for step in 0..=200 {
+                            let t = step as f32 / 200.0;
+                            let u = 1.0 - t;
+                            let at = |a: f32, b: f32, c: f32, d: f32| {
+                                u * u * u * a
+                                    + 3.0 * u * u * t * b
+                                    + 3.0 * u * t * t * c
+                                    + t * t * t * d
+                            };
+                            points.push(Point::new(
+                                at(from.x, control1.x, control2.x, to.x),
+                                at(from.y, control1.y, control2.y, to.y),
+                            ));
+                        }
+                        from = to;
+                    }
+                    PathCommand::LineTo(to) => {
+                        points.extend(along(from, to));
+                        from = to;
+                    }
+                    _ => {}
+                }
+            }
+            points
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Asserts that no curve beside a note touches another glyph, a stem, a beam,
+/// a ledger line or a barline, and that no tie, slur or glissando runs into
+/// one.
+fn assert_slides_are_clear(layout: &Layout, metrics: &Metrics) -> usize {
+    let marks = staff_marks(layout);
+    let barlines: Vec<&Mark> = layout
+        .pages
+        .iter()
+        .flat_map(|page| &page.systems)
+        .flat_map(|system| &system.marks)
+        .filter(|mark| mark.role() == MarkRole::Barline)
+        .collect();
+    let mut slides = 0;
+    for slide in &marks {
+        let MarkKind::Glyph(glyph) = &slide.kind else {
+            continue;
+        };
+        if glyph.role != MarkRole::Slide {
+            continue;
+        }
+        slides += 1;
+        let ink = bounds(slide, metrics);
+        for other in marks.iter().chain(&barlines) {
+            if std::ptr::eq(*other, *slide) || other.role() == MarkRole::StaffLine {
+                continue;
+            }
+            if matches!(other.kind, MarkKind::Path(_)) || other.role() == MarkRole::Glissando {
+                let points = slide_points(glyph.glyph, ink);
+                for drawn in curve_points(other) {
+                    for point in &points {
+                        assert!(
+                            (drawn.x - point.x).hypot(drawn.y - point.y) > 0.08,
+                            "{} of {:?} runs into {:?} at {point:?}",
+                            glyph.glyph,
+                            slide.source,
+                            other.role(),
+                        );
+                    }
+                }
+                continue;
+            }
+            // Curves of two voices run side by side.
+            if other.role() == MarkRole::Slide {
+                continue;
+            }
+            let rect = bounds(other, metrics);
+            assert!(
+                rect.right <= ink.left + 1e-3
+                    || rect.left >= ink.right - 1e-3
+                    || rect.bottom <= ink.top + 1e-3
+                    || rect.top >= ink.bottom - 1e-3,
+                "{} of {:?} at {ink:?} touches {:?} at {rect:?}",
+                glyph.glyph,
+                slide.source,
+                other.role(),
+            );
+        }
+    }
+    slides
+}
+
+#[test]
+fn every_slide_glyph_is_in_the_font() {
+    let font = font_or_skip!();
+    for mark in SLIDES {
+        let name = mark.glyph_name(true);
+        assert_eq!(name, mark.glyph_name(false));
+        assert!(font.glyph_id(name).is_ok(), "{name} is not in the font");
+    }
+}
+
+#[test]
+fn slides_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("slides", &slides_score(), &font);
+}
+
+#[test]
+fn slides_touch_no_other_ink() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let score = slides_score();
+    let held: usize = score.parts[0].staves[0]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .map(|event| match event {
+            Event::Chord(chord) => chord
+                .articulations
+                .iter()
+                .filter(|mark| mark.is_slide())
+                .count(),
+            Event::Rest(_) => 0,
+        })
+        .sum();
+    // Justified, and at its natural width, which is the tighter of the two.
+    for justify in [true, false] {
+        let mut options = options();
+        options.system.justify_last = justify;
+        let layout = engrave(&score, &font, &NominalText, &options);
+        assert_eq!(assert_slides_are_clear(&layout, &metrics), held);
+    }
+}
+
+#[test]
+fn slide_in_stands_left_of_the_accidental_and_right_of_graces() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let score = slide_bars(vec![vec![
+        with(
+            slid(NoteValue::Quarter, &[(Step::F, 1, 4)], &[SCOOP]),
+            |chord| {
+                chord.graces = vec![Grace::single(Pitch::new(Step::D, 0, 4), NoteValue::Eighth)];
+            },
+        ),
+        with(
+            slid(
+                NoteValue::Quarter,
+                &[(Step::C, 1, 5), (Step::E, 0, 5)],
+                &[PLOP],
+            ),
+            |chord| chord.arpeggio = Some(Arpeggio::Rolled { direction: None }),
+        ),
+    ]]);
+    let layout = slide_layout(&score, &font);
+
+    let first = chord_at(&score, 0, 0, 0, 0);
+    let scoop = slide_ink(&layout, &score, &metrics, 0, SCOOP);
+    let sign = ink_of(&layout, &metrics, MarkRole::Accidental, first.notes[0].id);
+    let grace = ink_of(
+        &layout,
+        &metrics,
+        MarkRole::Notehead,
+        first.graces[0].notes[0].id,
+    );
+    assert!(scoop.right < sign.left, "{scoop:?} {sign:?}");
+    assert!(scoop.left > grace.right, "{scoop:?} {grace:?}");
+
+    let second = chord_at(&score, 0, 0, 0, 1);
+    let plop = slide_ink(&layout, &score, &metrics, 1, PLOP);
+    let roll = ink_of(&layout, &metrics, MarkRole::Arpeggio, second.id);
+    assert!(plop.right < roll.left, "{plop:?} {roll:?}");
+    // Level with the highest note of the chord, which it leads into.
+    let top = ink_of(&layout, &metrics, MarkRole::Notehead, second.notes[1].id);
+    let middle = (top.top + top.bottom) * 0.5;
+    assert!((plop.bottom - middle).abs() < 0.1, "{plop:?} {top:?}");
+}
+
+#[test]
+fn slide_out_clears_dots_and_a_flag() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let score = slide_bars(vec![vec![
+        with(
+            slid(NoteValue::Quarter, &[(Step::A, 0, 4)], &[FALL]),
+            |chord| chord.duration = Duration::dotted(NoteValue::Quarter, 2),
+        ),
+        slid(NoteValue::Eighth, &[(Step::F, 0, 4)], &[DOIT]),
+        // On a ledger line, which reaches past the head at the curve's height.
+        slid(NoteValue::Quarter, &[(Step::C, 0, 4)], &[FALL]),
+    ]]);
+    let layout = slide_layout(&score, &font);
+
+    for (event, mark, role) in [
+        (0, FALL, MarkRole::AugmentationDot),
+        (1, DOIT, MarkRole::Flag),
+    ] {
+        let chord = chord_at(&score, 0, 0, 0, event);
+        let id = match role {
+            MarkRole::Flag => chord.id,
+            _ => chord.notes[0].id,
+        };
+        let ink = slide_ink(&layout, &score, &metrics, event, mark);
+        let other = ink_of(&layout, &metrics, role, id);
+        assert!(ink.left > other.right, "{ink:?} {other:?}");
+    }
+    let ledger = ink_of(
+        &layout,
+        &metrics,
+        MarkRole::LedgerLine,
+        chord_at(&score, 0, 0, 0, 2).id,
+    );
+    let ink = slide_ink(&layout, &score, &metrics, 2, FALL);
+    assert!(ink.left > ledger.right, "{ink:?} {ledger:?}");
+}
+
+#[test]
+fn slide_out_keeps_clear_of_the_next_accidental_in_tight_spacing() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let sixteenths: Vec<Event> = (0..16)
+        .map(|index| {
+            let marks: &[Articulation] = if index == 4 { &[LONG_FALL] } else { &[] };
+            slid(NoteValue::Sixteenth, &[(Step::C, 1, 5)], marks)
+        })
+        .collect();
+    let score = slide_bars(vec![sixteenths.clone(), sixteenths]);
+    let mut options = options();
+    options.spacing.rule = SpacingRule::InterOnset;
+    options.system.justify_last = false;
+    let layout = engrave(&score, &font, &NominalText, &options);
+
+    let fall = slide_ink(&layout, &score, &metrics, 4, LONG_FALL);
+    let next = chord_at(&score, 0, 0, 0, 5);
+    let sign = ink_of(&layout, &metrics, MarkRole::Accidental, next.notes[0].id);
+    assert!(fall.right < sign.left, "{fall:?} {sign:?}");
+}
+
+#[test]
+fn slide_out_comes_before_a_breath_mark() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    for mark in [
+        Articulation::BreathMark(BreathShape::Comma),
+        Articulation::Caesura(CaesuraShape::Normal),
+    ] {
+        let score = slide_bars(vec![vec![
+            slid(NoteValue::Quarter, &[(Step::D, 0, 5)], &[DOIT, mark]),
+            slid(NoteValue::Quarter, &[(Step::C, 1, 5)], &[]),
+        ]]);
+        let layout = slide_layout(&score, &font);
+        let doit = slide_ink(&layout, &score, &metrics, 0, DOIT);
+        let chord = chord_at(&score, 0, 0, 0, 0);
+        let after = ink_of(&layout, &metrics, MarkRole::BreathMark, chord.id);
+        assert!(after.left > doit.right, "{after:?} {doit:?}");
+        let next = chord_at(&score, 0, 0, 0, 1);
+        let sign = ink_of(&layout, &metrics, MarkRole::Accidental, next.notes[0].id);
+        assert!(after.right < sign.left, "{after:?} {sign:?}");
+    }
+}
+
+#[test]
+fn slide_out_on_the_last_note_stands_before_the_barline() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let quarters = |marks: &[Articulation]| {
+        [&[], &[], &[], marks]
+            .map(|marks| slid(NoteValue::Quarter, &[(Step::D, 0, 5)], marks))
+            .to_vec()
+    };
+    let score = slide_bars(vec![quarters(&[LONG_FALL]), quarters(&[])]);
+    let layout = slide_layout(&score, &font);
+    let fall = slide_ink(&layout, &score, &metrics, 3, LONG_FALL);
+    let barline = layout.pages[0].systems[0]
+        .marks
+        .iter()
+        .filter(|mark| mark.role() == MarkRole::Barline)
+        .map(|mark| bounds(mark, &metrics))
+        .filter(|rect| rect.right > fall.left)
+        .map(|rect| rect.left)
+        .fold(f32::MAX, f32::min);
+    assert!(fall.right < barline, "{fall:?} {barline}");
+}
+
+#[test]
+fn slide_in_stands_clear_of_the_clef_and_key() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = slide_bars(vec![vec![
+        slid(NoteValue::Half, &[(Step::F, 0, 5)], &[SCOOP]),
+        with(
+            slid(NoteValue::Half, &[(Step::D, 0, 3)], &[PLOP]),
+            |chord| chord.clef_change = Some(Clef::BASS),
+        ),
+    ]]);
+    score.parts[0].staves[0].measures[0].attributes.key = Some(Key::Fifths(-3));
+    let layout = slide_layout(&score, &font);
+
+    let before = |ink: Rect, role: MarkRole| {
+        staff_marks(&layout)
+            .into_iter()
+            .filter(|mark| mark.role() == role)
+            .map(|mark| bounds(mark, &metrics).right)
+            .filter(|&right| right < ink.right)
+            .fold(f32::MIN, f32::max)
+    };
+    let scoop = slide_ink(&layout, &score, &metrics, 0, SCOOP);
+    for role in [MarkRole::KeySignature, MarkRole::TimeSignature] {
+        assert!(before(scoop, role) < scoop.left, "{role:?} {scoop:?}");
+    }
+    let plop = slide_ink(&layout, &score, &metrics, 1, PLOP);
+    assert!(before(plop, MarkRole::Clef) < plop.left, "{plop:?}");
+}
+
+#[test]
+fn slide_of_one_voice_clears_the_other() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    // The other voice's sign stands left of its own head, and its dot right of
+    // it, where this voice alone would put its curves.
+    let mut score = slide_bars(vec![vec![
+        slid(NoteValue::Quarter, &[(Step::G, 0, 4)], &[]),
+        slid(NoteValue::Quarter, &[(Step::C, 0, 5)], &[SCOOP, DOIT]),
+    ]]);
+    let mut lower = Voice::new(2);
+    lower.events = vec![
+        slid(NoteValue::Quarter, &[(Step::E, 0, 4)], &[]),
+        with(slid(NoteValue::Quarter, &[(Step::A, 1, 4)], &[]), |chord| {
+            chord.duration = Duration::dotted(NoteValue::Quarter, 1)
+        }),
+    ];
+    score.parts[0].staves[0].measures[0].voices.push(lower);
+    score.assign_ids();
+    let layout = slide_layout(&score, &font);
+
+    let other = chord_at(&score, 0, 0, 1, 1);
+    let scoop = slide_ink(&layout, &score, &metrics, 1, SCOOP);
+    let sign = ink_of(&layout, &metrics, MarkRole::Accidental, other.notes[0].id);
+    assert!(scoop.right < sign.left, "{scoop:?} {sign:?}");
+    // The dot is level with the foot of nothing here but the doit's own note,
+    // so the doit only has to stay off it.
+    let doit = slide_ink(&layout, &score, &metrics, 1, DOIT);
+    let dot = ink_of(
+        &layout,
+        &metrics,
+        MarkRole::AugmentationDot,
+        other.notes[0].id,
+    );
+    assert!(
+        doit.left > dot.right || doit.bottom < dot.top,
+        "{doit:?} {dot:?}"
+    );
+    assert_slides_are_clear(&layout, &metrics);
+}
+
+/// The ends of the slurs of the first staff, each against the middle of the
+/// notehead it belongs to, which is what spacing moves it with.
+fn slur_ends_by_their_notes(layout: &Layout, score: &Score, metrics: &Metrics) -> Vec<(f32, f32)> {
+    let slurs: Vec<&Mark> = staff_marks(layout)
+        .into_iter()
+        .filter(|mark| mark.role() == MarkRole::Slur)
+        .collect();
+    slurs
+        .iter()
+        .zip(&score.parts[0].spanners)
+        .flat_map(|(slur, spanner)| {
+            let points = curve_points(slur);
+            // The first and the furthest point are the two ends.
+            let from = points[0];
+            let to = points
+                .iter()
+                .copied()
+                .fold(from, |to, point| if point.x > to.x { point } else { to });
+            [(from, spanner.from), (to, spanner.to)].map(|(end, chord)| {
+                let note = score.parts[0].staves[0]
+                    .measures
+                    .iter()
+                    .flat_map(|measure| &measure.voices)
+                    .flat_map(|voice| &voice.events)
+                    .find_map(|event| match event {
+                        Event::Chord(held) if held.id == chord => Some(held.notes[0].id),
+                        _ => None,
+                    })
+                    .expect("a slur ends on a chord");
+                let head = ink_of(layout, metrics, MarkRole::Notehead, note);
+                (end.x - (head.left + head.right) * 0.5, end.y - head.top)
+            })
+        })
+        .collect()
+}
+
+/// Four quarters on `steps` in `octave` under one slur, with `first` and `last`
+/// on the notes it starts and ends on.
+fn slurred_phrase(
+    steps: [Step; 4],
+    octave: i8,
+    first: Option<Articulation>,
+    last: Option<Articulation>,
+) -> Score {
+    let events = steps
+        .into_iter()
+        .enumerate()
+        .map(|(index, step)| {
+            let mark = match index {
+                0 => first,
+                3 => last,
+                _ => None,
+            };
+            let marks: Vec<Articulation> = mark.into_iter().collect();
+            slid(NoteValue::Quarter, &[(step, 0, octave)], &marks)
+        })
+        .collect();
+    let mut score = slide_bars(vec![events]);
+    span(&mut score, SpannerKind::Slur, (0, 0, 0, 0), (0, 0, 0, 3));
+    score
+}
+
+/// The ends of the slurs of `score`, against their notes.
+fn slur_ends_of(score: &Score, font: &SmuflFont) -> Vec<(f32, f32)> {
+    let metrics = Metrics::new(font, &NominalText);
+    slur_ends_by_their_notes(&slide_layout(score, font), score, &metrics)
+}
+
+#[test]
+fn slide_does_not_move_a_slur() {
+    use Step::{C, D, E, F};
+    let font = font_or_skip!();
+    // Slurs that go clear of the curves: on the other side of the notes from
+    // them, or on the same side with each curve on the far side of its note.
+    for (steps, octave, first, last) in [
+        ([C, D, E, F], 5, Some(FALL), Some(SCOOP)),
+        ([C, D, E, F], 4, Some(DOIT), Some(PLOP)),
+        ([C, D, E, F], 4, Some(SCOOP), Some(FALL)),
+        ([F, E, D, C], 5, Some(PLOP), Some(DOIT)),
+    ] {
+        let plain = slur_ends_of(&slurred_phrase(steps, octave, None, None), &font);
+        let slid = slur_ends_of(&slurred_phrase(steps, octave, first, last), &font);
+        for (plain, slid) in plain.iter().zip(slid) {
+            assert!(
+                (plain.0 - slid.0).abs() < 1e-3 && (plain.1 - slid.1).abs() < 1e-3,
+                "{first:?} {last:?} at {octave}: {plain:?} {slid:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn slide_is_passed_by_a_slur_that_would_cross_it() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    // Short slurs over wide intervals, which run through where a curve stands
+    // at either end, and longer ones through a curve on the note between.
+    for (steps, to, marked, mark) in [
+        ([Step::G, Step::C, Step::B], 1, 1, SCOOP),
+        ([Step::C, Step::G, Step::B], 1, 0, FALL),
+        ([Step::C, Step::D, Step::E], 2, 1, SCOOP),
+        ([Step::G, Step::A, Step::B], 2, 1, LONG_FALL),
+    ] {
+        let phrase = |mark: Option<Articulation>| {
+            let events = steps
+                .into_iter()
+                .enumerate()
+                .map(|(index, step)| {
+                    let marks: Vec<Articulation> =
+                        mark.filter(|_| index == marked).into_iter().collect();
+                    slid(NoteValue::Eighth, &[(step, 0, 4)], &marks)
+                })
+                .collect();
+            let mut score = slide_bars(vec![events]);
+            span(&mut score, SpannerKind::Slur, (0, 0, 0, 0), (0, 0, 0, to));
+            score
+        };
+        let score = phrase(Some(mark));
+        let layout = slide_layout(&score, &font);
+        assert_eq!(assert_slides_are_clear(&layout, &metrics), 1);
+        // It still reaches its notes.
+        let plain = slur_ends_of(&phrase(None), &font);
+        for (plain, slid) in plain.iter().zip(slur_ends_of(&score, &font)) {
+            assert!(
+                (plain.0 - slid.0).abs() < 0.1,
+                "{mark:?}: {plain:?} {slid:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn slide_in_is_cleared_by_the_slur_of_the_graces() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    // Under the notes with the grace above or below, and over the stems.
+    for (grace, note, mark) in [
+        ((Step::D, 5), (Step::C, 5), SCOOP),
+        ((Step::D, 4), (Step::C, 5), SCOOP),
+        ((Step::C, 4), (Step::E, 4), SCOOP),
+        ((Step::G, 5), (Step::C, 5), PLOP),
+        ((Step::D, 5), (Step::F, 5), SCOOP),
+        ((Step::B, 4), (Step::D, 5), PLOP),
+    ] {
+        let score = slide_bars(vec![vec![with(
+            slid(NoteValue::Quarter, &[(note.0, 0, note.1)], &[mark]),
+            |chord| {
+                chord.graces = vec![Grace::single(
+                    Pitch::new(grace.0, 0, grace.1),
+                    NoteValue::Eighth,
+                )];
+            },
+        )]]);
+        let layout = slide_layout(&score, &font);
+        let slurs = staff_marks(&layout)
+            .into_iter()
+            .filter(|mark| mark.role() == MarkRole::Slur)
+            .count();
+        assert_eq!(slurs, 1);
+        assert_eq!(assert_slides_are_clear(&layout, &metrics), 1);
+    }
+}
+
+#[test]
+fn slide_moves_the_ends_of_a_tie_and_a_glissando_past_it() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let straight = SpannerKind::Glissando {
+        line: GlissandoLine::Straight,
+    };
+    for kind in [SpannerKind::Tie, straight] {
+        for (step, out, into) in [(Step::C, FALL, SCOOP), (Step::C, DOIT, PLOP)] {
+            for (octave, on_first) in [(4, true), (4, false), (5, true), (5, false)] {
+                let events = [on_first, !on_first]
+                    .into_iter()
+                    .zip([out, into])
+                    .map(|(marked, mark)| {
+                        let marks: &[Articulation] = match marked {
+                            true => std::slice::from_ref(&mark),
+                            false => &[],
+                        };
+                        slid(NoteValue::Half, &[(step, 0, octave)], marks)
+                    })
+                    .collect();
+                let mut score = slide_bars(vec![events]);
+                span(&mut score, kind, (0, 0, 0, 0), (0, 0, 0, 1));
+                let layout = slide_layout(&score, &font);
+                assert_eq!(assert_slides_are_clear(&layout, &metrics), 1);
+                let lines = staff_marks(&layout)
+                    .into_iter()
+                    .filter(|mark| matches!(mark.role(), MarkRole::Tie | MarkRole::Glissando))
+                    .count();
+                assert_eq!(lines, 1, "{kind:?} {out:?} {into:?} {octave} {on_first}");
+            }
+        }
+    }
+}
+
+#[test]
+fn slide_is_picked_as_its_own_mark() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let score = slide_bars(vec![vec![slid(
+        NoteValue::Quarter,
+        &[(Step::D, 0, 5)],
+        &[Articulation::Accent, SCOOP, FALL],
+    )]]);
+    let layout = slide_layout(&score, &font);
+    let chord = chord_at(&score, 0, 0, 0, 0).id;
+    let found = targets(&layout.pages[0], &metrics);
+    for (index, mark) in [(1, SCOOP), (2, FALL)] {
+        let ink = slide_ink(&layout, &score, &metrics, 0, mark);
+        let centre = Point::new((ink.left + ink.right) * 0.5, (ink.top + ink.bottom) * 0.5);
+        let hit = at(&found, centre).expect("a click on a curve lands on it");
+        assert_eq!(
+            (hit.source, hit.role),
+            (
+                Source::attached(chord, Attached::Articulation, index),
+                MarkRole::Slide
+            )
+        );
     }
 }

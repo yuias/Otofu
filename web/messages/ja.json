@@ -350,6 +350,7 @@
   "role_Ornament": "装飾記号",
   "role_Fingering": "運指",
   "role_BreathMark": "ブレス記号またはカエスーラ",
+  "role_Slide": "スクープ、プロップ、ドイト、フォール",
   "role_Glissando": "グリッサンド",
   "new_title": "新しい楽譜",
   "new_description": "音符を入れるまで、すべての小節は休符です。",

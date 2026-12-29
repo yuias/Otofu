@@ -5546,6 +5546,21 @@ fn plan_measure(
                 }
                 lead += tremolo_pair_lead(voice, event_index);
                 ink_lead += tremolo_pair_lead(voice, event_index);
+                if let Event::Chord(chord) = event {
+                    let (past_lead, past_body) = slide_room_past_voices(
+                        metrics,
+                        measure,
+                        time,
+                        &accidentals,
+                        &displaced,
+                        chord,
+                        voice_index,
+                        onset,
+                    );
+                    lead = lead.max(past_lead);
+                    ink_lead = ink_lead.max(past_lead);
+                    body = body.max(past_body);
+                }
                 // A tie or a glissando runs between the two heads, each end
                 // trimmed by its gap; at the plain column gap that leaves nothing to
                 // draw. The measure's first column has no previous body to
@@ -6098,9 +6113,16 @@ fn collect_flag_ink(
             // Arpeggios and graces draw from their arguments alone, so their
             // boxes are read off the marks themselves.
             let edge = accidental_left.unwrap_or(reach);
-            let ink_left = chord
+            let mut ink_left = chord
                 .arpeggio
                 .map_or(edge, |arpeggio| edge - arpeggio_lead(metrics, arpeggio));
+            if let Some((_, mark)) = slide(chord, false) {
+                let (above, below) = metrics.vertical_extent(mark.glyph_name(true));
+                let y = staffpos::offset(highest);
+                let left = ink_left - slide_lead(metrics, chord);
+                fronts.push(ink(key, Rect::new(left, y + above, ink_left, y + below)));
+                ink_left = left;
+            }
             let mut scratch = Vec::new();
             let mut marks = Marks::new(&mut scratch);
             emit_arpeggio(&mut marks, metrics, chord, reading, edge - ARPEGGIO_GAP);
@@ -6453,9 +6475,9 @@ fn arpeggio_lead(metrics: &Metrics, arpeggio: Arpeggio) -> f32 {
     width + ARPEGGIO_GAP
 }
 
-/// How far a chord's own ink reaches left of its column: an arpeggio,
-/// accidentals, grace notes and a displaced notehead. A clef change stands
-/// left of all of it.
+/// How far a chord's own ink reaches left of its column: a curve into it, an
+/// arpeggio, accidentals, grace notes and a displaced notehead. A clef change
+/// stands left of all of it.
 fn chord_ink_lead(metrics: &Metrics, chord: &Chord, accidental_lead: f32) -> f32 {
     // The graces are crushed in before the chord, so they take room on the
     // same side its accidentals do.
@@ -6474,7 +6496,303 @@ fn chord_ink_lead(metrics: &Metrics, chord: &Chord, accidental_lead: f32) -> f32
     if let Some(arpeggio) = chord.arpeggio {
         lead += arpeggio_lead(metrics, arpeggio);
     }
-    lead
+    lead + slide_lead(metrics, chord)
+}
+
+/// Clear space between a scoop, plop, doit or falloff and what stands beside
+/// it.
+const SLIDE_GAP: f32 = 0.25;
+/// Clear space over and under a curve, within which ink beside it moves it on,
+/// and a slur counts as running into it.
+const SLIDE_CLEARANCE: f32 = 0.1;
+
+/// The first curve into a chord, or with `out` the first out of it, with its
+/// place among the marks: a chord draws one of each.
+fn slide(chord: &Chord, out: bool) -> Option<(usize, Articulation)> {
+    chord
+        .articulations
+        .iter()
+        .copied()
+        .enumerate()
+        .find(|(_, mark)| mark.is_slide() && mark.ends_the_note() == out)
+}
+
+/// The width of a curve's ink, which is what it takes of the room beside a
+/// note.
+fn slide_width(metrics: &Metrics, mark: Articulation) -> f32 {
+    let (left, right) = metrics.horizontal_extent(mark.glyph_name(true));
+    right - left
+}
+
+/// How far the marks centred over or under a chord reach past its head: a curve
+/// beside the note passes those it would touch, so room is kept for the widest.
+fn slide_overhang(metrics: &Metrics, chord: &Chord) -> f32 {
+    let head = metrics.width(chord_head(metrics, chord));
+    chord
+        .articulations
+        .iter()
+        .filter(|mark| !mark.is_slide() && !mark.follows_the_note())
+        .map(|mark| mark.glyph_name(true))
+        .chain(chord.fermata.map(|_| "fermataAbove"))
+        .chain(chord.ornament.map(|_| "ornamentTrill"))
+        .map(|glyph| (metrics.width(glyph) - head) * 0.5)
+        .fold(0.0, f32::max)
+}
+
+/// Room the curve into a chord needs left of its accidentals and arpeggio. With
+/// neither, a ledger line may reach that far past the head instead.
+fn slide_lead(metrics: &Metrics, chord: &Chord) -> f32 {
+    slide(chord, false).map_or(0.0, |(_, mark)| {
+        let bare =
+            chord.arpeggio.is_none() && chord.notes.iter().all(|note| note.accidental.is_none());
+        let ledger = if bare { metrics.leger_extension } else { 0.0 };
+        SLIDE_GAP + slide_width(metrics, mark) + slide_overhang(metrics, chord) + ledger
+    })
+}
+
+/// Room the curve out of a chord needs right of its dots and flag, with a gap
+/// either side. Without dots a ledger line may reach past the head first.
+fn slide_body(metrics: &Metrics, chord: &Chord) -> f32 {
+    slide(chord, true).map_or(0.0, |(_, mark)| {
+        let ledger = if chord.duration.dots() == 0 {
+            metrics.leger_extension
+        } else {
+            0.0
+        };
+        2.0 * SLIDE_GAP + slide_width(metrics, mark) + slide_overhang(metrics, chord) + ledger
+    })
+}
+
+/// `body` widened to hold the flag of an up stem. Whether the stem points up and
+/// whether a beam replaces the flag are not known where room is asked for, so
+/// any flagged value keeps it; a down stem or a beam leaves a little unused.
+fn with_flag_room(metrics: &Metrics, chord: &Chord, body: f32) -> f32 {
+    let scale = chord_scale(metrics, chord);
+    let head = chord_head(metrics, chord);
+    stem_x(metrics, head, 0.0, true, scale)
+        .and_then(|stem| up_flag_right_edge(metrics, drawn_value(&chord.duration), stem, scale))
+        .map_or(body, |flag| body.max(flag))
+}
+
+/// The room the curves of `chord`, the `event_index`th event of its voice, need
+/// past the ink of the other voices' chords at the same `onset`, which stands
+/// beside them as far out as this chord's own. `(0.0, 0.0)` where the chord has
+/// no curve or nothing sounds with it.
+#[allow(clippy::too_many_arguments)]
+fn slide_room_past_voices(
+    metrics: &Metrics,
+    measure: &Measure,
+    time: &TimeSignature,
+    accidentals: &AccidentalStacks,
+    displaced: &[Vec<VoiceShift>],
+    chord: &Chord,
+    voice_index: usize,
+    onset: Beats,
+) -> (f32, f32) {
+    let (mut lead, mut body) = (0.0f32, 0.0f32);
+    let into = slide(chord, false).is_some();
+    let out = slide(chord, true).is_some();
+    if chord.is_hidden() || !into && !out {
+        return (lead, body);
+    }
+    for (other_index, voice) in measure.voices.iter().enumerate() {
+        if other_index == voice_index {
+            continue;
+        }
+        let mut at = Beats::from_integer(0);
+        for (event_index, event) in voice.events.iter().enumerate() {
+            if at == onset
+                && let Event::Chord(other) = event
+                && !other.is_hidden()
+            {
+                let shift = displaced[other_index][event_index];
+                if into {
+                    let arpeggio = other
+                        .arpeggio
+                        .map_or(0.0, |arpeggio| arpeggio_lead(metrics, arpeggio));
+                    let reach = accidentals.lead(other_index, event_index)
+                        + accidentals.inset(other_index, event_index)
+                        + arpeggio
+                        + voice_reach(metrics, other, shift);
+                    lead = lead.max(reach + slide_lead(metrics, chord));
+                }
+                if out {
+                    let head = metrics.width(chord_head(metrics, other));
+                    let reach = with_flag_room(
+                        metrics,
+                        other,
+                        head + dots_width(metrics, other.duration.dots()),
+                    ) + voice_displacement(metrics, other, shift).max(0.0);
+                    body = body.max(reach + slide_body(metrics, chord));
+                }
+            }
+            at += event.whole_notes(time);
+        }
+    }
+    (lead, body)
+}
+
+/// The x a curve out of a chord, or into it, is moved to by `blockers`: from
+/// `edge` outwards until none of them is within reach of `mark` drawn there with
+/// its origin at height `y`.
+fn slide_edge(
+    metrics: &Metrics,
+    mark: Articulation,
+    mut edge: f32,
+    y: f32,
+    blockers: &[Rect],
+) -> f32 {
+    let out = mark.ends_the_note();
+    let (above, below) = metrics.vertical_extent(mark.glyph_name(true));
+    let (top, bottom) = (y + above - SLIDE_CLEARANCE, y + below + SLIDE_CLEARANCE);
+    let width = slide_width(metrics, mark);
+    loop {
+        let (left, right) = if out {
+            (edge + SLIDE_GAP, edge + SLIDE_GAP + width)
+        } else {
+            (edge - SLIDE_GAP - width, edge - SLIDE_GAP)
+        };
+        let blocking = blockers.iter().filter(|ink| {
+            ink.top < bottom
+                && ink.bottom > top
+                && ink.left < right + SLIDE_GAP
+                && ink.right > left - SLIDE_GAP
+        });
+        let further = if out {
+            blocking.map(|ink| ink.right).fold(edge, f32::max)
+        } else {
+            blocking.map(|ink| ink.left).fold(edge, f32::min)
+        };
+        if further == edge {
+            return edge;
+        }
+        edge = further;
+    }
+}
+
+/// Draws one curve of a chord, its origin at height `y`, the note's: a gap past
+/// `edge` and past whatever of the chord's own marks, those from `first_mark`
+/// on, it would touch there. Returns the box of its ink.
+#[allow(clippy::too_many_arguments)]
+fn emit_slide(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    chord: &Chord,
+    (index, mark): (usize, Articulation),
+    edge: f32,
+    y: f32,
+    first_mark: usize,
+) -> Rect {
+    let drawn: Vec<Rect> = marks.drawn()[first_mark..]
+        .iter()
+        .map(|drawn| hit::bounds(drawn, metrics))
+        .collect();
+    let edge = slide_edge(metrics, mark, edge, y, &drawn);
+    let glyph = mark.glyph_name(true);
+    let (left, right) = metrics.horizontal_extent(glyph);
+    let x = if mark.ends_the_note() {
+        edge + SLIDE_GAP - left
+    } else {
+        edge - SLIDE_GAP - right
+    };
+    let slide = GlyphMark {
+        role: MarkRole::Slide,
+        glyph,
+        position: Point::new(x, y),
+        scale: 1.0,
+        rotation: 0,
+    };
+    let ink = hit::glyph_bounds(&slide, metrics);
+    marks
+        .on(Source::attached(chord.id, Attached::Articulation, index))
+        .push(slide);
+    ink
+}
+
+/// Moves the curves of a measure's chords past the ink of the other voices'
+/// chords that sound with them, which a chord cannot see while it is drawn. A
+/// breath mark after a moved curve moves with it.
+///
+/// Curves of two voices are not moved for each other: the room kept holds one
+/// beside the other's note, not one beside the other.
+fn clear_slides_of_voices(
+    marks: &mut [Mark],
+    metrics: &Metrics,
+    measure: &Measure,
+    time: &TimeSignature,
+) {
+    for (voice_index, voice) in measure.voices.iter().enumerate() {
+        let mut onset = Beats::from_integer(0);
+        for event in &voice.events {
+            let at = onset;
+            onset += event.whole_notes(time);
+            let Event::Chord(chord) = event else {
+                continue;
+            };
+            if !chord.articulations.iter().any(|mark| mark.is_slide()) {
+                continue;
+            }
+            let others: FxHashSet<Id> = measure
+                .voices
+                .iter()
+                .enumerate()
+                .filter(|&(other, _)| other != voice_index)
+                .flat_map(|(_, other)| {
+                    let mut onset = Beats::from_integer(0);
+                    other.events.iter().filter(move |event| {
+                        let here = onset == at;
+                        onset += event.whole_notes(time);
+                        here
+                    })
+                })
+                .flat_map(Event::ids)
+                .collect();
+            // A beam is one box over its whole group, which would carry the
+            // curve to the group's far end.
+            let blockers: Vec<Rect> = marks
+                .iter()
+                .filter(|mark| {
+                    !matches!(mark.role(), MarkRole::Slide | MarkRole::Beam)
+                        && mark
+                            .source
+                            .is_some_and(|source| others.contains(&source.id))
+                })
+                .map(|mark| hit::bounds(mark, metrics))
+                .collect();
+            for out in [false, true] {
+                let Some((index, mark)) = slide(chord, out) else {
+                    continue;
+                };
+                let source = Source::attached(chord.id, Attached::Articulation, index);
+                let Some(drawn) = marks.iter().position(|mark| mark.source == Some(source)) else {
+                    continue;
+                };
+                let ink = hit::bounds(&marks[drawn], metrics);
+                let MarkKind::Glyph(glyph) = &marks[drawn].kind else {
+                    continue;
+                };
+                let edge = if out {
+                    ink.left - SLIDE_GAP
+                } else {
+                    ink.right + SLIDE_GAP
+                };
+                let moved = slide_edge(metrics, mark, edge, glyph.position.y, &blockers) - edge;
+                if moved == 0.0 {
+                    continue;
+                }
+                for other in marks.iter_mut() {
+                    let follows = out
+                        && other.role() == MarkRole::BreathMark
+                        && other.source.is_some_and(|source| source.id == chord.id);
+                    if (other.source == Some(source) || follows)
+                        && let MarkKind::Glyph(glyph) = &mut other.kind
+                    {
+                        glyph.position.x += moved;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Room a two-chord tremolo's second chord needs for the bars between the
@@ -6592,27 +6910,19 @@ fn event_extent(
                     // is not known here.
                     body += head - metrics.stem;
                 }
-                // The mark is drawn at a fixed offset from the note's edge, so
-                // the room has to cover both gaps: the next column's accidental
-                // is not known where the mark is placed.
+                // A curve and a mark after the note are drawn at fixed offsets
+                // from the note's edge, so the room has to cover both gaps:
+                // the next column's accidental is not known where they are
+                // placed. The mark stands after the curve.
+                if slide(chord, true).is_some() {
+                    body = with_flag_room(metrics, chord, body) + slide_body(metrics, chord);
+                }
                 if let Some(articulation) = chord
                     .articulations
                     .iter()
                     .find(|articulation| articulation.follows_the_note())
                 {
-                    // Whether the stem points up and whether a beam replaces
-                    // the flag are not known here, so any flagged value keeps
-                    // room for an up-stem flag; a down stem or a beam leaves a
-                    // little of it unused.
-                    let scale = chord_scale(metrics, chord);
-                    let head_glyph = chord_head(metrics, chord);
-                    if let Some(flag_right) = stem_x(metrics, head_glyph, 0.0, true, scale)
-                        .and_then(|stem| {
-                            up_flag_right_edge(metrics, drawn_value(&chord.duration), stem, scale)
-                        })
-                    {
-                        body = body.max(flag_right);
-                    }
+                    body = with_flag_room(metrics, chord, body);
                     body += 2.0 * BREATH_GAP + metrics.width(articulation.glyph_name(true));
                 }
                 (chord_ink_lead(metrics, chord, accidental_lead), body)
@@ -11765,6 +12075,9 @@ fn emit_measure(
                 }
             }
         }
+        if measure.voices.len() > 1 {
+            clear_slides_of_voices(&mut layout.marks, metrics, measure, &attributes.time);
+        }
     }
 
     // The next measure's clef, drawn at change size against this measure's
@@ -12485,6 +12798,7 @@ fn emit_chord(
         return;
     }
     let first_mark = marks.drawn().len();
+    let first_ends = (curves.spans.ties.len(), curves.spans.glissandi.len());
     let ChordPlacement {
         x,
         displacement,
@@ -12696,6 +13010,7 @@ fn emit_chord(
     for (spanner, placement, starts) in curves.ends.touching(chord.id, SpannerKind::Slur) {
         curves.spans.slurs.push(SlurAnchor {
             spanner,
+            chord: chord.id,
             staff: curves.staff,
             starts,
             placement,
@@ -12846,6 +13161,18 @@ fn emit_chord(
             None => edge,
         }
     };
+    let highest_y = staff_top + staffpos::offset(highest);
+    let mut slide_in = None;
+    let ink_left = match slide(chord, false) {
+        Some(found) => {
+            let ink = emit_slide(
+                marks, metrics, chord, found, ink_left, highest_y, first_mark,
+            );
+            slide_in = Some(ink);
+            ink.left
+        }
+        None => ink_left,
+    };
     let grace_tips = emit_graces(marks, metrics, chord, graces, ink_left);
     // What the slur draws by the note, which the marks stacked on it clear.
     let mut slur_reach = (f32::MAX, f32::MIN);
@@ -12940,7 +13267,9 @@ fn emit_chord(
             ornament_ink,
             placement,
         );
-        emit_following_mark(marks, metrics, chord, right_edge, staff_top);
+        if slide(chord, true).is_none() {
+            emit_following_mark(marks, metrics, chord, right_edge, staff_top);
+        }
         emit_fermata(
             marks,
             metrics,
@@ -12956,6 +13285,18 @@ fn emit_chord(
             emit_tremolo(
                 marks, metrics, chord, centre, staff_top, highest, lowest, None, stem_up,
             );
+        }
+        // Last, so that the curve out of the note can pass all the rest, and the
+        // mark after the note comes after the curve.
+        let slide_out = slide(chord, true).map(|found| {
+            let ink = emit_slide(
+                marks, metrics, chord, found, right_edge, highest_y, first_mark,
+            );
+            emit_following_mark(marks, metrics, chord, ink.right, staff_top);
+            ink
+        });
+        if !chord.is_hidden() {
+            clear_curve_ends_of_slides(curves, first_ends, highest_y, slide_in, slide_out);
         }
         return;
     }
@@ -13054,7 +13395,9 @@ fn emit_chord(
         _ => None,
     };
     let following_edge = flag_edge.map_or(right_edge, |edge| edge.max(right_edge));
-    emit_following_mark(marks, metrics, chord, following_edge, staff_top);
+    if slide(chord, true).is_none() {
+        emit_following_mark(marks, metrics, chord, following_edge, staff_top);
+    }
     let (fermata_ink, fermata_tip) = with_reach(ink, ornament_ink.ink, stem_up, clear_tip);
     emit_fermata(
         marks,
@@ -13071,6 +13414,102 @@ fn emit_chord(
         emit_tremolo(
             marks, metrics, chord, centre, staff_top, highest, lowest, stem_tip, stem_up,
         );
+    }
+    let slide_out = slide(chord, true).map(|found| {
+        let ink = emit_slide(
+            marks,
+            metrics,
+            chord,
+            found,
+            following_edge,
+            highest_y,
+            first_mark,
+        );
+        emit_following_mark(marks, metrics, chord, ink.right, staff_top);
+        ink
+    });
+    // A hidden chord draws no curve, though its ties are drawn.
+    if !chord.is_hidden() {
+        clear_curve_ends_of_slides(curves, first_ends, highest_y, slide_in, slide_out);
+    }
+}
+
+/// How far from the note's height a curve has left the ties of that note
+/// behind it, how far a tie arches from the height it leaves at, and how far a
+/// tie arching the other way is lifted off the curve's thick end.
+const SLIDE_TIE_CLEARANCE: f32 = 0.2;
+const SLIDE_TIE_REACH: f32 = 0.8;
+const SLIDE_TIE_LIFT: f32 = 0.3;
+
+/// Where the ties and glissandi of a chord, those collected from `first` on,
+/// start and end: past the curve where the curve stands in their way, since
+/// both run at the note's own height.
+fn clear_curve_ends_of_slides(
+    curves: &mut SpanCollector,
+    first: (usize, usize),
+    note_y: f32,
+    slide_in: Option<Rect>,
+    slide_out: Option<Rect>,
+) {
+    // A tie arching the other way from the curve stays by its head, but leaves
+    // it a little further from the curve than the note's own height, where the
+    // two would meet.
+    let lift = |tie: &mut TieAnchor, ink: &Rect| {
+        let below_note = ink.bottom - note_y > note_y - ink.top;
+        if tie.below != below_note && (tie.y - note_y).abs() < SLIDE_TIE_CLEARANCE {
+            tie.y += if tie.below {
+                SLIDE_TIE_LIFT
+            } else {
+                -SLIDE_TIE_LIFT
+            };
+        }
+    };
+    let meets = |tie: &TieAnchor, ink: &Rect| {
+        let (top, bottom) = if tie.below {
+            (tie.y, tie.y + SLIDE_TIE_REACH)
+        } else {
+            (tie.y - SLIDE_TIE_REACH, tie.y)
+        };
+        let below_note = ink.bottom - note_y > note_y - ink.top;
+        let (ink_top, ink_bottom) = if below_note {
+            (note_y + SLIDE_TIE_CLEARANCE, ink.bottom)
+        } else {
+            (ink.top, note_y - SLIDE_TIE_CLEARANCE)
+        };
+        top < ink_bottom && bottom > ink_top
+    };
+    for tie in &mut curves.spans.ties[first.0..] {
+        if let Some(ink) = slide_out
+            && tie.starts
+        {
+            if meets(tie, &ink) {
+                tie.right = ink.right;
+            } else {
+                lift(tie, &ink);
+            }
+        }
+        if let Some(ink) = slide_in
+            && tie.stops
+        {
+            if meets(tie, &ink) {
+                tie.left = ink.left;
+            } else {
+                lift(tie, &ink);
+            }
+        }
+    }
+    for glissando in &mut curves.spans.glissandi[first.1..] {
+        if let Some(ink) = slide_out
+            && glissando.starts
+        {
+            glissando.right = ink.right;
+        }
+        if let Some(ink) = slide_in
+            && !glissando.starts
+        {
+            glissando.left = ink.left;
+            glissando.accidental_left = Some(ink.left);
+        }
     }
 }
 
@@ -13478,7 +13917,7 @@ fn emit_grace_slur(
 
     let drawn = &marks.drawn()[principal.first_mark..];
     let of_principal = |mark: &Mark| match mark.role() {
-        MarkRole::Arpeggio => true,
+        MarkRole::Arpeggio | MarkRole::Slide => true,
         MarkRole::Accidental => mark
             .source
             .is_some_and(|source| chord.notes.iter().any(|note| note.id == source.id)),
@@ -13562,12 +14001,28 @@ fn emit_grace_slur(
                 MarkRole::Notehead
                     | MarkRole::Accidental
                     | MarkRole::Arpeggio
+                    | MarkRole::Slide
                     | MarkRole::Stem
                     | MarkRole::Flag
                     | MarkRole::Beam
             ) && !mark.source.is_some_and(|source| away.contains(&source.id))
         })
-        .map(|mark| hit::bounds(mark, metrics))
+        .map(|mark| {
+            let rect = hit::bounds(mark, metrics);
+            // The height given to the slur is its outer edge's, so under a
+            // scoop, which ends in a blunt blot, the inner edge needs the
+            // slur's own thickness too or the two run into one.
+            if mark.role() != MarkRole::Slide {
+                return rect;
+            }
+            let thickness = metrics.tie_thickness;
+            Rect::new(
+                rect.left - thickness,
+                rect.top - thickness,
+                rect.right + thickness,
+                rect.bottom + thickness,
+            )
+        })
         .collect();
     let (dx, dy) = (to.x - from.x, to.y - from.y);
     let len = dx.hypot(dy);
@@ -14901,6 +15356,8 @@ fn emit_arpeggio(
 struct SlurAnchor {
     /// See [`TieAnchor::spanner`].
     spanner: Id,
+    /// The chord at this end.
+    chord: Id,
     /// See [`TieAnchor::staff`].
     staff: usize,
     starts: bool,
@@ -19216,6 +19673,7 @@ fn push_trill_line(
                     | MarkRole::LedgerLine
                     | MarkRole::Rest
                     | MarkRole::Articulation
+                    | MarkRole::Slide
                     | MarkRole::Fingering
                     | MarkRole::Tremolo
                     | MarkRole::Tuplet
@@ -20296,14 +20754,14 @@ fn emit_slurs(
         // Clearance is measured against the staff the curve is drawn on, which
         // is the one it leaves; the staff a cross-staff slur lands on does not
         // know about it.
-        let measures = &staves[anchor.staff].measures;
-        push_slur(
+        push_slur_past_slides(
             &mut Marks::of(&mut curves[anchor.staff], Source::new(anchor.spanner)),
             metrics,
-            measures,
+            staves,
+            anchor.staff,
             crossing,
-            from,
-            to,
+            (Some(anchor), partner.map(|(_, candidate)| candidate)),
+            (from, to),
             below,
         );
     }
@@ -20316,9 +20774,114 @@ fn emit_slurs(
         let below = slur_below(anchor, None);
         let to = slur_end(anchor, below);
         let from = Point::new((to.x - SLUR_STUB).max(left), to.y);
-        let measures = &staves[anchor.staff].measures;
-        push_slur(
+        push_slur_past_slides(
             &mut Marks::of(&mut curves[anchor.staff], Source::new(anchor.spanner)),
+            metrics,
+            staves,
+            anchor.staff,
+            crossing,
+            (None, Some(anchor)),
+            (from, to),
+            below,
+        );
+    }
+}
+
+/// Points a curve beside a note is read as, when a slur is tried against it.
+const SLIDE_SAMPLES: u8 = 16;
+
+/// A scoop, plop, doit or falloff as a slur sees it.
+struct SlideLine {
+    chord: Id,
+    ink: Rect,
+    /// A quarter of an ellipse across `ink`, which is near the shape of all of
+    /// them: the box alone would have a slur avoid its empty corner too.
+    points: Vec<Point>,
+}
+
+fn slide_line(mark: &Mark, metrics: &Metrics) -> Option<SlideLine> {
+    let MarkKind::Glyph(glyph) = &mark.kind else {
+        return None;
+    };
+    if glyph.role != MarkRole::Slide {
+        return None;
+    }
+    let ink = hit::glyph_bounds(glyph, metrics);
+    // A scoop and a doit rise from left to right, a plop and a falloff fall.
+    let rises = glyph.glyph == "brassScoop" || glyph.glyph.starts_with("brassDoit");
+    let points = (0..=SLIDE_SAMPLES)
+        .map(|step| {
+            let angle = std::f32::consts::FRAC_PI_2 * f32::from(step) / f32::from(SLIDE_SAMPLES);
+            let y = if rises {
+                ink.top + ink.height() * angle.cos()
+            } else {
+                ink.bottom - ink.height() * angle.cos()
+            };
+            Point::new(ink.left + ink.width() * angle.sin(), y)
+        })
+        .collect();
+    Some(SlideLine {
+        chord: mark.source?.id,
+        ink,
+        points,
+    })
+}
+
+/// Whether a drawn curve comes within [`SLIDE_CLEARANCE`] of the curve beside a
+/// note.
+fn runs_into(marks: &[Mark], slide: &SlideLine) -> bool {
+    let mut near = false;
+    for mark in marks {
+        let MarkKind::Path(shape) = &mark.kind else {
+            continue;
+        };
+        for_each_chord(&shape.path.commands, |from, to| {
+            let (dx, dy) = (to.x - from.x, to.y - from.y);
+            let length = dx * dx + dy * dy;
+            near |= slide.points.iter().any(|point| {
+                let along = if length > 0.0 {
+                    (((point.x - from.x) * dx + (point.y - from.y) * dy) / length).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (from.x + dx * along - point.x).hypot(from.y + dy * along - point.y)
+                    < SLIDE_CLEARANCE
+            });
+        });
+    }
+    near
+}
+
+/// Draws a slur as [`push_slur`] does, and moves it only where it would then run
+/// into a curve beside a note: the arch goes round the curve, and an end whose
+/// own note has it stands out past it. A slur that goes clear is left where it
+/// was.
+#[allow(clippy::too_many_arguments)]
+fn push_slur_past_slides(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    staves: &[StaffLayout],
+    staff: usize,
+    crossing: &FxHashSet<Id>,
+    (start, end): (Option<&SlurAnchor>, Option<&SlurAnchor>),
+    (mut from, mut to): (Point, Point),
+    below: bool,
+) {
+    let measures = &staves[staff].measures;
+    let across = end
+        .filter(|end| end.staff != staff)
+        .map(|end| &staves[end.staff].measures);
+    let slides: Vec<SlideLine> = measures
+        .iter()
+        .chain(across.into_iter().flatten())
+        .flat_map(|measure| &measure.marks)
+        .filter_map(|mark| slide_line(mark, metrics))
+        .collect();
+    let mut passing = Vec::new();
+    if !slides.is_empty() {
+        let mut tried = Vec::new();
+        push_slur(
+            &mut Marks::new(&mut tried),
             metrics,
             measures,
             crossing,
@@ -20326,7 +20889,25 @@ fn emit_slurs(
             to,
             below,
         );
+        // As a slur passes a mark stacked on its end note: the end stands out
+        // past the curve, and the arch clears the curve.
+        let past = |y: f32, slide: &SlideLine| match below {
+            true => y.max(slide.ink.bottom + SLUR_GAP),
+            false => y.min(slide.ink.top - SLUR_GAP),
+        };
+        for slide in slides.iter().filter(|slide| runs_into(&tried, slide)) {
+            if start.is_some_and(|start| start.chord == slide.chord) {
+                from.y = past(from.y, slide);
+            }
+            if end.is_some_and(|end| end.chord == slide.chord) {
+                to.y = past(to.y, slide);
+            }
+            passing.extend_from_slice(&slide.points);
+        }
     }
+    push_slur_around(
+        marks, metrics, measures, crossing, from, to, below, &passing,
+    );
 }
 
 /// Joins every part's curve ends, once all of its staves are placed.
@@ -20802,22 +21383,50 @@ fn push_slur(
     metrics: &Metrics,
     measures: &[MeasureLayout],
     crossing: &FxHashSet<Id>,
+    from: Point,
+    to: Point,
+    below: bool,
+) {
+    push_slur_around(marks, metrics, measures, crossing, from, to, below, &[]);
+}
+
+/// [`push_slur`], also arching over the points of `passing`.
+#[allow(clippy::too_many_arguments)]
+fn push_slur_around(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    measures: &[MeasureLayout],
+    crossing: &FxHashSet<Id>,
     mut from: Point,
     mut to: Point,
     below: bool,
+    passing: &[Point],
 ) {
+    // What `slur_reaches` says of the notes, said of the passed points.
+    let past = |from: Point, to: Point| {
+        let side = if below { 1.0 } else { -1.0 };
+        passing.iter().filter_map(move |point| {
+            let t = (point.x - from.x) / (to.x - from.x);
+            let straight = from.y + (to.y - from.y) * t;
+            (0.1..=0.9)
+                .contains(&t)
+                .then_some((t, side * (point.y - straight) + SLUR_GAP))
+        })
+    };
     // Only as deep as the notes under it need: Finale raises a slur just
     // clear of them rather than adding its usual depth on top.
-    let needed = slur_clearance(measures, metrics, crossing, from, to, below);
+    let needed = past(from, to).fold(
+        slur_clearance(measures, metrics, crossing, from, to, below),
+        |needed, (t, reach)| needed.max(reach / (4.0 * t * (1.0 - t))),
+    );
     let height = if needed > MAX_SLUR_HEIGHT {
         // Arching deeper would swing the curve far past the notes' own
         // staff, so the rest is made up by standing the ends off the notes,
         // which is how Finale draws a slur over a wide run.
         let side = if below { 1.0 } else { -1.0 };
-        let (start, end) = slur_lift(
-            &slur_reaches(measures, metrics, crossing, from, to, below),
-            side * (from.y - to.y),
-        );
+        let mut reaches = slur_reaches(measures, metrics, crossing, from, to, below);
+        reaches.extend(past(from, to));
+        let (start, end) = slur_lift(&reaches, side * (from.y - to.y));
         // A lift beyond the arch's own height means the notes stand far past
         // anything a slur between these ends could clear, typically a
         // cross-staff slur measured against the other staff's notes. An end
