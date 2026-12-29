@@ -11,7 +11,7 @@ use otofu_model::{
     GlissandoLine, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Instrument,
     InstrumentSwitch, Key, LineEnd, Lyric, LyricAlign, Measure, MeasureAttributes, Note,
     NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch,
-    Placement, QuarterForm, Rest, RollDirection, Score, ScoreInfo, SpannerKind, Staff,
+    Placement, QuarterForm, Rest, RollDirection, Score, ScoreInfo, SlideLength, SpannerKind, Staff,
     StemDirection, Step, Syllabic, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket,
     TupletNumber, TupletRatio, TupletStyle, Voice,
 };
@@ -4119,6 +4119,10 @@ fn read_articulations(element: &Element) -> Vec<Articulation> {
                     "soft-accent" => Articulation::SoftAccent,
                     "stress" => Articulation::Stress,
                     "unstress" => Articulation::Unstress,
+                    "scoop" => Articulation::Scoop,
+                    "plop" => Articulation::Plop,
+                    "doit" => Articulation::Doit(read_line_length(mark)),
+                    "falloff" => Articulation::Falloff(read_line_length(mark)),
                     // The circle, which the note as it is stopped or touched
                     // does not take: there a diamond head says it.
                     "harmonic"
@@ -4165,6 +4169,16 @@ fn read_articulations(element: &Element) -> Vec<Articulation> {
         }
     }
     marks
+}
+
+/// How long a doit or falloff is. A file that does not say, or says what
+/// MusicXML does not have, gets the short curve.
+fn read_line_length(mark: &Element) -> SlideLength {
+    match mark.attribute("line-length") {
+        Some("medium") => SlideLength::Medium,
+        Some("long") => SlideLength::Long,
+        _ => SlideLength::Short,
+    }
 }
 
 /// Whether a note or rest is drawn at cue size, and whether it still sounds.

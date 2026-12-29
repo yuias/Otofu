@@ -144,6 +144,11 @@ skipped, and the rest of the score is read.
   Finale's articulation library, and the half-stopped character by the SMuFL
   mapping alone. The side Finale gives a sign is not kept: it stands above the
   staff, or below it in a lower voice.
+- **Scoops, plops, doits and falls** of three lengths. The characters of
+  Finale's Jazz library (two scoops, a medium doit, two short falls and a medium
+  one) are read by the SMuFL mapping alone: no note of the Finale 25 files tried
+  carries one. Plops and the other lengths come from SMuFL font rows and are
+  unverified. Where Finale puts such a curve beside the note is not read.
 - **Single-chord tremolos** (three strokes), **trills and turns** written as
   articulation glyphs, **rolled-chord arpeggios** written in the music font,
   and **fingering** (the digits 1 to 5).
@@ -394,12 +399,12 @@ Bravura. The reader recognises those fonts by name, with spaces removed, and
 reads the code points of SMuFL's articulations (spiccato, soft accent, stress
 and unstress among them), players' signs (bowings, harmonic, open string, thumb
 position, snap pizzicato, fingernails, stopped, half-stopped, open, double and
-triple tongue), fermatas, breath marks, caesuras, tremolo, trill and turn, and
+triple tongue), scoop, plop, the lip doits and lip falls, fermatas, breath marks, caesuras, tremolo, trill and turn, and
 of the note symbols of metronome marks (whole to sixteenth, and the dot). These
 rows come from the SMuFL glyph names and are not checked against any file. The
 rows of the legacy fonts (Maestro, Engraver Font Set, Broadway Copyist, Jazz,
 Engraver Font Extras) come from Finale 25 files; *Marks* above says which
-players' signs no note of those files carries.
+players' signs and curves no note of those files carries.
 
 ## Sources
 

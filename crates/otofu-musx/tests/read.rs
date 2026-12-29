@@ -9,8 +9,9 @@ use otofu_model::{
     CaesuraShape, Chord, ChordKind, Clef, Direction, DirectionKind, Duration, Enclosure,
     EndingStop, Event, Fermata, FermataShape, GlissandoLine, GroupSymbol, Hairpin, Harmony,
     HarmonyNote, Id, Instrument, Key, LineEnd, Lyric, Measure, Note, NotePlacement, NoteValue,
-    NoteheadShape, Ornament, OrnamentKind, Pitch, Placement, Rest, SpannerKind, StemDirection,
-    Step, Syllabic, TimeSignature, Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio,
+    NoteheadShape, Ornament, OrnamentKind, Pitch, Placement, Rest, SlideLength, SpannerKind,
+    StemDirection, Step, Syllabic, TimeSignature, Transpose, Tremolo, TupletBracket, TupletNumber,
+    TupletRatio,
 };
 use otofu_musx::{FORMAT, MusxError, read_enigma};
 
@@ -2473,6 +2474,49 @@ fn symbols_marks_playing_marks_from_smufl_fonts() {
     assert_eq!(
         playing_marks(&imported, 15),
         [&[DoubleTongue; 2][..], &[TripleTongue; 2], &[], &[]]
+    );
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn symbols_marks_slides() {
+    use Articulation::{Doit, Falloff, Plop, Scoop};
+    use SlideLength::{Long, Medium, Short};
+    let imported = read("missing_symbols");
+    // The Jazz library's characters.
+    assert_eq!(
+        playing_marks(&imported, 16),
+        [[Scoop], [Scoop], [Doit(Medium)], [Falloff(Short)]]
+    );
+    // Two on a note, in the file's order, and a rest, which holds no mark.
+    assert_eq!(
+        playing_marks(&imported, 17),
+        [
+            &[Falloff(Short)][..],
+            &[Falloff(Medium)],
+            &[Scoop, Falloff(Medium)],
+            &[]
+        ]
+    );
+    // SMuFL's code points.
+    assert_eq!(
+        playing_marks(&imported, 18),
+        [[Scoop], [Plop], [Doit(Short)], [Doit(Medium)]]
+    );
+    assert_eq!(
+        playing_marks(&imported, 19),
+        [
+            [Doit(Long)],
+            [Falloff(Short)],
+            [Falloff(Medium)],
+            [Falloff(Long)]
+        ]
+    );
+    // A Jazz number in Maestro and in a text font, a SMuFL code point in a
+    // legacy font and a legacy number in a SMuFL one: none is a mark.
+    assert_eq!(
+        playing_marks(&imported, 20),
+        [[]; 4] as [[Articulation; 0]; 4]
     );
     assert!(otofu_document::lint(&imported.score).is_empty());
 }

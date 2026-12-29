@@ -59,6 +59,7 @@ What the engraver draws today.
   fingernails, stopped, half-stopped, open, double and triple tongue, and stress
   and unstress
 - Breath marks and caesuras
+- Scoops and plops into a note, and doits and falls out of it in three lengths
 - Glissandos and slides, straight, wavy, dashed or dotted, also between two staves
   of a part and over a system break
 - Segno and coda signs, metronome marks, boxed and circled rehearsal marks, line brackets

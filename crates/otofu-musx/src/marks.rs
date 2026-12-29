@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use otofu_model::{
     Arpeggio, Articulation, Beats, BreathShape, CaesuraShape, ChordKind, Clef, Direction,
     DirectionKind, Enclosure, Event, Fermata, FermataShape, Fingering, Harmony, HarmonyNote, Key,
-    NotePlacement, Ornament, OrnamentKind, Placement, Score, Step, Tremolo,
+    NotePlacement, Ornament, OrnamentKind, Placement, Score, SlideLength, Step, Tremolo,
 };
 
 use crate::enigma::Enigma;
@@ -51,10 +51,11 @@ pub(crate) const SMUFL_FONTS: &[&str] = &[
 ];
 
 use Articulation::{
-    Accent, DoubleTongue, Fingernails, HalfStopped, Harmonic, Marcato, Open, OpenString,
-    SnapPizzicato, SoftAccent, Spiccato, Staccatissimo, Staccato, Stopped, Stress, Tenuto,
-    ThumbPosition, TripleTongue, Unstress,
+    Accent, Doit, DoubleTongue, Falloff, Fingernails, HalfStopped, Harmonic, Marcato, Open,
+    OpenString, Plop, Scoop, SnapPizzicato, SoftAccent, Spiccato, Staccatissimo, Staccato, Stopped,
+    Stress, Tenuto, ThumbPosition, TripleTongue, Unstress,
 };
+use SlideLength::{Long, Medium, Short};
 
 const BREATH_MARK: Articulation = Articulation::BreathMark(BreathShape::Comma);
 const CAESURA: Articulation = Articulation::Caesura(CaesuraShape::Normal);
@@ -275,6 +276,36 @@ const GLYPHS: &[(&[&str], &[u32], Symbol)] = &[
         &[0xE5F2, 0xE5F3],
         Symbol::Articulations(&[TripleTongue]),
     ),
+    // SMuFL: brassScoop, brassPlop, then brassDoit and brassFallLip, each
+    // Short, Medium and Long.
+    (SMUFL_FONTS, &[0xE5D0], Symbol::Articulations(&[Scoop])),
+    (SMUFL_FONTS, &[0xE5E0], Symbol::Articulations(&[Plop])),
+    (
+        SMUFL_FONTS,
+        &[0xE5D4],
+        Symbol::Articulations(&[Doit(Short)]),
+    ),
+    (
+        SMUFL_FONTS,
+        &[0xE5D5],
+        Symbol::Articulations(&[Doit(Medium)]),
+    ),
+    (SMUFL_FONTS, &[0xE5D6], Symbol::Articulations(&[Doit(Long)])),
+    (
+        SMUFL_FONTS,
+        &[0xE5D7],
+        Symbol::Articulations(&[Falloff(Short)]),
+    ),
+    (
+        SMUFL_FONTS,
+        &[0xE5D8],
+        Symbol::Articulations(&[Falloff(Medium)]),
+    ),
+    (
+        SMUFL_FONTS,
+        &[0xE5D9],
+        Symbol::Articulations(&[Falloff(Long)]),
+    ),
     // Legacy Maestro, and Engraver Font Set for the caesura.
     (&[MAESTRO], &[44], Symbol::Articulations(&[BREATH_MARK])),
     (
@@ -320,6 +351,16 @@ const GLYPHS: &[(&[&str], &[u32], Symbol)] = &[
         &[112],
         Symbol::Articulations(&[HalfStopped]),
     ),
+    // The curves of Finale's Jazz library, by the mapping alone: no note of a
+    // file that was looked at carries one.
+    (&[JAZZ], &[202, 218], Symbol::Articulations(&[Scoop])),
+    (&[JAZZ], &[144], Symbol::Articulations(&[Doit(Medium)])),
+    (
+        &[JAZZ],
+        &[142, 143],
+        Symbol::Articulations(&[Falloff(Short)]),
+    ),
+    (&[JAZZ], &[145], Symbol::Articulations(&[Falloff(Medium)])),
     // Finale writes a finger as the digit's character in a text font.
     (&[ARIAL], &[49, 50, 51, 52, 53], Symbol::Fingering),
 ];

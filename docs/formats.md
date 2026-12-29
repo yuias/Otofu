@@ -173,13 +173,19 @@ that states even one is taken as it is, in every part, and so is a file whose
 The marks on a note are read from `<articulations>` and `<technical>`, in the
 order the file lists them: staccato, staccatissimo, spiccato, accent,
 strong-accent, tenuto, detached-legato (as staccato and tenuto), soft-accent,
-stress, unstress, breath-mark and caesura; up-bow, down-bow, harmonic,
-open-string, thumb-position, snap-pizzicato, fingernails, stopped, half-muted,
-open, double-tongue and triple-tongue. Any other child of the two is dropped.
+stress, unstress, scoop, plop, doit, falloff, breath-mark and caesura; up-bow,
+down-bow, harmonic, open-string, thumb-position, snap-pizzicato, fingernails,
+stopped, half-muted, open, double-tongue and triple-tongue. Any other child of
+the two is dropped.
 
 - A `<harmonic>` is the circle; natural or artificial is not kept. One with
   `print-object="no"`, `<base-pitch>` or `<touching-pitch>` is no mark, since
   such a note has a diamond head instead.
+- The `line-length` of a `<doit>` or `<falloff>` is short, medium or long, and
+  one that is missing or anything else is short. That of a `<scoop>` or `<plop>`
+  is not read, nor are the `line-shape`, `line-type` and dashes of the four.
+- A note whose length is no one value is read as tied pieces: a doit or falloff
+  goes to the last, as a breath mark does, and a scoop or plop to the first.
 - `placement`, and the `smufl` glyph of `stopped`, `half-muted` and `open`, are
   not read.
 - The model holds the marks on the chord: those of its first `<note>` are read
@@ -293,7 +299,8 @@ Writing follows what the reader reads, so that the round trip holds:
 - A quarter tone is a decimal `<alter>` or `<key-alter>` (0.5, -1.5), and its
   sign is written under the name it is read by.
 - The marks on a chord are written in the order it holds them, each run of one
-  sort as a `<technical>` or `<articulations>` group of its own.
+  sort as a `<technical>` or `<articulations>` group of its own. A `<doit>` or
+  `<falloff>` always states its `line-length`.
 - A dynamic whose text is a MusicXML dynamics name is written as that element,
   and any other text as `<other-dynamics>`. D.S., D.C., Fine and To Coda are
   words, with no `<sound>`.

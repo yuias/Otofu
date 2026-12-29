@@ -9,7 +9,7 @@ use otofu_model::{
     DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, GlissandoLine,
     GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Instrument, InstrumentSwitch, Key, LineEnd,
     LyricAlign, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch,
-    Placement, Rest, RollDirection, Score, Spanner, SpannerKind, StemDirection, Step,
+    Placement, Rest, RollDirection, Score, SlideLength, Spanner, SpannerKind, StemDirection, Step,
     TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber,
     TupletRatio, TupletStyle,
 };
@@ -6394,7 +6394,8 @@ fn quarter_sign_in_an_export_of_otofus_is_read_as_written() {
     );
 }
 
-/// The marks of each chord of the first staff's first voice, bar after bar.
+/// The marks of each event of the first staff's first voice, bar after bar, a
+/// rest holding none.
 fn marks_by_bar(score: &Score) -> Vec<Vec<Vec<Articulation>>> {
     score.parts[0].staves[0]
         .measures
@@ -6403,7 +6404,10 @@ fn marks_by_bar(score: &Score) -> Vec<Vec<Vec<Articulation>>> {
             measure.voices[0]
                 .events
                 .iter()
-                .map(|event| chord(event).articulations.clone())
+                .map(|event| match event {
+                    Event::Chord(chord) => chord.articulations.clone(),
+                    Event::Rest(_) => Vec::new(),
+                })
                 .collect()
         })
         .collect()
@@ -6526,8 +6530,9 @@ fn playing_marks_leave_out_a_harmonic_that_is_not_printed() {
 #[test]
 fn playing_marks_skip_what_is_not_known() {
     let unknown = "<technical><pluck>p</pluck><tap>T</tap><hole><hole-closed>yes</hole-closed></hole>\
-                   <heel/><toe/><brass-bend/><golpe/><other-technical>bend</other-technical></technical>\
-                   <articulations><scoop/><falloff/><other-articulation>x</other-articulation></articulations>";
+                   <heel/><toe/><brass-bend/><flip/><smear/><golpe/>\
+                   <other-technical>bend</other-technical></technical>\
+                   <articulations><other-articulation>x</other-articulation></articulations>";
     let score = one_bar(&format!(
         "{}{}",
         marked("", "C", unknown),
@@ -6603,4 +6608,83 @@ fn playing_marks_are_read_on_drum_cue_and_split_notes() {
             .any(|spanner| spanner.kind == SpannerKind::Tie)
     );
     assert_eq!(chord(&events[1]).articulations, []);
+}
+
+#[test]
+fn slides_are_read_with_their_lengths() {
+    use Articulation as A;
+    use SlideLength::{Long, Medium, Short};
+    let score = parse(include_str!("fixtures/slides.musicxml"));
+    let comma = A::BreathMark(BreathShape::Comma);
+    assert_eq!(
+        marks_by_bar(&score),
+        [
+            vec![
+                vec![A::Scoop],
+                vec![A::Plop],
+                vec![A::Doit(Short)],
+                vec![A::Falloff(Short)]
+            ],
+            vec![
+                vec![A::Doit(Medium)],
+                vec![A::Doit(Long)],
+                vec![A::Falloff(Medium)],
+                vec![A::Falloff(Long)]
+            ],
+            // What is no length is short, and a curve into a note has none.
+            vec![
+                vec![A::Doit(Short)],
+                vec![A::Falloff(Long)],
+                vec![A::Scoop],
+                vec![A::Doit(Short)]
+            ],
+            // In the order of the file, a player's sign coming first there.
+            vec![
+                vec![A::Scoop, A::Falloff(Long)],
+                vec![A::Plop, A::Doit(Medium), comma],
+                vec![A::Stopped, A::Falloff(Short), A::Accent, A::Scoop],
+                vec![A::Doit(Short), A::Caesura(CaesuraShape::Normal)]
+            ],
+            // Neither the later note of a chord nor a grace note gives any.
+            vec![vec![A::Falloff(Medium)], vec![], vec![], vec![]],
+            vec![vec![], vec![A::Scoop]],
+            vec![vec![A::Falloff(Long)], vec![]],
+        ]
+    );
+}
+
+#[test]
+fn slides_go_to_the_ends_of_a_note_that_is_split() {
+    use Articulation as A;
+    // Five eighths are no one value, so the note becomes two tied pieces.
+    let split = |notations: &str| {
+        let notations =
+            format!("<notations><articulations>{notations}</articulations></notations>");
+        let long = untyped('C', 5).replace("</note>", &format!("{notations}</note>"));
+        let score = untyped_bar(2, 4, &format!("{long}{}", untyped('D', 3)));
+        let events = voice_one(&score);
+        assert!(
+            score.parts[0]
+                .spanners
+                .iter()
+                .any(|spanner| spanner.kind == SpannerKind::Tie)
+        );
+        [&events[0], &events[1]].map(|event| chord(event).articulations.clone())
+    };
+    let long = A::Falloff(SlideLength::Long);
+    let comma = A::BreathMark(BreathShape::Comma);
+    assert_eq!(
+        split("<falloff line-length=\"long\"/>"),
+        [vec![], vec![long]]
+    );
+    assert_eq!(
+        split("<doit/>"),
+        [vec![], vec![A::Doit(SlideLength::Short)]]
+    );
+    assert_eq!(split("<scoop/>"), [vec![A::Scoop], vec![]]);
+    assert_eq!(split("<plop/>"), [vec![A::Plop], vec![]]);
+    assert_eq!(
+        split("<scoop/><falloff line-length=\"long\"/><breath-mark/>"),
+        [vec![A::Scoop], vec![long, comma]]
+    );
 }
