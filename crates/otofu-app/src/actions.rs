@@ -81,6 +81,9 @@ pub enum Action {
     BeamAuto,
     /// Breaks the secondary beams before the held notes, or joins them again.
     SecondaryBeam,
+    /// Makes the beams of the held notes level, or gives them their slopes
+    /// again.
+    FlatBeam,
     Dot,
     /// Enters a rest at the caret; only while entering.
     EnterRest,
@@ -243,6 +246,7 @@ impl Action {
             "staffDown" => Action::StaffDown,
             "beam" => Action::Beam,
             "beamAuto" => Action::BeamAuto,
+            "flatBeam" => Action::FlatBeam,
             "dot" => Action::Dot,
             "enterRest" => Action::EnterRest,
             "tuplet" => Action::Tuplet,
@@ -324,7 +328,9 @@ pub struct Binding {
     pub alt: bool,
     /// The egui key for `code`. `None` for a numpad key: egui-winit reports
     /// numpad digits and Enter as the main keys, so a numpad binding cannot be
-    /// told from the main key's own and is dropped.
+    /// told from the main key's own and is dropped. `None` too for `IntlRo` and
+    /// `IntlYen`, which egui has no key for: such a press arrives, if at all,
+    /// as the character it types.
     key: Option<egui::Key>,
 }
 
@@ -475,6 +481,7 @@ pub fn pressed(events: &[egui::Event], mac: bool, native_menu: bool) -> Vec<Acti
                         | Action::Dot
                         | Action::Tie
                         | Action::Beam
+                        | Action::FlatBeam
                         | Action::Lengths
                         | Action::EnterRest
                         | Action::Tuplet
@@ -502,6 +509,7 @@ fn label(code: &str) -> String {
         "Comma" => ",".to_owned(),
         "Period" => ".".to_owned(),
         "Slash" => "/".to_owned(),
+        "Backslash" => "\\".to_owned(),
         "Backspace" => "⌫".to_owned(),
         "Delete" => "⌦".to_owned(),
         "Escape" => "Esc".to_owned(),

@@ -207,6 +207,7 @@
   "ctx_beams": "連桁",
   "ctx_beam": "連桁を切る・つなぐ",
   "ctx_beam_secondary": "16分以下の連桁を切る",
+  "ctx_beam_flat": "連桁を水平にする",
   "ctx_beam_auto": "連桁を自動に",
   "ctx_staff_up": "上の譜表へ移す",
   "ctx_staff_down": "下の譜表へ移す",

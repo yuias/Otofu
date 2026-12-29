@@ -604,7 +604,11 @@ fn slash_parts_two_notes_and_shift_slash_gives_them_back() {
     });
     assert_eq!(
         keys,
-        Some(vec![Action::Beam.binding().map(std::ptr::from_ref)])
+        Some(
+            [Action::Beam, Action::FlatBeam]
+                .map(|action| action.binding().map(std::ptr::from_ref))
+                .to_vec()
+        )
     );
     assert!(Action::Beam.binding().is_some());
     assert!(beamed(&editor));
@@ -653,14 +657,19 @@ fn beams_menu_holds_what_applies() {
     assert_eq!(beams_menu(&editor), None);
 
     let notes = run_of(&mut editor, NoteValue::Sixteenth, 4);
-    // Nothing stands before the first of a group, and no beam is written yet.
+    // Nothing stands before the first of a group, and no beam is written yet:
+    // only its slope is there to choose.
     select(&mut editor, notes[0], false);
-    assert_eq!(beams_menu(&editor), None);
+    assert_eq!(beams_menu(&editor), Some(vec![(Action::FlatBeam, false)]));
 
     select(&mut editor, notes[2], false);
     assert_eq!(
         beams_menu(&editor),
-        Some(vec![(Action::Beam, false), (Action::SecondaryBeam, false)])
+        Some(vec![
+            (Action::Beam, false),
+            (Action::SecondaryBeam, false),
+            (Action::FlatBeam, false),
+        ])
     );
     assert_eq!(editor.perform(Action::SecondaryBeam), Effect::Redraw);
     assert_eq!(
@@ -668,12 +677,16 @@ fn beams_menu_holds_what_applies() {
         Some(vec![
             (Action::Beam, false),
             (Action::SecondaryBeam, true),
+            (Action::FlatBeam, false),
             (Action::BeamAuto, false),
         ])
     );
     // Written beams can be given back from a note no other item applies to.
     select(&mut editor, notes[0], false);
-    assert_eq!(beams_menu(&editor), Some(vec![(Action::BeamAuto, false)]));
+    assert_eq!(
+        beams_menu(&editor),
+        Some(vec![(Action::FlatBeam, false), (Action::BeamAuto, false)])
+    );
 
     // Eighths have no secondary beam.
     let notes = run_of(&mut editor, NoteValue::Eighth, 2);
@@ -723,6 +736,58 @@ fn beams_menu_breaks_the_secondary_beams() {
     assert_eq!(editor.perform(Action::SecondaryBeam), Effect::Redraw);
     assert_eq!(written(&editor)[1], [Continue, Continue]);
     assert_eq!(written(&editor)[2], [Continue, Continue]);
+}
+
+#[test]
+fn beams_menu_flattens_a_group() {
+    let Some(Setup { mut editor, .. }) = setup(&[2.0]) else {
+        return;
+    };
+    let notes = run_of(&mut editor, NoteValue::Eighth, 2);
+    let flat = |editor: &Editor| -> Vec<bool> {
+        editor.doc().session().score().parts[0].staves[0].measures[0].voices[0].events[..2]
+            .iter()
+            .map(|event| matches!(event, Sounding::Chord(chord) if chord.flat_beam))
+            .collect()
+    };
+    // Two notes apart, so that the beam has a slope to lose.
+    select(&mut editor, notes[1], false);
+    assert_eq!(editor.perform(Action::PitchUp), Effect::Redraw);
+    let before = saved(&editor);
+
+    select(&mut editor, notes[1], false);
+    assert_eq!(
+        beams_menu(&editor),
+        Some(vec![(Action::Beam, false), (Action::FlatBeam, false)])
+    );
+    assert_eq!(editor.perform(Action::FlatBeam), Effect::Redraw);
+    assert_eq!(flat(&editor), [true, true]);
+    assert_eq!(
+        beams_menu(&editor),
+        Some(vec![(Action::Beam, false), (Action::FlatBeam, true)])
+    );
+    let level = saved(&editor);
+
+    // One gesture, so one undo gives the document back.
+    editor.perform(Action::Undo);
+    assert_eq!(saved(&editor), before);
+    editor.perform(Action::Redo);
+    assert_eq!(saved(&editor), level);
+
+    select(&mut editor, notes[1], false);
+    assert_eq!(editor.perform(Action::FlatBeam), Effect::Redraw);
+    assert_eq!(flat(&editor), [false, false]);
+
+    // The key of the shared table does the same.
+    let key = Event::Key {
+        key: Key::Backslash,
+        physical_key: Some(Key::Backslash),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    assert_eq!(pressed(&[key], false, false), [Action::FlatBeam]);
+    assert_eq!(Action::FlatBeam.keys(false), ["\\"]);
 }
 
 #[test]

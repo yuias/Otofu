@@ -3443,9 +3443,10 @@
       return;
     }
 
-    if (chords.length > 0 && (action === 'beam' || action === 'beamAuto')) {
+    if (chords.length > 0 && (action === 'beam' || action === 'beamAuto' || action === 'flatBeam')) {
       event.preventDefault();
       if (action === 'beam') beam();
+      else if (action === 'flatBeam') flatBeam();
       else autoBeam();
       return;
     }
@@ -3694,6 +3695,10 @@
 
   function secondaryBeam() {
     carryOut(engine?.secondaryBeamToggle(pickedIds));
+  }
+
+  function flatBeam() {
+    carryOut(engine?.flatBeamToggle(pickedIds));
   }
 
   /// Ties the selected notes, or takes the ties off where all are there.
@@ -4196,8 +4201,9 @@
                          where they do something. -->
                     {@const beamToggles = engine?.beamToggle(pickedIds)}
                     {@const secondaryBroken = engine?.secondaryBeamBroken(pickedIds)}
+                    {@const flat = engine?.flatBeam(pickedIds)}
                     {@const beamsWritten = engine?.beamAuto(pickedIds)}
-                    {#if beamToggles || secondaryBroken !== undefined || beamsWritten}
+                    {#if beamToggles || secondaryBroken !== undefined || flat !== undefined || beamsWritten}
                       <ContextMenu.Sub>
                         <ContextMenu.SubTrigger class="menu-item">
                           <span>{m.ctx_beams()}</span>
@@ -4209,6 +4215,9 @@
                           {/if}
                           {#if secondaryBroken !== undefined}
                             {@render menuToggle(m.ctx_beam_secondary(), secondaryBeam, secondaryBroken)}
+                          {/if}
+                          {#if flat !== undefined}
+                            {@render menuToggle(m.ctx_beam_flat(), flatBeam, flat, keysFor('flatBeam'))}
                           {/if}
                           {#if beamsWritten}
                             {@render menuItem(m.ctx_beam_auto(), autoBeam, keysFor('beamAuto'))}

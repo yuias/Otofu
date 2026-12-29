@@ -642,10 +642,17 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
         if session.beam_toggle(&ids).is_some() {
             beams.push(plain(Action::Beam, Msg::CtxBeam));
         }
-        if let Some(broken) = session.beam_marks(&ids).secondary {
+        let marks = session.beam_marks(&ids);
+        if let Some(broken) = marks.secondary {
             beams.push(Entry::Item(Item {
                 checked: Some(broken),
                 ..item(Action::SecondaryBeam, Msg::CtxBeamSecondary)
+            }));
+        }
+        if let Some(flat) = marks.flat {
+            beams.push(Entry::Item(Item {
+                checked: Some(flat),
+                ..item(Action::FlatBeam, Msg::CtxBeamFlat)
             }));
         }
         if session.beam_auto(&ids).is_some() {

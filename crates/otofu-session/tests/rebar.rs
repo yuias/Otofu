@@ -1629,8 +1629,10 @@ fn join_restores_a_note_written_off_the_grid() {
 fn join_leaves_a_note_with_its_own_marks() {
     let font = font_or_skip!();
     type Mark = fn(&mut Chord, &mut Chord);
-    let pairs: [(&str, Mark); 16] = [
+    let pairs: [(&str, Mark); 17] = [
         ("nothing", |_, _| {}),
+        // Asked of a beam, which the joined note no longer stands under.
+        ("flat beam", |_, later| later.flat_beam = true),
         ("articulation", |_, later| {
             later.articulations = vec![Articulation::Accent];
         }),
@@ -1732,7 +1734,7 @@ fn join_leaves_a_note_with_its_own_marks() {
     change(&mut session, 0, 2 * pairs.len() - 1, metre(4, 4));
 
     for ((name, _), bar) in pairs.iter().zip(values(&session)) {
-        let wanted = if *name == "nothing" {
+        let wanted = if ["nothing", "flat beam"].contains(name) {
             vec![value(WHOLE)]
         } else {
             vec![value(HALF), value(HALF)]

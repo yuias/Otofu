@@ -810,6 +810,15 @@ the rest. Deleting a note or changing its length keeps a break between notes
 that stay under one beam and still have two beams each; entering notes next to a
 break may join the beams there again.
 
+`\`, or Flat Beams under Beams, makes the beam of each group with a selected
+note level, and gives the slopes back where all of them are level already, as in
+Finale's Speedy Entry. The key is matched by position, so on a Japanese keyboard
+it is the `]` (む) key. The browser takes the `¥` and `ろ` keys too; the desktop
+app gets neither by position, and takes them only where the layout types `\`
+with them and the input method is off. A level beam stays level when the group
+is cut in two, joined to another or loses a note, and `/` and `Shift+/` leave
+it. MusicXML cannot say it, so an export loses it.
+
 `Alt+Shift+Down` and `Alt+Shift+Up` (Option on macOS) draw the selected notes on
 the staff below or above, within the part, as in Finale: a chord goes as a
 whole. The notes stay in their voice, so a beam runs on between the staves and

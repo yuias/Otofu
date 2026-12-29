@@ -100,6 +100,10 @@
     "bindings": [{ "code": "Slash" }]
   },
   "beamAuto": { "bindings": [{ "code": "Slash", "shift": true }] },
+  "flatBeam": {
+    "why": "Finale's Speedy Entry key for flattening the beam of a group, and for giving it its slope again. A Japanese keyboard prints it on two keys of its own, IntlRo and IntlYen.",
+    "bindings": [{ "code": "Backslash" }, { "code": "IntlRo" }, { "code": "IntlYen" }]
+  },
   "dot": { "bindings": [{ "code": "Period" }, { "code": "NumpadDecimal" }] },
   "enterRest": {
     "why": "A digit that picks no value, for an entry without a pitch. It acts at the caret, so only while entering.",

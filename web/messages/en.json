@@ -207,6 +207,7 @@
   "ctx_beams": "Beams",
   "ctx_beam": "Break or Join Beam",
   "ctx_beam_secondary": "Secondary Beam Break",
+  "ctx_beam_flat": "Flat Beams",
   "ctx_beam_auto": "Automatic Beams",
   "ctx_staff_up": "Move to Staff Above",
   "ctx_staff_down": "Move to Staff Below",

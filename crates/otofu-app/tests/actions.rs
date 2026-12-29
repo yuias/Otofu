@@ -100,6 +100,11 @@ fn keys_match_by_physical_key() {
                 dropped += 1;
                 continue;
             }
+            // Keys of a Japanese keyboard that egui has no name for: only the
+            // browser gets them by position.
+            if ["IntlRo", "IntlYen"].contains(&binding.code.as_str()) {
+                continue;
+            }
             let key = Key::from_name(&binding.code).expect("the code names a key");
             let modifiers = Modifiers {
                 shift: binding.shift,

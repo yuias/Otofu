@@ -38,6 +38,7 @@ where you can choose again or take it off. See
 | `0` | enters a rest |
 | `.` | dots the note |
 | `T` / `S` | tie / slur |
+| `\` | makes the beam level, or slopes it again |
 | `9` | starts a triplet with the note just entered |
 | `=` `-` `N` | sharp, flat, natural |
 | Alt+`=` / Alt+`-` (Option on a Mac), with Shift | a quarter tone sharp / flat, three quarters |

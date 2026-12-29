@@ -959,6 +959,28 @@ impl Otofu {
             .transpose()
     }
 
+    /// Whether the beams over the held notes are level, as
+    /// [`Session::beam_marks`] has it. Answers nothing where no held note is
+    /// under a beam.
+    #[wasm_bindgen(js_name = flatBeam)]
+    pub fn flat_beam(&self, ids: &str) -> Result<Option<bool>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        Ok(self.session.beam_marks(&ids).flat)
+    }
+
+    /// What making those beams level takes, or giving them their slopes again
+    /// where all are level. Answers nothing where no held note is under a
+    /// beam.
+    #[wasm_bindgen(js_name = flatBeamToggle)]
+    pub fn flat_beam_toggle(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .flat_toggle(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
     /// What giving the held notes' voices back to the metre to beam takes, in
     /// the bars those notes are in. Answers nothing where no beam is written.
     #[wasm_bindgen(js_name = beamAuto)]

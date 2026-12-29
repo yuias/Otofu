@@ -3103,11 +3103,12 @@ impl Editor {
                 let commands = self.doc.session().cross_staff(&self.ids(), down);
                 self.carry_out(commands)
             }
-            Action::Beam | Action::BeamAuto | Action::SecondaryBeam => {
+            Action::Beam | Action::BeamAuto | Action::SecondaryBeam | Action::FlatBeam => {
                 let (session, ids) = (self.doc.session(), self.ids());
                 let commands = match action {
                     Action::Beam => session.beam_toggle(&ids),
                     Action::SecondaryBeam => session.secondary_toggle(&ids),
+                    Action::FlatBeam => session.flat_toggle(&ids),
                     _ => session.beam_auto(&ids),
                 };
                 self.carry_out(commands)

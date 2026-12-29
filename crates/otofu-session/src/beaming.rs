@@ -6,7 +6,7 @@
 
 use super::{Located, Session, mended_beams};
 use otofu_engrave::beam;
-use otofu_model::{BeamAction, Command, Event, Id, Measure, Score, TimeSignature, Voice};
+use otofu_model::{BeamAction, Chord, Command, Event, Id, Measure, Score, TimeSignature, Voice};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What the Beams menu ticks; `None` where the item does nothing.
@@ -15,6 +15,8 @@ pub struct BeamMarks {
     /// Whether the secondary beams are broken at every place the held notes
     /// name.
     pub secondary: Option<bool>,
+    /// Whether every group with a held note has a level beam.
+    pub flat: Option<bool>,
 }
 
 /// How the chords of a voice are beamed to one another.
@@ -64,6 +66,48 @@ fn all_parted(voices: &[Beamed]) -> Option<bool> {
         .peekable();
     places.peek()?;
     Some(places.all(|parted| parted))
+}
+
+/// The chords of each group with a held chord.
+fn held_groups<'a>(voices: &[Beamed<'a>]) -> Vec<Vec<&'a Chord>> {
+    let mut groups = Vec::new();
+    for Beamed {
+        voice,
+        beaming,
+        held,
+    } in voices
+    {
+        let count = voice.events.len();
+        let mut start = 0;
+        while start < count {
+            let end = (start + 1..count)
+                .find(|&at| !beaming.joined[at])
+                .unwrap_or(count);
+            if end - start > 1 && held.iter().any(|at| (start..end).contains(at)) {
+                groups.push(
+                    voice.events[start..end]
+                        .iter()
+                        .filter_map(|event| match event {
+                            Event::Chord(chord) => Some(chord),
+                            Event::Rest(_) => None,
+                        })
+                        .collect(),
+                );
+            }
+            start = end;
+        }
+    }
+    groups
+}
+
+/// Whether each group is drawn level, which one chord asking makes it; `None`
+/// without a group.
+fn all_flat(groups: &[Vec<&Chord>]) -> Option<bool> {
+    (!groups.is_empty()).then(|| {
+        groups
+            .iter()
+            .all(|group| group.iter().any(|chord| chord.flat_beam))
+    })
 }
 
 impl Session {
@@ -165,9 +209,35 @@ impl Session {
 
     /// What the Beams menu shows of the held notes.
     pub fn beam_marks(&self, ids: &[Id]) -> BeamMarks {
+        let Some(voices) = self.beamed(ids) else {
+            return BeamMarks::default();
+        };
         BeamMarks {
-            secondary: self.beamed(ids).and_then(|voices| all_parted(&voices)),
+            secondary: all_parted(&voices),
+            flat: all_flat(&held_groups(&voices)),
         }
+    }
+
+    /// What making the beams of the groups with held notes level takes, or
+    /// giving them their slopes again where all are level. Every chord of a
+    /// group is marked, so that it stays level when cut in two or when a note
+    /// goes.
+    ///
+    /// `None` where no held note is under a beam.
+    pub fn flat_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        let voices = self.beamed(ids)?;
+        let groups = held_groups(&voices);
+        let flat = !all_flat(&groups)?;
+        let commands: Vec<Command> = groups
+            .into_iter()
+            .flatten()
+            .filter(|chord| chord.flat_beam != flat)
+            .map(|chord| Command::SetFlatBeam {
+                chord: chord.id,
+                flat,
+            })
+            .collect();
+        (!commands.is_empty()).then_some(commands)
     }
 
     /// What breaking the secondary beams before the held notes takes, or

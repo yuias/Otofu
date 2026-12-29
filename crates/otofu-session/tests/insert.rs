@@ -12,7 +12,7 @@ use otofu_model::{
     Placement, Rest, Score, Spanner, SpannerKind, Step, Syllabic, TREMOLO_PAIR_RATIO,
     TimeSignature, Tremolo, TupletRatio, Voice,
 };
-use otofu_session::{Caret, Entry, EntryMode, Session};
+use otofu_session::{BarAt, BarRange, Caret, Entry, EntryMode, Session};
 use std::collections::BTreeSet;
 
 fn font() -> Option<SmuflFont> {
@@ -3068,6 +3068,137 @@ mod written_beams {
         secondary(&mut session, &[4]);
         assert_eq!(mark(&session, &[4]), Some(false));
         assert!(levels(&session).starts_with("bbb ccc ccc ccc ccc"));
+    }
+
+    /// Whether each chord of the first bar asks for a level beam, `_` for yes.
+    fn flats(session: &Session) -> String {
+        events(session, 0)
+            .iter()
+            .filter_map(|event| match event {
+                Event::Chord(chord) => Some(if chord.flat_beam { '_' } else { '/' }),
+                Event::Rest(_) => None,
+            })
+            .collect()
+    }
+
+    fn flat_mark(session: &Session, indices: &[usize]) -> Option<bool> {
+        let ids: Vec<Id> = indices
+            .iter()
+            .map(|&index| events(session, 0)[index].id())
+            .collect();
+        session.beam_marks(&ids).flat
+    }
+
+    /// Flattens the groups of the events at `indices` or slants them again,
+    /// checking that one undo takes it back.
+    fn flatten(session: &mut Session, indices: &[usize]) {
+        let ids: Vec<Id> = indices
+            .iter()
+            .map(|&index| events(session, 0)[index].id())
+            .collect();
+        let before = session.score().clone();
+        let commands = session.flat_toggle(&ids).expect("there is a beam");
+        session.apply(commands.clone()).expect("applies");
+        session.undo().expect("undoes");
+        assert_eq!(session.score(), &before);
+        session.apply(commands).expect("applies");
+    }
+
+    #[test]
+    fn flat_beams_go_on_whole_groups_and_off_again() {
+        let mut session = opened(plain(8), font_or_skip!());
+        assert_eq!(flat_mark(&session, &[1]), Some(false));
+        flatten(&mut session, &[1]);
+        assert_eq!(flats(&session), "__//////");
+        assert_eq!(flat_mark(&session, &[0]), Some(true));
+        // One group of the two is level, so both are made so first.
+        assert_eq!(flat_mark(&session, &[1, 2]), Some(false));
+        flatten(&mut session, &[1, 2]);
+        assert_eq!(flats(&session), "____////");
+        flatten(&mut session, &[1, 2]);
+        assert_eq!(flats(&session), "////////");
+        // The bar stays beamed by the metre.
+        assert_eq!(markers(&session), [None; 8]);
+
+        // One note of a group asking draws it level, and it is slanted again.
+        let mut score = plain(2);
+        if let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[0].voices[0].events[1] {
+            chord.flat_beam = true;
+        }
+        let mut session = opened(score, font().unwrap());
+        assert_eq!(flat_mark(&session, &[0]), Some(true));
+        flatten(&mut session, &[0]);
+        assert_eq!(flats(&session), "//");
+
+        // No beam, nothing to flatten: a rest, or a note left alone.
+        let session = opened(plain(1), font().unwrap());
+        for index in [0, 1] {
+            let id = [events(&session, 0)[index].id()];
+            assert_eq!(session.beam_marks(&id).flat, None);
+            assert_eq!(session.flat_toggle(&id), None);
+        }
+    }
+
+    #[test]
+    fn flat_beams_stay_on_both_sides_of_a_cut() {
+        let mut session = opened(short_notes(NoteValue::Sixteenth, 4), font_or_skip!());
+        flatten(&mut session, &[0]);
+        beam(&mut session, &[2]);
+        assert_eq!(drawn(&session), [vec![0, 1], vec![2, 3], vec![4, 5, 6, 7]]);
+        assert_eq!(flat_mark(&session, &[0]), Some(true));
+        assert_eq!(flat_mark(&session, &[2]), Some(true));
+        // Joined with a group that is not, all of it is drawn level.
+        beam(&mut session, &[4]);
+        assert_eq!(flat_mark(&session, &[7]), Some(true));
+        // The first note of a group goes and takes nothing from the others.
+        let id = [events(&session, 0)[2].id()];
+        let commands = session.deletion(&id).expect("a chord goes");
+        session.apply(commands).expect("applies");
+        assert_eq!(flat_mark(&session, &[6]), Some(true));
+    }
+
+    #[test]
+    fn flat_beams_follow_a_changed_value_and_a_paste() {
+        let mut session = opened(short_notes(NoteValue::Sixteenth, 4), font_or_skip!());
+        flatten(&mut session, &[0]);
+        revalue(&mut session, 1, NoteValue::Eighth);
+        assert!(flats(&session).starts_with("____/"), "{}", flats(&session));
+
+        let bar = |measure| {
+            BarRange::one(BarAt {
+                part: 0,
+                staff: 0,
+                measure,
+            })
+        };
+        let clip = session.copy_bars(&bar(0)).expect("a clip");
+        let edit = session.paste_bars(&bar(1), &clip).expect("pasted");
+        session.apply(edit.commands).expect("applies");
+        let pasted: Vec<bool> = events(&session, 1)
+            .iter()
+            .filter_map(|event| match event {
+                Event::Chord(chord) => Some(chord.flat_beam),
+                Event::Rest(_) => None,
+            })
+            .collect();
+        assert!(
+            pasted.starts_with(&[true, true, true, true, false]),
+            "{pasted:?}"
+        );
+    }
+
+    #[test]
+    fn flat_beams_outlast_automatic_beams() {
+        let mut session = opened(plain(4), font_or_skip!());
+        beam(&mut session, &[2]);
+        flatten(&mut session, &[0]);
+        assert_eq!(flats(&session), "____");
+        let first = [events(&session, 0)[0].id()];
+        let commands = session.beam_auto(&first).expect("beams are written");
+        session.apply(commands).expect("applies");
+        assert_eq!(markers(&session), [None; 8]);
+        assert_eq!(flats(&session), "____");
+        assert_eq!(flat_mark(&session, &[2]), Some(true));
     }
 
     #[test]

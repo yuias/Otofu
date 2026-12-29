@@ -48,6 +48,7 @@ export type Action =
   | 'staffDown'
   | 'beam'
   | 'beamAuto'
+  | 'flatBeam'
   | 'dot'
   | 'enterRest'
   | 'tuplet'
@@ -106,6 +107,7 @@ export function actionFor(event: KeyboardEvent): Action | undefined {
           action === 'dot' ||
           action === 'tie' ||
           action === 'beam' ||
+          action === 'flatBeam' ||
           action === 'lengths' ||
           action === 'systemBreak' ||
           action === 'pageBreak';
@@ -131,6 +133,7 @@ const LABELS: Record<string, string> = {
   Comma: ',',
   Period: '.',
   Slash: '/',
+  Backslash: '\\',
   Backspace: '⌫',
   Delete: '⌦',
   Escape: 'Esc',

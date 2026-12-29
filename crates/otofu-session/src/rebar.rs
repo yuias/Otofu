@@ -1126,6 +1126,8 @@ pub(super) fn continues(held: &Item, next: &Item, source: &Source, ends: &Ends) 
     own.fermata = None;
     own.articulations.retain(|mark| !mark.ends_the_note());
     own.beams.clear();
+    // Asked of the beam the piece stood under, which the joined note leaves.
+    own.flat_beam = first.flat_beam;
     matches!(split, Some((.., Event::Chord(plain))) if plain == own)
 }
 
