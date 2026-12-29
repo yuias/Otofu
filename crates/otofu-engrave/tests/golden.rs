@@ -14884,6 +14884,493 @@ fn every_bowing_glyph_is_in_the_font() {
     }
 }
 
+/// The marks of a player and the newer marks of the notehead, the bowings
+/// aside.
+const PLAYING_MARKS: [Articulation; 14] = [
+    Articulation::Spiccato,
+    Articulation::SoftAccent,
+    Articulation::Stress,
+    Articulation::Unstress,
+    Articulation::Harmonic,
+    Articulation::OpenString,
+    Articulation::ThumbPosition,
+    Articulation::SnapPizzicato,
+    Articulation::Fingernails,
+    Articulation::Stopped,
+    Articulation::HalfStopped,
+    Articulation::Open,
+    Articulation::DoubleTongue,
+    Articulation::TripleTongue,
+];
+
+/// Those of [`PLAYING_MARKS`] that stand outside the staff.
+fn outside_playing_marks() -> impl Iterator<Item = Articulation> {
+    PLAYING_MARKS
+        .into_iter()
+        .filter(|mark| mark.stands_outside_staff())
+}
+
+/// Every mark on a note with its stem up and one with its stem down, then the
+/// cases where marks meet other things: a finger number with a bow, a trill and
+/// a fermata, a chord, a tie over a barline, a slur, two voices, two marks at
+/// one notehead and a tuplet.
+fn playing_marks_score() -> Score {
+    use Articulation as A;
+    let quarter = NoteValue::Quarter;
+    let q = |step: Step, octave: i8, marks: Vec<Articulation>| {
+        Event::Chord(marked_note(step, octave, quarter, marks))
+    };
+    let pairs: Vec<Event> = PLAYING_MARKS
+        .into_iter()
+        .flat_map(|mark| [q(Step::F, 4, vec![mark]), q(Step::E, 5, vec![mark])])
+        .collect();
+    let mut measures: Vec<Measure> = pairs
+        .chunks(4)
+        .map(|events| treble_measure(TimeSignature::new(4, 4), events.to_vec()))
+        .collect();
+
+    let mut busy = marked_note(Step::G, 4, quarter, vec![A::Harmonic, A::UpBow]);
+    busy.notes[0].fingering = Some(Fingering {
+        text: "2".into(),
+        placement: None,
+    });
+    busy.ornament = Some(Ornament::new(OrnamentKind::Trill));
+    busy.fermata = Some(Fermata {
+        shape: FermataShape::Normal,
+        placement: None,
+    });
+    let mut chord = marked_note(Step::C, 5, quarter, vec![A::Stopped]);
+    chord.notes.push(Note::new(Pitch::new(Step::G, 0, 5)));
+    measures.push(treble_measure(
+        TimeSignature::new(4, 4),
+        vec![
+            Event::Chord(busy),
+            Event::Chord(chord),
+            Event::Rest(Rest::new(Duration::new(quarter))),
+            q(Step::A, 4, vec![A::SnapPizzicato]),
+        ],
+    ));
+    measures.push(treble_measure(
+        TimeSignature::new(4, 4),
+        vec![
+            q(Step::A, 4, Vec::new()),
+            q(Step::E, 5, vec![A::Open]),
+            q(Step::G, 5, vec![A::Harmonic]),
+            q(Step::E, 5, vec![A::TripleTongue]),
+        ],
+    ));
+
+    let voice = |id: u8, step: Step, octave: i8| {
+        let mut voice = Voice::new(id);
+        voice.events = [A::SnapPizzicato, A::DoubleTongue]
+            .into_iter()
+            .map(|mark| {
+                let marks = vec![A::Harmonic, mark];
+                Event::Chord(marked_note(step, octave, NoteValue::Half, marks))
+            })
+            .collect();
+        voice
+    };
+    let mut two_voices = Measure::new(1);
+    two_voices.voices = vec![voice(1, Step::C, 5), voice(2, Step::E, 4)];
+    measures.push(two_voices);
+
+    let triplet: Vec<Event> = [A::Stopped, A::HalfStopped, A::Fingernails]
+        .into_iter()
+        .enumerate()
+        .map(|(index, mark)| {
+            let mut chord = Chord::single(
+                Pitch::new(Step::C, 0, 5),
+                Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2)),
+            );
+            chord.articulations = vec![mark];
+            chord.tuplet_start = index == 0;
+            chord.tuplet_stop = index == 2;
+            chord.tuplet_style.placement = Some(Placement::Above);
+            chord.tuplet_style.bracket = otofu_model::TupletBracket::Shown;
+            Event::Chord(chord)
+        })
+        .collect();
+    let mut last = vec![
+        q(Step::F, 4, vec![A::Spiccato, A::SoftAccent]),
+        q(Step::E, 5, vec![A::Spiccato, A::Tenuto]),
+    ];
+    last.extend(triplet);
+    last.push(q(Step::G, 4, Vec::new()));
+    measures.push(treble_measure(TimeSignature::new(4, 4), last));
+
+    for (number, measure) in measures.iter_mut().enumerate() {
+        measure.number = number as u32 + 1;
+        measure.right_barline = Barline::Regular;
+    }
+    if let Some(measure) = measures.last_mut() {
+        measure.right_barline = Barline::Final;
+    }
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(measures)],
+        ..Score::default()
+    };
+    // The snap pizzicato tied over the barline, then a slur over a harmonic.
+    span(&mut score, SpannerKind::Tie, (0, 7, 0, 3), (0, 8, 0, 0));
+    span(&mut score, SpannerKind::Slur, (0, 8, 0, 1), (0, 8, 0, 3));
+    score
+}
+
+/// One 4/4 bar in the treble clef holding `events`.
+fn playing_bar(events: Vec<Event>) -> Score {
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![treble_measure(TimeSignature::new(4, 4), events)])],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// The mark drawn for entry `index` of a chord's list, which is what a click on
+/// it names.
+fn articulation_mark(staff: &StaffLayout, chord: Id, index: usize) -> &Mark {
+    let source = Source::attached(chord, Attached::Articulation, index);
+    let found: Vec<&Mark> = staff
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.marks)
+        .filter(|mark| mark.source == Some(source))
+        .collect();
+    assert_eq!(found.len(), 1, "entry {index} of chord {}", chord.number());
+    found[0]
+}
+
+#[test]
+fn every_playing_mark_glyph_is_in_the_font() {
+    let font = font_or_skip!();
+    for mark in PLAYING_MARKS {
+        for above in [true, false] {
+            let name = mark.glyph_name(above);
+            assert!(font.glyph_id(name).is_ok(), "{name} is not in the font");
+        }
+    }
+}
+
+#[test]
+fn playing_marks_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("playing_marks", &playing_marks_score(), &font);
+}
+
+#[test]
+fn playing_marks_of_the_head_stand_in_the_spaces() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    // Each of the two stands where the older mark of its kind would.
+    for (mark, like) in [
+        (Articulation::Spiccato, Articulation::Staccatissimo),
+        (Articulation::SoftAccent, Articulation::Accent),
+    ] {
+        for (step, octave) in [(Step::F, 4), (Step::A, 4), (Step::E, 5), (Step::D, 5)] {
+            let drawn = |mark: Articulation| {
+                let score = playing_bar(vec![Event::Chord(marked_note(
+                    step,
+                    octave,
+                    NoteValue::Quarter,
+                    vec![mark],
+                ))]);
+                let layout = engrave(&score, &font, &NominalText, &options());
+                let staff = &layout.pages[0].systems[0].staves[0];
+                let chord = chord_at(&score, 0, 0, 0, 0);
+                let ink = bounds(articulation_mark(staff, chord.id, 0), &metrics);
+                let head = marks_of(staff, MarkRole::Notehead, chord.notes[0].id);
+                let MarkKind::Glyph(drawn) = &articulation_mark(staff, chord.id, 0).kind else {
+                    panic!("expected a glyph mark");
+                };
+                (drawn.position.y, ink, bounds(head[0], &metrics))
+            };
+            let (y, ink, head) = drawn(mark);
+            assert_eq!(y, drawn(like).0, "{mark:?} on {step:?}{octave}");
+            // Away from the stem: below a note under the middle line.
+            if octave == 4 {
+                assert!(ink.top > head.bottom, "{mark:?} on {step:?}{octave}");
+            } else {
+                assert!(ink.bottom < head.top, "{mark:?} on {step:?}{octave}");
+            }
+        }
+    }
+}
+
+#[test]
+fn playing_marks_outside_clear_the_staff_and_a_fingering() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    for mark in outside_playing_marks() {
+        // Stem up, stem down, and each again with a finger number.
+        let events = [
+            (Step::F, 4, false),
+            (Step::E, 5, false),
+            (Step::F, 4, true),
+            (Step::E, 5, true),
+        ]
+        .map(|(step, octave, fingered)| {
+            let mut chord = marked_note(step, octave, NoteValue::Quarter, vec![mark]);
+            if fingered {
+                chord.notes[0].fingering = Some(Fingering {
+                    text: "2".into(),
+                    placement: None,
+                });
+            }
+            Event::Chord(chord)
+        });
+        let score = playing_bar(events.to_vec());
+        let layout = engrave(&score, &font, &NominalText, &options());
+        let page = &layout.pages[0];
+        let staff = &page.systems[0].staves[0];
+        let picks = targets(page, &metrics);
+        for event in 0..4 {
+            let chord = chord_at(&score, 0, 0, 0, event);
+            let ink = bounds(articulation_mark(staff, chord.id, 0), &metrics);
+            assert!(ink.bottom < staff.top, "{mark:?} on event {event}");
+            // A click on it picks the mark itself.
+            let centre = Point::new((ink.left + ink.right) * 0.5, (ink.top + ink.bottom) * 0.5);
+            let picked = at(&picks, centre).map(|target| target.source);
+            assert_eq!(
+                picked,
+                Some(Source::attached(chord.id, Attached::Articulation, 0)),
+                "{mark:?} on event {event}"
+            );
+            if event >= 2 {
+                let finger = marks_of(staff, MarkRole::Fingering, chord.notes[0].id);
+                let (finger_top, _) = glyph_ink(&metrics, finger[0]);
+                assert!(
+                    (ink.bottom - (finger_top - 0.5)).abs() < 1e-3,
+                    "{mark:?} starts {} over the number",
+                    finger_top - ink.bottom
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn playing_marks_in_a_lower_voice_go_below() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    for mark in outside_playing_marks() {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        measure.voices = [(1, Step::C, 5), (2, Step::E, 4)]
+            .map(|(id, step, octave)| {
+                let mut voice = Voice::new(id);
+                let marks = vec![mark, Articulation::UpBow];
+                voice.events = vec![Event::Chord(marked_note(
+                    step,
+                    octave,
+                    NoteValue::Whole,
+                    marks,
+                ))];
+                voice
+            })
+            .into();
+        let mut score = Score {
+            info: ScoreInfo::default(),
+            parts: vec![part(vec![measure])],
+            ..Score::default()
+        };
+        score.assign_ids();
+        let layout = engrave(&score, &font, &NominalText, &options());
+        let staff = &layout.pages[0].systems[0].staves[0];
+
+        for (voice, above) in [(0, true), (1, false)] {
+            let chord = chord_at(&score, 0, 0, voice, 0);
+            let drawn = articulation_mark(staff, chord.id, 0);
+            assert_eq!(glyph_name(drawn), mark.glyph_name(above));
+            let inner = bounds(drawn, &metrics);
+            let outer = bounds(articulation_mark(staff, chord.id, 1), &metrics);
+            // The first of the list stands nearest the note on either side.
+            if above {
+                assert!(inner.bottom < staff.top, "{mark:?}");
+                assert!(outer.bottom < inner.top, "{mark:?}");
+            } else {
+                assert!(inner.top > staff.top + 4.0, "{mark:?}");
+                assert!(outer.top > inner.bottom, "{mark:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn playing_marks_stand_under_a_trill_and_a_fermata() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    for mark in outside_playing_marks() {
+        let mut chord = marked_note(
+            Step::G,
+            4,
+            NoteValue::Quarter,
+            vec![mark, Articulation::UpBow],
+        );
+        chord.notes[0].fingering = Some(Fingering {
+            text: "2".into(),
+            placement: None,
+        });
+        chord.ornament = Some(Ornament::new(OrnamentKind::Trill));
+        chord.fermata = Some(Fermata {
+            shape: FermataShape::Normal,
+            placement: None,
+        });
+        let score = playing_bar(vec![Event::Chord(chord)]);
+        let layout = engrave(&score, &font, &NominalText, &options());
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let chord = chord_at(&score, 0, 0, 0, 0);
+        let ink = |mark: &Mark| bounds(mark, &metrics);
+        let outwards = [
+            ink(marks_of(staff, MarkRole::Fingering, chord.notes[0].id)[0]),
+            ink(articulation_mark(staff, chord.id, 0)),
+            ink(articulation_mark(staff, chord.id, 1)),
+            ink(marks_of(staff, MarkRole::Ornament, chord.id)[0]),
+            ink(marks_of(staff, MarkRole::Fermata, chord.id)[0]),
+        ];
+        for pair in outwards.windows(2) {
+            assert!(pair[1].bottom < pair[0].top, "{mark:?}: {pair:?}");
+        }
+    }
+}
+
+#[test]
+fn playing_marks_stay_under_a_slur() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    // Slurred from the first note to the last, over stems down (the slur
+    // starts at the heads) and stems up (at the stems' tips).
+    let slurred = |octave: i8, marks: &[Articulation]| {
+        let events = [Step::E, Step::F, Step::G, Step::E]
+            .map(|step| {
+                Event::Chord(marked_note(
+                    step,
+                    octave,
+                    NoteValue::Quarter,
+                    marks.to_vec(),
+                ))
+            })
+            .to_vec();
+        let mut score = playing_bar(events);
+        span(&mut score, SpannerKind::Slur, (0, 0, 0, 0), (0, 0, 0, 3));
+        for event in &mut score.parts[0].staves[0].measures[0].voices[0].events {
+            let Event::Chord(chord) = event else {
+                unreachable!()
+            };
+            chord.stem = if octave == 5 {
+                StemDirection::Down
+            } else {
+                StemDirection::Up
+            };
+        }
+        for spanner in &mut score.parts[0].spanners {
+            spanner.placement = Some(Placement::Above);
+        }
+        score
+    };
+    for octave in [4, 5] {
+        for mark in outside_playing_marks() {
+            let score = slurred(octave, &[mark]);
+            let layout = engrave(&score, &font, &NominalText, &options());
+            let staff = &layout.pages[0].systems[0].staves[0];
+            let points = slur_points(staff);
+            assert!(!points.is_empty());
+            for event in 0..4 {
+                let chord = chord_at(&score, 0, 0, 0, event);
+                let ink = bounds(articulation_mark(staff, chord.id, 0), &metrics);
+                for point in &points {
+                    assert!(
+                        !(ink.left..=ink.right).contains(&point.x) || point.y < ink.top,
+                        "{mark:?} at octave {octave}, event {event}: {point:?} in {ink:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Bowings alone move no end of a slur, so that scores already set stay as
+    // they were.
+    let ends = |marks: &[Articulation]| {
+        let layout = engrave(&slurred(5, marks), &font, &NominalText, &options());
+        let points = slur_points(&layout.pages[0].systems[0].staves[0]);
+        (points.first().copied(), points.last().copied())
+    };
+    assert_eq!(ends(&[Articulation::UpBow]), ends(&[]));
+}
+
+#[test]
+fn playing_marks_leave_room_after_a_spiccato() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    for next in [
+        Articulation::SoftAccent,
+        Articulation::Accent,
+        Articulation::Tenuto,
+    ] {
+        for (step, octave) in [(Step::F, 4), (Step::G, 4), (Step::E, 5), (Step::D, 5)] {
+            let score = playing_bar(vec![Event::Chord(marked_note(
+                step,
+                octave,
+                NoteValue::Quarter,
+                vec![Articulation::Spiccato, next],
+            ))]);
+            let layout = engrave(&score, &font, &NominalText, &options());
+            let staff = &layout.pages[0].systems[0].staves[0];
+            let chord = chord_at(&score, 0, 0, 0, 0);
+            let stroke = bounds(articulation_mark(staff, chord.id, 0), &metrics);
+            let other = bounds(articulation_mark(staff, chord.id, 1), &metrics);
+            assert!(
+                !touching(stroke, other),
+                "{next:?} on {step:?}{octave}: {stroke:?} and {other:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn playing_marks_are_passed_by_a_tuplet() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    for mark in outside_playing_marks() {
+        // A bracket on the side of the stems, with a trill over one mark and a
+        // bowing on the neighbour.
+        let mut score = tuplet_score();
+        let voice = &mut score.parts[0].staves[0].measures[0].voices[0];
+        for (index, event) in voice.events.iter_mut().enumerate() {
+            let Event::Chord(chord) = event else {
+                unreachable!()
+            };
+            chord.articulations = vec![if index % 3 == 2 {
+                Articulation::UpBow
+            } else {
+                mark
+            }];
+            chord.stem = StemDirection::Up;
+            chord.tuplet_style.placement = Some(Placement::Above);
+            chord.tuplet_style.bracket = otofu_model::TupletBracket::Shown;
+            if index == 1 {
+                chord.ornament = Some(Ornament::new(OrnamentKind::Trill));
+            }
+        }
+        score.assign_ids();
+        let layout = engrave(&score, &font, &NominalText, &options());
+        let tuplets = inked(&layout, &metrics, MarkRole::Tuplet);
+        let mut signs = inked(&layout, &metrics, MarkRole::Articulation);
+        signs.extend(inked(&layout, &metrics, MarkRole::Ornament));
+        assert_eq!((signs.len(), tuplets.is_empty()), (7, false));
+        for (_, tuplet) in &tuplets {
+            for (_, sign) in &signs {
+                assert!(
+                    !touching(*tuplet, *sign),
+                    "{mark:?}: {tuplet:?} and {sign:?}"
+                );
+            }
+        }
+    }
+}
+
 /// Two bars of quarter notes holding two overlapping line brackets: number 1
 /// above the staff, turned down at both ends, from the first note to the
 /// third of bar two; number 2 below it, turned up where it opens and plain

@@ -1,0 +1,197 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=14.271 right=111.429
+    staff part=0 index=0 top=12.049
+      line StaffLine x1=14.271 y1=12.049 x2=111.429 y2=12.049 w=0.125
+      line StaffLine x1=14.271 y1=13.049 x2=111.429 y2=13.049 w=0.125
+      line StaffLine x1=14.271 y1=14.049 x2=111.429 y2=14.049 w=0.125
+      line StaffLine x1=14.271 y1=15.049 x2=111.429 y2=15.049 w=0.125
+      line StaffLine x1=14.271 y1=16.049 x2=111.429 y2=16.049 w=0.125
+      path Tie fill M110.018,14.549 C110.451,15.299 110.885,15.299 111.318,14.549 C110.885,15.049 110.451,15.049 110.018,14.549 Z
+      measure 1 left=14.271 right=32.597
+        glyph Clef gClef x=15.271 y=15.049 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=13.049 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=15.049 scale=1.000
+        glyph Notehead noteheadBlack x=22.335 y=15.549 scale=1.000
+        glyph Articulation articStaccatissimoStrokeBelow x=22.829 y=16.799 scale=1.000
+        line Stem x1=23.474 y1=15.381 x2=23.474 y2=12.049 w=0.083
+        glyph Notehead noteheadBlack x=24.826 y=12.549 scale=1.000
+        glyph Articulation articStaccatissimoStrokeAbove x=25.320 y=11.299 scale=1.000
+        line Stem x1=24.867 y1=12.717 x2=24.867 y2=16.049 w=0.083
+        glyph Notehead noteheadBlack x=27.316 y=15.549 scale=1.000
+        glyph Articulation articSoftAccentBelow x=26.490 y=16.799 scale=1.000
+        line Stem x1=28.455 y1=15.381 x2=28.455 y2=12.049 w=0.083
+        glyph Notehead noteheadBlack x=29.807 y=12.549 scale=1.000
+        glyph Articulation articSoftAccentAbove x=28.981 y=11.299 scale=1.000
+        line Stem x1=29.848 y1=12.717 x2=29.848 y2=16.049 w=0.083
+        line Barline x1=32.503 y1=12.049 x2=32.503 y2=16.049 w=0.188
+      measure 2 left=32.597 right=43.859
+        glyph Notehead noteheadBlack x=33.597 y=15.549 scale=1.000
+        line Stem x1=34.735 y1=15.381 x2=34.735 y2=12.049 w=0.083
+        glyph Articulation articStressAbove x=33.717 y=11.569 scale=1.000
+        glyph Notehead noteheadBlack x=36.087 y=12.549 scale=1.000
+        line Stem x1=36.129 y1=12.717 x2=36.129 y2=16.049 w=0.083
+        glyph Articulation articStressAbove x=36.207 y=11.569 scale=1.000
+        glyph Notehead noteheadBlack x=38.578 y=15.549 scale=1.000
+        line Stem x1=39.716 y1=15.381 x2=39.716 y2=12.049 w=0.083
+        glyph Articulation articUnstressAbove x=38.404 y=11.549 scale=1.000
+        glyph Notehead noteheadBlack x=41.068 y=12.549 scale=1.000
+        line Stem x1=41.110 y1=12.717 x2=41.110 y2=16.049 w=0.083
+        glyph Articulation articUnstressAbove x=40.894 y=11.549 scale=1.000
+        line Barline x1=43.765 y1=12.049 x2=43.765 y2=16.049 w=0.188
+      measure 3 left=43.859 right=55.120
+        glyph Notehead noteheadBlack x=44.859 y=15.549 scale=1.000
+        line Stem x1=45.997 y1=15.381 x2=45.997 y2=12.049 w=0.083
+        glyph Articulation stringsHarmonic x=45.049 y=11.549 scale=1.000
+        glyph Notehead noteheadBlack x=47.349 y=12.549 scale=1.000
+        line Stem x1=47.391 y1=12.717 x2=47.391 y2=16.049 w=0.083
+        glyph Articulation stringsHarmonic x=47.539 y=11.549 scale=1.000
+        glyph Notehead noteheadBlack x=49.840 y=15.549 scale=1.000
+        line Stem x1=50.978 y1=15.381 x2=50.978 y2=12.049 w=0.083
+        glyph Articulation fingering0 x=49.920 y=11.545 scale=1.000
+        glyph Notehead noteheadBlack x=52.330 y=12.549 scale=1.000
+        line Stem x1=52.372 y1=12.717 x2=52.372 y2=16.049 w=0.083
+        glyph Articulation fingering0 x=52.410 y=11.545 scale=1.000
+        line Barline x1=55.027 y1=12.049 x2=55.027 y2=16.049 w=0.188
+      measure 4 left=55.120 right=66.382
+        glyph Notehead noteheadBlack x=56.120 y=15.549 scale=1.000
+        line Stem x1=57.259 y1=15.381 x2=57.259 y2=12.049 w=0.083
+        glyph Articulation stringsThumbPosition x=56.366 y=11.549 scale=1.000
+        glyph Notehead noteheadBlack x=58.611 y=12.549 scale=1.000
+        line Stem x1=58.652 y1=12.717 x2=58.652 y2=16.049 w=0.083
+        glyph Articulation stringsThumbPosition x=58.857 y=11.549 scale=1.000
+        glyph Notehead noteheadBlack x=61.101 y=15.549 scale=1.000
+        line Stem x1=62.240 y1=15.381 x2=62.240 y2=12.049 w=0.083
+        glyph Articulation pluckedSnapPizzicatoAbove x=61.291 y=11.549 scale=1.000
+        glyph Notehead noteheadBlack x=63.592 y=12.549 scale=1.000
+        line Stem x1=63.633 y1=12.717 x2=63.633 y2=16.049 w=0.083
+        glyph Articulation pluckedSnapPizzicatoAbove x=63.782 y=11.549 scale=1.000
+        line Barline x1=66.288 y1=12.049 x2=66.288 y2=16.049 w=0.188
+      measure 5 left=66.382 right=77.644
+        glyph Notehead noteheadBlack x=67.382 y=15.549 scale=1.000
+        line Stem x1=68.520 y1=15.381 x2=68.520 y2=12.049 w=0.083
+        glyph Articulation pluckedWithFingernails x=67.176 y=11.545 scale=1.000
+        glyph Notehead noteheadBlack x=69.872 y=12.549 scale=1.000
+        line Stem x1=69.914 y1=12.717 x2=69.914 y2=16.049 w=0.083
+        glyph Articulation pluckedWithFingernails x=69.666 y=11.545 scale=1.000
+        glyph Notehead noteheadBlack x=72.363 y=15.549 scale=1.000
+        line Stem x1=73.501 y1=15.381 x2=73.501 y2=12.049 w=0.083
+        glyph Articulation brassMuteClosed x=72.409 y=11.549 scale=1.000
+        glyph Notehead noteheadBlack x=74.853 y=12.549 scale=1.000
+        line Stem x1=74.895 y1=12.717 x2=74.895 y2=16.049 w=0.083
+        glyph Articulation brassMuteClosed x=74.899 y=11.549 scale=1.000
+        line Barline x1=77.550 y1=12.049 x2=77.550 y2=16.049 w=0.188
+      measure 6 left=77.644 right=88.905
+        glyph Notehead noteheadBlack x=78.644 y=15.549 scale=1.000
+        line Stem x1=79.782 y1=15.381 x2=79.782 y2=12.049 w=0.083
+        glyph Articulation pictHalfOpen2 x=78.660 y=11.305 scale=1.000
+        glyph Notehead noteheadBlack x=81.134 y=12.549 scale=1.000
+        line Stem x1=81.176 y1=12.717 x2=81.176 y2=16.049 w=0.083
+        glyph Articulation pictHalfOpen2 x=81.150 y=11.305 scale=1.000
+        glyph Notehead noteheadBlack x=83.624 y=15.549 scale=1.000
+        line Stem x1=84.763 y1=15.381 x2=84.763 y2=12.049 w=0.083
+        glyph Articulation brassMuteOpen x=83.604 y=11.549 scale=1.000
+        glyph Notehead noteheadBlack x=86.115 y=12.549 scale=1.000
+        line Stem x1=86.157 y1=12.717 x2=86.157 y2=16.049 w=0.083
+        glyph Articulation brassMuteOpen x=86.095 y=11.549 scale=1.000
+        line Barline x1=88.812 y1=12.049 x2=88.812 y2=16.049 w=0.188
+      measure 7 left=88.905 right=100.167
+        glyph Notehead noteheadBlack x=89.905 y=15.549 scale=1.000
+        line Stem x1=91.044 y1=15.381 x2=91.044 y2=12.049 w=0.083
+        glyph Articulation doubleTongueAbove x=89.605 y=11.549 scale=1.000
+        glyph Notehead noteheadBlack x=92.396 y=12.549 scale=1.000
+        line Stem x1=92.437 y1=12.717 x2=92.437 y2=16.049 w=0.083
+        glyph Articulation doubleTongueAbove x=92.096 y=11.549 scale=1.000
+        glyph Notehead noteheadBlack x=94.886 y=15.549 scale=1.000
+        line Stem x1=96.024 y1=15.381 x2=96.024 y2=12.049 w=0.083
+        glyph Articulation tripleTongueAbove x=94.326 y=11.549 scale=1.000
+        glyph Notehead noteheadBlack x=97.377 y=12.549 scale=1.000
+        line Stem x1=97.418 y1=12.717 x2=97.418 y2=16.049 w=0.083
+        glyph Articulation tripleTongueAbove x=96.817 y=11.549 scale=1.000
+        line Barline x1=100.073 y1=12.049 x2=100.073 y2=16.049 w=0.188
+      measure 8 left=100.167 right=111.429
+        glyph Notehead noteheadBlack x=101.167 y=15.049 scale=1.000
+        line Stem x1=102.305 y1=14.881 x2=102.305 y2=11.549 w=0.083
+        glyph Fingering fingering2 x=101.273 y=11.287 scale=1.000
+        glyph Articulation stringsHarmonic x=101.357 y=9.775 scale=1.000
+        glyph Articulation stringsUpBow x=101.257 y=8.479 scale=1.000
+        glyph Ornament ornamentTrill x=100.715 y=5.959 scale=1.000
+        glyph Fermata fermataAbove x=100.547 y=3.887 scale=1.000
+        glyph Notehead noteheadBlack x=103.657 y=13.549 scale=1.000
+        glyph Notehead noteheadBlack x=103.657 y=11.549 scale=1.000
+        line Stem x1=103.699 y1=11.717 x2=103.699 y2=17.049 w=0.083
+        glyph Articulation brassMuteClosed x=103.703 y=10.549 scale=1.000
+        glyph Rest restQuarter x=106.148 y=14.049 scale=1.000
+        glyph Notehead noteheadBlack x=108.638 y=14.549 scale=1.000
+        line Stem x1=109.777 y1=14.381 x2=109.777 y2=11.049 w=0.083
+        glyph Articulation pluckedSnapPizzicatoAbove x=108.828 y=10.549 scale=1.000
+        line Barline x1=111.335 y1=12.049 x2=111.335 y2=16.049 w=0.188
+  system 1 left=8.571 right=111.429
+    text MeasureNumber "9" x=10.671 y=27.149 size=1.700 align=Start
+    staff part=0 index=0 top=29.049
+      line StaffLine x1=8.571 y1=29.049 x2=111.429 y2=29.049 w=0.125
+      line StaffLine x1=8.571 y1=30.049 x2=111.429 y2=30.049 w=0.125
+      line StaffLine x1=8.571 y1=31.049 x2=111.429 y2=31.049 w=0.125
+      line StaffLine x1=8.571 y1=32.049 x2=111.429 y2=32.049 w=0.125
+      line StaffLine x1=8.571 y1=33.049 x2=111.429 y2=33.049 w=0.125
+      path Tie fill M12.255,31.549 C12.689,32.299 13.122,32.299 13.555,31.549 C13.122,32.049 12.689,32.049 12.255,31.549 Z
+      path Slur fill M22.423,26.833 C27.808,24.247 33.193,24.507 38.579,27.093 C33.193,24.757 27.808,24.497 22.423,26.833 Z
+      measure 9 left=8.571 right=46.366
+        glyph Clef gClef x=9.571 y=32.049 scale=1.000
+        glyph Notehead noteheadBlack x=13.755 y=31.549 scale=1.000
+        line Stem x1=14.894 y1=31.381 x2=14.894 y2=28.049 w=0.083
+        glyph Notehead noteheadBlack x=21.833 y=29.549 scale=1.000
+        line Stem x1=21.875 y1=29.717 x2=21.875 y2=33.049 w=0.083
+        glyph Articulation brassMuteOpen x=21.813 y=28.549 scale=1.000
+        glyph Notehead noteheadBlack x=29.911 y=28.549 scale=1.000
+        line Stem x1=29.952 y1=28.717 x2=29.952 y2=32.049 w=0.083
+        glyph Articulation stringsHarmonic x=30.101 y=27.549 scale=1.000
+        glyph Notehead noteheadBlack x=37.989 y=29.549 scale=1.000
+        line Stem x1=38.030 y1=29.717 x2=38.030 y2=33.049 w=0.083
+        glyph Articulation tripleTongueAbove x=37.429 y=28.549 scale=1.000
+        line Barline x1=46.272 y1=29.049 x2=46.272 y2=33.049 w=0.188
+      measure 10 left=46.366 right=73.804
+        glyph Notehead noteheadHalf x=47.366 y=30.549 scale=1.000
+        line Stem x1=48.505 y1=30.381 x2=48.505 y2=27.049 w=0.083
+        glyph Articulation stringsHarmonic x=47.556 y=26.549 scale=1.000
+        glyph Articulation pluckedSnapPizzicatoAbove x=47.556 y=25.249 scale=1.000
+        glyph Notehead noteheadHalf x=60.435 y=30.549 scale=1.000
+        line Stem x1=61.573 y1=30.381 x2=61.573 y2=27.049 w=0.083
+        glyph Articulation stringsHarmonic x=60.625 y=26.549 scale=1.000
+        glyph Articulation doubleTongueAbove x=60.135 y=25.249 scale=1.000
+        glyph Notehead noteheadHalf x=47.366 y=33.049 scale=1.000
+        line Stem x1=47.408 y1=33.217 x2=47.408 y2=36.549 w=0.083
+        glyph Articulation stringsHarmonic x=47.556 y=37.849 scale=1.000
+        glyph Articulation pluckedSnapPizzicatoBelow x=47.556 y=39.549 scale=1.000
+        glyph Notehead noteheadHalf x=60.435 y=33.049 scale=1.000
+        line Stem x1=60.477 y1=33.217 x2=60.477 y2=36.549 w=0.083
+        glyph Articulation stringsHarmonic x=60.625 y=37.849 scale=1.000
+        glyph Articulation doubleTongueBelow x=60.135 y=39.305 scale=1.000
+        line Barline x1=73.710 y1=29.049 x2=73.710 y2=33.049 w=0.188
+      measure 11 left=73.804 right=111.429
+        glyph Notehead noteheadBlack x=74.804 y=32.549 scale=1.000
+        glyph Articulation articStaccatissimoStrokeBelow x=75.298 y=33.799 scale=1.000
+        glyph Articulation articSoftAccentBelow x=73.978 y=35.799 scale=1.000
+        line Stem x1=75.942 y1=32.381 x2=75.942 y2=29.049 w=0.083
+        glyph Notehead noteheadBlack x=82.882 y=29.549 scale=1.000
+        glyph Articulation articStaccatissimoStrokeAbove x=83.376 y=28.299 scale=1.000
+        glyph Articulation articTenutoAbove x=82.796 y=26.299 scale=1.000
+        line Stem x1=82.923 y1=29.717 x2=82.923 y2=33.049 w=0.083
+        glyph Notehead noteheadBlack x=90.959 y=30.549 scale=1.000
+        line Stem x1=91.001 y1=30.717 x2=91.001 y2=34.049 w=0.083
+        glyph Articulation brassMuteClosed x=91.005 y=28.549 scale=1.000
+        glyph Notehead noteheadBlack x=94.727 y=30.549 scale=1.000
+        line Stem x1=94.769 y1=30.717 x2=94.769 y2=34.049 w=0.083
+        glyph Articulation pictHalfOpen2 x=94.743 y=28.305 scale=1.000
+        glyph Notehead noteheadBlack x=98.495 y=30.549 scale=1.000
+        line Stem x1=98.537 y1=30.717 x2=98.537 y2=34.049 w=0.083
+        glyph Articulation pluckedWithFingernails x=98.289 y=28.545 scale=1.000
+        glyph Notehead noteheadBlack x=102.263 y=32.049 scale=1.000
+        line Stem x1=103.402 y1=31.881 x2=103.402 y2=28.549 w=0.083
+        path Beam fill M90.959,34.049 L98.579,34.049 L98.579,33.549 L90.959,33.549 Z
+        glyph Tuplet tuplet3 x=94.875 y=26.356 scale=0.748
+        line Tuplet x1=90.959 y1=26.545 x2=90.959 y2=25.795 w=0.160
+        line Tuplet x1=90.959 y1=25.795 x2=94.475 y2=25.795 w=0.160
+        line Tuplet x1=96.160 y1=25.795 x2=99.675 y2=25.795 w=0.160
+        line Tuplet x1=99.675 y1=25.795 x2=99.675 y2=26.545 w=0.160
+        line Barline x1=110.435 y1=29.049 x2=110.435 y2=33.049 w=0.188
+        line Barline x1=111.179 y1=29.049 x2=111.179 y2=33.049 w=0.500

@@ -38,7 +38,8 @@ What the engraver draws today.
 
 ## Markings
 
-- Articulations, fermatas, arpeggios, tremolos (single and two-note)
+- Articulations, spiccato and soft accent among them, fermatas, arpeggios,
+  tremolos (single and two-note)
 - Trills with wavy lines, mordents and turns with their accidentals
 - Dynamics, hairpins, written instructions, placed in one row per side of a
   staff (between the hands on a grand staff, where the dynamics and hairpins
@@ -53,7 +54,10 @@ What the engraver draws today.
   bar before, no further than where the line's music starts
 - Pedal marks: bracket with retake notches, or the word and release sign
 - Octave lines
-- Fingering, bowing marks
+- Fingering, bowing marks, and other players' signs above the staff (below it in
+  a lower voice): harmonic, open string, thumb position, snap pizzicato,
+  fingernails, stopped, half-stopped, open, double and triple tongue, and stress
+  and unstress
 - Breath marks and caesuras
 - Glissandos and slides, straight, wavy, dashed or dotted, also between two staves
   of a part and over a system break

@@ -8873,6 +8873,7 @@ fn emit_system(
     let mut cross_staff_tuplets: FxHashSet<Id> = FxHashSet::default();
     let mut grace_slurs: FxHashSet<Id> = FxHashSet::default();
     let mut tuplet_sides: Vec<Vec<(Id, bool)>> = Vec::new();
+    let mut marked: FxHashSet<Id> = FxHashSet::default();
     // Held until every staff's shifted marks have moved, so the lyrics' own
     // measure of the staff's ink is taken after a shifted chord has left (or
     // arrived), not before.
@@ -9037,6 +9038,7 @@ fn emit_system(
         cross_staff_tuplets.extend(std::mem::take(&mut spans.cross_staff_tuplets));
         grace_slurs.extend(std::mem::take(&mut spans.grace_slurs));
         tuplet_sides.push(std::mem::take(&mut spans.tuplet_sides));
+        marked.extend(std::mem::take(&mut spans.marked));
         octaves_by_staff.push(std::mem::take(&mut spans.octaves));
         trills_by_staff.push(std::mem::take(&mut spans.trills));
         ornament_sites.append(&mut spans.ornaments);
@@ -9156,7 +9158,14 @@ fn emit_system(
     };
     // Now, so that the lyrics, the octave lines and the rows below all measure
     // these marks where they end up.
-    clear_tuplets(&mut system, metrics, &early_curves, &tuplet_sides, &cross);
+    clear_tuplets(
+        &mut system,
+        metrics,
+        &early_curves,
+        &tuplet_sides,
+        &cross,
+        &marked,
+    );
     clear_ornaments_of_curves(
         &mut system,
         metrics,
@@ -11581,7 +11590,7 @@ fn emit_measure(
                                     .map_or(key, |target| staves[target])
                                     .staff
                                     > 0,
-                                bowing_below: rank > 0 && voice_count > 1,
+                                technical_below: rank > 0 && voice_count > 1,
                                 ornament_above: chord
                                     .ornament
                                     .and_then(|ornament| ornament.placement)
@@ -12446,9 +12455,9 @@ struct ChordPlacement<'a> {
     /// where a fingering with no side of its own goes below the notes.
     lower_staff: bool,
     /// Whether the chord is in a lower voice of a staff that holds more than
-    /// one, where its bowing, and a fingering with no side of its own, go
-    /// below the notes.
-    bowing_below: bool,
+    /// one, where its marks outside the staff, and a fingering with no side of
+    /// its own, go below the notes.
+    technical_below: bool,
     /// The side of the chord's ornament: the score's, or else the engraver's
     /// (see [`ornament_goes_below`]).
     ornament_above: bool,
@@ -12683,6 +12692,7 @@ fn emit_chord(
         !curve_below,
     );
 
+    let first_slur = curves.spans.slurs.len();
     for (spanner, placement, starts) in curves.ends.touching(chord.id, SpannerKind::Slur) {
         curves.spans.slurs.push(SlurAnchor {
             spanner,
@@ -12695,7 +12705,15 @@ fn emit_chord(
             bottom: staff_top + staffpos::offset(lowest) + 0.5,
             stem_up,
             stem_tip,
+            marks_reach: (f32::MAX, f32::MIN),
         });
+    }
+    let makes_way = chord
+        .articulations
+        .iter()
+        .any(|&mark| curves_make_way_for(mark));
+    if makes_way {
+        curves.spans.marked.push(chord.id);
     }
 
     for (spanner, octaves, starts) in curves.ends.touching_octave(chord.id) {
@@ -12882,22 +12900,23 @@ fn emit_chord(
             stem_up,
             None,
         );
-        let (ink, _) = with_reach(
+        let technical = emit_technical(
+            marks,
+            metrics,
+            chord,
+            centre,
+            staff_top,
             ink,
-            emit_bowing(
-                marks,
-                metrics,
-                chord,
-                centre,
-                staff_top,
-                ink,
-                stem_up,
-                None,
-                placement.bowing_below,
-            ),
             stem_up,
             None,
+            placement.technical_below,
         );
+        if makes_way {
+            for anchor in &mut curves.spans.slurs[first_slur..] {
+                anchor.marks_reach = technical;
+            }
+        }
+        let (ink, _) = with_reach(ink, technical, stem_up, None);
         let ornament_ink = emit_ornament(
             marks,
             metrics,
@@ -12986,22 +13005,23 @@ fn emit_chord(
         stem_up,
         clear_tip,
     );
-    let (ink, clear_tip) = with_reach(
+    let technical = emit_technical(
+        marks,
+        metrics,
+        chord,
+        centre,
+        staff_top,
         ink,
-        emit_bowing(
-            marks,
-            metrics,
-            chord,
-            centre,
-            staff_top,
-            ink,
-            stem_up,
-            clear_tip,
-            placement.bowing_below,
-        ),
         stem_up,
         clear_tip,
+        placement.technical_below,
     );
+    if makes_way {
+        for anchor in &mut curves.spans.slurs[first_slur..] {
+            anchor.marks_reach = technical;
+        }
+    }
+    let (ink, clear_tip) = with_reach(ink, technical, stem_up, clear_tip);
     let ornament_ink = emit_ornament(
         marks,
         metrics,
@@ -13723,6 +13743,11 @@ fn emit_articulations(
                 rotation: 0,
             });
         position += 2 * step;
+        // The stroke is taller than a space, so whatever came next would sit
+        // on its end; a space is left out to keep the stack in the spaces.
+        if *articulation == Articulation::Spiccato {
+            position += 2 * step;
+        }
     }
     (top, bottom)
 }
@@ -13850,14 +13875,14 @@ fn emit_fingerings(
 ) -> (f32, f32) {
     let ChordPlacement {
         lower_staff,
-        bowing_below,
+        technical_below,
         voice_index,
         other_ink,
         ..
     } = *placement;
-    // A lower voice keeps its own digits below, like its bowing, rather than
+    // A lower voice keeps its own digits below, like its bowings, rather than
     // past the upper voice's stems and beams.
-    let default_below = lower_staff || bowing_below;
+    let default_below = lower_staff || technical_below;
     let mut reach = (f32::MAX, f32::MIN);
     for above in [true, false] {
         let mut stack: Vec<(i32, &Note, &Fingering)> = chord
@@ -13951,7 +13976,8 @@ fn emit_fingerings(
 }
 
 /// `ink` widened by the reach of what was drawn outside it (fingerings,
-/// bowing), which the marks stacked further out have to clear as well.
+/// bowings and the like), which the marks stacked further out have to clear as
+/// well.
 ///
 /// Also the beam those marks still have to clear: none once `reach` lies on
 /// the beamed side, because whatever drew it already stood clear of the beam's
@@ -13975,20 +14001,30 @@ fn with_reach(
     )
 }
 
+/// Whether a slur's end and a tuplet make way for the mark: every mark outside
+/// the staff but a bowing. Bowings alone are left where curves and tuplets have
+/// always met them, so that scores already set do not move.
+fn curves_make_way_for(mark: Articulation) -> bool {
+    mark.stands_outside_staff() && !matches!(mark, Articulation::UpBow | Articulation::DownBow)
+}
+
 /// Gap between the chord's outer ink, fingerings included, and a mark that
 /// stands outside the staff.
-const BOWING_GAP: f32 = 0.5;
+const TECHNICAL_GAP: f32 = 0.5;
 
-/// Draws the marks of a chord that stand outside the staff, bowings among
-/// them, returning their vertical reach in the shape [`emit_articulations`]
-/// does.
+/// Draws the marks of a chord that stand outside the staff, returning their
+/// vertical reach in the shape [`emit_articulations`] does: the signs for a
+/// string, wind or percussion player, and stress and unstress, which are set
+/// the same way (see [`Articulation::stands_outside_staff`]).
 ///
 /// They are the player's own layer over the staff, so they stand outside the
-/// notes and their fingerings, never between them. `below` is set for a lower
-/// voice of a shared staff, whose marks would otherwise collide with the upper
-/// voice's.
+/// notes and their fingerings, never between them, one over another in the
+/// order of the list. They go above whichever way the stem points. `below` is
+/// set for a lower voice of a shared staff, whose marks would otherwise
+/// collide with the upper voice's; a sign drawn differently below the staff
+/// takes that shape there, and the rest stay upright.
 #[allow(clippy::too_many_arguments)]
-fn emit_bowing(
+fn emit_technical(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
     chord: &Chord,
@@ -14007,7 +14043,7 @@ fn emit_bowing(
             continue;
         }
         let glyph = articulation.glyph_name(above);
-        let (y, (top, bottom)) = place_outside(metrics, glyph, 1.0, above, limit, BOWING_GAP);
+        let (y, (top, bottom)) = place_outside(metrics, glyph, 1.0, above, limit, TECHNICAL_GAP);
         marks
             .on(Source::attached(chord.id, Attached::Articulation, index))
             .push(GlyphMark {
@@ -14880,6 +14916,11 @@ struct SlurAnchor {
     /// the stem side hangs from here instead of from the notehead, which is
     /// what keeps it from cutting across the stem.
     stem_tip: Option<Point>,
+    /// The vertical reach of the chord's marks outside the staff that the
+    /// slur ends beyond (see [`curves_make_way_for`]), bowings stacked with
+    /// them included; `(f32::MAX, f32::MIN)` where it has none. The marks of
+    /// an end note are too near the end for the arch to clear.
+    marks_reach: (f32, f32),
 }
 
 /// One end of an octave line, remembered while the measures are laid out.
@@ -15094,6 +15135,9 @@ struct Spans {
     grace_slurs: Vec<Id>,
     /// The first event of every drawn tuplet, and whether it went above.
     tuplet_sides: Vec<(Id, bool)>,
+    /// Every chord with a mark that a tuplet makes way for (see
+    /// [`curves_make_way_for`]).
+    marked: Vec<Id>,
     octaves: Vec<OctaveAnchor>,
     trills: Vec<TrillAnchor>,
     ornaments: Vec<OrnamentSite>,
@@ -20580,7 +20624,8 @@ const SLUR_END_REACH: f32 = 1.0;
 /// the tuplet's own side, as Finale does. The curve keeps the shape it took
 /// against the notes; a curve passing clear of a tuplet, over or under it,
 /// leaves it where it is. A finger number is passed the same way, since it
-/// belongs by its note.
+/// belongs by its note, and so are the signs over the chords of `marked` (see
+/// [`curves_make_way_for`]).
 ///
 /// A tuplet set against a cross-staff beam is left alone: where it lies
 /// depends on the gap, and the curves are drawn against this staff only.
@@ -20590,6 +20635,7 @@ fn clear_tuplets(
     curves: &[Vec<Mark>],
     sides: &[Vec<(Id, bool)>],
     cross: &CrossStaff,
+    marked: &FxHashSet<Id>,
 ) {
     for ((staff, curves), sides) in system.staves.iter_mut().zip(curves).zip(sides) {
         // The small slurs of graces stand among the measures' marks, as the
@@ -20625,7 +20671,27 @@ fn clear_tuplets(
             .filter(|mark| mark.role() == MarkRole::Fingering)
             .map(|mark| hit::bounds(mark, metrics))
             .collect();
-        if paths.is_empty() && fingerings.is_empty() {
+        // Everything stacked by a note, and whether its chord is in
+        // `marked`: passing one sign can carry a tuplet into the next, a
+        // neighbour's bowing or the trill over it.
+        let signs: Vec<(Rect, bool)> = staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .filter(|mark| {
+                matches!(
+                    mark.role(),
+                    MarkRole::Articulation | MarkRole::Ornament | MarkRole::Fermata
+                )
+            })
+            .map(|mark| {
+                let new = mark
+                    .source
+                    .is_some_and(|source| marked.contains(&source.id));
+                (hit::bounds(mark, metrics), new)
+            })
+            .collect();
+        if paths.is_empty() && fingerings.is_empty() && !signs.iter().any(|&(_, new)| new) {
             continue;
         }
         for &(id, above) in sides {
@@ -20641,7 +20707,7 @@ fn clear_tuplets(
                 .collect();
             // Moving past one can land on another; each pass clears at least
             // one, so there are never more passes than things to clear.
-            for _ in 0..=paths.len() + fingerings.len() {
+            for _ in 0..=paths.len() + fingerings.len() + signs.len() {
                 let Some(rect) = tuplet
                     .iter()
                     .map(|mark| hit::bounds(mark, metrics))
@@ -20653,11 +20719,18 @@ fn clear_tuplets(
                 let curves = paths
                     .iter()
                     .filter_map(|path| path_extent_between(path, rect.left, rect.right));
+                let across = |sign: &Rect| sign.left < rect.right && sign.right > rect.left;
                 let digits = fingerings
                     .iter()
-                    .filter(|digit| digit.left < rect.right && digit.right > rect.left)
+                    .filter(|digit| across(digit))
                     .map(|digit| (digit.top, digit.bottom));
-                for (top, bottom) in curves.chain(digits) {
+                // Only a tuplet over a chord of `marked` passes the signs.
+                let passes_signs = signs.iter().any(|(sign, new)| *new && across(sign));
+                let over_notes = signs
+                    .iter()
+                    .filter(|(sign, _)| passes_signs && across(sign))
+                    .map(|(sign, _)| (sign.top, sign.bottom));
+                for (top, bottom) in curves.chain(digits).chain(over_notes) {
                     if top >= rect.bottom || bottom <= rect.top {
                         continue;
                     }
@@ -20952,6 +21025,20 @@ fn slur_below(from: &SlurAnchor, to: Option<&SlurAnchor>) -> bool {
 }
 
 fn slur_end(anchor: &SlurAnchor, below: bool) -> Point {
+    let mut end = slur_end_at_note(anchor, below);
+    // Marks on the other side of the note are already behind the end, so
+    // neither of these moves it for them.
+    let (top, bottom) = anchor.marks_reach;
+    end.y = if below {
+        end.y.max(bottom + SLUR_GAP)
+    } else {
+        end.y.min(top - SLUR_GAP)
+    };
+    end
+}
+
+/// Where a slur would end with nothing but the note to clear.
+fn slur_end_at_note(anchor: &SlurAnchor, below: bool) -> Point {
     // On the stem side the slur leaves from the end of the stem; on the
     // notehead side it leaves from the head.
     if let Some(tip) = anchor.stem_tip
@@ -37389,6 +37476,7 @@ mod tests {
             &[vec![slur]],
             &[vec![(id, above)]],
             &cross,
+            &FxHashSet::default(),
         );
         let MarkKind::Glyph(moved) = &system.staves[0].measures[0].marks[0].kind else {
             unreachable!("the digit stays a glyph");
