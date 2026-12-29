@@ -964,6 +964,25 @@ pub fn menu_body(ui: &mut Ui) {
     ui.spacing_mut().item_spacing = vec2(0.0, 1.0);
 }
 
+/// Widens a menu set up by [`menu_body`] where one of `labels`, rows that can
+/// be ticked, would otherwise run under its tick.
+pub fn menu_fit<'a>(ui: &mut Ui, labels: impl Iterator<Item = &'a str>) {
+    // The label's inset, a space, the tick and its inset, as `menu_item` draws.
+    const BESIDE: f32 = 10.0 + 4.0 + 14.0 + 8.0;
+    let colour = ui.visuals().text_color();
+    let widest = labels
+        .map(|label| {
+            let galley = ui
+                .painter()
+                .layout_no_wrap(label.to_owned(), regular(13.0), colour);
+            galley.size().x + BESIDE
+        })
+        .fold(0.0, f32::max);
+    if widest > ui.available_width() {
+        ui.set_width(widest.ceil());
+    }
+}
+
 /// The look of a popup menu egui opens itself, such as a combo box's list.
 pub fn menu_style(style: &mut Style) {
     egui::containers::menu::menu_style(style);

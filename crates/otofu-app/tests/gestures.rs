@@ -426,6 +426,50 @@ fn the_context_menu_offers_only_what_applies() {
 }
 
 #[test]
+fn playing_marks_menu_is_reached_in_a_low_window() {
+    let Some(fonts) = fonts() else { return };
+    for height in [800.0, 480.0] {
+        let mut harness = piano(Theme::Light, &fonts);
+        harness.set_size(vec2(WINDOW.x, height));
+        harness.run();
+        let note = noteheads(&harness.state().editor)[0];
+        right_click_on(&mut harness, &note);
+        let row =
+            |harness: &Harness<'_, App>| menu_item(harness, tr(Msg::CtxMoreArticulations)).rect();
+        // Where the menu is taller than the window, the wheel brings the row
+        // into it.
+        let below = row(&harness).bottom() - height;
+        if below > 0.0 {
+            let over = menu_item(&harness, tr(Msg::CtxDelete)).rect().center();
+            harness.event(Event::PointerMoved(Pos2::new(over.x, height / 2.0)));
+            harness.event(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -below - 40.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            });
+            harness.run();
+        }
+        assert!(row(&harness).bottom() <= height, "{height}");
+        menu_item(&harness, tr(Msg::CtxMoreArticulations)).hover();
+        harness.run();
+        // The first and the last row of the submenu.
+        for msg in [Msg::ArticulationHarmonic, Msg::ArticulationUnstress] {
+            let found = menu_item(&harness, tr(msg)).rect();
+            assert!(
+                found.top() >= 0.0 && found.bottom() <= height,
+                "{height}: {msg:?} at {found:?}"
+            );
+        }
+        menu_item(&harness, tr(Msg::ArticulationUnstress)).click();
+        harness.run();
+        let marked = harness.state().editor.marked().articulations;
+        assert_eq!(marked, [otofu_model::Articulation::Unstress], "{height}");
+    }
+}
+
+#[test]
 fn quarter_menu_picture() {
     let Some(fonts) = fonts() else { return };
     let mut results = SnapshotResults::new();

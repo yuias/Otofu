@@ -416,6 +416,103 @@ fn japanese_quarter_tone_in_the_status_line() {
 }
 
 #[test]
+fn playing_marks_are_named_in_the_japanese_status_line() {
+    use otofu_model::Articulation::{
+        DoubleTongue, Fingernails, HalfStopped, Harmonic, Open, OpenString, SnapPizzicato,
+        SoftAccent, Spiccato, Stopped, Stress, ThumbPosition, TripleTongue, Unstress,
+    };
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut harness = piano(Theme::Light, &fonts);
+    let at = c5(&harness);
+    click(&mut harness, at);
+    let note = harness.state().editor.picks()[0].source.id;
+    let chord = match harness.state().editor.doc().session().read(note) {
+        Some(Reading::Note {
+            chord: Some(chord), ..
+        }) => chord,
+        other => panic!("not a note of a chord: {other:?}"),
+    };
+
+    for mark in [
+        Spiccato,
+        SoftAccent,
+        Stress,
+        Unstress,
+        Harmonic,
+        OpenString,
+        ThumbPosition,
+        SnapPizzicato,
+        Fingernails,
+        Stopped,
+        HalfStopped,
+        Open,
+        DoubleTongue,
+        TripleTongue,
+    ] {
+        let editor = &mut harness.state_mut().editor;
+        let changed = editor
+            .doc_mut()
+            .session_mut()
+            .apply(vec![Command::SetArticulations {
+                chord,
+                articulations: vec![mark],
+            }])
+            .expect("a chord takes marks");
+        editor.settle(&changed);
+        harness.run();
+
+        let editor = &harness.state().editor;
+        let page = editor.page().unwrap();
+        let whole = Rect::new(
+            0.0,
+            0.0,
+            page.size.width_mm / page.staff_space_mm,
+            page.size.height_mm / page.staff_space_mm,
+        );
+        let drawn = editor
+            .doc()
+            .session()
+            .within(0, whole)
+            .into_iter()
+            .find(|target| target.source.id == chord && target.role == MarkRole::Articulation)
+            .expect("the mark is drawn");
+        let at = screen(
+            &harness,
+            (drawn.rect.left + drawn.rect.right) / 2.0,
+            (drawn.rect.top + drawn.rect.bottom) / 2.0,
+        );
+        click(&mut harness, at);
+        let editor = &harness.state().editor;
+        assert_eq!(editor.picks()[0].source, drawn.source, "{mark:?}");
+        let status = editor.status();
+        assert!(
+            status.starts_with("アーティキュレーション — "),
+            "{mark:?}: {status:?}"
+        );
+    }
+}
+
+#[test]
+fn playing_marks_widen_the_submenu_for_a_row_too_long_for_it() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut harness = piano(Theme::Light, &fonts);
+    let at = c5(&harness);
+    right_click(&mut harness, at);
+    harness
+        .get_by_role_and_label(Role::MenuItem, tr(Msg::CtxMoreArticulations))
+        .hover();
+    harness.run();
+    let row = harness
+        .get_by_role_and_label(Role::MenuItem, tr(Msg::ArticulationStopped))
+        .rect();
+    // "ゲシュトップ、左手のピチカート (+)" and its tick do not fit the rows of a
+    // menu of the usual width.
+    assert!(row.width() > style::MENU_WIDTH - 14.0, "{row:?}");
+}
+
+#[test]
 fn japanese_new_score() {
     let _turn = turn();
     let Some(fonts) = fonts() else { return };

@@ -1850,6 +1850,283 @@ fn chord_marks_from_the_menu_are_ticked() {
     assert_eq!(saved(&editor), bare);
 }
 
+/// The marks of More Articulations, in the order of its rows, a rule between
+/// the groups.
+const MORE: [&[(Articulation, Msg)]; 4] = [
+    &[
+        (Articulation::Harmonic, Msg::ArticulationHarmonic),
+        (Articulation::SnapPizzicato, Msg::ArticulationSnapPizzicato),
+        (Articulation::Fingernails, Msg::ArticulationFingernails),
+    ],
+    &[
+        (Articulation::Stopped, Msg::ArticulationStopped),
+        (Articulation::HalfStopped, Msg::ArticulationHalfStopped),
+        (Articulation::Open, Msg::ArticulationOpen),
+    ],
+    &[
+        (Articulation::DoubleTongue, Msg::ArticulationDoubleTongue),
+        (Articulation::TripleTongue, Msg::ArticulationTripleTongue),
+    ],
+    &[
+        (Articulation::Stress, Msg::ArticulationStress),
+        (Articulation::Unstress, Msg::ArticulationUnstress),
+    ],
+];
+
+/// The marks ticked in More Articulations.
+fn more_ticked(editor: &Editor) -> Vec<Articulation> {
+    submenu(editor, Msg::CtxMoreArticulations)
+        .expect("a chord is held")
+        .into_iter()
+        .filter_map(|(action, ticked)| match action {
+            Action::Articulation(mark) => ticked.then_some(mark),
+            other => panic!("{other:?} in More Articulations"),
+        })
+        .collect()
+}
+
+/// The marks of the chord of each note.
+fn marks_of(editor: &Editor, notes: &[Id]) -> Vec<Vec<Articulation>> {
+    let score = editor.doc().session().score();
+    let events = score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .flat_map(|staff| &staff.measures)
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events);
+    notes
+        .iter()
+        .map(|&note| {
+            let chord = chord_of(editor, note);
+            events
+                .clone()
+                .find_map(|event| match event {
+                    Sounding::Chord(found) if found.id == chord => {
+                        Some(found.articulations.clone())
+                    }
+                    _ => None,
+                })
+                .expect("the chord is in the score")
+        })
+        .collect()
+}
+
+#[test]
+fn playing_marks_from_the_menu_are_ticked() {
+    use Articulation::{
+        DoubleTongue, HalfStopped, Harmonic, Open, SnapPizzicato, Stopped, Stress, TripleTongue,
+        Unstress,
+    };
+    let Some(Setup { mut editor, notes }) = setup(&[2.0, 2.0]) else {
+        return;
+    };
+    select(&mut editor, notes[0], false);
+    let bare = saved(&editor);
+    assert!(more_ticked(&editor).is_empty());
+
+    for &(mark, _) in MORE.into_iter().flatten() {
+        let choose = Action::Articulation(mark);
+        assert_eq!(editor.perform(choose), Effect::Redraw, "{mark:?}");
+        assert_eq!(more_ticked(&editor), [mark]);
+        assert_eq!(marks_of(&editor, &notes[..1]), [vec![mark]]);
+        // Chosen again it is taken off.
+        assert_eq!(editor.perform(choose), Effect::Redraw, "{mark:?}");
+        assert!(more_ticked(&editor).is_empty(), "{mark:?}");
+        assert_eq!(saved(&editor), bare, "{mark:?}");
+    }
+
+    // Within a set the newer mark takes the older one's place; one of no set
+    // stands with them all.
+    editor.perform(Action::Articulation(SnapPizzicato));
+    for (first, then) in [
+        (Stopped, HalfStopped),
+        (HalfStopped, Open),
+        (Open, Stopped),
+        (DoubleTongue, TripleTongue),
+        (Stress, Unstress),
+    ] {
+        editor.perform(Action::Articulation(first));
+        editor.perform(Action::Articulation(then));
+        let held = more_ticked(&editor);
+        assert!(held.contains(&then) && !held.contains(&first), "{held:?}");
+        assert!(held.contains(&SnapPizzicato), "{held:?}");
+    }
+
+    // One of two chords having it ticks nothing; choosing gives it to both,
+    // and choosing again takes it from both.
+    select(&mut editor, notes[0], false);
+    editor.perform(Action::Articulation(Harmonic));
+    select(&mut editor, notes[1], true);
+    assert!(more_ticked(&editor).is_empty());
+    editor.perform(Action::Articulation(Harmonic));
+    assert_eq!(more_ticked(&editor), [Harmonic]);
+    assert!(
+        marks_of(&editor, &notes)
+            .iter()
+            .all(|marks| marks.contains(&Harmonic))
+    );
+    editor.perform(Action::Articulation(Harmonic));
+    assert!(more_ticked(&editor).is_empty());
+    assert!(
+        marks_of(&editor, &notes)
+            .iter()
+            .all(|marks| !marks.contains(&Harmonic))
+    );
+}
+
+#[test]
+fn playing_marks_are_offered_for_chords_only() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0, 2.0]) else {
+        return;
+    };
+    let offered = |editor: &Editor| {
+        context(editor).into_iter().find_map(|entry| match entry {
+            Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxMoreArticulations)) => {
+                Some(
+                    menu.entries
+                        .into_iter()
+                        .map(|entry| match entry {
+                            Entry::Item(item) => Some((item.action, item.text)),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            }
+            _ => None,
+        })
+    };
+
+    select(&mut editor, notes[0], false);
+    let rows: Vec<_> = MORE
+        .iter()
+        .map(|group| {
+            group
+                .iter()
+                .map(|&(mark, text)| Some((Action::Articulation(mark), text)))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>()
+        // `None` for a rule.
+        .join(&None);
+    assert_eq!(offered(&editor), Some(rows));
+
+    // An ornament held alone still holds its chord, so both submenus are
+    // offered and a mark chosen goes on that chord.
+    let chord = chord_of(&editor, notes[0]);
+    editor.perform(TRILL);
+    let ornament = drawn_mark(&editor, chord, Attached::Ornament);
+    editor.sweep(ornament.rect, false);
+    assert_eq!(editor.picks().len(), 1);
+    assert_eq!(editor.picks()[0].source, ornament.source);
+    assert_eq!(
+        offered(&editor).is_some(),
+        submenu(&editor, Msg::CtxArticulation).is_some()
+    );
+    editor.perform(Action::Articulation(Articulation::Harmonic));
+    assert_eq!(
+        marks_of(&editor, &notes[..1]),
+        [vec![Articulation::Harmonic]]
+    );
+
+    // A rest.
+    select(&mut editor, notes[1], false);
+    editor.perform(Action::Rest);
+    assert!(!editor.held().rests.is_empty(), "the rest stays held");
+    assert_eq!(offered(&editor), None);
+
+    // A grace note, which needs a note after it in its bar.
+    let Some((mut editor, first, _)) = side_by_side(2.0, 1.0) else {
+        return;
+    };
+    editor.perform(Action::Select);
+    select(&mut editor, first, false);
+    assert_eq!(editor.perform(Action::Grace), Effect::Redraw);
+    assert_eq!(editor.held().graces.len(), 1, "the grace stays held");
+    assert_eq!(offered(&editor), None);
+}
+
+#[test]
+fn playing_marks_are_one_undo_step_for_many_notes() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0, 2.0, 2.0]) else {
+        return;
+    };
+    select(&mut editor, notes[0], false);
+    select(&mut editor, notes[1], true);
+    select(&mut editor, notes[2], true);
+    let bare = saved(&editor);
+
+    let harmonic = Action::Articulation(Articulation::Harmonic);
+    assert_eq!(editor.perform(harmonic), Effect::Redraw);
+    assert_eq!(
+        marks_of(&editor, &notes),
+        vec![vec![Articulation::Harmonic]; 3]
+    );
+    let marked = saved(&editor);
+    editor.perform(Action::Undo);
+    assert_eq!(saved(&editor), bare);
+    editor.perform(Action::Redo);
+    assert_eq!(saved(&editor), marked);
+}
+
+/// The mark of the kind `attached` drawn first on `chord`.
+fn drawn_mark(editor: &Editor, chord: Id, attached: Attached) -> Target {
+    let page = editor.page().unwrap();
+    let whole = Rect::new(
+        0.0,
+        0.0,
+        page.size.width_mm / page.staff_space_mm,
+        page.size.height_mm / page.staff_space_mm,
+    );
+    editor
+        .doc()
+        .session()
+        .within(0, whole)
+        .into_iter()
+        .find(|target| {
+            target.source.id == chord && target.source.attachment() == Some((attached, 0))
+        })
+        .expect("the mark is drawn")
+}
+
+#[test]
+fn playing_marks_without_a_menu_row_are_selected_and_deleted() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    let chord = chord_of(&editor, notes[0]);
+    let bare = saved(&editor);
+    // The status line names a mark by its kind, as it does a staccato.
+    let kind = format!("{} — ", tr(Msg::RoleArticulation));
+    // What only a file or a script can give.
+    for mark in [
+        Articulation::Spiccato,
+        Articulation::SoftAccent,
+        Articulation::ThumbPosition,
+        Articulation::OpenString,
+    ] {
+        let changed = editor
+            .doc_mut()
+            .session_mut()
+            .apply(vec![Command::SetArticulations {
+                chord,
+                articulations: vec![mark],
+            }])
+            .expect("a chord takes marks");
+        editor.settle(&changed);
+
+        let drawn = drawn_mark(&editor, chord, Attached::Articulation);
+        editor.click(centre(drawn.rect), false, false);
+        let [pick] = editor.picks() else {
+            panic!("the mark alone, got {:?}", editor.picks());
+        };
+        assert_eq!(pick.source, drawn.source, "{mark:?}");
+        assert!(editor.status().starts_with(&kind), "{mark:?}");
+        assert_eq!(editor.perform(Action::Delete), Effect::Redraw, "{mark:?}");
+        assert_eq!(saved(&editor), bare, "{mark:?}");
+    }
+}
+
 #[test]
 fn chord_marks_offer_arpeggios_for_chords_only() {
     let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
@@ -1901,8 +2178,8 @@ fn chord_marks_offer_arpeggios_for_chords_only() {
         articulation[articulation.len() - 3..],
         [None, Some(Msg::CtxBreath), Some(Msg::ArticulationCaesura)]
     );
-    // Breath Mark has no row of its own, and the two submenus stand together
-    // before Fermata.
+    // Breath Mark has no row of its own, and the submenus of the marks stand
+    // together before Fermata.
     let titles: Vec<Msg> = context(&editor)
         .into_iter()
         .filter_map(|entry| match entry {
@@ -1914,11 +2191,16 @@ fn chord_marks_offer_arpeggios_for_chords_only() {
             _ => None,
         })
         .skip_while(|&text| text != Msg::CtxArticulation)
-        .take(3)
+        .take(4)
         .collect();
     assert_eq!(
         titles,
-        [Msg::CtxArticulation, Msg::CtxOrnaments, Msg::CtxFermata]
+        [
+            Msg::CtxArticulation,
+            Msg::CtxMoreArticulations,
+            Msg::CtxOrnaments,
+            Msg::CtxFermata
+        ]
     );
 
     add_to_chord(&mut editor, 1.0);

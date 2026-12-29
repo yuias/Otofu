@@ -17,7 +17,9 @@ use crate::{
     playback::Line,
     prefs::Paper,
     scene::{Highlight, PageColours, PageFonts, Scene},
-    style::{self, MenuItem, menu_body, menu_item, menu_separator, page_shadows, palette_of},
+    style::{
+        self, MenuItem, menu_body, menu_fit, menu_item, menu_separator, page_shadows, palette_of,
+    },
     typing::Field,
 };
 
@@ -603,6 +605,13 @@ fn menu_rows(ui: &mut Ui, entries: &[Entry]) -> Option<Action> {
                 let button = menu_item(ui, &row);
                 let chosen = SubMenu::new().show(ui, &button, |ui| {
                     menu_body(ui);
+                    let ticked: Vec<_> = (menu.entries.iter())
+                        .filter_map(|entry| match entry {
+                            Entry::Item(item) if item.checked.is_some() => Some(item.label()),
+                            _ => None,
+                        })
+                        .collect();
+                    menu_fit(ui, ticked.iter().map(AsRef::as_ref));
                     menu_rows(ui, &menu.entries)
                 });
                 asked = chosen.and_then(|shown| shown.inner).or(asked);

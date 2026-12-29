@@ -773,6 +773,43 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                     ])
                     .collect(),
             }));
+            // The rest of the marks of Finale's library, grouped by who reads
+            // them. Apart from Articulation, which everyone uses, so that it
+            // stays short. A mark only a file or a script gives has no row.
+            let more: [&[(Articulation, Msg)]; 4] = [
+                &[
+                    (Articulation::Harmonic, Msg::ArticulationHarmonic),
+                    (Articulation::SnapPizzicato, Msg::ArticulationSnapPizzicato),
+                    (Articulation::Fingernails, Msg::ArticulationFingernails),
+                ],
+                &[
+                    (Articulation::Stopped, Msg::ArticulationStopped),
+                    (Articulation::HalfStopped, Msg::ArticulationHalfStopped),
+                    (Articulation::Open, Msg::ArticulationOpen),
+                ],
+                &[
+                    (Articulation::DoubleTongue, Msg::ArticulationDoubleTongue),
+                    (Articulation::TripleTongue, Msg::ArticulationTripleTongue),
+                ],
+                &[
+                    (Articulation::Stress, Msg::ArticulationStress),
+                    (Articulation::Unstress, Msg::ArticulationUnstress),
+                ],
+            ];
+            let mut entries = Vec::new();
+            for group in more {
+                if !entries.is_empty() {
+                    entries.push(Entry::Separator);
+                }
+                entries.extend(group.iter().map(|&(mark, text)| {
+                    let ticked = marked.articulations.contains(&mark);
+                    toggle(Action::Articulation(mark), text, ticked)
+                }));
+            }
+            kinds.push(Entry::Submenu(Menu {
+                kind: Kind::Plain(Msg::CtxMoreArticulations),
+                entries,
+            }));
 
             let ornaments = [
                 (OrnamentKind::Trill, Msg::OrnamentTrill),

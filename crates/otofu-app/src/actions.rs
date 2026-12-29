@@ -143,7 +143,8 @@ pub enum Action {
     Dynamic(Option<&'static str>),
     /// The Dynamic submenu's Other…, which asks for one typed out.
     DynamicOther,
-    /// A choice from the page menu's Articulation submenu, a toggle.
+    /// A choice from the page menu's Articulation or More Articulations
+    /// submenu, a toggle.
     Articulation(Articulation),
     /// A caesura, ornament, arpeggio or tremolo from the page menu, a toggle.
     ChordMark(ChordMark),
