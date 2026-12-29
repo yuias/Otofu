@@ -420,9 +420,9 @@ impl Session {
             })
     }
 
-    /// `commands`, and what the syllables, lines and ties they leave behind
-    /// need: the hyphens beside a syllable that goes with its chord are put
-    /// right, a line that loses an end note keeps the rest of its notes, a
+    /// `commands`, and what the syllables, lines, ties and written beams they
+    /// leave behind need: the beam levels are made to agree with the values, the
+    /// hyphens beside a syllable that goes with its chord are put right, a line that loses an end note keeps the rest of its notes, a
     /// tie they pull apart from the note it led to comes off, the pitches
     /// under octave lines change so that no other note moves on the page, and
     /// the notes of a bar whose ties changed gain or lose the signs that the
@@ -431,6 +431,7 @@ impl Session {
     /// A batch the score refuses is not looked into past its lines, and is
     /// left for [`Session::apply`] to report.
     pub(super) fn mended(&self, mut commands: Vec<Command>) -> Vec<Command> {
+        commands.extend(self.evened_beams(&commands));
         commands.extend(self.mended_hyphens(&commands));
         commands.extend(self.followed_lines(&commands, false));
         let ties: Vec<_> = self

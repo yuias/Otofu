@@ -805,9 +805,10 @@ the selected note and leaves the outermost one running; with notes selected that
 follow each other, before the first of them only. It stands where the note and
 the one before it are under one beam and both are sixteenths or shorter, is
 ticked where the break is there, and then joins the beams again. The break stays
-while `/` joins or breaks the beam elsewhere, and `Shift+/` takes it off with the
-rest. Entering, deleting or changing the length of notes next to a break may
-join the beams there again.
+while `/` joins or breaks the beam elsewhere, and `Shift+/` takes it off with
+the rest. Deleting a note or changing its length keeps a break between notes
+that stay under one beam and still have two beams each; entering notes next to a
+break may join the beams there again.
 
 `Alt+Shift+Down` and `Alt+Shift+Up` (Option on macOS) draw the selected notes on
 the staff below or above, within the part, as in Finale: a chord goes as a

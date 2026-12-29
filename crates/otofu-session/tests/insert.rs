@@ -3024,6 +3024,16 @@ mod written_beams {
         session.apply(commands).expect("applies");
     }
 
+    fn revalue(session: &mut Session, index: usize, value: NoteValue) {
+        let id = [events(session, 0)[index].id()];
+        let before = session.score().clone();
+        let commands = session.revaluing(&id, value).expect("there is room");
+        session.apply(commands.clone()).expect("applies");
+        session.undo().expect("one undo");
+        assert_eq!(session.score(), &before);
+        session.apply(commands).expect("applies");
+    }
+
     #[test]
     fn secondary_beams_break_before_a_note_and_join_again() {
         let mut session = opened(short_notes(NoteValue::Sixteenth, 4), font_or_skip!());
@@ -3140,6 +3150,70 @@ mod written_beams {
         assert_eq!(mark(&session, &[5]), None);
         let id = [events(&session, 0)[1].id()];
         assert_eq!(session.secondary_toggle(&id), None);
+    }
+
+    #[test]
+    fn written_beam_levels_follow_a_changed_value() {
+        let mut session = opened(short_notes(NoteValue::Sixteenth, 4), font_or_skip!());
+        secondary(&mut session, &[2]);
+        revalue(&mut session, 1, NoteValue::Eighth);
+        let after = levels(&session);
+        assert!(after.starts_with("bf c cb ee bb cc cc ee -"), "{after}");
+        assert_eq!(mark(&session, &[1]), None);
+        revalue(&mut session, 1, NoteValue::Sixteenth);
+        let after = levels(&session);
+        assert!(after.starts_with("bb cc cc ee bb cc cc ee -"), "{after}");
+
+        // A quarter leaves the group, and the note it leaves alone its marker.
+        let mut session = opened(plain(4), font().unwrap());
+        beam(&mut session, &[1]);
+        beam(&mut session, &[1]);
+        assert_eq!(drawn(&session), [[0, 1], [2, 3]]);
+        // A group that stated one level states the two a sixteenth has.
+        revalue(&mut session, 3, NoteValue::Sixteenth);
+        assert!(
+            levels(&session).starts_with("b e b ek"),
+            "{}",
+            levels(&session)
+        );
+        revalue(&mut session, 1, NoteValue::Quarter);
+        assert!(
+            levels(&session).starts_with("- - b ek -"),
+            "{}",
+            levels(&session)
+        );
+
+        // With no marker left the metre would beam what the writer flagged, so
+        // a stub keeps the voice as written.
+        let mut session = opened(plain(4), font().unwrap());
+        beam(&mut session, &[3]);
+        assert_eq!(drawn(&session), [[0, 1]]);
+        revalue(&mut session, 1, NoteValue::Quarter);
+        assert!(
+            levels(&session).starts_with("f - - - -"),
+            "{}",
+            levels(&session)
+        );
+        assert!(drawn(&session).is_empty());
+    }
+
+    #[test]
+    fn written_beam_levels_stay_paired_after_a_delete_beside_a_break() {
+        for (gone, left) in [(1, "bf cb ee bb cc cc ee"), (2, "bb ce ek bb cc cc ee")] {
+            let mut session = opened(short_notes(NoteValue::Sixteenth, 4), font_or_skip!());
+            secondary(&mut session, &[2]);
+            let before = session.score().clone();
+            let id = [events(&session, 0)[gone].id()];
+            let commands = session.deletion(&id).expect("a chord goes");
+            session.apply(commands.clone()).expect("applies");
+            assert!(
+                levels(&session).starts_with(left),
+                "{gone}: {}",
+                levels(&session)
+            );
+            session.undo().expect("one undo");
+            assert_eq!(session.score(), &before);
+        }
     }
 
     #[test]

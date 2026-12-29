@@ -4,10 +4,10 @@
 //! One written marker switches a whole voice of a bar to the written grouping,
 //! so a change writes out every group of the voice as it is drawn.
 
-use super::{Located, Session};
+use super::{Located, Session, mended_beams};
 use otofu_engrave::beam;
-use otofu_model::{BeamAction, Command, Event, Id, Voice};
-use std::collections::BTreeMap;
+use otofu_model::{BeamAction, Command, Event, Id, Measure, Score, TimeSignature, Voice};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What the Beams menu ticks; `None` where the item does nothing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -196,6 +196,70 @@ impl Session {
         (!commands.is_empty()).then_some(commands)
     }
 
+    /// What makes written beams agree with the values again after `commands`:
+    /// a value changed to one that takes no beam leaves its group, and the inner levels of a
+    /// group the batch changed are written anew. A secondary break between
+    /// notes that stay under one beam stays.
+    pub(super) fn evened_beams(&self, commands: &[Command]) -> Vec<Command> {
+        let mut events = HashSet::new();
+        let mut voices = HashSet::new();
+        for command in commands {
+            match command {
+                Command::SetDuration { event: id, .. }
+                | Command::RemoveEvent { id }
+                | Command::SetBeams { chord: id, .. } => {
+                    events.insert(*id);
+                }
+                Command::InsertEvent { voice, .. } => {
+                    voices.insert((voice.measure, voice.number));
+                }
+                _ => {}
+            }
+        }
+        if events.is_empty() && voices.is_empty() {
+            return Vec::new();
+        }
+        // Without a change of value only deeper levels can come to disagree.
+        let revalues = commands
+            .iter()
+            .any(|command| matches!(command, Command::SetDuration { .. }));
+        let touched: Vec<(Id, &Voice)> = measures(&self.score)
+            .flat_map(|measure| measure.voices.iter().map(move |voice| (measure.id, voice)))
+            .filter(|(measure, voice)| {
+                voice
+                    .events
+                    .iter()
+                    .any(|event| written_on(event).len() > usize::from(!revalues))
+                    && (voices.contains(&(*measure, voice.number))
+                        || voice
+                            .events
+                            .iter()
+                            .any(|event| events.contains(&event.id())))
+            })
+            .collect();
+        // Spares the copy of the score where no such beam is near.
+        if touched.is_empty() {
+            return Vec::new();
+        }
+        let mut after = self.score.clone();
+        if after.apply_all(commands.to_vec()).is_err() {
+            return Vec::new();
+        }
+        let now: HashMap<(Id, u8), &Voice> = measures(&after)
+            .flat_map(|measure| {
+                measure
+                    .voices
+                    .iter()
+                    .map(|voice| ((measure.id, voice.number), voice))
+            })
+            .collect();
+        touched
+            .into_iter()
+            .filter_map(|(measure, was)| Some(evened(was, now.get(&(measure, was.number))?)))
+            .flatten()
+            .collect()
+    }
+
     /// What taking the written beams off the voices of the held notes takes, in
     /// the bars those are in, so that the metre beams them.
     ///
@@ -222,6 +286,210 @@ impl Session {
             .collect();
         (!commands.is_empty()).then_some(commands)
     }
+}
+
+fn measures(score: &Score) -> impl Iterator<Item = &Measure> {
+    score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .flat_map(|staff| &staff.measures)
+}
+
+fn written_on(event: &Event) -> &[BeamAction] {
+    match event {
+        Event::Chord(chord) => &chord.beams,
+        Event::Rest(_) => &[],
+    }
+}
+
+/// [`Session::evened_beams`] for one voice, as it was and as it will be.
+fn evened(was: &Voice, now: &Voice) -> Vec<Command> {
+    let events = &now.events;
+    let count = events.len();
+    let stood: HashMap<Id, usize> = was
+        .events
+        .iter()
+        .enumerate()
+        .map(|(at, event)| (event.id(), at))
+        .collect();
+    let revalued = |at: usize| {
+        stood
+            .get(&events[at].id())
+            .is_some_and(|&old| was.events[old].duration() != events[at].duration())
+    };
+    // Whether the batch changed a chord or what stands beside it.
+    let disturbed = |at: usize| {
+        stood.get(&events[at].id()).is_none_or(|&old| {
+            let beside = |events: &[Event], at: Option<usize>| Some(events.get(at?)?.id());
+            revalued(at)
+                || written_on(&was.events[old]) != written_on(&events[at])
+                || beside(&was.events, old.checked_sub(1)) != beside(events, at.checked_sub(1))
+                || beside(&was.events, Some(old + 1)) != beside(events, Some(at + 1))
+        })
+    };
+    // The values alone, since a written level counts as one of a chord's beams.
+    let mut bare = events.clone();
+    for event in &mut bare {
+        if let Event::Chord(chord) = event {
+            chord.beams.clear();
+        }
+    }
+    let mut beams: Vec<Vec<BeamAction>> = events
+        .iter()
+        .map(|event| written_on(event).to_vec())
+        .collect();
+
+    // A value changed to one that takes no beam leaves its group, and the
+    // rest of the group is paired again.
+    let flagless: Vec<usize> = (0..count)
+        .filter(|&at| !beams[at].is_empty() && beam::levels(&bare[at]) == 0 && revalued(at))
+        .collect();
+    let outer = |at: usize| beams[at].first().copied();
+    let runs: Vec<(usize, usize)> = flagless
+        .iter()
+        .map(|&at| {
+            use BeamAction::{Begin, Continue, End};
+            let (mut start, mut end) = (at, at);
+            if matches!(outer(at), Some(Begin | Continue | End)) {
+                while start > 0
+                    && outer(start) != Some(Begin)
+                    && matches!(outer(start - 1), Some(Begin | Continue))
+                {
+                    start -= 1;
+                }
+                while end + 1 < count
+                    && outer(end) != Some(End)
+                    && matches!(outer(end + 1), Some(Continue | End))
+                {
+                    end += 1;
+                }
+            }
+            (start, end + 1)
+        })
+        .collect();
+    for &at in &flagless {
+        beams[at].clear();
+    }
+    for (start, end) in runs {
+        let mut run = events[start..end].to_vec();
+        for (event, beams) in run.iter_mut().zip(&beams[start..end]) {
+            if let Event::Chord(chord) = event {
+                chord.beams.clone_from(beams);
+            }
+        }
+        let mended = mended_beams(&run.iter().collect::<Vec<_>>());
+        for (at, mended) in (start..end).zip(mended) {
+            if let Some(mended) = mended {
+                beams[at] = mended;
+            }
+        }
+    }
+
+    let mut voice = now.clone();
+    for (event, beams) in voice.events.iter_mut().zip(&beams) {
+        if let Event::Chord(chord) = event {
+            chord.beams.clone_from(beams);
+        }
+    }
+    // Free time beams nothing by itself, so the metre is not asked for: with no
+    // written beam left there is no group to see to.
+    let groups = beam::groups(&voice, &TimeSignature::Free);
+    let mut grouped = vec![false; count];
+    for group in &groups {
+        let members = &group.events;
+        for &at in members {
+            grouped[at] = true;
+        }
+        // A group that states the outer level alone, and holds no changed
+        // value, says nothing to disagree with its values; a beam the source
+        // wrote over a value with no flag is left as it says.
+        if !members.iter().any(|&at| disturbed(at))
+            || members
+                .iter()
+                .all(|&at| beams[at].len() < 2 && !revalued(at))
+            || members.iter().any(|&at| beam::levels(&bare[at]) == 0)
+        {
+            continue;
+        }
+        let parted: Vec<u8> = (0..members.len())
+            .map(|place| {
+                let before = place.checked_sub(1).map(|before| members[before]);
+                before.map_or(0, |before| {
+                    held_apart(
+                        was,
+                        &stood,
+                        events[before].id(),
+                        events[members[place]].id(),
+                    )
+                })
+            })
+            .collect();
+        let start = members[0];
+        let alone = &bare[start..start + members.len()];
+        let new: Vec<Vec<BeamAction>> = (0..members.len())
+            .map(|place| {
+                let mut levels = levels_of(alone, &parted, place);
+                if let (Some(level), Some(&outer)) =
+                    (levels.first_mut(), beams[members[place]].first())
+                {
+                    *level = outer;
+                }
+                levels
+            })
+            .collect();
+        for (&at, new) in members.iter().zip(new) {
+            beams[at] = new;
+        }
+    }
+    for at in 0..count {
+        if !grouped[at] && beams[at].len() > 1 && disturbed(at) && beam::levels(&bare[at]) > 0 {
+            beams[at].truncate(1);
+        }
+    }
+
+    // With no marker left the metre would beam the voice again, so a stub,
+    // drawn as a flag, keeps it as written.
+    if !flagless.is_empty()
+        && beams.iter().all(Vec::is_empty)
+        && let Some(at) = (0..count).find(|&at| beam::levels(&bare[at]) > 0)
+    {
+        beams[at] = vec![BeamAction::ForwardHook];
+    }
+    events
+        .iter()
+        .zip(beams)
+        .filter(|(event, beams)| written_on(event) != beams.as_slice())
+        .map(|(event, beams)| Command::SetBeams {
+            chord: event.id(),
+            beams,
+        })
+        .collect()
+}
+
+/// The inner levels broken anywhere between two chords of `voice` that were
+/// under one beam, so that a break next to a note that goes stays.
+fn held_apart(voice: &Voice, stood: &HashMap<Id, usize>, first: Id, second: Id) -> u8 {
+    use BeamAction::{Begin, Continue, End};
+    let (Some(&first), Some(&second)) = (stood.get(&first), stood.get(&second)) else {
+        return 0;
+    };
+    let mut parted = 0;
+    for at in first + 1..=second {
+        let (before, after) = (
+            written_on(&voice.events[at - 1]),
+            written_on(&voice.events[at]),
+        );
+        if !matches!(before.first(), Some(Begin | Continue))
+            || !matches!(after.first(), Some(Continue | End))
+        {
+            return 0;
+        }
+        parted |= (1..8)
+            .filter(|&level| beam::breaks(before, after, level))
+            .fold(0, |mask, level| mask | 1 << level);
+    }
+    parted
 }
 
 /// Whether every one of `events` can stand under a beam.
