@@ -612,3 +612,22 @@ fn cancel_puts_the_sound_checkbox_back() {
     assert!(!harness.state().dialog_open());
     assert!(harness.state().prefs.sound_notes);
 }
+
+#[test]
+fn a_low_window_keeps_the_buttons_in_reach() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    for button in [Msg::InfoCancel, Msg::InfoOk] {
+        let mut harness = window(Theme::Light, Language::English, &fonts);
+        harness.set_size(vec2(900.0, 400.0));
+        harness.run();
+        let heading = harness.get_by_label(tr(Msg::AppPrefsTitle)).rect();
+        assert!(heading.top() >= 0.0, "{heading:?}");
+        let found = harness.get_by_role_and_label(Role::Button, tr(button));
+        let bounds = found.rect();
+        assert!(bounds.bottom() <= 400.0, "{button:?}: {bounds:?}");
+        found.click();
+        harness.run();
+        assert!(!harness.state().dialog_open());
+    }
+}

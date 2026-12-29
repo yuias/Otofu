@@ -637,6 +637,10 @@ pub fn keep_enter(ui: &Ui, response: &Response) {
     }
 }
 
+/// What a sheet takes of the window's height beside its content: the space
+/// around it, its padding and border, the heading, the buttons and the gaps.
+const SHEET_FRAME: f32 = 156.0;
+
 /// What a sheet dialog was answered with. The scrim and Escape cancel it;
 /// Enter, outside an open list and outside a composition, submits it.
 pub struct Sheet<T> {
@@ -731,9 +735,25 @@ pub fn sheet_sized<T>(
                     });
                 }
             });
-            let inner = content(ui);
+            // In a low window the content scrolls between the heading and the
+            // buttons, which stay in reach. Its room is measured from the
+            // window: the sheet offers what it took on the frame before.
+            let room = (ctx.content_rect().height() - SHEET_FRAME).max(FIELD_HEIGHT);
+            let place =
+                egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), room));
+            let inner = ui
+                .scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, true])
+                        .show(ui, content)
+                        .inner
+                })
+                .inner;
             off = !ready(&inner);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // As tall as its buttons: a row that took the height left over
+            // would keep the sheet as tall as it was in a higher window.
+            let row = egui::vec2(ui.available_width(), DIALOG_BUTTON_HEIGHT);
+            ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 clicked.1 = ui
                     .add_enabled_ui(!off, |ui| {
