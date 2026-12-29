@@ -5765,3 +5765,100 @@ fn switch_is_not_made_of_instruments_that_play_together() {
     );
     assert!(!score.parts[0].switches());
 }
+
+const QUARTER_C: &str =
+    "<note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note>";
+
+/// Back to the start of a 4/4 bar, for what a second voice states.
+const BACK: &str = "<backup><duration>4</duration></backup>";
+
+#[test]
+fn switch_in_a_bass_part_starts_from_the_string_bass() {
+    let bars = |first: &str| {
+        one_part(
+            "Bass",
+            &[
+                format!("<attributes><divisions>1</divisions></attributes>{first}"),
+                changes_to("brass.tuba") + WHOLE_C,
+            ],
+        )
+    };
+    // With nothing to sing, the name means the instrument.
+    let played = bars(WHOLE_C);
+    assert_eq!(played.parts[0].instrument, Some(Instrument::DoubleBass));
+    let words = "<lyric><text>la</text></lyric></note>";
+    let sung = bars(&WHOLE_C.replace("</note>", words));
+    assert_eq!(sung.parts[0].instrument, Some(Instrument::Bass));
+}
+
+#[test]
+fn switch_stated_later_in_a_bar_wins() {
+    let quarters = |count: usize| QUARTER_C.repeat(count);
+    let oboe_late = "<sound><instrument-change id=\"P1-I1\"><instrument-sound>wind.reed.oboe\
+                     </instrument-sound></instrument-change><offset>3</offset></sound>";
+    let bassoon_early = oboe_late
+        .replace("oboe", "bassoon")
+        .replace("<offset>3", "<offset>1");
+    let score = one_part(
+        "Clarinet",
+        &[
+            transposed_by(-1, -2, "") + WHOLE_C,
+            // At the fourth beat, then at the second in another voice.
+            quarters(3)
+                + &transposed_by(-5, -9, "")
+                + &quarters(1)
+                + BACK
+                + &quarters(1)
+                + &transposed_by(-2, -3, "")
+                + &quarters(3),
+            format!("{oboe_late}{bassoon_early}{WHOLE_C}"),
+            WHOLE_C.to_owned(),
+        ],
+    );
+    assert_eq!(
+        switches(&score.parts[0], 0),
+        vec![
+            (2, switch(None, Some((-5, -9)))),
+            (3, switch(Some(Instrument::Oboe), Some((-5, -9)))),
+        ]
+    );
+}
+
+#[test]
+fn switch_is_chosen_alike_in_the_first_bar() {
+    let second = " number=\"2\"";
+    let both = transposed_by(-5, -9, second) + &transposed_by(-1, -2, " number=\"1\"");
+    let b_flat = switch(None, Some((-1, -2))).transpose;
+    let score = one_part("Clarinet", &[both.clone() + WHOLE_C, both + WHOLE_C]);
+    assert_eq!(score.parts[0].transpose, b_flat);
+    assert_eq!(switches(&score.parts[0], 0), Vec::new());
+
+    // With none for the first staff, another's stands for the part.
+    let other = transposed_by(-5, -9, second);
+    let score = one_part("Clarinet", &[other.clone() + WHOLE_C, other + WHOLE_C]);
+    assert_eq!(
+        score.parts[0].transpose,
+        switch(None, Some((-5, -9))).transpose
+    );
+    assert_eq!(switches(&score.parts[0], 0), Vec::new());
+
+    // The part's own is what stands at the start, not what the file has first.
+    let score = one_part(
+        "Clarinet",
+        &[
+            "<attributes><divisions>1</divisions></attributes>".to_owned()
+                + &QUARTER_C.repeat(2)
+                + &transposed_by(-5, -9, "")
+                + &QUARTER_C.repeat(2)
+                + BACK
+                + &transposed_by(-1, -2, "")
+                + WHOLE_C,
+            WHOLE_C.to_owned(),
+        ],
+    );
+    assert_eq!(score.parts[0].transpose, b_flat);
+    assert_eq!(
+        switches(&score.parts[0], 0),
+        vec![(1, switch(None, Some((-5, -9))))]
+    );
+}

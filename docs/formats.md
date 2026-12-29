@@ -162,27 +162,32 @@ the table, in a `<sound>` of the measure or of a `<direction>`. Written pitches
 and keys are taken as they stand; only what sounds changes.
 
 - A change starts at a barline: what is stated at the start of a measure holds
-  from it, what is stated further in from the next one.
-- What the first measure states is the part's own. A `<transpose>` that first
-  appears later does not reach back: the part is at concert pitch up to there.
+  from it, what is stated further in from the next one. Of two statements in one
+  measure the later in time holds, whichever voice comes first in the file.
+- What the first measure states at its start is the part's own, and where it
+  states two the earlier in time. A `<transpose>` that first appears later does
+  not reach back: the part is at concert pitch up to there.
 - A statement of the instrument, transposition and short name in force already
-  is no change. Going back to the
-  part's own transposition, with no instrument or the part's own named, is the
-  part's own again.
+  is no change. Going back to the part's own transposition, with no instrument
+  or the part's own named, is the part's own again.
 - A new transposition with no instrument named leaves the instrument to be told
-  by the part's name.
+  by the part's name. In a part that holds an instrument the name counts only
+  where it tells one of the same family, as a clarinet in A is to one in B♭;
+  otherwise the instrument is not known there.
 - In a measure that states a `<transpose>` or an `<instrument-change>`,
   `<part-abbreviation-display>` is the short name from there on, and one with
   `print-object="no"` or no text prints none. Elsewhere it is not read.
-- A `<transpose>` with a `number` other than 1 after the first measure is not
-  read: a part has one instrument on all its staves.
+- A `<transpose>` with a `number` other than 1 is not read: a part has one
+  instrument on all its staves. Only where the first measure has none without a
+  number or numbered 1 does its first one stand for the part.
 - A part that declares several `<score-instrument>` has no `<instrument-change>`
   read, since one there changes one of them; its transpositions are still read.
   The `<instrument>` of a note makes no change either, so a part of several
   instruments playing together stays one.
 - An `<instrument-change>` with no `<instrument-sound>` is not read.
 - A part that states no sound of its own and names one in a change takes the
-  instrument its name tells.
+  instrument its name tells, where a "Bass" with no words to sing and no
+  transposition is the double bass.
 
 ## MusicXML export
 

@@ -569,7 +569,7 @@ fn read_part(
         }
     }
     part.staves = reader.staves;
-    part.transpose = reader.transpose;
+    part.transpose = reader.transpose.map(|(_, transpose)| transpose);
     let curves = Curves {
         ends: reader.ends,
         octave_lines: reader.octave_lines,
@@ -577,14 +577,26 @@ fn read_part(
     Ok((curves, reader.stated))
 }
 
+/// Where something is stated: the bar it stands in, and how far into it.
+type Moment = (usize, Beats);
+
 /// What a measure states of the instrument that plays the part from it on.
 #[derive(Default)]
 struct Stated {
     /// A transposition of nothing says concert pitch; `None` says nothing.
-    transpose: Option<Transpose>,
-    instrument: Option<Instrument>,
+    transpose: Option<(Moment, Transpose)>,
+    instrument: Option<(Moment, Instrument)>,
     /// The printed short name, empty where none is printed.
     short: Option<String>,
+}
+
+/// Keeps the later in time of what `held` says and what is `said` at `at`: the
+/// later in the file of two at one moment. Voices are written one after
+/// another, so the order in the file alone does not tell.
+fn later<T>(held: &mut Option<(Moment, T)>, at: Moment, said: T) {
+    if held.as_ref().is_none_or(|&(before, _)| at >= before) {
+        *held = Some((at, said));
+    }
 }
 
 /// Turns what the measures of the part at `at` state into the changes of
@@ -592,13 +604,13 @@ struct Stated {
 /// makes none.
 fn state_switches(score: &mut Score, at: usize, mut stated: BTreeMap<usize, Stated>) {
     // In the first measure it is the part's own.
-    if let Some(instrument) = stated.remove(&0).and_then(|first| first.instrument) {
+    if let Some((_, instrument)) = stated.remove(&0).and_then(|first| first.instrument) {
         score.parts[at].instrument = Some(instrument);
     }
     if stated.is_empty() {
         return;
     }
-    let playing = score.instrument_of(at);
+    let playing = score.played_instrument(at);
     let part = &mut score.parts[at];
     let own_short = part
         .abbreviation_display
@@ -619,13 +631,13 @@ fn state_switches(score: &mut Score, at: usize, mut stated: BTreeMap<usize, Stat
         }
         let transposed = stated
             .transpose
+            .map(|(_, to)| to)
             .filter(|&to| Transpose::between(running.transpose, Some(to)).is_some());
         let transpose = transposed.or(running.transpose);
         // Another transposition with no instrument named leaves the part's
         // name to tell which it is.
-        let instrument = stated
-            .instrument
-            .or_else(|| running.instrument.filter(|_| transposed.is_none()));
+        let named_here = stated.instrument.map(|(_, instrument)| instrument);
+        let instrument = named_here.or_else(|| running.instrument.filter(|_| transposed.is_none()));
         let back = Transpose::between(part.transpose, transpose).is_none()
             && instrument.is_none_or(|instrument| playing == Some(instrument));
         let unchanged = transposed.is_none() && instrument == running.instrument;
@@ -648,7 +660,7 @@ fn state_switches(score: &mut Score, at: usize, mut stated: BTreeMap<usize, Stat
             short,
         };
         if next != running {
-            named |= stated.instrument.is_some();
+            named |= named_here.is_some();
             switches.push((measure, next.clone(), back));
             running = next;
         }
@@ -1010,8 +1022,10 @@ struct PartReader<'a> {
     id: &'a str,
     /// See [`declared_drums`].
     drums: BTreeMap<String, Option<u8>>,
-    /// The first `<transpose>` of the first measure: the part's own.
-    transpose: Option<Transpose>,
+    /// The part's own, from the first measure. Ranked by whether it is a
+    /// fallback to a `<transpose>` for another staff, then by how far into the
+    /// measure it stands.
+    transpose: Option<((bool, Beats), Transpose)>,
     /// By the measure each holds from.
     stated: BTreeMap<usize, Stated>,
     /// Ticks per quarter note, which a part may redefine at any measure.
@@ -1400,7 +1414,9 @@ impl<'a> PartReader<'a> {
             && named.all(|other| other == Some(instrument))
         {
             let measure = self.holds_from(at);
-            self.stated.entry(measure).or_default().instrument = Some(instrument);
+            let moment = (self.numbers.len(), at);
+            let held = &mut self.stated.entry(measure).or_default().instrument;
+            later(held, moment, instrument);
         }
     }
 
@@ -1451,18 +1467,27 @@ impl<'a> PartReader<'a> {
             }
         }
 
-        if self.numbers.is_empty() && self.transpose.is_none() {
-            self.transpose = element.child("transpose").map(read_transpose);
+        // The model reads a part from its first staff, so a transposition for
+        // another staff alone is left out, unless the first measure has no
+        // other: then it is the whole part's.
+        let transpose = element
+            .children("transpose")
+            .find(|transpose| matches!(transpose.attribute("number"), None | Some("1")));
+        if self.numbers.is_empty()
+            && let Some(own) = transpose.or_else(|| element.child("transpose"))
+        {
+            let rank = (transpose.is_none(), at);
+            if self.transpose.is_none_or(|(held, _)| rank < held) {
+                self.transpose = Some((rank, read_transpose(own)));
+            }
         }
-        // A change is read from a part's first staff, so a transposition for
-        // another staff alone is left out.
         let measure = self.holds_from(at);
         if measure > 0
-            && let Some(transpose) = element
-                .children("transpose")
-                .find(|transpose| matches!(transpose.attribute("number"), None | Some("1")))
+            && let Some(transpose) = transpose
         {
-            self.stated.entry(measure).or_default().transpose = Some(read_transpose(transpose));
+            let moment = (self.numbers.len(), at);
+            let held = &mut self.stated.entry(measure).or_default().transpose;
+            later(held, moment, read_transpose(transpose));
         }
         // A `<key>` or `<time>` with a `number` is that staff's own, which is
         // how a signature hidden on some staves only is written; without one

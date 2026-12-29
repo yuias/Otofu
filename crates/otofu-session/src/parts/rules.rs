@@ -9,33 +9,12 @@
 use std::collections::{HashMap, HashSet};
 
 use otofu_model::instrument::{FULL_SCORE_PARTS, placed};
-use otofu_model::{
-    Event, Family, GroupSymbol, Id, Instrument, NameLanguage, Part, PartGroup, Score,
-};
+use otofu_model::{Family, GroupSymbol, Id, Instrument, NameLanguage, Part, PartGroup, Score};
 
-/// The instrument the rule takes the part at `at` for: what
-/// [`Score::instrument_of`] answers, but that a "Bass" with no words to sing and
-/// no transposition is the string bass, as it sounds under that name.
+/// The instrument the rule takes the part at `at` for: see
+/// [`Score::played_instrument`].
 pub fn instrument_of(score: &Score, at: usize) -> Option<Instrument> {
-    let found = score.instrument_of(at)?;
-    let part = &score.parts[at];
-    let sung = || {
-        part.staves
-            .iter()
-            .flat_map(|staff| &staff.measures)
-            .flat_map(|measure| &measure.voices)
-            .flat_map(|voice| &voice.events)
-            .any(|event| matches!(event, Event::Chord(chord) if !chord.lyrics.is_empty()))
-    };
-    let string_bass = found == Instrument::Bass
-        && part.instrument.is_none()
-        && part.transpose.is_none()
-        && !sung();
-    Some(if string_bass {
-        Instrument::DoubleBass
-    } else {
-        found
-    })
+    score.played_instrument(at)
 }
 
 /// The language to name a part of `score` that plays `instrument` in: that of

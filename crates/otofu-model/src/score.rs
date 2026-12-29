@@ -1973,7 +1973,8 @@ pub struct MeasureAttributes {
 /// A change of the instrument playing a part, stated by a measure.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstrumentSwitch {
-    /// `None`: not known. The part's name tells, read with `transpose`.
+    /// `None`: not stated. The part's name tells, read with `transpose`, see
+    /// [`Score::instrument_at`].
     #[serde(default)]
     pub instrument: Option<Instrument>,
     /// From written to sounding; `None` at concert pitch, not "as before".
@@ -2409,6 +2410,16 @@ impl Part {
             stretches.push((at..end, Some(switch)));
         }
         stretches
+    }
+
+    /// Whether the part has words to sing.
+    pub fn sung(&self) -> bool {
+        self.staves
+            .iter()
+            .flat_map(|staff| &staff.measures)
+            .flat_map(|measure| &measure.voices)
+            .flat_map(|voice| &voice.events)
+            .any(|event| matches!(event, Event::Chord(chord) if !chord.lyrics.is_empty()))
     }
 
     /// Whether another instrument takes the part anywhere.
@@ -3373,15 +3384,42 @@ impl Score {
             .or_else(|| self.instrument_by_name(part, held.transpose))
     }
 
+    /// What the part at `part` is taken to play where a change of instrument
+    /// or a rule of the score starts from it: [`Score::instrument_of`], but a
+    /// "Bass" with no words to sing and no transposition is read as the voice
+    /// and is the string bass, as it sounds under that name.
+    pub fn played_instrument(&self, part: usize) -> Option<Instrument> {
+        let held = self.parts.get(part)?;
+        let found = self.instrument_of(part)?;
+        let string_bass = found == Instrument::Bass
+            && held.instrument.is_none()
+            && held.transpose.is_none()
+            && !held.sung();
+        Some(if string_bass {
+            Instrument::DoubleBass
+        } else {
+            found
+        })
+    }
+
     /// What plays a measure of the part at `part`: that of the switch in force,
-    /// else [`Score::instrument_of`].
+    /// else [`Score::instrument_of`]. `None` where a switch names none and the
+    /// part's name does not tell which.
     pub fn instrument_at(&self, part: usize, measure: usize) -> Option<Instrument> {
-        match self.parts.get(part)?.switch_at(measure) {
-            Some(switch) => switch
-                .instrument
-                .or_else(|| self.instrument_by_name(part, switch.transpose)),
-            None => self.instrument_of(part),
-        }
+        let held = self.parts.get(part)?;
+        let Some(switch) = held.switch_at(measure) else {
+            return self.instrument_of(part);
+        };
+        switch.instrument.or_else(|| {
+            // Another meaning of the name does not move a part that holds an
+            // instrument to another family: a saxophone called "Alto" does not
+            // start to sing.
+            self.instrument_by_name(part, switch.transpose)
+                .filter(|told| {
+                    held.instrument
+                        .is_none_or(|own| own.row().family == told.row().family)
+                })
+        })
     }
 
     /// What the name of the part at `part` tells, where no instrument is stated.
@@ -3661,6 +3699,44 @@ mod tests {
             transpose: Some(CLARINET),
             short: Some("Cl.".to_owned()),
         }
+    }
+
+    #[test]
+    fn switch_naming_none_is_told_within_the_parts_family() {
+        let by = |diatonic, chromatic| Transpose {
+            diatonic,
+            chromatic,
+            octave_change: 0,
+        };
+        let score = |name: &str, instrument, own, changed| {
+            let mut measures: Vec<Measure> = (1..=2).map(Measure::new).collect();
+            measures[1].attributes.switch = Some(InstrumentSwitch {
+                transpose: Some(changed),
+                ..InstrumentSwitch::default()
+            });
+            Score {
+                parts: vec![Part {
+                    name: Some(name.to_owned()),
+                    instrument,
+                    transpose: Some(own),
+                    staves: vec![Staff::new(measures)],
+                    ..Part::default()
+                }],
+                ..Score::default()
+            }
+        };
+        let (alto, b_flat) = (by(-5, -9), by(-1, -2));
+        let held = score("Alto", Some(Instrument::AltoSax), alto, b_flat);
+        assert_eq!(held.instrument_at(0, 1), None);
+        let unheld = score("Alto", None, alto, b_flat);
+        assert_eq!(unheld.instrument_at(0, 1), Some(Instrument::Alto));
+        let clarinet = score(
+            "Clarinet",
+            Some(Instrument::ClarinetBFlat),
+            b_flat,
+            by(-2, -3),
+        );
+        assert_eq!(clarinet.instrument_at(0, 1), Some(Instrument::ClarinetA));
     }
 
     #[test]

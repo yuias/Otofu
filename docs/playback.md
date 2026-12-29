@@ -257,10 +257,13 @@ error output, and no note tries the device again for five seconds.
   switched while the music plays, so a start anywhere, a repeat and a jump play
   each bar with its own, and a note that rings over a change keeps its sound.
   Coming back, and another instrument with the same General MIDI program, use
-  the channel that has it. An instrument that is not known, or has no program,
-  plays with the part's own sound. A tie over a change to another sound is not
-  joined, so each note sounds by itself. The sustain pedal of the part holds
-  all of its sounds.
+  the channel that has it. So does a change that leaves the part with the
+  instrument its name already tells, which sounds as the part does. An
+  instrument that is not known, or has no program, plays with the part's own
+  sound: a change that names none is not known where the part holds an
+  instrument and its name means one of another family. A tie over a change to
+  another sound is not joined, so each note sounds by itself. The sustain pedal
+  of the part holds all of its sounds.
 - Drums, by the line and the head they are drawn with, as the MIDI import draws
   them.
 - Dynamics and hairpins, as a note's strength. A note under no mark sounds at

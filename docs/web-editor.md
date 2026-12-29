@@ -323,7 +323,8 @@ Otofu writes no words such as "To Picc."; type them with
 
 In the [panel of instruments](#instruments), each change has a row under its
 part: "From measure 17", the instrument and ×. Each choice and each × is one
-step to undo.
+step to undo. A row reads "No instrument" where a file's change names none and
+the part's name does not tell which it is.
 
 - Another instrument chosen in the row takes the bars from there to the part's
   next change.

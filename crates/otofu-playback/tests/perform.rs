@@ -3,7 +3,9 @@ use otofu_model::{
     InstrumentSwitch, Measure, NotePlacement, NoteValue, NoteheadShape, Part, Pitch, Rest, Score,
     Spanner, SpannerKind, Staff, Step, TimeSignature, Transpose, TupletRatio, Voice,
 };
-use otofu_playback::{Key, Moment, PPQ, Performance, Tempo, Tick, perform, played_order, sound_of};
+use otofu_playback::{
+    Key, Moment, PPQ, Performance, Tempo, Tick, perform, played_order, seats, sound_of,
+};
 
 const QUARTER: Tick = PPQ;
 const BAR: Tick = 4 * PPQ;
@@ -1201,5 +1203,28 @@ fn sound_of_is_what_perform_makes_of_every_note() {
             Some((played.seat, played.key)),
             "{played:?}"
         );
+    }
+}
+
+#[test]
+fn a_switch_to_what_the_name_tells_keeps_the_parts_sound() {
+    let octave_down = Transpose {
+        octave_change: -1,
+        ..Transpose::default()
+    };
+    // Names the table of instruments and the sound words read differently.
+    for name in ["Bass", "Mandolin"] {
+        let mut measures: Vec<Measure> = (0..3)
+            .map(|_| bar(vec![vec![note(Step::C, 4, whole())]]))
+            .collect();
+        for (measure, transpose) in [(1, Some(octave_down)), (2, None)] {
+            measures[measure].attributes.switch = Some(InstrumentSwitch {
+                transpose,
+                ..InstrumentSwitch::default()
+            });
+        }
+        let score = score(vec![part(name, measures)]);
+        assert_eq!(seats(&score).len(), 1, "{name}");
+        assert!(play(&score).notes.iter().all(|note| note.seat == 0));
     }
 }

@@ -1043,23 +1043,10 @@ fn part_off(score: &mut Score, at: usize, kept: usize, parted: &mut Parted) {
     }
 }
 
-/// What the part at `at` plays, for a change to another: its instrument as
-/// [`Score::instrument_of`] has it, but a "Bass" with no words to sing is read
-/// as the voice and is the string bass, as it sounds under that name.
+/// What the part at `at` plays, for a change to another: see
+/// [`Score::played_instrument`].
 pub fn played(score: &Score, at: usize) -> Option<Instrument> {
-    let part = score.parts.get(at)?;
-    match score.instrument_of(at) {
-        Some(Instrument::Bass)
-            if part.instrument.is_none() && part.transpose.is_none() && !sung(part) =>
-        {
-            Some(Instrument::DoubleBass)
-        }
-        found => found,
-    }
-}
-
-fn sung(part: &Part) -> bool {
-    events(part).any(|event| matches!(event, Event::Chord(chord) if !chord.lyrics.is_empty()))
+    score.played_instrument(at)
 }
 
 /// Moves every note of the part at `at` by the same number of octaves, from
@@ -1253,7 +1240,7 @@ fn renames(score: &Score, at: usize, old: Option<Instrument>) -> bool {
                 || old == Instrument::DoubleBass
                     && read == Some(Instrument::Bass)
                     && part.transpose.is_none()
-                    && !sung(part)
+                    && !part.sung()
         })
 }
 

@@ -219,9 +219,11 @@ keeps its instrument and transposition throughout.
   staves what the first states.
 - **`transpose` is what the bars under the switch transpose by.** Without it
   they are at concert pitch, whatever held before.
-- **`instrument` may be absent**, and the part's name then tells. An instrument
-  this build does not know is dropped with the warning a newer file gives, and
-  the transposition stays.
+- **`instrument` may be absent**, and the part's name then tells; where the
+  part holds an instrument, only a name read as one of the same family counts,
+  and otherwise the instrument is not known. An instrument this build does not
+  know is dropped with the warning a newer file gives, and the transposition
+  stays.
 - **`short` may be absent**, leaving the part's own short name.
 
 A build that knows only version 19 reads the bars under a switch as the part's

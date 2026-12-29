@@ -90,7 +90,16 @@ fn further(score: &Score, part: usize) -> Vec<u8> {
 /// program.
 fn changed_program(score: &Score, part: usize, measure: usize) -> Option<u8> {
     score.parts[part].switch_at(measure)?;
-    score.instrument_at(part, measure)?.row().program
+    let instrument = score.instrument_at(part, measure)?;
+    // The part's own instrument sounds as the part does, whose program may come
+    // from a word of its name that the instrument's row does not answer to:
+    // "Bass" with no words is a double bass to the rules and an acoustic bass to
+    // the words here.
+    let own = [score.instrument_of(part), score.played_instrument(part)];
+    if own.contains(&Some(instrument)) {
+        return None;
+    }
+    instrument.row().program
 }
 
 /// Terms are lower case. A Latin term matches whole words, except that its last
