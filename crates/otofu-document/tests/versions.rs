@@ -6,8 +6,8 @@ use std::path::Path;
 use otofu_document::{Document, DocumentError, Opened, Origin, VERSION};
 use otofu_engrave::{EngraveOptions, HideEmptyStaves, Parts, SystemBreaks};
 use otofu_model::{
-    Accidental, Beats, Break, Chord, DirectionKind, Enclosure, Event, Instrument, InstrumentSwitch,
-    Key, Note, Pitch, Score, Step, Transpose,
+    Accidental, Articulation, Beats, Break, Chord, DirectionKind, Enclosure, Event, Instrument,
+    InstrumentSwitch, Key, Note, Pitch, Score, Step, Transpose,
 };
 use serde_json::{Value, json};
 
@@ -304,6 +304,46 @@ fn quarter_signs_open_and_older_files_are_as_they_were() {
     assert_eq!(ornament.accidental_above, None);
     let measure = &opened.document.score.parts[0].staves[0].measures[0];
     assert_eq!(measure.attributes.key, None);
+}
+
+#[test]
+fn playing_marks_open_and_older_files_are_as_they_were() {
+    let older = Document::open(&saved_as_version(21)).expect("a version 21 document");
+    assert_eq!(older.origin, Origin::Older { version: 21 });
+    assert_eq!(older.document.to_json(), saved_as_version(VERSION));
+
+    let marks = [
+        Articulation::Spiccato,
+        Articulation::SoftAccent,
+        Articulation::Stress,
+        Articulation::Unstress,
+        Articulation::Harmonic,
+        Articulation::OpenString,
+        Articulation::ThumbPosition,
+        Articulation::SnapPizzicato,
+        Articulation::Fingernails,
+        Articulation::Stopped,
+        Articulation::HalfStopped,
+        Articulation::Open,
+        Articulation::DoubleTongue,
+        Articulation::TripleTongue,
+    ];
+    let mut document = older.document;
+    let chord = document.score.parts[0].staves[0]
+        .measures
+        .iter_mut()
+        .flat_map(|measure| &mut measure.voices)
+        .flat_map(|voice| &mut voice.events)
+        .find_map(|event| match event {
+            Event::Chord(chord) => Some(chord),
+            Event::Rest(_) => None,
+        })
+        .expect("the fixture has a chord");
+    chord.articulations = marks.to_vec();
+
+    let read = Document::open(&document.to_json()).expect("a current document");
+    assert_eq!(read.origin, Origin::Current);
+    assert_eq!(read.document.score, document.score);
 }
 
 #[test]

@@ -3893,29 +3893,44 @@ impl Session {
     }
 
     /// Puts `mark` on every held chord that lacks it, or takes it off where
-    /// every one has it. It takes the place of the mark it cannot stand with:
-    /// staccato and staccatissimo, accent and marcato, up-bow and down-bow.
+    /// every one has it. It takes the place of the marks it cannot stand with,
+    /// those of its set: the short notes, the accents, stress and unstress,
+    /// the bowings, the plus and the rings of open and half stopped, and the
+    /// two tonguings. A mark of no set stands with any.
     ///
     /// `None` where nothing would change.
     pub fn articulation_toggle(&self, ids: &[Id], mark: Articulation) -> Option<Vec<Command>> {
         use Articulation as A;
         // Marks are stored from the note outwards.
         let rank = |mark: Articulation| match mark {
-            A::Staccato | A::Staccatissimo => 0,
+            A::Staccato | A::Staccatissimo | A::Spiccato => 0,
             A::Tenuto => 1,
-            A::Accent | A::Marcato => 2,
-            A::UpBow | A::DownBow => 3,
-            A::BreathMark(_) | A::Caesura(_) => 4,
+            A::Accent | A::Marcato | A::SoftAccent | A::Stress | A::Unstress => 2,
+            A::Harmonic
+            | A::OpenString
+            | A::ThumbPosition
+            | A::SnapPizzicato
+            | A::Fingernails
+            | A::Stopped
+            | A::HalfStopped
+            | A::Open
+            | A::DoubleTongue
+            | A::TripleTongue => 3,
+            A::UpBow | A::DownBow => 4,
+            A::BreathMark(_) | A::Caesura(_) => 5,
         };
-        let other = match mark {
-            A::Staccato => Some(A::Staccatissimo),
-            A::Staccatissimo => Some(A::Staccato),
-            A::Accent => Some(A::Marcato),
-            A::Marcato => Some(A::Accent),
-            A::UpBow => Some(A::DownBow),
-            A::DownBow => Some(A::UpBow),
-            A::Tenuto | A::BreathMark(_) | A::Caesura(_) => None,
-        };
+        let sets: [&[Articulation]; 6] = [
+            &[A::Staccato, A::Staccatissimo, A::Spiccato],
+            &[A::Accent, A::Marcato, A::SoftAccent],
+            &[A::Stress, A::Unstress],
+            &[A::UpBow, A::DownBow],
+            &[A::Stopped, A::HalfStopped, A::Open],
+            &[A::DoubleTongue, A::TripleTongue],
+        ];
+        let replaced = sets
+            .into_iter()
+            .find(|set| set.contains(&mark))
+            .unwrap_or_default();
         let chords: Vec<&Chord> = self
             .held_events(ids)
             .into_iter()
@@ -3936,7 +3951,7 @@ impl Session {
                 } else if articulations.contains(&mark) {
                     return None;
                 } else {
-                    articulations.retain(|&held| Some(held) != other);
+                    articulations.retain(|held| !replaced.contains(held));
                     let at = articulations
                         .iter()
                         .position(|&held| rank(held) > rank(mark))

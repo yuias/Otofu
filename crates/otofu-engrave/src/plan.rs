@@ -13705,7 +13705,7 @@ fn emit_articulations(
     let mut bottom = f32::MIN;
     for (index, articulation) in chord.articulations.iter().enumerate() {
         // The index still counts the skipped marks, so the source matches the list.
-        if articulation.follows_the_note() || articulation.is_bowing() {
+        if articulation.follows_the_note() || articulation.stands_outside_staff() {
             continue;
         }
         let glyph = articulation.glyph_name(above);
@@ -13975,16 +13975,18 @@ fn with_reach(
     )
 }
 
-/// Gap between the chord's outer ink, fingerings included, and a bowing mark.
+/// Gap between the chord's outer ink, fingerings included, and a mark that
+/// stands outside the staff.
 const BOWING_GAP: f32 = 0.5;
 
-/// Draws the bowing marks of a chord, returning their vertical reach in the
-/// shape [`emit_articulations`] does.
+/// Draws the marks of a chord that stand outside the staff, bowings among
+/// them, returning their vertical reach in the shape [`emit_articulations`]
+/// does.
 ///
-/// Bowing is the string player's own layer over the staff, so it stands outside
-/// the notes and their fingerings, never between them, and keeps its glyph
-/// upright below the staff too. `below` is set for a lower voice of a shared
-/// staff, whose bowing would otherwise collide with the upper voice's.
+/// They are the player's own layer over the staff, so they stand outside the
+/// notes and their fingerings, never between them. `below` is set for a lower
+/// voice of a shared staff, whose marks would otherwise collide with the upper
+/// voice's.
 #[allow(clippy::too_many_arguments)]
 fn emit_bowing(
     marks: &mut Marks<'_>,
@@ -14001,7 +14003,7 @@ fn emit_bowing(
     let mut reach = (f32::MAX, f32::MIN);
     let mut limit = outward_limit(above, staff_top, ink, stem_up, beam_tip);
     for (index, articulation) in chord.articulations.iter().enumerate() {
-        if !articulation.is_bowing() {
+        if !articulation.stands_outside_staff() {
             continue;
         }
         let glyph = articulation.glyph_name(above);

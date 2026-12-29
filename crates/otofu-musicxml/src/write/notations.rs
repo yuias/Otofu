@@ -470,12 +470,13 @@ fn tuplet(xml: &mut Xml, start: bool, stop: bool, style: &TupletStyle) {
     }
 }
 
-/// The reader lists the marks in the order of their groups, and a bowing is a
-/// `<technical>` where the rest are `<articulations>`. So each run of one sort
+/// The reader lists the marks in the order of their groups, and a player's
+/// sign, such as a bowing, is a `<technical>` where the rest are
+/// `<articulations>`. So each run of one sort
 /// is a group of its own, and the order the model holds comes back.
 fn articulations(xml: &mut Xml, marks: &[Articulation]) {
-    for run in marks.chunk_by(|a, b| a.is_bowing() == b.is_bowing()) {
-        let group = if run[0].is_bowing() {
+    for run in marks.chunk_by(|a, b| a.is_technical() == b.is_technical()) {
+        let group = if run[0].is_technical() {
             "technical"
         } else {
             "articulations"
@@ -511,6 +512,20 @@ fn articulations(xml: &mut Xml, marks: &[Articulation]) {
                 ),
                 Articulation::UpBow => xml.empty("up-bow", &[]),
                 Articulation::DownBow => xml.empty("down-bow", &[]),
+                Articulation::Spiccato => xml.empty("spiccato", &[]),
+                Articulation::SoftAccent => xml.empty("soft-accent", &[]),
+                Articulation::Stress => xml.empty("stress", &[]),
+                Articulation::Unstress => xml.empty("unstress", &[]),
+                Articulation::Harmonic => xml.empty("harmonic", &[]),
+                Articulation::OpenString => xml.empty("open-string", &[]),
+                Articulation::ThumbPosition => xml.empty("thumb-position", &[]),
+                Articulation::SnapPizzicato => xml.empty("snap-pizzicato", &[]),
+                Articulation::Fingernails => xml.empty("fingernails", &[]),
+                Articulation::Stopped => xml.empty("stopped", &[]),
+                Articulation::HalfStopped => xml.empty("half-muted", &[]),
+                Articulation::Open => xml.empty("open", &[]),
+                Articulation::DoubleTongue => xml.empty("double-tongue", &[]),
+                Articulation::TripleTongue => xml.empty("triple-tongue", &[]),
             }
         }
         xml.close(group);

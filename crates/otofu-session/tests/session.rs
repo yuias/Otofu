@@ -11220,6 +11220,223 @@ fn articulation_toggle_replaces_the_mark_it_cannot_stand_with() {
 }
 
 #[test]
+fn playing_marks_replace_those_of_their_set() {
+    use Articulation as A;
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        rest_of(NoteValue::Quarter),
+        quarter_at(Step::D),
+    ]]);
+    let ids = bar_ids(&score, 3);
+    let mut session = opened(score, font);
+
+    let sets: [&[A]; 6] = [
+        &[A::Staccato, A::Staccatissimo, A::Spiccato],
+        &[A::Accent, A::Marcato, A::SoftAccent],
+        &[A::Stress, A::Unstress],
+        &[A::UpBow, A::DownBow],
+        &[A::Stopped, A::HalfStopped, A::Open],
+        &[A::DoubleTongue, A::TripleTongue],
+    ];
+    // The marks of no set, which stand with any other.
+    let free = [
+        A::Tenuto,
+        A::Harmonic,
+        A::OpenString,
+        A::ThumbPosition,
+        A::SnapPizzicato,
+        A::Fingernails,
+    ];
+    for mark in free {
+        press_articulation(&mut session, &ids, mark);
+    }
+    for set in sets {
+        // Round to the first again, so that each member is replaced once.
+        for &mark in set.iter().chain(set.first()) {
+            press_articulation(&mut session, &ids, mark);
+            for at in [0, 2] {
+                let of_set: Vec<A> = articulations_at(&session, at)
+                    .iter()
+                    .copied()
+                    .filter(|held| set.contains(held))
+                    .collect();
+                assert_eq!(of_set, [mark]);
+            }
+        }
+    }
+    // One mark of each set, beside all the free ones.
+    for at in [0, 2] {
+        let held = articulations_at(&session, at);
+        assert_eq!(held.len(), sets.len() + free.len(), "{held:?}");
+        assert!(free.iter().all(|mark| held.contains(mark)), "{held:?}");
+    }
+
+    // The last member of a set replaces the first as well.
+    press_articulation(&mut session, &ids, A::Open);
+    press_articulation(&mut session, &ids, A::Stopped);
+    assert!(!articulations_at(&session, 0).contains(&A::Open));
+
+    // Chords that hold different marks of a set all take the pressed one, and
+    // the next press takes it off them all.
+    press_articulation(&mut session, &ids[2..], A::HalfStopped);
+    let commands = session
+        .articulation_toggle(&ids, A::HalfStopped)
+        .expect("one chord lacks it");
+    assert_eq!(commands.len(), 1, "the chord that has it is left as it is");
+    session.apply(commands).expect("the edit applies");
+    for at in [0, 2] {
+        let held = articulations_at(&session, at);
+        assert!(held.contains(&A::HalfStopped) && !held.contains(&A::Stopped));
+    }
+    press_articulation(&mut session, &ids, A::HalfStopped);
+    for at in [0, 2] {
+        assert!(!articulations_at(&session, at).contains(&A::HalfStopped));
+    }
+}
+
+#[test]
+fn playing_marks_stand_between_accent_and_bow() {
+    use Articulation as A;
+    let font = font_or_skip!();
+    let breath = A::BreathMark(BreathShape::Comma);
+    let score = scored(vec![vec![
+        articulated(Step::C, &[A::Accent, A::UpBow]),
+        articulated(Step::D, &[breath]),
+    ]]);
+    let ids = bar_ids(&score, 2);
+    let mut session = opened(score, font);
+
+    for mark in [
+        A::Harmonic,
+        A::OpenString,
+        A::ThumbPosition,
+        A::SnapPizzicato,
+        A::Fingernails,
+        A::Stopped,
+        A::HalfStopped,
+        A::Open,
+        A::DoubleTongue,
+        A::TripleTongue,
+    ] {
+        press_articulation(&mut session, &ids[..1], mark);
+        assert_eq!(articulations_at(&session, 0), [A::Accent, mark, A::UpBow]);
+        press_articulation(&mut session, &ids[..1], mark);
+    }
+
+    // Spiccato is stored where a staccato is, and soft accent, stress and
+    // unstress where an accent is, wherever each is drawn.
+    for mark in [A::DownBow, A::Harmonic, A::Stress, A::Tenuto, A::Spiccato] {
+        press_articulation(&mut session, &ids[1..], mark);
+    }
+    assert_eq!(
+        articulations_at(&session, 1),
+        [
+            A::Spiccato,
+            A::Tenuto,
+            A::Stress,
+            A::Harmonic,
+            A::DownBow,
+            breath,
+        ]
+    );
+    for mark in [A::SoftAccent, A::Unstress] {
+        press_articulation(&mut session, &ids[1..], mark);
+    }
+    assert_eq!(
+        articulations_at(&session, 1),
+        [
+            A::Spiccato,
+            A::Tenuto,
+            A::SoftAccent,
+            A::Unstress,
+            A::Harmonic,
+            A::DownBow,
+            breath,
+        ]
+    );
+}
+
+#[test]
+fn playing_marks_undo_gives_the_document_back() {
+    use Articulation as A;
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        articulated(Step::C, &[A::Staccato, A::UpBow]),
+        rest_of(NoteValue::Quarter),
+        quarter_at(Step::D),
+    ]]);
+    let ids = bar_ids(&score, 3);
+    let mut session = opened(score, font);
+    let before = serde_json::to_string(session.score()).expect("a score");
+
+    let marks = [
+        A::Harmonic,
+        A::Spiccato,
+        A::Stopped,
+        A::Open,
+        A::Open,
+        A::Stress,
+    ];
+    for mark in marks {
+        press_articulation(&mut session, &ids, mark);
+    }
+    for _ in marks {
+        session.undo().expect("one step");
+    }
+    assert_eq!(
+        serde_json::to_string(session.score()).expect("a score"),
+        before
+    );
+}
+
+#[test]
+fn playing_marks_stay_on_the_first_piece_of_a_cut_note() {
+    use Articulation as A;
+    let font = font_or_skip!();
+    let marks = [A::Stress, A::Harmonic, A::SnapPizzicato];
+    let breath = A::BreathMark(BreathShape::Comma);
+    let score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+            articulated(Step::F, &[marks[0], marks[1], marks[2], breath]),
+        ],
+        vec![quarter_at(Step::G)],
+    ]);
+    let marked = event_id(&score, 0, 0, 3);
+    let mut session = opened(score, font);
+
+    // An eighth inserted before it pushes half of the note over the barline.
+    let caret = Caret {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        onset: beats(0, 1),
+    };
+    let eighth = Event::Chord(Chord::single(
+        Pitch::new(Step::B, 0, 4),
+        Duration::new(NoteValue::Eighth),
+    ));
+    let entry = session
+        .entry_at(caret, None, eighth, EntryMode::Insert)
+        .expect("enters");
+    session.apply(entry.commands).expect("the edit applies");
+
+    let Some(Event::Chord(head)) = voice_events(&session, 0, 0).last() else {
+        panic!("a chord ends the bar")
+    };
+    let Event::Chord(tail) = &voice_events(&session, 1, 0)[0] else {
+        panic!("a chord opens the next")
+    };
+    assert_eq!(head.id, marked);
+    assert_eq!(head.articulations, marks);
+    // The breath goes to the end of the note, which shows it was cut.
+    assert_eq!(tail.articulations, [breath]);
+}
+
+#[test]
 fn fermata_toggle_takes_rests_and_leaves_an_imported_shape() {
     let font = font_or_skip!();
     let square = Fermata {

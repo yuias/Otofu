@@ -245,6 +245,16 @@ A build that knows only version 20 drops a sign it does not know from a note or
 an ornament, with the warning a newer file gives, and keeps the pitch. A key
 signature that holds one falls back to the one in force before it.
 
+## Playing marks
+
+Version 22 adds fourteen values to a chord's `articulations`: `Spiccato`,
+`SoftAccent`, `Stress`, `Unstress`, `Harmonic`, `OpenString`, `ThumbPosition`,
+`SnapPizzicato`, `Fingernails`, `Stopped`, `HalfStopped`, `Open`,
+`DoubleTongue` and `TripleTongue`. The step from 21 does nothing.
+
+A build that knows only version 21 leaves such a mark out, with the warning a
+newer file gives.
+
 ## Changing the format
 
 This applies to any change to the JSON a document is written as (`Document::to_json`; `Document::to_file` writes the same fields compact and compressed): a field or

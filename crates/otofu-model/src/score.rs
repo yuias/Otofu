@@ -530,6 +530,33 @@ pub enum Articulation {
     UpBow,
     /// A down-bow: MusicXML `down-bow`, the bow moving from the frog to the tip.
     DownBow,
+    /// A stroke off the string: the upright stroke, as opposed to the dot of a
+    /// staccato or the wedge of a staccatissimo.
+    Spiccato,
+    /// An accent that swells and falls back: MusicXML `soft-accent`.
+    SoftAccent,
+    /// Leans on the note.
+    Stress,
+    /// Plays the note lighter than its place in the bar would.
+    Unstress,
+    /// The small ring of a harmonic. A diamond notehead is a separate thing.
+    Harmonic,
+    /// The zero of an open string.
+    OpenString,
+    ThumbPosition,
+    /// A pizzicato that lets the string snap back on the fingerboard.
+    SnapPizzicato,
+    /// Pluck with the fingernails.
+    Fingernails,
+    /// The plus: a stopped horn, a left-hand pizzicato or a closed hi-hat,
+    /// which MusicXML writes alike as `stopped`.
+    Stopped,
+    /// Half stopped or half open: MusicXML `half-muted`.
+    HalfStopped,
+    /// The ring of an open brass note or hi-hat.
+    Open,
+    DoubleTongue,
+    TripleTongue,
 }
 
 impl Articulation {
@@ -540,15 +567,37 @@ impl Articulation {
         matches!(self, Self::BreathMark(_) | Self::Caesura(_))
     }
 
-    /// Whether the mark is a bowing. A bowing stands outside the staff, clear
-    /// of any fingering, instead of against the notehead.
-    pub const fn is_bowing(self) -> bool {
-        matches!(self, Self::UpBow | Self::DownBow)
+    /// Whether the mark is a sign for a string, wind or percussion player,
+    /// which MusicXML holds in `<technical>` where the others are
+    /// `<articulations>`.
+    pub const fn is_technical(self) -> bool {
+        matches!(
+            self,
+            Self::UpBow
+                | Self::DownBow
+                | Self::Harmonic
+                | Self::OpenString
+                | Self::ThumbPosition
+                | Self::SnapPizzicato
+                | Self::Fingernails
+                | Self::Stopped
+                | Self::HalfStopped
+                | Self::Open
+                | Self::DoubleTongue
+                | Self::TripleTongue
+        )
+    }
+
+    /// Whether the mark stands outside the staff, clear of any fingering,
+    /// instead of against the notehead. Stress and unstress do too, though
+    /// MusicXML does not count them as technical.
+    pub const fn stands_outside_staff(self) -> bool {
+        self.is_technical() || matches!(self, Self::Stress | Self::Unstress)
     }
 
     /// The SMuFL glyph for this mark on the given side of the note. Breath
-    /// marks, caesuras and bowings have one shape for both sides: a bowing is
-    /// never turned over below the staff.
+    /// marks, caesuras and several player's signs, the bowings among them, have
+    /// one shape for both sides and are never turned over below the staff.
     pub const fn glyph_name(self, above: bool) -> &'static str {
         match (self, above) {
             (Self::Staccato, true) => "articStaccatoAbove",
@@ -572,6 +621,29 @@ impl Articulation {
             (Self::Caesura(CaesuraShape::Single), _) => "caesuraSingleStroke",
             (Self::UpBow, _) => "stringsUpBow",
             (Self::DownBow, _) => "stringsDownBow",
+            (Self::Spiccato, true) => "articStaccatissimoStrokeAbove",
+            (Self::Spiccato, false) => "articStaccatissimoStrokeBelow",
+            (Self::SoftAccent, true) => "articSoftAccentAbove",
+            (Self::SoftAccent, false) => "articSoftAccentBelow",
+            (Self::Stress, true) => "articStressAbove",
+            (Self::Stress, false) => "articStressBelow",
+            (Self::Unstress, true) => "articUnstressAbove",
+            (Self::Unstress, false) => "articUnstressBelow",
+            (Self::Harmonic, _) => "stringsHarmonic",
+            (Self::OpenString, _) => "fingering0",
+            (Self::ThumbPosition, _) => "stringsThumbPosition",
+            (Self::SnapPizzicato, true) => "pluckedSnapPizzicatoAbove",
+            (Self::SnapPizzicato, false) => "pluckedSnapPizzicatoBelow",
+            (Self::Fingernails, _) => "pluckedWithFingernails",
+            (Self::Stopped, _) => "brassMuteClosed",
+            // The ring with a stroke through it, as Finale draws it, not the
+            // plus in a ring of `brassMuteHalfClosed`.
+            (Self::HalfStopped, _) => "pictHalfOpen2",
+            (Self::Open, _) => "brassMuteOpen",
+            (Self::DoubleTongue, true) => "doubleTongueAbove",
+            (Self::DoubleTongue, false) => "doubleTongueBelow",
+            (Self::TripleTongue, true) => "tripleTongueAbove",
+            (Self::TripleTongue, false) => "tripleTongueBelow",
         }
     }
 }
@@ -4905,14 +4977,142 @@ mod tests {
             assert_eq!(json, expected);
             let read: Articulation = serde_json::from_str(&json).expect("it reads back");
             assert_eq!(read, mark);
-            assert!(mark.is_bowing());
+            assert!(mark.is_technical());
             assert!(!mark.follows_the_note());
             assert_eq!(mark.glyph_name(true), mark.glyph_name(false));
         }
         assert_eq!(Articulation::UpBow.glyph_name(true), "stringsUpBow");
         assert_eq!(Articulation::DownBow.glyph_name(true), "stringsDownBow");
-        assert!(!Articulation::Tenuto.is_bowing());
-        assert!(!Articulation::BreathMark(BreathShape::Comma).is_bowing());
+        assert!(!Articulation::Tenuto.is_technical());
+        assert!(!Articulation::BreathMark(BreathShape::Comma).is_technical());
+    }
+
+    #[test]
+    fn playing_marks_round_trip() {
+        use Articulation as A;
+        for (mark, json, above, below) in [
+            (
+                A::Spiccato,
+                r#""Spiccato""#,
+                "articStaccatissimoStrokeAbove",
+                "articStaccatissimoStrokeBelow",
+            ),
+            (
+                A::SoftAccent,
+                r#""SoftAccent""#,
+                "articSoftAccentAbove",
+                "articSoftAccentBelow",
+            ),
+            (
+                A::Stress,
+                r#""Stress""#,
+                "articStressAbove",
+                "articStressBelow",
+            ),
+            (
+                A::Unstress,
+                r#""Unstress""#,
+                "articUnstressAbove",
+                "articUnstressBelow",
+            ),
+            (
+                A::Harmonic,
+                r#""Harmonic""#,
+                "stringsHarmonic",
+                "stringsHarmonic",
+            ),
+            (A::OpenString, r#""OpenString""#, "fingering0", "fingering0"),
+            (
+                A::ThumbPosition,
+                r#""ThumbPosition""#,
+                "stringsThumbPosition",
+                "stringsThumbPosition",
+            ),
+            (
+                A::SnapPizzicato,
+                r#""SnapPizzicato""#,
+                "pluckedSnapPizzicatoAbove",
+                "pluckedSnapPizzicatoBelow",
+            ),
+            (
+                A::Fingernails,
+                r#""Fingernails""#,
+                "pluckedWithFingernails",
+                "pluckedWithFingernails",
+            ),
+            (
+                A::Stopped,
+                r#""Stopped""#,
+                "brassMuteClosed",
+                "brassMuteClosed",
+            ),
+            (
+                A::HalfStopped,
+                r#""HalfStopped""#,
+                "pictHalfOpen2",
+                "pictHalfOpen2",
+            ),
+            (A::Open, r#""Open""#, "brassMuteOpen", "brassMuteOpen"),
+            (
+                A::DoubleTongue,
+                r#""DoubleTongue""#,
+                "doubleTongueAbove",
+                "doubleTongueBelow",
+            ),
+            (
+                A::TripleTongue,
+                r#""TripleTongue""#,
+                "tripleTongueAbove",
+                "tripleTongueBelow",
+            ),
+        ] {
+            assert_eq!(
+                serde_json::to_string(&mark).expect("an articulation serialises"),
+                json
+            );
+            let read: Articulation = serde_json::from_str(json).expect("it reads back");
+            assert_eq!(read, mark);
+            // A cut note keeps it on the first piece.
+            assert!(!mark.follows_the_note(), "{mark:?}");
+            assert_eq!(mark.glyph_name(true), above);
+            assert_eq!(mark.glyph_name(false), below);
+        }
+    }
+
+    #[test]
+    fn playing_marks_are_technical_as_musicxml_has_them() {
+        use Articulation as A;
+        // The children of `<technical>` in the MusicXML schema.
+        for mark in [
+            A::UpBow,
+            A::DownBow,
+            A::Harmonic,
+            A::OpenString,
+            A::ThumbPosition,
+            A::SnapPizzicato,
+            A::Fingernails,
+            A::Stopped,
+            A::HalfStopped,
+            A::Open,
+            A::DoubleTongue,
+            A::TripleTongue,
+        ] {
+            assert!(mark.is_technical(), "{mark:?}");
+            assert!(mark.stands_outside_staff(), "{mark:?}");
+        }
+        // The children of `<articulations>`, two of which stand outside the
+        // staff all the same.
+        for (mark, outside) in [
+            (A::Spiccato, false),
+            (A::SoftAccent, false),
+            (A::Stress, true),
+            (A::Unstress, true),
+            (A::Staccato, false),
+            (A::Accent, false),
+        ] {
+            assert!(!mark.is_technical(), "{mark:?}");
+            assert_eq!(mark.stands_outside_staff(), outside, "{mark:?}");
+        }
     }
 
     #[test]
