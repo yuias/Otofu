@@ -1420,6 +1420,20 @@ fn heard(document: &Document, part: usize) -> Vec<i32> {
 }
 
 #[test]
+fn switch_line_reaches_to_the_next_of_its_script() {
+    font_or_skip!();
+    let before = built(
+        "part P1 instrument=\"Flute\"\nbar 1 time=4/4\nP1: E4/1\nbar 2\nP1: E4/1\nbar 3\nP1: E4/1\n",
+    );
+    let script = "bar 2\nP1 instrument: \"Piccolo\"\nbar 3\nP1 instrument: \"Flute\"\n";
+    let after = edited(&before, script).document;
+    let (was, is) = (heard(&before, 0), heard(&after, 0));
+    // The piccolo cannot play the note, and the flute goes on as it was.
+    assert_ne!(is[1], was[1]);
+    assert_eq!((&is[0], &is[2]), (&was[0], &was[2]));
+}
+
+#[test]
 fn switch_line_changes_the_music_there() {
     font_or_skip!();
     let before = built(DUO);

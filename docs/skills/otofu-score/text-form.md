@@ -124,9 +124,10 @@ Fl: G5/4 G4 G4
 
 - In `new`, the notes under a change are taken as you write them.
 - In `edit`, the lines of `instrument:` act first, from the first bar on, wherever they stand under
-  their bar: the music up to the part's next change is written anew to sound as before, moved by
-  octaves where the new instrument could not play it. Then the voice lines you sent go in, their
-  notes as written for the new instrument. A line that says what is so already does nothing.
+  their bar: the music up to the part's next change, in the score or the script, is written anew to
+  sound as before, moved by octaves where the new instrument could not play it. Then the voice lines
+  you sent go in, their notes as written for the new instrument. A line that says what is so already
+  does nothing.
 - `Fl instrument: -` takes the change at that bar off: what plays before goes on.
 - The clef is the instrument's, unless the staff's line in that bar starts with `clef=`.
 - `sounds=` after the name says another transposition, `+P1` for concert pitch. Alone, as

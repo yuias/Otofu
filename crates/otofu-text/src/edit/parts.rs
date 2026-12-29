@@ -735,15 +735,12 @@ pub(super) fn switch(
         .map(|(run, _)| run.start)
         .find(|&start| start > bar)
         .unwrap_or(count);
-    // A change to drums or from them is refused over notes, so it reaches no
-    // further than to where the script says another thing.
-    let drums = part
-        .staves
-        .iter()
-        .any(|staff| staff.drum_bars().get(bar) == Some(&true));
-    let end = match spec.and_then(|spec| spec.instrument) {
-        Some(instrument) if instrument.is_drums() != drums => end.min(next.unwrap_or(end)),
-        _ => end,
+    // No further than to where the script says another thing: the music from
+    // there on is not this instrument's, and would be moved into its range or,
+    // with notes under drums, refused.
+    let end = match spec {
+        Some(_) => end.min(next.unwrap_or(end)),
+        None => end,
     };
     let bars = bar..end;
     let held = score.clone();
