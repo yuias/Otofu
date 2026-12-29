@@ -16,13 +16,14 @@ use otofu_engrave::{
     layout::{Attached, Layout, MarkKind, MarkRole, Source},
 };
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Beats, Command, DirectionKind, Duration, Enclosure,
-    Event as Sounding, Fingering, GlissandoLine, Grace, Hairpin, Id, NotePlacement, NoteValue,
-    OrnamentKind, Pitch, Placement, QuarterForm, RollDirection, SlideLength, Spanner, SpannerKind,
-    StemDirection, Step, TimeSignature,
+    Accidental, Arpeggio, Articulation, BeamAction, Beats, Chord, Command, DirectionKind, Duration,
+    Enclosure, Event as Sounding, Fingering, GlissandoLine, Grace, Hairpin, Id, NotePlacement,
+    NoteValue, OrnamentKind, Pitch, Placement, QuarterForm, RollDirection, SlideLength, Spanner,
+    SpannerKind, StemDirection, Step, TimeSignature,
 };
 use otofu_session::{
-    ChordMark, EntryMode, KeyEvent, LineKind, NewDocument, Reading, RehearsalStyle, RepeatSign,
+    Caret, ChordMark, EntryMode, KeyEvent, LineKind, NewDocument, Reading, RehearsalStyle,
+    RepeatSign,
 };
 
 /// A blank score with a quarter note entered into each of its first measures.
@@ -585,12 +586,27 @@ fn slash_parts_two_notes_and_shift_slash_gives_them_back() {
     assert_eq!(press(true), [Action::BeamAuto]);
 
     let offered = |editor: &Editor| {
-        [Action::Beam, Action::BeamAuto].map(|action| {
-            context(editor)
-                .iter()
-                .any(|entry| matches!(entry, Entry::Item(item) if item.action == action))
-        })
+        let beams = beams_menu(editor).unwrap_or_default();
+        [Action::Beam, Action::BeamAuto].map(|action| beams.iter().any(|item| item.0 == action))
     };
+    // In the submenu the items still show their keys.
+    let keys = context(&editor).into_iter().find_map(|entry| match entry {
+        Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxBeams)) => Some(
+            menu.entries
+                .into_iter()
+                .map(|entry| match entry {
+                    Entry::Item(item) => item.accelerator.map(std::ptr::from_ref),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+        ),
+        _ => None,
+    });
+    assert_eq!(
+        keys,
+        Some(vec![Action::Beam.binding().map(std::ptr::from_ref)])
+    );
+    assert!(Action::Beam.binding().is_some());
     assert!(beamed(&editor));
     assert_eq!(offered(&editor), [true, false]);
     assert_eq!(editor.perform(Action::Beam), Effect::Redraw);
@@ -598,6 +614,115 @@ fn slash_parts_two_notes_and_shift_slash_gives_them_back() {
     assert_eq!(offered(&editor), [true, true]);
     assert_eq!(editor.perform(Action::BeamAuto), Effect::Redraw);
     assert!(beamed(&editor));
+}
+
+fn beams_menu(editor: &Editor) -> Option<Vec<(Action, bool)>> {
+    submenu(editor, Msg::CtxBeams)
+}
+
+/// Enters `count` notes of `value` from the start of the first bar.
+fn run_of(editor: &mut Editor, value: NoteValue, count: usize) -> Vec<Id> {
+    let step = Duration::new(value).whole_notes(&TimeSignature::new(4, 4));
+    (0..count)
+        .map(|at| {
+            let caret = Caret {
+                part: 0,
+                staff: 0,
+                measure: 0,
+                onset: step * Beats::from_integer(at as i64),
+            };
+            let note = Chord::single(Pitch::new(Step::B, 0, 4), Duration::new(value));
+            let session = editor.doc_mut().session_mut();
+            let entry = session
+                .entry_at(caret, None, Sounding::Chord(note), EntryMode::Overwrite)
+                .expect("the bar takes the note");
+            let changed = session.apply(entry.commands).expect("applies");
+            editor.settle(&changed);
+            entry.entered[0]
+        })
+        .collect()
+}
+
+#[test]
+fn beams_menu_holds_what_applies() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    // A quarter takes no beam, so there is no submenu.
+    select(&mut editor, notes[0], false);
+    assert_eq!(beams_menu(&editor), None);
+
+    let notes = run_of(&mut editor, NoteValue::Sixteenth, 4);
+    // Nothing stands before the first of a group, and no beam is written yet.
+    select(&mut editor, notes[0], false);
+    assert_eq!(beams_menu(&editor), None);
+
+    select(&mut editor, notes[2], false);
+    assert_eq!(
+        beams_menu(&editor),
+        Some(vec![(Action::Beam, false), (Action::SecondaryBeam, false)])
+    );
+    assert_eq!(editor.perform(Action::SecondaryBeam), Effect::Redraw);
+    assert_eq!(
+        beams_menu(&editor),
+        Some(vec![
+            (Action::Beam, false),
+            (Action::SecondaryBeam, true),
+            (Action::BeamAuto, false),
+        ])
+    );
+    // Written beams can be given back from a note no other item applies to.
+    select(&mut editor, notes[0], false);
+    assert_eq!(beams_menu(&editor), Some(vec![(Action::BeamAuto, false)]));
+
+    // Eighths have no secondary beam.
+    let notes = run_of(&mut editor, NoteValue::Eighth, 2);
+    select(&mut editor, notes[1], false);
+    let items = beams_menu(&editor).expect("eighths can be parted");
+    assert!(items.iter().all(|item| item.0 != Action::SecondaryBeam));
+}
+
+#[test]
+fn beams_menu_breaks_the_secondary_beams() {
+    let Some(Setup { mut editor, .. }) = setup(&[2.0]) else {
+        return;
+    };
+    let notes = run_of(&mut editor, NoteValue::Sixteenth, 4);
+    let written = |editor: &Editor| -> Vec<Vec<BeamAction>> {
+        editor.doc().session().score().parts[0].staves[0].measures[0].voices[0].events[..4]
+            .iter()
+            .map(|event| match event {
+                Sounding::Chord(chord) => chord.beams.clone(),
+                Sounding::Rest(_) => panic!("four notes were entered"),
+            })
+            .collect()
+    };
+    use BeamAction::{Begin, Continue, End};
+    let before = saved(&editor);
+
+    select(&mut editor, notes[2], false);
+    assert_eq!(editor.perform(Action::SecondaryBeam), Effect::Redraw);
+    assert_eq!(
+        written(&editor),
+        [
+            vec![Begin, Begin],
+            vec![Continue, End],
+            vec![Continue, Begin],
+            vec![End, End],
+        ]
+    );
+    let broken = saved(&editor);
+
+    // One gesture, so one undo gives the document back.
+    editor.perform(Action::Undo);
+    assert_eq!(saved(&editor), before);
+    editor.perform(Action::Redo);
+    assert_eq!(saved(&editor), broken);
+
+    select(&mut editor, notes[2], false);
+    assert_eq!(editor.perform(Action::SecondaryBeam), Effect::Redraw);
+    assert_eq!(written(&editor)[1], [Continue, Continue]);
+    assert_eq!(written(&editor)[2], [Continue, Continue]);
 }
 
 #[test]

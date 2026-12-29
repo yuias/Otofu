@@ -3692,6 +3692,10 @@
     carryOut(engine?.beamAuto(pickedIds));
   }
 
+  function secondaryBeam() {
+    carryOut(engine?.secondaryBeamToggle(pickedIds));
+  }
+
   /// Ties the selected notes, or takes the ties off where all are there.
   function tie() {
     if (toLengths('tie')) return;
@@ -4187,13 +4191,30 @@
                   {#if chords.length > 0}
                     {@render menuItem(m.ctx_stem_flip(), turn, keysFor('stem'))}
                     {@render menuItem(m.ctx_stem_auto(), autoStem, keysFor('stemAuto'))}
-                    <!-- The menu is long already, so these stand only where
-                         they do something. -->
-                    {#if engine?.beamToggle(pickedIds)}
-                      {@render menuItem(m.ctx_beam(), beam, keysFor('beam'))}
-                    {/if}
-                    {#if engine?.beamAuto(pickedIds)}
-                      {@render menuItem(m.ctx_beam_auto(), autoBeam, keysFor('beamAuto'))}
+                    <!-- The menu is long already, so the beam items share a
+                         submenu, and they and the staff items stand only
+                         where they do something. -->
+                    {@const beamToggles = engine?.beamToggle(pickedIds)}
+                    {@const secondaryBroken = engine?.secondaryBeamBroken(pickedIds)}
+                    {@const beamsWritten = engine?.beamAuto(pickedIds)}
+                    {#if beamToggles || secondaryBroken !== undefined || beamsWritten}
+                      <ContextMenu.Sub>
+                        <ContextMenu.SubTrigger class="menu-item">
+                          <span>{m.ctx_beams()}</span>
+                          <Icon name="right" size={14} />
+                        </ContextMenu.SubTrigger>
+                        <ContextMenu.SubContent class="menu">
+                          {#if beamToggles}
+                            {@render menuItem(m.ctx_beam(), beam, keysFor('beam'))}
+                          {/if}
+                          {#if secondaryBroken !== undefined}
+                            {@render menuToggle(m.ctx_beam_secondary(), secondaryBeam, secondaryBroken)}
+                          {/if}
+                          {#if beamsWritten}
+                            {@render menuItem(m.ctx_beam_auto(), autoBeam, keysFor('beamAuto'))}
+                          {/if}
+                        </ContextMenu.SubContent>
+                      </ContextMenu.Sub>
                     {/if}
                     {#if engine?.crossesStaff(pickedIds, false)}
                       {@render menuItem(m.ctx_staff_up(), () => crossStaff(false), keysFor('staffUp'))}

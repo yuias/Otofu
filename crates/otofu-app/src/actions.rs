@@ -79,6 +79,8 @@ pub enum Action {
     /// Breaks the beam before the held notes, or joins them under one.
     Beam,
     BeamAuto,
+    /// Breaks the secondary beams before the held notes, or joins them again.
+    SecondaryBeam,
     Dot,
     /// Enters a rest at the caret; only while entering.
     EnterRest,

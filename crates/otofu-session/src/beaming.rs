@@ -9,14 +9,66 @@ use otofu_engrave::beam;
 use otofu_model::{BeamAction, Command, Event, Id, Voice};
 use std::collections::BTreeMap;
 
+/// What the Beams menu ticks; `None` where the item does nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BeamMarks {
+    /// Whether the secondary beams are broken at every place the held notes
+    /// name.
+    pub secondary: Option<bool>,
+}
+
+/// How the chords of a voice are beamed to one another.
+#[derive(Clone, PartialEq)]
+struct Beaming {
+    /// Whether each chord is under one beam with the one before it.
+    joined: Vec<bool>,
+    /// The inner levels of that beam broken before each chord, a bit for each.
+    parted: Vec<u8>,
+}
+
+/// One voice of a bar that has held chords.
+struct Beamed<'a> {
+    voice: &'a Voice,
+    beaming: Beaming,
+    held: Vec<usize>,
+}
+
+impl Beamed<'_> {
+    /// Where a secondary break can go: before each held chord whose neighbour
+    /// before it is not held, is under one beam with it, and where both have
+    /// two beams or more. Each with the levels a break there takes.
+    fn places(&self) -> impl Iterator<Item = (usize, u8)> {
+        self.held.iter().filter_map(|&at| {
+            let before = at.checked_sub(1)?;
+            let depth =
+                beam::levels(&self.voice.events[before]).min(beam::levels(&self.voice.events[at]));
+            (self.beaming.joined[at] && !self.held.contains(&before) && depth >= 2).then(|| {
+                (
+                    at,
+                    (1..depth.min(8)).fold(0, |mask, level| mask | 1 << level),
+                )
+            })
+        })
+    }
+}
+
+/// Whether every place is broken from the second beam on; `None` without one.
+fn all_parted(voices: &[Beamed]) -> Option<bool> {
+    let mut places = voices
+        .iter()
+        .flat_map(|voice| {
+            voice
+                .places()
+                .map(|(at, levels)| voice.beaming.parted[at] & levels == levels)
+        })
+        .peekable();
+    places.peek()?;
+    Some(places.all(|parted| parted))
+}
+
 impl Session {
-    /// What joining the held notes under one beam takes, or breaking the beam
-    /// where they all are under one already. A note with no held neighbour is
-    /// joined to the note before it, or parted from it.
-    ///
-    /// `None` where no beam can go between any of them: over a rest, a
-    /// barline, or a quarter or longer.
-    pub fn beam_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
+    /// The voices the held chords are in, as they are beamed.
+    fn beamed(&self, ids: &[Id]) -> Option<Vec<Beamed<'_>>> {
         let mut held: BTreeMap<(usize, usize, usize, usize), Vec<usize>> = BTreeMap::new();
         for chord in self.held(ids).chords {
             let Located::Chord(at) = self.score.locate(chord)? else {
@@ -27,43 +79,118 @@ impl Session {
                 .push(at.event);
         }
 
-        // Each voice with where its groups join a chord to the one before it,
-        // and the joins the command is about.
         let mut voices = Vec::new();
-        for ((part, staff, measure, voice), events) in held {
+        for ((part, staff, measure, voice), held) in held {
             let time = self.in_force(part, staff, measure)?.time;
             let voice = &self.score.parts[part].staves[staff].measures[measure].voices[voice];
-            let mut joined = vec![false; voice.events.len()];
+            let mut beaming = Beaming {
+                joined: vec![false; voice.events.len()],
+                parted: vec![0; voice.events.len()],
+            };
             for group in beam::groups(voice, &time) {
                 for pair in group.events.windows(2) {
-                    joined[pair[1]] = pair[1] == pair[0] + 1;
+                    let (before, at) = (pair[0], pair[1]);
+                    if at != before + 1 {
+                        continue;
+                    }
+                    beaming.joined[at] = true;
+                    if let (Event::Chord(before), Event::Chord(chord)) =
+                        (&voice.events[before], &voice.events[at])
+                    {
+                        beaming.parted[at] = (1..8)
+                            .filter(|&level| beam::breaks(&before.beams, &chord.beams, level))
+                            .fold(0, |mask, level| mask | 1 << level);
+                    }
                 }
             }
-            let can = |at: usize| at > 0 && beamable(&voice.events[at - 1..=at]);
-            let within: Vec<usize> = events
-                .iter()
-                .copied()
-                .filter(|&at| at > 0 && events.contains(&(at - 1)) && can(at))
-                .collect();
-            let about = if within.is_empty() {
-                events.into_iter().filter(|&at| can(at)).collect()
-            } else {
-                within
-            };
-            voices.push((voice, joined, about));
+            voices.push(Beamed {
+                voice,
+                beaming,
+                held,
+            });
         }
+        Some(voices)
+    }
+
+    /// What joining the held notes under one beam takes, or breaking the beam
+    /// where they all are under one already. A note with no held neighbour is
+    /// joined to the note before it, or parted from it.
+    ///
+    /// `None` where no beam can go between any of them: over a rest, a
+    /// barline, or a quarter or longer.
+    pub fn beam_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        // Each voice with the joins the command is about.
+        let voices: Vec<(Beamed, Vec<usize>)> = self
+            .beamed(ids)?
+            .into_iter()
+            .map(|beamed| {
+                let events = &beamed.held;
+                let can = |at: usize| at > 0 && beamable(&beamed.voice.events[at - 1..=at]);
+                let within: Vec<usize> = events
+                    .iter()
+                    .copied()
+                    .filter(|&at| at > 0 && events.contains(&(at - 1)) && can(at))
+                    .collect();
+                let about = if within.is_empty() {
+                    events.iter().copied().filter(|&at| can(at)).collect()
+                } else {
+                    within
+                };
+                (beamed, about)
+            })
+            .collect();
         let breaks = voices
             .iter()
-            .all(|(_, joined, about)| about.iter().all(|&at| joined[at]));
+            .all(|(beamed, about)| about.iter().all(|&at| beamed.beaming.joined[at]));
         let commands: Vec<Command> = voices
             .into_iter()
-            .filter(|(.., about)| !about.is_empty())
-            .flat_map(|(voice, was, about)| {
-                let mut joined = was.clone();
+            .filter(|(_, about)| !about.is_empty())
+            .flat_map(|(Beamed { voice, beaming, .. }, about)| {
+                let mut wanted = beaming.clone();
                 for at in about {
-                    joined[at] = !breaks;
+                    wanted.joined[at] = !breaks;
                 }
-                written(voice, &was, &joined)
+                // A secondary break stays between notes that stay under one
+                // beam; two newly joined are joined in full.
+                for (at, parted) in wanted.parted.iter_mut().enumerate() {
+                    if !(beaming.joined[at] && wanted.joined[at]) {
+                        *parted = 0;
+                    }
+                }
+                written(voice, &beaming, &wanted)
+            })
+            .collect();
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// What the Beams menu shows of the held notes.
+    pub fn beam_marks(&self, ids: &[Id]) -> BeamMarks {
+        BeamMarks {
+            secondary: self.beamed(ids).and_then(|voices| all_parted(&voices)),
+        }
+    }
+
+    /// What breaking the secondary beams before the held notes takes, or
+    /// joining them where every such place is broken already. The outermost
+    /// beam stays as it is.
+    ///
+    /// `None` where there is no place for a break.
+    pub fn secondary_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        let voices = self.beamed(ids)?;
+        let join = all_parted(&voices)?;
+        let commands: Vec<Command> = voices
+            .iter()
+            .flat_map(|beamed| {
+                let mut wanted = beamed.beaming.clone();
+                for (at, levels) in beamed.places() {
+                    wanted.parted[at] = if join { 0 } else { levels };
+                }
+                // A voice with nothing to change stays beamed by the metre.
+                if wanted == beamed.beaming {
+                    Vec::new()
+                } else {
+                    written(beamed.voice, &beamed.beaming, &wanted)
+                }
             })
             .collect();
         (!commands.is_empty()).then_some(commands)
@@ -104,26 +231,33 @@ fn beamable(events: &[Event]) -> bool {
     })
 }
 
-/// Writes the beams of `voice` so that a chord is joined to the one before it
-/// where `joined` says, where the groups were as `was` says. A group that stays
-/// as it is written keeps its deeper levels.
-fn written(voice: &Voice, was: &[bool], joined: &[bool]) -> Vec<Command> {
+/// Writes the beams of `voice` as `wanted` says, where they were as `was`
+/// says. A group that stays as it is written keeps its deeper levels.
+fn written(voice: &Voice, was: &Beaming, wanted: &Beaming) -> Vec<Command> {
     let count = voice.events.len();
     let mut beams: Vec<Option<Vec<BeamAction>>> = vec![None; count];
     let mut start = 0;
     while start < count {
-        let end = (start + 1..count).find(|&at| !joined[at]).unwrap_or(count);
-        let same = was[start..end] == joined[start..end] && !was.get(end).is_some_and(|&on| on);
+        let end = (start + 1..count)
+            .find(|&at| !wanted.joined[at])
+            .unwrap_or(count);
+        let same = was.joined[start..end] == wanted.joined[start..end]
+            && was.parted[start..end] == wanted.parted[start..end]
+            && !was.joined.get(end).is_some_and(|&on| on);
         for at in start..end {
             let Event::Chord(chord) = &voice.events[at] else {
                 continue;
             };
-            let wanted = match end - start {
+            let new = match end - start {
                 1 => Vec::new(),
-                _ => levels_of(&voice.events[start..end], at - start),
+                _ => levels_of(
+                    &voice.events[start..end],
+                    &wanted.parted[start..end],
+                    at - start,
+                ),
             };
-            if !(same && chord.beams.is_empty() == wanted.is_empty()) && chord.beams != wanted {
-                beams[at] = Some(wanted);
+            if !(same && chord.beams.is_empty() == new.is_empty()) && chord.beams != new {
+                beams[at] = Some(new);
             }
         }
         start = end;
@@ -131,10 +265,10 @@ fn written(voice: &Voice, was: &[bool], joined: &[bool]) -> Vec<Command> {
 
     // With no marker left the metre would beam the voice again. A stub on a
     // chord of its own marks it as written and is drawn as its flag.
-    let marked = voice.events.iter().zip(&beams).any(|(event, wanted)| {
-        matches!(event, Event::Chord(chord) if !wanted.as_ref().unwrap_or(&chord.beams).is_empty())
+    let marked = voice.events.iter().zip(&beams).any(|(event, new)| {
+        matches!(event, Event::Chord(chord) if !new.as_ref().unwrap_or(&chord.beams).is_empty())
     });
-    if !marked && let Some(at) = (1..count).find(|&at| was[at] && !joined[at]) {
+    if !marked && let Some(at) = (1..count).find(|&at| was.joined[at] && !wanted.joined[at]) {
         beams[at] = Some(vec![BeamAction::ForwardHook]);
     }
     voice
@@ -151,18 +285,34 @@ fn written(voice: &Voice, was: &[bool], joined: &[bool]) -> Vec<Command> {
 }
 
 /// The markers of the chord at `at` in a group of two or more, for each level
-/// its value has.
-fn levels_of(group: &[Event], at: usize) -> Vec<BeamAction> {
+/// its value has, with the levels broken before each chord of the group as
+/// `parted` says.
+fn levels_of(group: &[Event], parted: &[u8], at: usize) -> Vec<BeamAction> {
     let depth = beam::levels;
     (0..depth(&group[at]))
         .map(|level| {
-            let behind = at > 0 && depth(&group[at - 1]) > level;
-            let ahead = group.get(at + 1).is_some_and(|next| depth(next) > level);
+            // A file can state more levels than the mask has bits; a break
+            // names none of those past them.
+            let bit = 1u8.checked_shl(level.into()).unwrap_or(0);
+            let parts = |at: usize| parted[at] & bit != 0;
+            let behind = at > 0 && depth(&group[at - 1]) > level && !parts(at);
+            let ahead = group
+                .get(at + 1)
+                .is_some_and(|next| depth(next) > level && !parts(at + 1));
             match (behind, ahead) {
                 (true, true) => BeamAction::Continue,
                 (false, true) => BeamAction::Begin,
                 (true, false) => BeamAction::End,
-                (false, false) if at == 0 => BeamAction::ForwardHook,
+                // A stub is written the way it is drawn: ahead for the first
+                // of the group and for the first after a break at this level
+                // or an outer one, unless that is the last.
+                (false, false)
+                    if at == 0
+                        || (at + 1 < group.len()
+                            && parted[at] & (u8::MAX >> 7u8.saturating_sub(level)) != 0) =>
+                {
+                    BeamAction::ForwardHook
+                }
                 (false, false) => BeamAction::BackwardHook,
             }
         })

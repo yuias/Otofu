@@ -2969,6 +2969,195 @@ mod written_beams {
         );
     }
 
+    /// Every marker of each chord as a letter for each level: `b`egin,
+    /// `c`ontinue, `e`nd, `f`orward and bac`k`ward hook. `-` for none.
+    fn levels(session: &Session) -> String {
+        events(session, 0)
+            .iter()
+            .map(|event| match event {
+                Event::Chord(chord) if !chord.beams.is_empty() => chord
+                    .beams
+                    .iter()
+                    .map(|action| match action {
+                        BeamAction::Begin => 'b',
+                        BeamAction::Continue => 'c',
+                        BeamAction::End => 'e',
+                        BeamAction::ForwardHook => 'f',
+                        BeamAction::BackwardHook => 'k',
+                    })
+                    .collect(),
+                _ => "-".to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Two beats of notes of `value`, `count` in each, then a half rest.
+    fn short_notes(value: NoteValue, count: usize) -> Score {
+        let mut bar: Vec<Event> = (0..2 * count).map(|_| note(Step::B, value)).collect();
+        bar.push(rest_of(NoteValue::Half));
+        scored(vec![bar, vec![whole_rest()]])
+    }
+
+    fn mark(session: &Session, indices: &[usize]) -> Option<bool> {
+        let ids: Vec<Id> = indices
+            .iter()
+            .map(|&index| events(session, 0)[index].id())
+            .collect();
+        session.beam_marks(&ids).secondary
+    }
+
+    /// Breaks or joins the secondary beams before the events at `indices`,
+    /// checking that one undo takes it back.
+    fn secondary(session: &mut Session, indices: &[usize]) {
+        let ids: Vec<Id> = indices
+            .iter()
+            .map(|&index| events(session, 0)[index].id())
+            .collect();
+        let before = session.score().clone();
+        let commands = session
+            .secondary_toggle(&ids)
+            .expect("a break can go there");
+        session.apply(commands.clone()).expect("applies");
+        session.undo().expect("undoes");
+        assert_eq!(session.score(), &before);
+        session.apply(commands).expect("applies");
+    }
+
+    #[test]
+    fn secondary_beams_break_before_a_note_and_join_again() {
+        let mut session = opened(short_notes(NoteValue::Sixteenth, 4), font_or_skip!());
+        assert_eq!(mark(&session, &[2]), Some(false));
+
+        // The bar was beamed by the metre, so all of it is written out.
+        secondary(&mut session, &[2]);
+        assert_eq!(levels(&session), "bb ce cb ee bb cc cc ee -");
+        assert_eq!(drawn(&session), two_groups());
+        assert_eq!(mark(&session, &[2]), Some(true));
+        secondary(&mut session, &[2]);
+        assert_eq!(levels(&session), "bb cc cc ee bb cc cc ee -");
+        assert_eq!(mark(&session, &[2]), Some(false));
+
+        // A note left alone by a break is written as the stub it is drawn as:
+        // ahead for the first of the group and after a break, back at the end.
+        secondary(&mut session, &[1]);
+        assert_eq!(levels(&session), "bf cb cc ee bb cc cc ee -");
+        secondary(&mut session, &[3]);
+        assert_eq!(levels(&session), "bf cb ce ek bb cc cc ee -");
+        secondary(&mut session, &[2]);
+        assert_eq!(levels(&session), "bf cf cf ek bb cc cc ee -");
+
+        // Every level but the outermost breaks.
+        let mut session = opened(short_notes(NoteValue::ThirtySecond, 8), font().unwrap());
+        secondary(&mut session, &[4]);
+        assert_eq!(
+            levels(&session),
+            "bbb ccc ccc cee cbb ccc ccc eee bbb ccc ccc ccc ccc ccc ccc eee -"
+        );
+        assert_eq!(mark(&session, &[4]), Some(true));
+        secondary(&mut session, &[4]);
+        assert_eq!(mark(&session, &[4]), Some(false));
+        assert!(levels(&session).starts_with("bbb ccc ccc ccc ccc"));
+    }
+
+    #[test]
+    fn secondary_beams_break_before_the_first_of_a_run() {
+        let mut session = opened(short_notes(NoteValue::Sixteenth, 4), font_or_skip!());
+        secondary(&mut session, &[2, 3]);
+        assert_eq!(levels(&session), "bb ce cb ee bb cc cc ee -");
+
+        // Two runs are two places. One broken and one not is not ticked, and
+        // the item breaks both before it joins both.
+        assert_eq!(mark(&session, &[2, 3, 6, 7]), Some(false));
+        secondary(&mut session, &[2, 3, 6, 7]);
+        assert_eq!(levels(&session), "bb ce cb ee bb ce cb ee -");
+        assert_eq!(mark(&session, &[2, 3, 6, 7]), Some(true));
+        secondary(&mut session, &[2, 3, 6, 7]);
+        assert_eq!(levels(&session), "bb cc cc ee bb cc cc ee -");
+
+        // A run from the first of a group has no note before it to part from,
+        // and the run goes on into the next group.
+        let ids: Vec<Id> = events(&session, 0)[..6].iter().map(Event::id).collect();
+        assert_eq!(session.beam_marks(&ids).secondary, None);
+        assert_eq!(session.secondary_toggle(&ids), None);
+    }
+
+    #[test]
+    fn secondary_breaks_stay_when_the_beam_is_cut_elsewhere() {
+        let mut session = opened(short_notes(NoteValue::Sixteenth, 4), font_or_skip!());
+        secondary(&mut session, &[2]);
+        // Joining the two groups leaves the break, and joins the two it newly
+        // joins in full.
+        beam(&mut session, &[4]);
+        assert_eq!(levels(&session), "bb ce cb cc cc cc cc ee -");
+        beam(&mut session, &[6]);
+        assert_eq!(levels(&session), "bb ce cb cc cc ee bb ee -");
+        // Cut next to the break, the notes before it and after stay two groups.
+        beam(&mut session, &[3]);
+        assert_eq!(levels(&session), "bb ce ek bb cc ee bb ee -");
+        beam(&mut session, &[3]);
+        assert_eq!(levels(&session), "bb ce cb cc cc ee bb ee -");
+        // Cut at the break and joined again, the break is gone.
+        beam(&mut session, &[2]);
+        beam(&mut session, &[2]);
+        assert_eq!(levels(&session), "bb cc cc cc cc ee bb ee -");
+
+        secondary(&mut session, &[2]);
+        let first = [events(&session, 0)[0].id()];
+        let commands = session.beam_auto(&first).expect("beams are written");
+        session.apply(commands).expect("applies");
+        assert_eq!(levels(&session), "- - - - - - - - -");
+        assert_eq!(mark(&session, &[2]), Some(false));
+    }
+
+    #[test]
+    fn secondary_breaks_are_not_offered_for_eighths() {
+        let font = font_or_skip!();
+        let session = opened(plain(8), font);
+        for index in 0..8 {
+            assert_eq!(mark(&session, &[index]), None, "eighth {index}");
+        }
+
+        // Nor before the first note of a group, between an eighth and a
+        // sixteenth, or at a rest.
+        let bar = vec![
+            note(Step::B, NoteValue::Eighth),
+            note(Step::B, NoteValue::Sixteenth),
+            note(Step::B, NoteValue::Sixteenth),
+            note(Step::B, NoteValue::Sixteenth),
+            note(Step::B, NoteValue::Sixteenth),
+            rest_of(NoteValue::Eighth),
+            rest_of(NoteValue::Half),
+        ];
+        let session = opened(
+            scored(vec![bar, vec![whole_rest()]]),
+            super::font().unwrap(),
+        );
+        assert_eq!(mark(&session, &[0]), None);
+        assert_eq!(mark(&session, &[1]), None);
+        assert_eq!(mark(&session, &[2]), Some(false));
+        assert_eq!(mark(&session, &[3]), None);
+        assert_eq!(mark(&session, &[5]), None);
+        let id = [events(&session, 0)[1].id()];
+        assert_eq!(session.secondary_toggle(&id), None);
+    }
+
+    #[test]
+    fn a_file_with_more_beam_levels_than_a_break_can_name_is_still_parted() {
+        let font = font_or_skip!();
+        // A reader can state ten levels for the shortest values it accepts.
+        let mut score = bar(false);
+        for event in &mut score.parts[0].staves[0].measures[0].voices[0].events {
+            if let Event::Chord(chord) = event {
+                let first = chord.beams[0];
+                chord.beams = vec![first; 10];
+            }
+        }
+        let mut session = opened(score, font);
+        beam(&mut session, &[2]);
+        assert_eq!(drawn(&session), [vec![0, 1], vec![2, 3], vec![4, 5, 6, 7]]);
+    }
+
     #[test]
     fn notes_entered_after_a_broken_beam_are_beamed_by_the_metre() {
         for mode in [EntryMode::Insert, EntryMode::Overwrite] {

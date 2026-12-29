@@ -799,6 +799,16 @@ the bars of the selected notes, in their voices, and the time signature beams
 them again. A note entered later in a bar with written beams joins its
 neighbours by the time signature.
 
+A note's menu has these under Beams, each only where it does something. Among
+them, Secondary Beam Break stops the beams of the sixteenth and shorter before
+the selected note and leaves the outermost one running; with notes selected that
+follow each other, before the first of them only. It stands where the note and
+the one before it are under one beam and both are sixteenths or shorter, is
+ticked where the break is there, and then joins the beams again. The break stays
+while `/` joins or breaks the beam elsewhere, and `Shift+/` takes it off with the
+rest. Entering, deleting or changing the length of notes next to a break may
+join the beams there again.
+
 `Alt+Shift+Down` and `Alt+Shift+Up` (Option on macOS) draw the selected notes on
 the staff below or above, within the part, as in Finale: a chord goes as a
 whole. The notes stay in their voice, so a beam runs on between the staves and

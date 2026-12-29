@@ -67,6 +67,7 @@ mod tuplet;
 mod typing;
 
 pub use bars::{BarEdit, BarRefusal};
+pub use beaming::BeamMarks;
 pub use breaks::{BreakKind, BreakSign};
 pub use change::{BarChange, BarMarks, read_ending_numbers};
 use change::{bar_staves, needed};
