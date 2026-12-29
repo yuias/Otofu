@@ -325,6 +325,8 @@ error output, and no note tries the device again for five seconds.
     snap pizzicato, fingernails, double and triple tongue, unstress, and open,
     half-stopped and stopped on anything else. General MIDI has no such sound
     on a part's instrument, and a harmonic is written where it sounds.
+  - Scoops, plops, doits and falls are silent: they change neither how long a
+    note sounds, nor its strength, nor its pitch.
   - A slur holds the notes of the voice its first chord is in, from that chord
     up to but not including its last, to their written end (100 %); a staccato
     there is 75 % (portato). Its last chord is not under it, so it ends early,

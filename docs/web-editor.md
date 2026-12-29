@@ -622,6 +622,14 @@ position and open string have no item: a file or a script gives them, and they
 are selected and deleted like any mark. A staccato or staccatissimo takes the
 place of a spiccato, and an accent or marcato that of a soft accent.
 
+Its last group puts a curve beside the note: a scoop into it, or a doit or a
+fall out of it, each the short one. The item is ticked where every selected
+chord has that curve in any length, and then takes it off. Where only some have
+it, the others get the short one and those keep their length. A chord holds one
+curve into the note and one out of it, so Scoop takes the place of a plop, and
+Doit and Fall that of each other. Plop, and the medium and long doit and fall,
+have no item: a file or a script gives them.
+
 Ornaments and Tremolos works the same way: a trill, short trill, mordent or turn
 over each selected chord, an arpeggio before it, or a tremolo of one to three
 strokes on its stem. A chord holds one of each of the three, so another choice
@@ -1042,7 +1050,8 @@ same staff later by its length:
 - A note or chord that would straddle a barline is split there into tied
   pieces, one tie per note. The first piece keeps the articulations, lyrics,
   accidental and anything else that belongs to the attack; the last keeps the
-  fermata and any tie or line that leaves the note. A rest is split the same
+  fermata, a breath mark, doit or fall, and any tie or line that leaves the
+  note. A rest is split the same
   way, without ties. The entered note is split the same way too. Notes that
   move over a [change of instrument](#changing-the-instrument-inside-a-piece)
   keep their sound, and pieces on its two sides are not tied.
@@ -1193,9 +1202,9 @@ further key is refused; press `E` to enter more.
 | --- | --- |
 | Lyrics, slurs, articulations, fingerings, grace notes, hairpins, dynamics, words | with their note |
 | Chord names, tempo, rehearsal marks, segno, coda | stay at their place in the bar, as do marks on rests that give way |
-| A note cut at a barline | the first piece keeps what belongs to the attack; the last keeps the fermata, breath mark and outgoing tie |
+| A note cut at a barline | the first piece keeps what belongs to the attack; the last keeps the fermata, breath mark, doit or fall and outgoing tie |
 | A note over a [change of instrument](#changing-the-instrument-inside-a-piece) | keeps its sound; where it is cut there no tie joins the pieces, which are two notes when you go back to them |
-| Pieces that join into one note again | the note keeps the first piece's marks and takes the slurs of the later ones |
+| Pieces that join into one note again | the note keeps the first piece's marks, with the last one's breath mark, doit or fall, and takes the slurs of the later ones |
 | Octave and trill lines | stay over their notes |
 | A clef change inside a bar | with its note |
 | Key and time signatures, barlines, repeats, endings | stay with their bar; notes move across them, pitches stay and accidentals are written again |

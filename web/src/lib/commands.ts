@@ -297,6 +297,10 @@ export type ChordMark =
   | { Arpeggio: { Rolled: { direction: 'Up' | 'Down' | null } } | 'Together' }
   | { Tremolo: number };
 
+/// An `Articulation` of the model: a bare name, or an object for one that
+/// carries a shape or a length, such as `{ Falloff: 'Short' }`.
+export type Articulation = string | object;
+
 /// What the page menu ticks for a selection, as `Otofu.marked` answers:
 /// whether every held chord has a breath mark, the marks every held chord has,
 /// whether every held chord and rest has a fermata or is a cue, whether every
@@ -305,9 +309,11 @@ export type ChordMark =
 /// `chord_marks` are those every held chord that can have them has, and
 /// `arpeggio` says that some held chord has notes enough for one. `grace_slash`
 /// says that some grace note is held and every held one has a stroke.
+/// `curves` are the curves beside the head that every held chord has in some
+/// length, each named by its short one.
 export type Marked = {
   breath: boolean;
-  articulations: (string | object)[];
+  articulations: Articulation[];
   fermata: boolean;
   cue: boolean;
   double_dot: boolean;
@@ -317,6 +323,7 @@ export type Marked = {
   chord_marks: ChordMark[];
   arpeggio: boolean;
   grace_slash: boolean;
+  curves: Articulation[];
 };
 
 /// What `Otofu.gracing` answers. Nothing is applied: `Ok` is for `apply`, and

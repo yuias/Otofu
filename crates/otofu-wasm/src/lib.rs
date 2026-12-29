@@ -1186,17 +1186,19 @@ impl Otofu {
             .transpose()
     }
 
-    /// What putting `mark`, as a bare name such as `"Staccato"`, on every held
-    /// chord takes, as one batch for `apply`, or taking it off where every one
-    /// has it. It takes the place of a mark it cannot stand with.
+    /// What choosing `mark`, an `Articulation` as JSON such as `"Staccato"` or
+    /// `{"Falloff":"Short"}`, in the page menu takes, as one batch for
+    /// `apply`: putting it on every held chord, or taking it off where every
+    /// one has it, a curve beside the head in any length. It takes the place
+    /// of a mark it cannot stand with.
     ///
     /// Answers nothing where no chord is held.
     #[wasm_bindgen(js_name = articulationToggle)]
     pub fn articulation_toggle(&self, ids: &str, mark: &str) -> Result<Option<String>, JsError> {
         let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
-        let mark: Articulation = read_name(mark)?;
+        let mark: Articulation = serde_json::from_str(mark).map_err(refused)?;
         self.session
-            .articulation_toggle(&ids, mark)
+            .articulation_menu_toggle(&ids, mark)
             .as_ref()
             .map(written)
             .transpose()
@@ -1982,6 +1984,7 @@ fn refused(error: impl std::fmt::Display) -> JsError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use otofu_model::SlideLength;
     use otofu_session::{BarAt, Changed, HeldBars, PartRefusal, PartRow, PartsDone, SwitchRow};
 
     /// `drawnAt`'s answer is read by the front end by these names.
@@ -1994,6 +1997,49 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&drawn).expect("an answer is writable"),
             r#"{"page":2,"rect":{"left":1.0,"top":2.5,"right":3.0,"bottom":4.0}}"#
+        );
+    }
+
+    /// The page menu sends a mark as JSON, since a name cannot carry the length
+    /// of a curve, and its item for a curve takes off any length.
+    #[test]
+    fn articulation_toggle_takes_a_mark_as_json() {
+        let fonts = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts");
+        let (Ok(font), Ok(metadata), Ok(glyphnames)) = (
+            std::fs::read(format!("{fonts}/Bravura.otf")),
+            std::fs::read_to_string(format!("{fonts}/bravura_metadata.json")),
+            std::fs::read_to_string(format!("{fonts}/glyphnames.json")),
+        ) else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let file = br#"<score-partwise><part id="P1"><measure number="1">
+            <attributes><divisions>1</divisions></attributes>
+            <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration>
+            <type>whole</type><notations><articulations><falloff line-length="long"/>
+            </articulations></notations></note></measure></part></score-partwise>"#;
+        let document = import_file(file, "musicxml").expect("the file is read");
+        let engine = Otofu::new(&document, font, &metadata, &glyphnames, Vec::new())
+            .expect("the document opens");
+        let score = engine.session.score();
+        let chord = score.parts[0].staves[0].measures[0].voices[0].events[0].ids()[0];
+        let marks_after = |mark: &str| {
+            let commands = engine
+                .articulation_toggle(&written([chord]).expect("an id is writable"), mark)
+                .expect("the mark is read")
+                .expect("something changes");
+            let commands: Vec<Command> = serde_json::from_str(&commands).expect("a batch");
+            let [Command::SetArticulations { articulations, .. }] = &commands[..] else {
+                panic!("not one chord's marks: {commands:?}");
+            };
+            articulations.clone()
+        };
+        let long = Articulation::Falloff(SlideLength::Long);
+        assert_eq!(marks_after(r#"{"Falloff":"Short"}"#), []);
+        assert_eq!(marks_after(r#""Staccato""#), [Articulation::Staccato, long]);
+        assert_eq!(
+            marks_after(r#"{"Doit":"Short"}"#),
+            [Articulation::Doit(SlideLength::Short)]
         );
     }
 

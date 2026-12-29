@@ -104,6 +104,7 @@
     type LineStop,
     type MarkChange,
     type Marked,
+    type Articulation,
     type PlaceMarks,
     type RehearsalStyle,
     type RepeatSign,
@@ -660,6 +661,7 @@
       chord_marks: [],
       arpeggio: false,
       grace_slash: false,
+      curves: [],
     };
   });
   /// Whether only ornaments are picked, which the accidental keys then put
@@ -796,7 +798,7 @@
   ]);
   // The rest of the marks of Finale's library, grouped by who reads them. A
   // mark that only a file or a script gives has no row.
-  const moreArticulationChoices: [string, string][][] = $derived([
+  const moreArticulationChoices: [Articulation, string][][] = $derived([
     [
       ['Harmonic', m.articulation_harmonic()],
       ['SnapPizzicato', m.articulation_snap_pizzicato()],
@@ -814,6 +816,12 @@
     [
       ['Stress', m.articulation_stress()],
       ['Unstress', m.articulation_unstress()],
+    ],
+    // The curves beside the head, put on short. Finale's library has no plop.
+    [
+      ['Scoop', m.articulation_scoop()],
+      [{ Doit: 'Short' }, m.articulation_doit()],
+      [{ Falloff: 'Short' }, m.articulation_falloff()],
     ],
   ]);
   const caesura: ChordMark = 'Caesura';
@@ -873,6 +881,11 @@
   });
   /// The marks to tick, as JSON: most are objects, which compare by content.
   const tickedMarks = $derived(new Set(marked.chord_marks.map((mark) => JSON.stringify(mark))));
+  /// The same of More Articulations, a curve being ticked in whatever length
+  /// it is held.
+  const tickedMore = $derived(
+    new Set([...marked.articulations, ...marked.curves].map((mark) => JSON.stringify(mark))),
+  );
   const rehearsalChoices: [RehearsalStyle, string][] = $derived([
     ['Letter', m.ctx_rehearsal_letter()],
     ['Number', m.ctx_rehearsal_number()],
@@ -3759,8 +3772,8 @@
     remark(engine?.breathToggle(pickedIds));
   }
 
-  function articulate(mark: string) {
-    remark(engine?.articulationToggle(pickedIds, mark));
+  function articulate(mark: Articulation) {
+    remark(engine?.articulationToggle(pickedIds, JSON.stringify(mark)));
   }
 
   /// Draws the line over the selection, or turns or takes off the one there.
@@ -4296,8 +4309,8 @@
                           {#if at > 0}
                             <ContextMenu.Separator class="menu-separator" />
                           {/if}
-                          {#each group as [mark, label] (mark)}
-                            {@render menuToggle(label, () => articulate(mark), marked.articulations.includes(mark))}
+                          {#each group as [mark, label] (label)}
+                            {@render menuToggle(label, () => articulate(mark), tickedMore.has(JSON.stringify(mark)))}
                           {/each}
                         {/each}
                       </ContextMenu.SubContent>
