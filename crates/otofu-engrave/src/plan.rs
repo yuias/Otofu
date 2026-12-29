@@ -14002,8 +14002,9 @@ fn with_reach(
 }
 
 /// Whether a slur's end and a tuplet make way for the mark: every mark outside
-/// the staff but a bowing. Bowings alone are left where curves and tuplets have
-/// always met them, so that scores already set do not move.
+/// the staff but a bowing, which engravers leave outside the slur. The slur
+/// starts at the notehead under it, and lifting the end over the bowing would
+/// bend a slur of a few notes out of shape.
 fn curves_make_way_for(mark: Articulation) -> bool {
     mark.stands_outside_staff() && !matches!(mark, Articulation::UpBow | Articulation::DownBow)
 }

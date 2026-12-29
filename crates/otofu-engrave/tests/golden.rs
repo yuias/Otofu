@@ -15290,8 +15290,7 @@ fn playing_marks_stay_under_a_slur() {
         }
     }
 
-    // Bowings alone move no end of a slur, so that scores already set stay as
-    // they were.
+    // A bowing stands outside the slur, whose end stays at the notehead.
     let ends = |marks: &[Articulation]| {
         let layout = engrave(&slurred(5, marks), &font, &NominalText, &options());
         let points = slur_points(&layout.pages[0].systems[0].staves[0]);
