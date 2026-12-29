@@ -12,8 +12,8 @@ use otofu_model::{
     DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, Fingering, Grace,
     GroupSymbol, Hairpin, Harmony, Id, Instrument, InstrumentSwitch, Key, Lyric, LyricAlign,
     Measure, MeasureAttributes, NameLanguage, Note, Ornament, Part, PartGroup, Pitch, Placement,
-    Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, Syllabic, TimeSignature, Transpose,
-    Tremolo, TupletRatio, Voice,
+    QuarterForm, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, Syllabic, TimeSignature,
+    Transpose, Tremolo, TupletRatio, Voice,
 };
 use otofu_session::parts::{NewPart, played, playing, rules, state_at};
 
@@ -1985,7 +1985,9 @@ impl Assembly<'_> {
             }
         }
 
-        score.read_signs(|note, needed| note.accidental = needed);
+        score.read_signs(QuarterForm::default(), |note, needed| {
+            note.accidental = needed
+        });
         for (&(bar, at), line) in &self.written {
             let measure = &mut score.parts[at.part].staves[at.staff].measures[bar];
             let Some(voice) = measure
@@ -2402,9 +2404,9 @@ fn print_signs(notes: &mut [Note], around: &Around) {
         if sign == SignMark::Needed {
             continue;
         }
-        note.accidental = note
-            .pitch()
-            .and_then(|pitch| otofu_model::Accidental::from_alter(pitch.alter_quarters / 2));
+        note.accidental = note.pitch().and_then(|pitch| {
+            otofu_model::Accidental::of_quarters(pitch.alter_quarters, QuarterForm::default())
+        });
         note.accidental_parentheses = sign == SignMark::Bracketed;
     }
 }

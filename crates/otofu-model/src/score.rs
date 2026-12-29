@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use crate::duration::{Beats, Duration, NoteValue, NoteheadShape, TupletRatio};
 use crate::instrument::Instrument;
-use crate::pitch::{Accidental, Pitch, Step};
+use crate::pitch::{Accidental, Pitch, QuarterForm, Step};
 
 /// Names one thing in a score, and goes on naming it across every edit.
 ///
@@ -162,9 +162,8 @@ pub enum Key {
     /// Accidentals at chosen steps, in the order they are written.
     ///
     /// The accidental is stored rather than an alteration, because a signature
-    /// is a row of drawn symbols and every alteration that has no symbol has
-    /// nothing to put on the staff. A microtonal signature is therefore not
-    /// expressible, which matches the accidentals the engraver can draw.
+    /// is a row of drawn symbols, and an amount alone would not say which of
+    /// the quarter-tone signs stands there.
     Custom(Vec<(Step, Accidental)>),
 }
 
@@ -216,7 +215,7 @@ impl Key {
             Self::Custom(accidentals) => accidentals
                 .iter()
                 .find(|(written, _)| *written == step)
-                .map_or(0, |(_, accidental)| accidental.alter() * 2),
+                .map_or(0, |(_, accidental)| accidental.quarters()),
         }
     }
 
@@ -3349,6 +3348,38 @@ impl Score {
         };
         score.assign_ids();
         score
+    }
+
+    /// The form of quarter-tone sign the notes print, where they print one of
+    /// the two; else `preferred`. No form is stored: the signs on the page say
+    /// it. This reads every note, so ask once rather than for each bar.
+    pub fn quarter_form(&self, preferred: QuarterForm) -> QuarterForm {
+        let mut printed = None;
+        let events = self
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .flat_map(|staff| &staff.measures)
+            .flat_map(|measure| &measure.voices)
+            .flat_map(|voice| &voice.events);
+        for event in events {
+            let Event::Chord(chord) = event else { continue };
+            let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+            for note in graces.chain(&chord.notes).filter(|note| note.visible) {
+                let Some(sign) = note.accidental.filter(|sign| sign.quarters() % 2 != 0) else {
+                    continue;
+                };
+                let form = if sign.is_arrowed() {
+                    QuarterForm::Arrows
+                } else {
+                    QuarterForm::Stein
+                };
+                if printed.replace(form).is_some_and(|other| other != form) {
+                    return preferred;
+                }
+            }
+        }
+        printed.unwrap_or(preferred)
     }
 
     /// Hands out an id no other thing in this score has had.

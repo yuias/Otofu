@@ -8,8 +8,8 @@ use otofu_model::score::{is_dynamic_name, is_for_the_score, is_position, is_temp
 use otofu_model::{
     Arpeggio, Barline, Beats, Break, Chord, Clef, ClefShape, Direction, DirectionKind, Duration,
     Event, Family, FermataShape, GroupSymbol, Id, Instrument, Key, Measure, Note, NoteValue,
-    NoteheadShape, Part, Placement, Score, SpannerKind, Staff, Syllabic, TimeSignature, Transpose,
-    TupletNumber, TupletRatio, Voice,
+    NoteheadShape, Part, Placement, QuarterForm, Score, SpannerKind, Staff, Syllabic,
+    TimeSignature, Transpose, TupletNumber, TupletRatio, Voice,
 };
 pub(crate) use otofu_session::parts::first_clef;
 use otofu_session::parts::{BarKey, bar_keys, metres, played, playing, state_at};
@@ -36,7 +36,7 @@ pub fn script(score: &Score, bars: Range<usize>, parts: &[Id]) -> form::Script {
 
     // Signs that are printed though nothing asks for them.
     let mut unneeded = HashSet::new();
-    score.read_signs(|note, needed| {
+    score.read_signs(QuarterForm::default(), |note, needed| {
         if needed.is_none() && note.accidental.is_some() {
             unneeded.insert(note.id);
         }

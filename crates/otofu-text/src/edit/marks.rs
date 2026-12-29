@@ -1,7 +1,7 @@
 use super::score::from_lowest;
 use super::tokens::{Flat, Sort};
 use crate::form::{self, Mark, SignMark};
-use otofu_model::{Accidental, Beats, Clef, Event, Note, Pitch};
+use otofu_model::{Accidental, Beats, Clef, Event, Note, Pitch, QuarterForm};
 
 /// The clefs `show` writes within a bar, and where.
 pub(super) fn clef_tokens(flats: &[Flat], onsets: &[Beats]) -> Vec<(Beats, Clef)> {
@@ -14,7 +14,7 @@ pub(super) fn clef_tokens(flats: &[Flat], onsets: &[Beats]) -> Vec<(Beats, Clef)
 }
 
 fn sign_of(pitch: Pitch) -> Option<Accidental> {
-    Accidental::from_alter(pitch.alter_quarters / 2)
+    Accidental::of_quarters(pitch.alter_quarters, QuarterForm::default())
 }
 
 /// Prints what `?` and `=` ask for, or takes it off again.

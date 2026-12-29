@@ -6,7 +6,8 @@ use std::ops::Range;
 
 use otofu_model::{
     Accidental, ClefShape, Command, DirectionKind, Event, HarmonyNote, Id, Key, Note,
-    NotePlacement, Ornament, Part, Pitch, Score, SpannerKind, StemDirection, Transpose,
+    NotePlacement, Ornament, Part, Pitch, QuarterForm, Score, SpannerKind, StemDirection,
+    Transpose,
 };
 
 use super::lost::{Lost, cut};
@@ -198,13 +199,21 @@ fn move_ornament(ornament: &mut Ornament, notes: &[Note], by: Transpose, key: &K
             continue;
         };
         let position = main.diatonic_position() + side;
-        let next = Pitch::new(
+        let next = Pitch::altered(
             otofu_model::Step::from_diatonic_index(position),
-            held.alter(),
+            held.quarters(),
             position.div_euclid(7) as i8,
         );
-        let alter = next.transposed(by, key).alter_quarters / 2;
-        *sign = Accidental::from_alter(alter).or(*sign);
+        let alter = next.transposed(by, key).alter_quarters;
+        // An arrow stays one; the sign stays where the amount does.
+        if alter != held.quarters() {
+            let form = if held.is_arrowed() {
+                QuarterForm::Arrows
+            } else {
+                QuarterForm::Stein
+            };
+            *sign = Accidental::of_quarters(alter, form).or(*sign);
+        }
     }
 }
 
@@ -212,11 +221,13 @@ fn move_ornament(ornament: &mut Ornament, notes: &[Note], by: Transpose, key: &K
 /// stand in brackets.
 fn reminders(score: &Score) -> HashMap<Id, bool> {
     let mut held = HashMap::new();
-    score.clone().read_signs(|note, needs| {
-        if needs.is_none() && note.accidental.is_some() {
-            held.insert(note.id, note.accidental_parentheses);
-        }
-    });
+    score
+        .clone()
+        .read_signs(QuarterForm::default(), |note, needs| {
+            if needs.is_none() && note.accidental.is_some() {
+                held.insert(note.id, note.accidental_parentheses);
+            }
+        });
     held
 }
 
@@ -252,7 +263,7 @@ fn remind(work: &mut Work, before: &Score) -> Result<(), Vec<Finding>> {
             && was.get(&note.id) != Some(&Some(pitch))
             && pitch.alter_quarters % 2 == 0
         {
-            note.accidental = Accidental::from_alter(pitch.alter_quarters / 2);
+            note.accidental = Accidental::of_quarters(pitch.alter_quarters, QuarterForm::default());
             note.accidental_parentheses = brackets;
         }
     }

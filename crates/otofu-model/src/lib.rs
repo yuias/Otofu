@@ -26,7 +26,7 @@ pub use accidentals::{BarStaff, read_bar_signs, read_bar_through, tied_to, write
 pub use duration::{Beats, Duration, NoteValue, NoteheadShape, TupletRatio};
 pub use edit::{Command, EditError, EventAt, Located, PartLabel, VoiceRef};
 pub use instrument::{Ensemble, Family, Instrument, NameLanguage};
-pub use pitch::{Accidental, Pitch, Step};
+pub use pitch::{Accidental, Pitch, QuarterForm, Step};
 pub use score::{
     Arpeggio, Articulation, Barline, BeamAction, Blank, Break, BreathShape, CaesuraShape, Chord,
     ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign, DirectionKind,

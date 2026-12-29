@@ -21,8 +21,8 @@ use std::slice;
 use otofu_engrave::staffpos;
 use otofu_model::{
     Beats, Chord, Command, Direction, Duration, EditError, Event, EventAt, Id, Located, Note,
-    NotePlacement, NoteValue, Pitch, Rest, Spanner, SpannerKind, Step, TimeSignature, TupletRatio,
-    TupletStyle, Voice, VoiceRef,
+    NotePlacement, NoteValue, Pitch, QuarterForm, Rest, Spanner, SpannerKind, Step, TimeSignature,
+    TupletRatio, TupletStyle, Voice, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1464,6 +1464,9 @@ impl Session {
                         .filter_map(|held| held.get(bar))
                         .map(|(measure, key, time)| (*measure, key, time)),
                     &tied,
+                    // Only whether a sign is needed is kept, which no form
+                    // changes.
+                    QuarterForm::default(),
                 )
             })
             .map(|(note, sign)| (note, sign.is_some()))

@@ -6,8 +6,8 @@ use std::ops::Range as Span;
 
 use otofu_model::{
     Accidental, Barline, Beats, Clef, ClefShape, DirectionKind, Duration, Event, Hairpin, Id, Key,
-    Lyric, Measure, NotePlacement, NoteheadShape, Pitch, Placement, Score, Spanner, SpannerKind,
-    Staff, Syllabic, TimeSignature, Transpose, TupletRatio, Voice,
+    Lyric, Measure, NotePlacement, NoteheadShape, Pitch, Placement, QuarterForm, Score, Spanner,
+    SpannerKind, Staff, Syllabic, TimeSignature, Transpose, TupletRatio, Voice,
 };
 
 use crate::finding::{Finding, Outside};
@@ -1023,6 +1023,16 @@ fn sign_name(sign: Accidental) -> &'static str {
         Accidental::Natural => "natural",
         Accidental::Sharp => "sharp",
         Accidental::DoubleSharp => "double sharp",
+        Accidental::QuarterSharp => "quarter sharp",
+        Accidental::ThreeQuarterSharp => "three-quarter sharp",
+        Accidental::QuarterFlat => "quarter flat",
+        Accidental::ThreeQuarterFlat => "three-quarter flat",
+        Accidental::NaturalUp => "natural with an up arrow",
+        Accidental::NaturalDown => "natural with a down arrow",
+        Accidental::SharpUp => "sharp with an up arrow",
+        Accidental::SharpDown => "sharp with a down arrow",
+        Accidental::FlatUp => "flat with an up arrow",
+        Accidental::FlatDown => "flat with a down arrow",
     }
 }
 
@@ -1033,7 +1043,7 @@ const SO_IT_READS: &str = ", so it reads as";
 /// its pitch holds from there on for those after it.
 fn signs(score: &mut Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Finding>) {
     let mut wrong = BTreeMap::new();
-    score.read_signs_against(|note, needed, in_force| {
+    score.read_signs_against(QuarterForm::default(), |note, needed, in_force| {
         let Some(pitch) = note.pitch() else { return };
         let message = match (note.accidental, needed) {
             _ if !note.visible => return,
@@ -1056,9 +1066,9 @@ fn signs(score: &mut Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Find
                 pitch_name(pitch),
                 sign_name(needed)
             ),
-            // A quarter tone has no sign to be held to.
+            // Quarter tones are not held to their signs.
             (Some(printed), _)
-                if pitch.alter_quarters % 2 == 0 && 2 * printed.alter() != pitch.alter_quarters =>
+                if pitch.alter_quarters % 2 == 0 && printed.quarters() != pitch.alter_quarters =>
             {
                 format!(
                     "{} is printed with a {}, which it does not sound",

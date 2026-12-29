@@ -229,6 +229,22 @@ keeps its instrument and transposition throughout.
 A build that knows only version 19 reads the bars under a switch as the part's
 own, so they can sound wrong there, and does not write the switch when it saves.
 
+## Quarter-tone signs
+
+Version 21 adds ten values to an accidental, wherever one is written: on a note,
+over and under an ornament, and in a key signature that names its own signs.
+`QuarterSharp`, `ThreeQuarterSharp`, `QuarterFlat` and `ThreeQuarterFlat` are
+drawn in the Stein-Zimmermann forms; `NaturalUp`, `NaturalDown`, `SharpUp`,
+`SharpDown`, `FlatUp` and `FlatDown` are a natural, sharp or flat with an arrow.
+The step from 20 does nothing.
+
+A version 20 file could hold the pitch of a quarter tone but no sign for it, and
+opens as it was written.
+
+A build that knows only version 20 drops a sign it does not know from a note or
+an ornament, with the warning a newer file gives, and keeps the pitch. A key
+signature that holds one falls back to the one in force before it.
+
 ## Changing the format
 
 This applies to any change to the JSON a document is written as (`Document::to_json`; `Document::to_file` writes the same fields compact and compressed): a field or

@@ -14,7 +14,7 @@ use otofu_document::{VERSION, repair};
 use otofu_model::score::is_for_the_score;
 use otofu_model::{
     Accidental, Beats, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Key, Measure,
-    MeasureAttributes, NotePlacement, Part, Rest, Score, Spanner, SpannerKind, Staff,
+    MeasureAttributes, NotePlacement, Part, QuarterForm, Rest, Score, Spanner, SpannerKind, Staff,
     TimeSignature, Transpose, Voice,
 };
 use serde::{Deserialize, Serialize};
@@ -410,6 +410,7 @@ impl Session {
 
         // Each old id with its new one and the part it was pasted into.
         let mut renamed: HashMap<Id, (Id, usize)> = HashMap::new();
+        let form = self.quarter_form();
         for ((((&(staff, _, (part, row)), times), rewrites), moves), turning) in pairs
             .iter()
             .zip(&times)
@@ -500,7 +501,7 @@ impl Session {
                             note.accidental_parentheses = false;
                         }
                     }
-                    written.write_accidentals(key, &times[nth], &continued);
+                    written.write_accidentals(key, &times[nth], &continued, form);
                     voices = written.voices;
                 }
                 for voice in &mut voices {
@@ -612,7 +613,7 @@ impl Session {
                 keys.map(move |(nth, _)| (part, at + nth, row))
             })
             .collect();
-        commands.extend(self.crossed_signs(&commands, &rewritten));
+        commands.extend(self.crossed_signs(&commands, &rewritten, form));
 
         let shifts: HashMap<Id, i8> = clip.shifts.iter().copied().collect();
         let carried: HashMap<Id, i8> = renamed
@@ -647,7 +648,12 @@ impl Session {
     /// What puts right the signs of bars that were written one staff at a time,
     /// which is not how a chord drawn on another staff is read. `bars` names
     /// each by part, bar and staff, as they stand once `commands` are applied.
-    fn crossed_signs(&self, commands: &[Command], bars: &[(usize, usize, usize)]) -> Vec<Command> {
+    fn crossed_signs(
+        &self,
+        commands: &[Command],
+        bars: &[(usize, usize, usize)],
+        form: QuarterForm,
+    ) -> Vec<Command> {
         if bars.is_empty() {
             return Vec::new();
         }
@@ -678,6 +684,7 @@ impl Session {
                 held.iter()
                     .map(|(measure, key, time)| (*measure, key, time)),
                 &after.parts[part].tied_to(),
+                form,
             );
             signs.extend(notes_of(held[row].0).filter_map(|note| {
                 let sign = now.get(&note.id).copied().flatten();

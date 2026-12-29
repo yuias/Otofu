@@ -697,6 +697,7 @@ impl Session {
         // The signs are written a part at a time, since a chord drawn on
         // another staff is read by that staff's key and notes. The sources
         // of a part are its staves, top first.
+        let form = self.quarter_form();
         for part in sources
             .iter()
             .map(|source| source.part)
@@ -727,7 +728,7 @@ impl Session {
                     let source = &sources[row];
                     (&source.old[bar], &keys[bar], &source.times[bar])
                 });
-                before.extend(needed(held, &tied_before[part]));
+                before.extend(needed(held, &tied_before[part], form));
             }
             for (old, new) in &grid.stretches {
                 let keys: Vec<&Key> = old_keys.iter().map(|keys| &keys[old.start]).collect();
@@ -736,7 +737,7 @@ impl Session {
                         .iter()
                         .zip(&keys)
                         .map(|(&row, &key)| (&divided[row].bars[bar], key, time));
-                    let now = needed(held, &tied_after[part]);
+                    let now = needed(held, &tied_after[part], form);
                     for &row in &rows {
                         resign(&mut divided[row].bars[bar], &before, &now);
                     }

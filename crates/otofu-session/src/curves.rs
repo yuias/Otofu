@@ -502,6 +502,7 @@ impl Session {
             .filter_map(|id| now.get(id))
             .map(|at| at.part)
             .collect();
+        let form = self.quarter_form();
         for part in parts {
             // The bars of every staff of the part, since a chord drawn on
             // another staff is read by that staff's key and notes.
@@ -523,6 +524,7 @@ impl Session {
                     needed(
                         bar.iter().map(|(measure, key, time)| (*measure, key, time)),
                         ties,
+                        form,
                     )
                 };
                 let (needed_before, needed_now) = (signed(&was_tied), signed(&tied));

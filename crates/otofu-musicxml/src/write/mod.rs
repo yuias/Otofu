@@ -1019,7 +1019,8 @@ fn write_key(xml: &mut Xml, key: &Key, hidden: bool, staff: Option<usize>) {
         Key::Custom(accidentals) => {
             for (step, accidental) in accidentals {
                 xml.text("key-step", &[], step.as_str());
-                xml.text("key-alter", &[], &accidental.alter().to_string());
+                let semitones = f64::from(accidental.quarters()) / 2.0;
+                xml.text("key-alter", &[], &semitones.to_string());
                 xml.text("key-accidental", &[], accidental_name(*accidental));
             }
         }
@@ -1123,5 +1124,15 @@ fn accidental_name(accidental: Accidental) -> &'static str {
         Accidental::Natural => "natural",
         Accidental::Sharp => "sharp",
         Accidental::DoubleSharp => "double-sharp",
+        Accidental::QuarterSharp => "quarter-sharp",
+        Accidental::ThreeQuarterSharp => "three-quarters-sharp",
+        Accidental::QuarterFlat => "quarter-flat",
+        Accidental::ThreeQuarterFlat => "three-quarters-flat",
+        Accidental::NaturalUp => "natural-up",
+        Accidental::NaturalDown => "natural-down",
+        Accidental::SharpUp => "sharp-up",
+        Accidental::SharpDown => "sharp-down",
+        Accidental::FlatUp => "flat-up",
+        Accidental::FlatDown => "flat-down",
     }
 }

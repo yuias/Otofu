@@ -13,8 +13,8 @@ use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos;
 use otofu_model::{
     Accidental, Beats, Chord, ClefShape, Command, Duration, EditError, Event, EventAt, Grace, Id,
-    Key, Located, Measure, Note, NotePlacement, NoteValue, Part, Pitch, Rest, Score, Spanner,
-    SpannerKind, Step, TimeSignature, Transpose, Voice,
+    Key, Located, Measure, Note, NotePlacement, NoteValue, Part, Pitch, QuarterForm, Rest, Score,
+    Spanner, SpannerKind, Step, TimeSignature, Transpose, Voice,
     percussion::{DRUM_KEYS, drum},
 };
 use serde::{Deserialize, Serialize};
@@ -1173,9 +1173,12 @@ pub(crate) fn sign_context(
 
 /// The printed notes that need a sign and have none, each with where it stands
 /// and the sign. A hidden note and a drum take none.
-pub(crate) fn lacking_signs(score: &mut Score) -> BTreeMap<Id, (NotePlacement, Accidental)> {
+pub(crate) fn lacking_signs(
+    score: &mut Score,
+    preferred: QuarterForm,
+) -> BTreeMap<Id, (NotePlacement, Accidental)> {
     let mut lacking = BTreeMap::new();
-    score.read_signs(|note, sign| {
+    score.read_signs(preferred, |note, sign| {
         if let (true, None, Some(sign)) = (note.visible, note.accidental, sign) {
             lacking.insert(note.id, (note.placement, sign));
         }

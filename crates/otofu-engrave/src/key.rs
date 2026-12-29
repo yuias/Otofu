@@ -67,9 +67,10 @@ pub fn signature(clef: &Clef, key: &Key) -> Vec<(i32, Accidental)> {
 /// ordinary key would. A natural belongs to neither table and takes the sharp
 /// layout, which is arbitrary but keeps it on the staff.
 fn step_position(clef: &Clef, step: Step, accidental: Accidental) -> i32 {
-    let (order, table) = match accidental {
-        Accidental::Flat | Accidental::DoubleFlat => (&FLAT_ORDER, &FLATS_IN_TREBLE),
-        _ => (&SHARP_ORDER, &SHARPS_IN_TREBLE),
+    let (order, table) = if accidental.quarters() < 0 {
+        (&FLAT_ORDER, &FLATS_IN_TREBLE)
+    } else {
+        (&SHARP_ORDER, &SHARPS_IN_TREBLE)
     };
     let index = order
         .iter()
@@ -173,6 +174,38 @@ mod tests {
                 .map(|(position, _)| position)
                 .collect();
             assert_eq!(drawn, traditional(&clef, -2), "{clef:?} disagrees");
+        }
+    }
+
+    #[test]
+    fn a_quarter_tone_key_stands_where_its_flats_and_sharps_do() {
+        let flats = [
+            Accidental::QuarterFlat,
+            Accidental::ThreeQuarterFlat,
+            Accidental::NaturalDown,
+            Accidental::FlatUp,
+            Accidental::FlatDown,
+        ];
+        let sharps = [
+            Accidental::QuarterSharp,
+            Accidental::ThreeQuarterSharp,
+            Accidental::NaturalUp,
+            Accidental::SharpUp,
+            Accidental::SharpDown,
+        ];
+        let signs = flats
+            .map(|sign| (sign, Accidental::Flat))
+            .into_iter()
+            .chain(sharps.map(|sign| (sign, Accidental::Sharp)));
+        for (sign, plain) in signs {
+            for step in (0..7).map(Step::from_diatonic_index) {
+                let drawn = |sign| signature(&Clef::BASS, &Key::Custom(vec![(step, sign)]));
+                assert_eq!(
+                    drawn(sign),
+                    [(drawn(plain)[0].0, sign)],
+                    "{sign:?} {step:?}"
+                );
+            }
         }
     }
 

@@ -17,8 +17,8 @@ use otofu_model::score::{host_rank, is_for_the_score, is_sign_words, is_tempo_wo
 use otofu_model::{
     Accidental, Barline, BeamAction, Beats, Clef, ClefShape, Command, Direction, DirectionKind,
     Duration, Event, Id, Instrument, InstrumentSwitch, Key, Measure, MeasureAttributes,
-    NameLanguage, Note, NotePlacement, Part, PartGroup, PartLabel, Rest, Score, SpannerKind, Staff,
-    StemDirection, TimeSignature, Transpose, Voice,
+    NameLanguage, Note, NotePlacement, Part, PartGroup, PartLabel, QuarterForm, Rest, Score,
+    SpannerKind, Staff, StemDirection, TimeSignature, Transpose, Voice,
 };
 use serde::{Deserialize, Serialize};
 
@@ -2161,23 +2161,26 @@ fn start_in(staff: &mut Staff, clef: Clef, alone: bool, own: &[Range<usize>]) {
 }
 
 /// Makes `change`, then gives each note among `ids` the sign it needs where it
-/// stands. A reminder stays one.
+/// stands. A reminder stays one. No session is in hand, so where the score
+/// prints neither form of quarter-tone sign, or both, the default is taken.
 fn signed_anew(score: &mut Score, ids: &HashSet<Id>, change: impl FnOnce(&mut Score)) {
     let mut courtesy = HashSet::new();
-    score.read_signs(|note, needed| {
+    score.read_signs(QuarterForm::default(), |note, needed| {
         if ids.contains(&note.id) && needed.is_none() && note.accidental.is_some() {
             courtesy.insert(note.id);
         }
     });
     change(score);
-    score.read_signs(|note, needed| {
+    score.read_signs(QuarterForm::default(), |note, needed| {
         if !ids.contains(&note.id) {
             return;
         }
         let kept = note
             .pitch()
             .filter(|pitch| courtesy.contains(&note.id) && pitch.alter_quarters % 2 == 0)
-            .and_then(|pitch| Accidental::from_alter(pitch.alter_quarters / 2));
+            .and_then(|pitch| {
+                Accidental::of_quarters(pitch.alter_quarters, QuarterForm::default())
+            });
         // Brackets mark a reminder, which a sign that is needed is not.
         note.accidental_parentheses &= needed.is_none() && kept.is_some();
         note.accidental = needed.or(kept);

@@ -11,9 +11,9 @@ use otofu_model::{
     GlissandoLine, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Instrument,
     InstrumentSwitch, Key, LineEnd, Lyric, LyricAlign, Measure, MeasureAttributes, Note,
     NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch,
-    Placement, Rest, RollDirection, Score, ScoreInfo, SpannerKind, Staff, StemDirection, Step,
-    Syllabic, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber,
-    TupletRatio, TupletStyle, Voice,
+    Placement, QuarterForm, Rest, RollDirection, Score, ScoreInfo, SpannerKind, Staff,
+    StemDirection, Step, Syllabic, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket,
+    TupletNumber, TupletRatio, TupletStyle, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -2922,18 +2922,16 @@ fn read_key(key: &Element) -> Option<Key> {
         }
     }
     // The source's own choice of symbol wins; otherwise the alteration names
-    // one, and an alteration no symbol spells is a signature this engraver
-    // cannot draw.
+    // one, and an alteration past a double sharp or flat is a signature this
+    // engraver cannot draw.
     let drawn: Vec<(Step, Accidental)> = accidentals
         .into_iter()
         .filter_map(|(step, quarters, drawn)| {
             // The alteration is read in quarter-tones so that a half-sharp is
-            // not silently rounded into a sharp; one that lands between two
-            // semitones has no symbol and is dropped rather than approximated.
-            let from_alter = (quarters % 2 == 0)
-                .then(|| Accidental::from_alter(quarters / 2))
-                .flatten();
-            drawn.or(from_alter).map(|accidental| (step, accidental))
+            // not silently rounded into a sharp.
+            drawn
+                .or_else(|| Accidental::of_quarters(quarters, QuarterForm::default()))
+                .map(|accidental| (step, accidental))
         })
         .collect();
     // Nothing readable in it: the previous signature is left standing rather
@@ -3163,7 +3161,7 @@ fn parse_accidental(text: &str) -> Option<Accidental> {
         "natural" => Accidental::Natural,
         "sharp" => Accidental::Sharp,
         "sharp-sharp" | "double-sharp" => Accidental::DoubleSharp,
-        // Quarter-tone and editorial accidentals have no glyph in the model.
+        // Quarter-tone and editorial accidentals are not read.
         _ => return None,
     })
 }

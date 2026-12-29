@@ -212,29 +212,83 @@ pub enum Accidental {
     Natural,
     Sharp,
     DoubleSharp,
+    // Quarter tones, in the Stein-Zimmermann forms and then with arrows.
+    QuarterSharp,
+    ThreeQuarterSharp,
+    QuarterFlat,
+    ThreeQuarterFlat,
+    NaturalUp,
+    NaturalDown,
+    SharpUp,
+    SharpDown,
+    FlatUp,
+    FlatDown,
+}
+
+/// Which signs quarter tones get where nothing says which.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QuarterForm {
+    #[default]
+    Stein,
+    Arrows,
 }
 
 impl Accidental {
-    /// The semitone alteration this accidental spells.
-    pub const fn alter(self) -> i8 {
+    /// The alteration this accidental spells, in quarter tones.
+    pub const fn quarters(self) -> i8 {
         match self {
-            Self::DoubleFlat => -2,
-            Self::Flat => -1,
+            Self::DoubleFlat => -4,
+            Self::ThreeQuarterFlat | Self::FlatDown => -3,
+            Self::Flat => -2,
+            Self::QuarterFlat | Self::NaturalDown | Self::FlatUp => -1,
             Self::Natural => 0,
-            Self::Sharp => 1,
-            Self::DoubleSharp => 2,
+            Self::QuarterSharp | Self::NaturalUp | Self::SharpDown => 1,
+            Self::Sharp => 2,
+            Self::ThreeQuarterSharp | Self::SharpUp => 3,
+            Self::DoubleSharp => 4,
         }
     }
 
-    pub const fn from_alter(alter: i8) -> Option<Self> {
-        Some(match alter {
-            -2 => Self::DoubleFlat,
-            -1 => Self::Flat,
-            0 => Self::Natural,
-            1 => Self::Sharp,
-            2 => Self::DoubleSharp,
+    /// The sign for an alteration of `quarters`, with `form` choosing among
+    /// those of a quarter tone. `None` past a double sharp or flat.
+    pub const fn of_quarters(quarters: i8, form: QuarterForm) -> Option<Self> {
+        Some(match (quarters, form) {
+            (-4, _) => Self::DoubleFlat,
+            (-3, QuarterForm::Stein) => Self::ThreeQuarterFlat,
+            (-3, QuarterForm::Arrows) => Self::FlatDown,
+            (-2, _) => Self::Flat,
+            (-1, QuarterForm::Stein) => Self::QuarterFlat,
+            (-1, QuarterForm::Arrows) => Self::NaturalDown,
+            (0, _) => Self::Natural,
+            (1, QuarterForm::Stein) => Self::QuarterSharp,
+            (1, QuarterForm::Arrows) => Self::NaturalUp,
+            (2, _) => Self::Sharp,
+            (3, QuarterForm::Stein) => Self::ThreeQuarterSharp,
+            (3, QuarterForm::Arrows) => Self::SharpUp,
+            (4, _) => Self::DoubleSharp,
             _ => return None,
         })
+    }
+
+    /// Whether the sign is a natural, sharp or flat with an arrow.
+    pub const fn is_arrowed(self) -> bool {
+        match self {
+            Self::NaturalUp
+            | Self::NaturalDown
+            | Self::SharpUp
+            | Self::SharpDown
+            | Self::FlatUp
+            | Self::FlatDown => true,
+            Self::DoubleFlat
+            | Self::Flat
+            | Self::Natural
+            | Self::Sharp
+            | Self::DoubleSharp
+            | Self::QuarterSharp
+            | Self::ThreeQuarterSharp
+            | Self::QuarterFlat
+            | Self::ThreeQuarterFlat => false,
+        }
     }
 
     /// The canonical SMuFL glyph name for this accidental.
@@ -245,6 +299,16 @@ impl Accidental {
             Self::Natural => "accidentalNatural",
             Self::Sharp => "accidentalSharp",
             Self::DoubleSharp => "accidentalDoubleSharp",
+            Self::QuarterSharp => "accidentalQuarterToneSharpStein",
+            Self::ThreeQuarterSharp => "accidentalThreeQuarterTonesSharpStein",
+            Self::QuarterFlat => "accidentalQuarterToneFlatStein",
+            Self::ThreeQuarterFlat => "accidentalThreeQuarterTonesFlatZimmermann",
+            Self::NaturalUp => "accidentalQuarterToneSharpNaturalArrowUp",
+            Self::NaturalDown => "accidentalQuarterToneFlatNaturalArrowDown",
+            Self::SharpUp => "accidentalThreeQuarterTonesSharpArrowUp",
+            Self::SharpDown => "accidentalQuarterToneSharpArrowDown",
+            Self::FlatUp => "accidentalQuarterToneFlatArrowUp",
+            Self::FlatDown => "accidentalThreeQuarterTonesFlatArrowDown",
         }
     }
 }

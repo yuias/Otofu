@@ -95,6 +95,7 @@ impl Session {
             }
         }
 
+        let form = self.quarter_form();
         for (part, rows) in bars.iter_mut().enumerate() {
             let tied = tied_to(&spanners[part], rows.iter().flatten());
             let was_tied = self.score.parts[part].tied_to();
@@ -129,6 +130,7 @@ impl Session {
                         .filter_map(|held| held.get(at))
                         .map(|(measure, key, time)| (*measure, key, time)),
                     &was_tied,
+                    form,
                 );
                 let now = needed(
                     rows.iter().zip(&held_bars).filter_map(|(row, held)| {
@@ -136,6 +138,7 @@ impl Session {
                         Some((row.get(at)?, key, time))
                     }),
                     &tied,
+                    form,
                 );
                 for (staff, (row, held)) in rows.iter_mut().zip(&held_bars).enumerate() {
                     let (Some((old, _, _)), Some(new)) = (held.get(at), row.get_mut(at)) else {
@@ -181,7 +184,7 @@ impl Session {
                         let moved = placement != note.placement;
                         let misnames = note.accidental.is_some_and(|sign| {
                             note.pitch()
-                                .is_none_or(|pitch| pitch.alter_quarters != sign.alter() * 2)
+                                .is_none_or(|pitch| pitch.alter_quarters != sign.quarters())
                         });
                         if needed != needs || moved && needs.is_some() {
                             // Parentheses mark a reminder, which a sign that

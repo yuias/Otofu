@@ -22,8 +22,8 @@ use super::{
 };
 use otofu_model::{
     Accidental, BarStaff, Barline, Beats, Break, Clef, ClefShape, Command, Duration, EndingStop,
-    Event, Id, Instrument, Key, Measure, MeasureAttributes, NoteValue, Rest, Staff, TimeSignature,
-    TimeSymbol, Transpose, Voice, write_bar_accidentals,
+    Event, Id, Instrument, Key, Measure, MeasureAttributes, NoteValue, QuarterForm, Rest, Staff,
+    TimeSignature, TimeSymbol, Transpose, Voice, write_bar_accidentals,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1320,6 +1320,7 @@ impl Session {
 
         // The signs are written a part at a time, since a chord drawn on
         // another staff is read by that staff's key and notes.
+        let form = self.quarter_form();
         for part in rows
             .iter()
             .map(|&((part, _), ..)| part)
@@ -1352,6 +1353,7 @@ impl Session {
                     held.iter()
                         .map(|old| (old[nth].0, &old[nth].1, &old[nth].2)),
                     &tied,
+                    form,
                 );
                 let now = needed(
                     bars[part]
@@ -1360,6 +1362,7 @@ impl Session {
                         .zip(&new_keys)
                         .map(|((new, old), &key)| (&new[nth], key, &old[nth].2)),
                     &tied,
+                    form,
                 );
                 for ((new, old), &key) in bars[part].iter_mut().zip(&held).zip(&new_keys) {
                     let new = &mut new[nth];
@@ -1680,12 +1683,13 @@ pub(super) fn bar_staves<'a>(
 pub(super) fn needed<'a>(
     staves: impl IntoIterator<Item = (&'a Measure, &'a Key, &'a TimeSignature)>,
     tied: &HashSet<Id>,
+    form: QuarterForm,
 ) -> HashMap<Id, Option<Accidental>> {
     let (mut signed, force): (Vec<Measure>, Vec<_>) = staves
         .into_iter()
         .map(|(measure, key, time)| (measure.clone(), (key, time)))
         .unzip();
-    write_bar_accidentals(&mut bar_staves(&mut signed, force), tied);
+    write_bar_accidentals(&mut bar_staves(&mut signed, force), tied, form);
     signed
         .iter()
         .flat_map(notes_of)

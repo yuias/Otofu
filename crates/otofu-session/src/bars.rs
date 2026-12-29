@@ -9,8 +9,8 @@ use super::{BarAt, BarRange, Mint, Session};
 use crate::lines::paired_pedals;
 use otofu_model::{
     Accidental, Barline, Beats, Break, Command, Direction, DirectionKind, Duration, Event, Id,
-    Instrument, InstrumentSwitch, Key, Measure, Part, PartLabel, Placement, Rest, Score,
-    SpannerKind, TimeSignature, Transpose, Voice,
+    Instrument, InstrumentSwitch, Key, Measure, Part, PartLabel, Placement, QuarterForm, Rest,
+    Score, SpannerKind, TimeSignature, Transpose, Voice,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -649,9 +649,11 @@ pub(super) fn cut_ties(
                 .filter(|note| note.accidental.is_none())
                 .and_then(|note| note.pitch())
                 .filter(|pitch| pitch.alter_quarters != key.alteration_quarters(pitch.step))
-                // A microtone has no accidental to print.
+                // Quarter tones are given no sign here.
                 .filter(|pitch| pitch.alter_quarters % 2 == 0)
-                .and_then(|pitch| Accidental::from_alter(pitch.alter_quarters / 2));
+                .and_then(|pitch| {
+                    Accidental::of_quarters(pitch.alter_quarters, QuarterForm::default())
+                });
             cuts.push((tie.id, tie.to, sign));
         }
     }

@@ -93,7 +93,7 @@ mod write;
 use std::path::Path;
 
 use otofu_format::{Format, FormatError, Imported, SourceLayout};
-use otofu_model::Score;
+use otofu_model::{QuarterForm, Score};
 
 pub use error::MusicXmlError;
 
@@ -193,7 +193,7 @@ pub fn parse_score_with_layout(xml: &str) -> Result<Imported, MusicXmlError> {
     // an export of Otofu's has, which must read back as it was written. Needs
     // the ties, since a note tied to takes none.
     if !states_an_accidental(&root) && !written_by_otofu(&root) {
-        score.read_signs(|note, sign| note.accidental = sign);
+        score.read_signs(QuarterForm::default(), |note, sign| note.accidental = sign);
     }
     Ok(Imported {
         score,

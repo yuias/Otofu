@@ -10,8 +10,8 @@ use otofu_engrave::layout::{Attached, MarkRole, Source};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Articulation, Beats, Blank, Chord, Clef, Command, Duration, Event, Grace, Hairpin,
-    Id, Key, Note, NotePlacement, NoteValue, NoteheadShape, OrnamentKind, Pitch, Rest, Score,
-    ScoreInfo, Spanner, SpannerKind, Step, TimeSignature, TupletRatio, Voice,
+    Id, Key, Note, NotePlacement, NoteValue, NoteheadShape, OrnamentKind, Pitch, QuarterForm, Rest,
+    Score, ScoreInfo, Spanner, SpannerKind, Step, TimeSignature, TupletRatio, Voice,
 };
 use otofu_session::{
     BarAt, BarChange, BarRange, Caret, ChordMark, EntryMode, GripEnd, KeyEntry, KeyEvent, Leave,
@@ -1031,5 +1031,27 @@ fn random_edits_leave_no_sign_missing() {
         "insert bar",
     ] {
         assert!(done.get(name).is_some_and(|&count| count >= 10), "{done:?}");
+    }
+}
+
+#[test]
+fn quarter_sign_takes_the_preferred_form() {
+    for (preferred, expected) in [
+        (None, Accidental::QuarterSharp),
+        (Some(QuarterForm::Arrows), Accidental::NaturalUp),
+    ] {
+        let mut session = opened(scored(vec![pair()]), font_or_skip!());
+        if let Some(preferred) = preferred {
+            session.set_quarter_form(preferred);
+            assert_eq!(session.revision(), 0, "a preference is no edit");
+        }
+        // A pitch changed with no sign named, so the session writes one.
+        let note = head(&session, 0, 0, 2);
+        let placement = NotePlacement::Pitched(Pitch::altered(Step::G, 1, 5));
+        edit(
+            &mut session,
+            vec![Command::SetPlacement { note, placement }],
+        );
+        assert_eq!(sign(&session, note), Some(expected));
     }
 }

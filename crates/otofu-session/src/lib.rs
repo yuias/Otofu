@@ -36,9 +36,9 @@ use otofu_model::{
     Clef, ClefShape, Command, Direction, DirectionKind, Duration, EditError, Event, EventAt,
     Fermata, Fingering, Grace, Id, Instrument, InstrumentSwitch, Key, Located, Measure,
     MeasureAttributes, NameLanguage, Note, NotePlacement, NoteValue, NoteheadShape, Ornament,
-    OrnamentKind, Part, PartLabel, Pitch, Rest, RollDirection, Score, ScoreInfo, SpannerKind,
-    StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, VoiceRef,
-    read_bar_through,
+    OrnamentKind, Part, PartLabel, Pitch, QuarterForm, Rest, RollDirection, Score, ScoreInfo,
+    SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio,
+    VoiceRef, read_bar_through,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -612,6 +612,9 @@ pub struct Session {
     /// The voice, by part, staff and number, that the lengths mode is setting,
     /// while it plans an edit. See [`Session::held_in_place`].
     keeping: Option<(usize, usize, u8)>,
+    /// The application's choice, not the document's: see
+    /// [`Session::set_quarter_form`].
+    preferred_form: QuarterForm,
 }
 
 impl Session {
@@ -663,7 +666,20 @@ impl Session {
             revision: 0,
             sound_changes: 0,
             keeping: None,
+            preferred_form: QuarterForm::default(),
         }
+    }
+
+    /// Which signs quarter tones get where the score prints neither form, or
+    /// both. Nothing already written changes, so it is no edit: nothing to
+    /// save and no Undo step.
+    pub fn set_quarter_form(&mut self, preferred: QuarterForm) {
+        self.preferred_form = preferred;
+    }
+
+    /// The form a command writes quarter-tone signs in. Reads every note.
+    fn quarter_form(&self) -> QuarterForm {
+        self.score.quarter_form(self.preferred_form)
     }
 
     /// Closes the session and gives its font back, to open another with.
@@ -3405,6 +3421,7 @@ impl Session {
         }
 
         let mut commands = Vec::new();
+        let form = self.quarter_form();
         for bar in bars {
             let mut after: Vec<Measure> = bar.iter().map(|held| held.0.clone()).collect();
             let force = bar.iter().map(|(_, key, time)| (key, time));
@@ -3413,7 +3430,7 @@ impl Session {
                     && let NotePlacement::Pitched(pitch) = &mut note.placement
                 {
                     let alter = match wanted {
-                        Some(sign) => Some(sign.alter() * 2),
+                        Some(sign) => Some(sign.quarters()),
                         None => read.get(first).copied(),
                     };
                     pitch.alter_quarters = alter.unwrap_or(pitch.alter_quarters);
@@ -3422,6 +3439,7 @@ impl Session {
             let needed_before = needed(
                 bar.iter().map(|(measure, key, time)| (*measure, key, time)),
                 &tied,
+                form,
             );
             let needed_after = needed(
                 after
@@ -3429,6 +3447,7 @@ impl Session {
                     .zip(&bar)
                     .map(|(measure, (_, key, time))| (measure, key, time)),
                 &tied,
+                form,
             );
 
             for (note, altered) in bar
@@ -5180,7 +5199,7 @@ impl Session {
     ) -> Result<Changed, EditError> {
         let parts = reparts(&commands);
         let had: Vec<Id> = self.score.parts.iter().map(|part| part.id).collect();
-        let lacked = lacking_signs(&mut self.score);
+        let lacked = lacking_signs(&mut self.score, self.preferred_form);
         // Bars removed from the start make a later instrument the part's own,
         // for which a program chosen for the one before is not.
         let cuts = commands
@@ -5236,7 +5255,7 @@ impl Session {
             mended.append(&mut inverses);
             inverses = mended;
         }
-        let signs = lacking_signs(&mut self.score)
+        let signs = lacking_signs(&mut self.score, self.preferred_form)
             .into_iter()
             .filter(|(note, lack)| lacked.get(note) != Some(lack))
             .map(|(note, (_, sign))| Command::SetAccidental {

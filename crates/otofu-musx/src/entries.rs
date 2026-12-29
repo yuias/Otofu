@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use otofu_model::{
     Accidental, BeamAction, Beats, Chord, Duration, Event, Grace, Key, Note, NotePlacement,
-    NoteValue, NoteheadShape, Pitch, Placement, Rest, Score, StemDirection, Step, TimeSignature,
-    TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
+    NoteValue, NoteheadShape, Pitch, Placement, QuarterForm, Rest, Score, StemDirection, Step,
+    TimeSignature, TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
 };
 
 use crate::drums::general_midi_key;
@@ -69,7 +69,8 @@ fn notes_of(entry: &Element, spelling: Spelling, hidden: bool) -> (Vec<i32>, Vec
         written.visible = !hidden;
         // The printed accidental is stored, never worked out.
         if note.flag("showAcci") {
-            written.accidental = Accidental::from_alter(alter as i8);
+            written.accidental =
+                Accidental::of_quarters(pitch.alter_quarters, QuarterForm::default());
             written.accidental_parentheses = note.flag("parenAcci");
         }
         note_ids.push(note_id(note));

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::duration::Beats;
-use crate::pitch::{Accidental, Step};
+use crate::pitch::{Accidental, QuarterForm, Step};
 use crate::score::{
     Clef, ClefShape, Event, Id, Key, Measure, Note, Part, Score, Spanner, SpannerKind, Staff,
     TimeSignature,
@@ -71,14 +71,25 @@ impl Score {
     /// Calls `visit` on every pitched note with the sign the page needs on it,
     /// as [`read_bar_signs`] has it, walking each part under the keys and
     /// metres in force. A drum takes none, so percussion staves are passed
-    /// over.
-    pub fn read_signs(&mut self, mut visit: impl FnMut(&mut Note, Option<Accidental>)) {
-        self.read_signs_against(|note, sign, _| visit(note, sign));
+    /// over. Quarter tones take the form [`Score::quarter_form`] finds, with
+    /// `preferred` where the page does not say.
+    pub fn read_signs(
+        &mut self,
+        preferred: QuarterForm,
+        mut visit: impl FnMut(&mut Note, Option<Accidental>),
+    ) {
+        self.read_signs_against(preferred, |note, sign, _| visit(note, sign));
     }
 
     /// [`Score::read_signs`], giving as well the alteration in quarter tones
     /// in force where each note stands: what it reads as without a sign.
-    pub fn read_signs_against(&mut self, mut visit: impl FnMut(&mut Note, Option<Accidental>, i8)) {
+    pub fn read_signs_against(
+        &mut self,
+        preferred: QuarterForm,
+        mut visit: impl FnMut(&mut Note, Option<Accidental>, i8),
+    ) {
+        // Before the walk changes anything, so that one form holds throughout.
+        let form = self.quarter_form(preferred);
         for part in &mut self.parts {
             let tied = part.tied_to();
             let mut force =
@@ -114,7 +125,7 @@ impl Score {
                         })
                     })
                     .collect();
-                read_bar_signs(&mut bar, &tied, &mut visit);
+                read_bar_signs(&mut bar, &tied, form, &mut visit);
             }
         }
     }
@@ -124,9 +135,14 @@ impl Score {
 /// page needs on it, changing nothing itself. The staves are given top first,
 /// and a note is read on the one it is drawn on, as [`read_bar_through`] says.
 /// The rules are those of [`Staff::write_accidentals`].
+///
+/// Whether a sign is needed follows from the alteration alone. A quarter tone
+/// has more than one: the sign the note prints now stays where it spells the
+/// alteration, else an arrowed one stays arrowed, else it is of `form`.
 pub fn read_bar_signs(
     bar: &mut [BarStaff<'_>],
     tied_continuations: &HashSet<Id>,
+    form: QuarterForm,
     mut visit: impl FnMut(&mut Note, Option<Accidental>, i8),
 ) {
     // The lines where a tied note sounds other than the bar says. Its sign
@@ -146,11 +162,15 @@ pub fn read_bar_signs(
             None
         } else if !unsaid.remove(&position) && as_the_bar_says {
             None
-        } else if pitch.alter_quarters % 2 == 0 {
-            Accidental::from_alter(pitch.alter_quarters / 2)
         } else {
-            // No accidental spells a quarter tone, so none is printed.
-            None
+            match note.accidental {
+                Some(printed) if printed.quarters() == pitch.alter_quarters => Some(printed),
+                // A semitone has one sign, so the form given does not matter to it.
+                Some(printed) if printed.is_arrowed() => {
+                    Accidental::of_quarters(pitch.alter_quarters, QuarterForm::Arrows)
+                }
+                _ => Accidental::of_quarters(pitch.alter_quarters, form),
+            }
         };
         visit(note, sign, in_force);
     });
@@ -158,8 +178,12 @@ pub fn read_bar_signs(
 
 /// Sets every note's printed accidental in a bar of a part, as
 /// [`read_bar_signs`] has it.
-pub fn write_bar_accidentals(bar: &mut [BarStaff<'_>], tied_continuations: &HashSet<Id>) {
-    read_bar_signs(bar, tied_continuations, |note, sign, _| {
+pub fn write_bar_accidentals(
+    bar: &mut [BarStaff<'_>],
+    tied_continuations: &HashSet<Id>,
+    form: QuarterForm,
+) {
+    read_bar_signs(bar, tied_continuations, form, |note, sign, _| {
         note.accidental = sign;
     });
 }
@@ -264,6 +288,8 @@ impl Staff {
     ///
     /// The staff is taken on its own, so a chord moved across staves is read
     /// with the notes here; [`Score::read_signs`] reads it where it is drawn.
+    /// Nor is the score in hand, so a quarter tone with no sign to go by takes
+    /// the default form.
     pub fn write_accidentals(&mut self, tied_continuations: &HashSet<Id>) {
         let mut key = Key::default();
         let mut time = TimeSignature::new(4, 4);
@@ -274,7 +300,7 @@ impl Staff {
             if let Some(measure_time) = &measure.attributes.time {
                 time = measure_time.clone();
             }
-            measure.write_accidentals(&key, &time, tied_continuations);
+            measure.write_accidentals(&key, &time, tied_continuations, QuarterForm::default());
         }
     }
 }
@@ -290,8 +316,9 @@ impl Measure {
         key: &Key,
         time: &TimeSignature,
         tied_continuations: &HashSet<Id>,
+        form: QuarterForm,
     ) {
-        self.read_signs(key, time, tied_continuations, |note, sign| {
+        self.read_signs(key, time, tied_continuations, form, |note, sign| {
             note.accidental = sign;
         });
     }
@@ -304,6 +331,7 @@ impl Measure {
         key: &Key,
         time: &TimeSignature,
         tied_continuations: &HashSet<Id>,
+        form: QuarterForm,
         mut visit: impl FnMut(&mut Note, Option<Accidental>),
     ) {
         let alone = BarStaff {
@@ -312,7 +340,7 @@ impl Measure {
             key,
             time,
         };
-        read_bar_signs(&mut [alone], tied_continuations, |note, sign, _| {
+        read_bar_signs(&mut [alone], tied_continuations, form, |note, sign, _| {
             visit(note, sign)
         });
     }
@@ -408,7 +436,7 @@ mod tests {
         };
         let time = TimeSignature::new(4, 4);
 
-        measure.write_accidentals(&Key::Fifths(1), &time, &HashSet::new());
+        measure.write_accidentals(&Key::Fifths(1), &time, &HashSet::new(), QuarterForm::Stein);
         assert_eq!(
             signs(&measure),
             [
@@ -420,7 +448,7 @@ mod tests {
         );
 
         // Written again under another key, nothing of the first is left.
-        measure.write_accidentals(&Key::C_MAJOR, &time, &HashSet::new());
+        measure.write_accidentals(&Key::C_MAJOR, &time, &HashSet::new(), QuarterForm::Stein);
         assert_eq!(
             signs(&measure),
             [
@@ -432,7 +460,12 @@ mod tests {
         );
 
         // A note that continues a tie prints nothing, and still holds.
-        measure.write_accidentals(&Key::C_MAJOR, &time, &HashSet::from([first]));
+        measure.write_accidentals(
+            &Key::C_MAJOR,
+            &time,
+            &HashSet::from([first]),
+            QuarterForm::Stein,
+        );
         assert_eq!(
             signs(&measure),
             [
@@ -600,5 +633,202 @@ mod tests {
 
         assert_eq!(accidental_of(staff, 0, 0), Some(Accidental::Sharp));
         assert_eq!(accidental_of(staff, 0, 1), Some(Accidental::Sharp));
+    }
+
+    /// One part of one staff: a bar for each list, its quarter notes given by
+    /// pitch and the sign printed on each already.
+    fn printed(key: Key, bars: &[&[(Pitch, Option<Accidental>)]]) -> Score {
+        let measures = (1u32..)
+            .zip(bars)
+            .map(|(number, held)| {
+                let pitches: Vec<Pitch> = held.iter().map(|&(pitch, _)| pitch).collect();
+                let stated = (number == 1).then(|| key.clone());
+                let mut measure = measure_of(number, stated, &pitches);
+                let events = &mut measure.voices[0].events;
+                for (event, &(_, sign)) in events.iter_mut().zip(*held) {
+                    let Event::Chord(chord) = event else {
+                        unreachable!("expected a chord")
+                    };
+                    chord.notes[0].accidental = sign;
+                }
+                measure
+            })
+            .collect();
+        let mut score = Score::new();
+        score.parts.push(crate::score::Part {
+            staves: vec![Staff::new(measures)],
+            ..Default::default()
+        });
+        score.assign_ids();
+        score
+    }
+
+    /// The signs of `score` once they are worked out, in the order played.
+    fn signs_read(score: &mut Score, preferred: QuarterForm) -> Vec<Option<Accidental>> {
+        let mut signs = Vec::new();
+        score.read_signs(preferred, |_, sign| signs.push(sign));
+        signs
+    }
+
+    fn c(quarters: i8) -> Pitch {
+        Pitch::altered(Step::C, quarters, 4)
+    }
+
+    #[test]
+    fn quarter_sign_is_printed_where_the_bar_does_not_say_it() {
+        let mut score = printed(
+            Key::C_MAJOR,
+            &[&[(c(1), None), (c(1), None)], &[(c(1), None)]],
+        );
+        let sign = Some(Accidental::QuarterSharp);
+        assert_eq!(
+            signs_read(&mut score, QuarterForm::Stein),
+            [sign, None, sign]
+        );
+
+        let every: Vec<_> = (4..)
+            .zip([-3, -1, 1, 3])
+            .map(|(octave, quarters)| (Pitch::altered(Step::C, quarters, octave), None))
+            .collect();
+        let mut score = printed(Key::C_MAJOR, &[&every]);
+        assert_eq!(
+            signs_read(&mut score, QuarterForm::Stein),
+            [
+                Some(Accidental::ThreeQuarterFlat),
+                Some(Accidental::QuarterFlat),
+                Some(Accidental::QuarterSharp),
+                Some(Accidental::ThreeQuarterSharp),
+            ]
+        );
+        assert_eq!(
+            signs_read(&mut score, QuarterForm::Arrows),
+            [
+                Some(Accidental::FlatDown),
+                Some(Accidental::NaturalDown),
+                Some(Accidental::NaturalUp),
+                Some(Accidental::SharpUp),
+            ]
+        );
+        assert_eq!(Accidental::of_quarters(5, QuarterForm::Stein), None);
+    }
+
+    #[test]
+    fn quarter_sign_is_cancelled_by_a_natural() {
+        let mut score = printed(Key::C_MAJOR, &[&[(c(1), None), (c(0), None)]]);
+        assert_eq!(
+            signs_read(&mut score, QuarterForm::Stein),
+            [Some(Accidental::QuarterSharp), Some(Accidental::Natural)]
+        );
+    }
+
+    #[test]
+    fn quarter_sign_keeps_its_arrow() {
+        // Neither is what `Arrows` gives for its amount.
+        for (quarters, sign) in [(1, Accidental::SharpDown), (-1, Accidental::FlatUp)] {
+            let mut score = printed(Key::C_MAJOR, &[&[(c(quarters), Some(sign))]]);
+            assert_eq!(signs_read(&mut score, QuarterForm::Stein), [Some(sign)]);
+        }
+        // Nor does the form given take a sign that still fits away.
+        let held = Some(Accidental::QuarterSharp);
+        let mut score = printed(Key::C_MAJOR, &[&[(c(1), held)]]);
+        let measure = &mut score.parts[0].staves[0].measures[0];
+        let mut signs = Vec::new();
+        measure.read_signs(
+            &Key::C_MAJOR,
+            &TimeSignature::new(4, 4),
+            &HashSet::new(),
+            QuarterForm::Arrows,
+            |_, sign| signs.push(sign),
+        );
+        assert_eq!(signs, [held]);
+    }
+
+    #[test]
+    fn quarter_sign_of_another_amount_stays_arrowed() {
+        let mut score = printed(
+            Key::C_MAJOR,
+            &[
+                &[(c(3), Some(Accidental::NaturalUp))],
+                &[(c(2), Some(Accidental::SharpDown))],
+            ],
+        );
+        let measures = &mut score.parts[0].staves[0].measures;
+        for (measure, expected) in measures
+            .iter_mut()
+            .zip([Accidental::SharpUp, Accidental::Sharp])
+        {
+            measure.write_accidentals(
+                &Key::C_MAJOR,
+                &TimeSignature::new(4, 4),
+                &HashSet::new(),
+                QuarterForm::Stein,
+            );
+            let Event::Chord(chord) = &measure.voices[0].events[0] else {
+                unreachable!("expected a chord")
+            };
+            assert_eq!(chord.notes[0].accidental, Some(expected));
+        }
+    }
+
+    #[test]
+    fn quarter_sign_follows_a_score_of_arrows() {
+        let down = Some(Accidental::NaturalDown);
+        let mut score = printed(
+            Key::C_MAJOR,
+            &[
+                &[(c(-1), down)],
+                // A sharp says nothing about the form.
+                &[(c(2), Some(Accidental::Sharp)), (c(1), None)],
+            ],
+        );
+        assert_eq!(score.quarter_form(QuarterForm::Stein), QuarterForm::Arrows);
+        assert_eq!(
+            signs_read(&mut score, QuarterForm::Stein),
+            [down, Some(Accidental::Sharp), Some(Accidental::NaturalUp)]
+        );
+
+        let stein = Some(Accidental::QuarterFlat);
+        let mut score = printed(Key::C_MAJOR, &[&[(c(-1), stein)]]);
+        assert_eq!(score.quarter_form(QuarterForm::Arrows), QuarterForm::Stein);
+        // A hidden note prints nothing for the page to follow.
+        let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0]
+        else {
+            unreachable!("expected a chord")
+        };
+        chord.notes[0].visible = false;
+        assert_eq!(score.quarter_form(QuarterForm::Arrows), QuarterForm::Arrows);
+    }
+
+    #[test]
+    fn quarter_sign_is_stein_where_both_are_printed() {
+        let both = [
+            (c(1), Some(Accidental::NaturalUp)),
+            (c(-1), Some(Accidental::QuarterFlat)),
+            (c(3), None),
+        ];
+        let mut score = printed(Key::C_MAJOR, &[&both]);
+        assert_eq!(
+            signs_read(&mut score, QuarterForm::default())[2],
+            Some(Accidental::ThreeQuarterSharp)
+        );
+        // It is the preference that decides, whichever it is.
+        assert_eq!(
+            signs_read(&mut score, QuarterForm::Arrows)[2],
+            Some(Accidental::SharpUp)
+        );
+    }
+
+    #[test]
+    fn quarter_sign_under_a_key_that_has_it_is_not_printed() {
+        let key = Key::Custom(vec![(Step::C, Accidental::QuarterSharp)]);
+        let mut score = printed(key, &[&[(c(1), None), (c(0), None), (c(1), None)]]);
+        assert_eq!(
+            signs_read(&mut score, QuarterForm::Stein),
+            [
+                None,
+                Some(Accidental::Natural),
+                Some(Accidental::QuarterSharp)
+            ]
+        );
     }
 }

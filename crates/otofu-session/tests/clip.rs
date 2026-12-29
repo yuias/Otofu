@@ -1460,10 +1460,10 @@ fn paste_between_transposing_parts_keeps_the_sound() {
             let printed: Vec<_> = notes_in(first).iter().map(|note| note.accidental).collect();
             let [sharp, natural] = [Some(Accidental::Sharp), Some(Accidental::Natural)];
             assert_eq!(printed, [sharp, None, sharp, natural, None]);
-            // A half-sharp stays a half-sharp, with no glyph to print.
+            // A half-sharp stays a half-sharp, under its sign.
             let half = notes_in(bar(score, part, 3))[0];
             assert_eq!(half.pitch(), Some(Pitch::altered(Step::G, 1, 4)));
-            assert_eq!(half.accidental, None);
+            assert_eq!(half.accidental, Some(Accidental::QuarterSharp));
         }
 
         session.undo().expect("one step undoes it");

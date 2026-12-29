@@ -4,7 +4,22 @@
 // says otherwise: `{"SetAccidental":{"note":42,"accidental":"Flat"}}`. That is
 // a contract, and a test in `otofu-session` says so in those words.
 
-export type Accidental = 'DoubleFlat' | 'Flat' | 'Natural' | 'Sharp' | 'DoubleSharp';
+export type Accidental =
+  | 'DoubleFlat'
+  | 'Flat'
+  | 'Natural'
+  | 'Sharp'
+  | 'DoubleSharp'
+  | 'QuarterSharp'
+  | 'ThreeQuarterSharp'
+  | 'QuarterFlat'
+  | 'ThreeQuarterFlat'
+  | 'NaturalUp'
+  | 'NaturalDown'
+  | 'SharpUp'
+  | 'SharpDown'
+  | 'FlatUp'
+  | 'FlatDown';
 
 export type Step = 'C' | 'D' | 'E' | 'F' | 'G' | 'A' | 'B';
 

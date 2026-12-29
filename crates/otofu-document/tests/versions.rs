@@ -6,8 +6,8 @@ use std::path::Path;
 use otofu_document::{Document, DocumentError, Opened, Origin, VERSION};
 use otofu_engrave::{EngraveOptions, HideEmptyStaves, Parts, SystemBreaks};
 use otofu_model::{
-    Beats, Break, Chord, DirectionKind, Enclosure, Event, Instrument, InstrumentSwitch, Score,
-    Transpose,
+    Accidental, Beats, Break, Chord, DirectionKind, Enclosure, Event, Instrument, InstrumentSwitch,
+    Key, Note, Pitch, Score, Step, Transpose,
 };
 use serde_json::{Value, json};
 
@@ -219,6 +219,91 @@ fn switch_is_kept_and_an_older_file_has_none() {
     assert_eq!(read.origin, Origin::Current);
     assert_eq!(read.document.score.parts[0].switch_at(1), Some(&switch));
     assert_eq!(read.document.score, document.score);
+}
+
+#[test]
+fn quarter_signs_open_and_older_files_are_as_they_were() {
+    let older = Document::open(&saved_as_version(20)).expect("a version 20 document");
+    assert_eq!(older.origin, Origin::Older { version: 20 });
+    assert_eq!(older.document.to_json(), saved_as_version(VERSION));
+
+    let signs = [
+        Accidental::QuarterSharp,
+        Accidental::ThreeQuarterSharp,
+        Accidental::QuarterFlat,
+        Accidental::ThreeQuarterFlat,
+        Accidental::NaturalUp,
+        Accidental::NaturalDown,
+        Accidental::SharpUp,
+        Accidental::SharpDown,
+        Accidental::FlatUp,
+        Accidental::FlatDown,
+    ];
+    let mut score = imported();
+    // A chord of one note for each sign, and the first of them in the key too.
+    let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        unreachable!("a chord opens the fixture")
+    };
+    chord.notes.extend((3..).zip(signs).map(|(octave, sign)| {
+        let mut note = Note::new(Pitch::altered(Step::D, sign.quarters(), octave));
+        note.accidental = Some(sign);
+        note
+    }));
+    score.assign_ids();
+    score.parts[0].staves[0].measures[0].attributes.key =
+        Some(Key::Custom(vec![(Step::F, signs[0])]));
+    let document = Document::new(score, EngraveOptions::default());
+
+    let read = Document::open(&document.to_json()).expect("a current document");
+    assert_eq!(read.origin, Origin::Current);
+    assert_eq!(read.document.score, document.score);
+
+    // A version 20 file could hold the pitch and no sign: none is made up.
+    let mut plain: Value = serde_json::from_str(&saved_as_version(20)).expect("JSON");
+    let pitch = format!("{FIRST_CHORD}/notes/0/placement/Pitched/alter_quarters");
+    *plain.pointer_mut(&pitch).expect("a pitched note") = json!(1);
+    let older = Document::open(&plain.to_string()).expect("a version 20 document");
+    let Event::Chord(chord) =
+        &older.document.score.parts[0].staves[0].measures[0].voices[0].events[0]
+    else {
+        unreachable!("a chord opens the fixture")
+    };
+    assert_eq!(chord.notes[0].accidental, None);
+
+    // A sign of a later version is left out, and the pitch stays.
+    let opened = open_newer("directions", |value| {
+        *value.pointer_mut(&pitch).expect("a pitched note") = json!(1);
+        value
+            .pointer_mut(&format!("{FIRST_CHORD}/notes/0"))
+            .expect("a note")["accidental"] = json!("SixthSharp");
+    })
+    .expect("a newer document opens");
+    let note = &first_chord(&opened).notes[0];
+    assert_eq!(note.accidental, None);
+    assert_eq!(note.pitch().map(|pitch| pitch.alter_quarters), Some(1));
+    assert_eq!(
+        opened.origin,
+        Origin::Newer {
+            version: VERSION + 1
+        }
+    );
+
+    // Over an ornament the sign goes and the ornament stays. A key holding one
+    // falls back as a whole, to what was in force before it.
+    let opened = open_newer("directions", |value| {
+        let chord = value.pointer_mut(FIRST_CHORD).expect("a chord");
+        chord["ornament"] = json!({"kind": "Turn", "accidental_above": "SixthSharp"});
+        value["score"]["parts"][0]["staves"][0]["measures"][0]["attributes"]["key"] =
+            json!({"Custom": [["F", "SixthSharp"]]});
+    })
+    .expect("a newer document opens");
+    let ornament = first_chord(&opened)
+        .ornament
+        .as_ref()
+        .expect("the ornament");
+    assert_eq!(ornament.accidental_above, None);
+    let measure = &opened.document.score.parts[0].staves[0].measures[0];
+    assert_eq!(measure.attributes.key, None);
 }
 
 #[test]
