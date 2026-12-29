@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
+use std::slice;
 
 use otofu_engrave::staffpos;
 use otofu_model::{
@@ -1773,7 +1774,7 @@ impl Session {
         chain
     }
 
-    /// The chords a key joins at `at`: those tied to it, and those of `unit`
+    /// The chords a key is for at `at`: those tied to it, and those of `unit`
     /// that go on from them with another instrument, where the note is struck
     /// again and no tie stands.
     fn struck_chain(&self, at: EventAt, unit: &[EventAt]) -> Vec<EventAt> {
@@ -2215,14 +2216,14 @@ impl Session {
             .collect()
     }
 
-    /// What makes `key` the one note of each chord of `places`, or of its grace
-    /// group `grace`, or adds it to them. Curves stay with the note that is
-    /// left, ties between the chords included.
+    /// What makes a note of `keys`, one for each chord of `places`, the one note
+    /// of that chord, or of its grace group `grace`, or adds it to them. Curves
+    /// stay with the note that is left, ties between the chords included.
     fn struck(
         &self,
         places: &[EventAt],
         grace: Option<usize>,
-        key: &Note,
+        keys: &[Note],
         struck: Struck,
     ) -> Option<Vec<Command>> {
         let mut voices = self.voices_at(places);
@@ -2230,7 +2231,7 @@ impl Session {
         // Each note there was, with the one it becomes.
         let mut kept: HashMap<Id, Id> = HashMap::new();
         let mut changed = false;
-        for &at in places {
+        for (&at, key) in places.iter().zip(keys) {
             let voice = voices.iter_mut().find(|held| held.measure == at.measure)?;
             let Some(Event::Chord(chord)) = voice.events.get_mut(at.event) else {
                 return None;
@@ -2845,7 +2846,9 @@ impl Lengths {
         // What is current once the key is in, and where rests are made a note,
         // those gone and the piece that ends it.
         let (commands, unit, replaced) = if let Some(grace) = grace {
-            let Some(commands) = session.struck(&[at], Some(grace), &note, Struck::Replaces) else {
+            let Some(commands) =
+                session.struck(&[at], Some(grace), slice::from_ref(&note), Struck::Replaces)
+            else {
                 return Ok(self.refuse(LengthRefusal::NoPlace));
             };
             let unit = match session.score.event(at) {
@@ -2858,8 +2861,24 @@ impl Lengths {
             };
             (commands, unit.unwrap_or_default(), None)
         } else if matches!(session.score.event(at), Some(Event::Chord(_))) {
-            let chain = session.tied_chain(at);
-            let Some(commands) = session.struck(&chain, None, &note, Struck::Replaces) else {
+            let chain = session.struck_chain(at, &target);
+            // The first run of tied chords holds `at`, whose pitch `note` is.
+            // One struck again with another instrument is written for its bar.
+            let mut own = note.clone();
+            let mut notes = vec![own.clone()];
+            for pair in chain.windows(2) {
+                if !session.tied(pair[0], pair[1]) {
+                    let Some(written) = session
+                        .caret_at(pair[1])
+                        .and_then(|caret| session.keyed_note(caret, key))
+                    else {
+                        return Ok(self.refuse(LengthRefusal::NoPlace));
+                    };
+                    own = written;
+                }
+                notes.push(own.clone());
+            }
+            let Some(commands) = session.struck(&chain, None, &notes, Struck::Replaces) else {
                 return Ok(self.refuse(LengthRefusal::NoPlace));
             };
             let unit = target
@@ -2959,7 +2978,9 @@ impl Lengths {
             return Ok(LengthStep::Ignored);
         }
         let (commands, added) = if grace.is_some() {
-            let Some(commands) = session.struck(&chain, grace, &note, Struck::Joins) else {
+            let Some(commands) =
+                session.struck(&chain, grace, slice::from_ref(&note), Struck::Joins)
+            else {
                 return Ok(self.refuse(LengthRefusal::NoPlace));
             };
             (commands, None)

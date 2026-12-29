@@ -3,6 +3,7 @@
 
 use otofu_document::{Document, lint};
 use otofu_engrave::EngraveOptions;
+use otofu_engrave::layout::Source;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Beats, Chord, Clef, Direction, DirectionKind, Duration, Event, Harmony, Id,
@@ -11,7 +12,7 @@ use otofu_model::{
 };
 use otofu_session::{
     BarAt, BarChange, BarRange, Caret, EntryMode, Graced, KeyEntry, KeyEvent, LengthKey, Lengths,
-    PartEdit, Pressed, Session, With,
+    LineKind, PartEdit, Pressed, Session, With,
 };
 use std::collections::BTreeMap;
 
@@ -610,6 +611,167 @@ fn sound_is_kept_on_both_strikes_of_a_chord_held_over_the_change() {
             .collect();
         assert_eq!(sounds, [72, 76], "bar {bar}");
     }
+    assert_eq!(ties(score), []);
+}
+
+#[test]
+fn sound_is_kept_on_both_strikes_of_a_note_played_again() {
+    let mut session = open_or_skip!(played(
+        vec![
+            four([Step::B, Step::B, Step::B, Step::B]),
+            vec![rest(NoteValue::Whole)],
+        ],
+        1,
+        2,
+    ));
+    let at = id(&session, 0, 3);
+    let mut keys = KeyEntry::default();
+    keys.start(&session, &[at], None, 0);
+    let mut lengths =
+        Lengths::start(&session, &mut keys, &[at], None, None, 0).expect("the mode starts");
+    let step = |session: &mut Session, lengths: &mut Lengths, key: LengthKey| {
+        let current = lengths.current().to_vec();
+        lengths
+            .act(session, &current, key)
+            .expect("the step applies");
+    };
+    let play = |session: &mut Session, lengths: &mut Lengths, key: u8| {
+        let current = lengths.current().to_vec();
+        lengths
+            .key(session, &current, KeyEvent::Down(key), true)
+            .expect("the key enters");
+    };
+    let sounds = |session: &Session| {
+        let score = session.score();
+        let heard = heard(score);
+        [(0, 3), (1, 0)].map(|(bar, at)| -> Vec<i32> {
+            notes(&events(score, bar)[at])
+                .iter()
+                .map(|note| heard[&note.id])
+                .collect()
+        })
+    };
+    // A note over the change, played, dotted and played again.
+    step(
+        &mut session,
+        &mut lengths,
+        LengthKey::Value(NoteValue::Half),
+    );
+    step(&mut session, &mut lengths, LengthKey::Rest);
+    play(&mut session, &mut lengths, 72);
+    lengths.release_all();
+    step(&mut session, &mut lengths, LengthKey::Dot);
+    let before = json(&session);
+
+    play(&mut session, &mut lengths, 74);
+
+    assert_eq!(sounds(&session), [vec![74], vec![74]]);
+    assert_eq!(written(note(session.score(), 1, 0)).step, Step::E);
+    assert_eq!(lint(session.score()), Vec::new());
+    let after = json(&session);
+    session.undo().expect("one step undoes the key");
+    assert_eq!(json(&session), before);
+    session.redo().expect("and one redoes it");
+    assert_eq!(json(&session), after);
+}
+
+/// Puts an 8va over the second voice of the bar at `bar`, and so over the first.
+fn under_8va(session: &mut Session, bar: usize) {
+    let held: Vec<Source> = session.score().parts[0].staves[0].measures[bar].voices[1]
+        .events
+        .iter()
+        .flat_map(notes)
+        .map(|note| Source::new(note.id))
+        .collect();
+    let commands = session
+        .line_toggle(&held, LineKind::OctaveUp)
+        .expect("a line goes over them");
+    session.apply(commands).expect("the batch applies");
+}
+
+/// Three B and an F of flute, then the clarinet, whose bar has a second voice
+/// for an octave line to stand over.
+fn two_voices_after(first: Vec<Event>) -> Score {
+    use Step::{B, D, E, F, G};
+    let mut score = played(
+        vec![four([B, B, B, F]), first, vec![rest(NoteValue::Whole)]],
+        1,
+        2,
+    );
+    score.parts[0].staves[0].measures[1].voices.push(Voice {
+        number: 2,
+        events: four([D, E, F, G]),
+    });
+    score.assign_ids();
+    score
+}
+
+/// Does `edit` and checks what `id` sounds before and after it, with Undo and
+/// Redo.
+fn moved_by_a_line(
+    session: &mut Session,
+    id: Id,
+    sounds: [i32; 2],
+    edit: impl FnOnce(&mut Session),
+) {
+    let before = json(session);
+    assert_eq!(heard(session.score())[&id], sounds[0]);
+
+    edit(session);
+
+    assert_eq!(heard(session.score())[&id], sounds[1]);
+    assert_eq!(lint(session.score()), Vec::new());
+    let after = json(session);
+    session.undo().expect("one step undoes it");
+    assert_eq!(json(session), before);
+    session.redo().expect("and one redoes it");
+    assert_eq!(json(session), after);
+}
+
+#[test]
+fn sound_is_kept_by_a_note_that_goes_under_an_octave_line() {
+    let mut session = open_or_skip!(two_voices_after(vec![rest(NoteValue::Whole)]));
+    under_8va(&mut session, 1);
+    let pushed = id(&session, 0, 3);
+
+    // The line lifts it an octave, as it stays on its place on the page.
+    moved_by_a_line(&mut session, pushed, [77, 89], |session| {
+        enter(session, caret(0, 0), quarter(Step::C), EntryMode::Insert);
+    });
+
+    assert_eq!(bar_of(session.score(), pushed), 1);
+}
+
+#[test]
+fn sound_is_kept_by_a_note_that_leaves_an_octave_line() {
+    use Step::{D, E, F, G};
+    let mut session = open_or_skip!(two_voices_after(four([D, E, F, G])));
+    under_8va(&mut session, 1);
+    let pushed = id(&session, 1, 3);
+
+    moved_by_a_line(&mut session, pushed, [89, 77], |session| {
+        enter(session, caret(1, 0), quarter(Step::C), EntryMode::Insert);
+    });
+
+    assert_eq!(bar_of(session.score(), pushed), 2);
+}
+
+#[test]
+fn sound_is_kept_by_a_piece_cut_off_under_an_octave_line() {
+    let mut session = open_or_skip!(two_voices_after(vec![rest(NoteValue::Whole)]));
+    under_8va(&mut session, 1);
+    let long = id(&session, 0, 3);
+
+    // The line goes on over the tie, so both pieces are an octave up.
+    moved_by_a_line(&mut session, long, [77, 89], |session| {
+        let moved = session
+            .relength(&[long], Duration::new(NoteValue::Half), None)
+            .expect("there is room");
+        session.apply(moved.commands).expect("the batch applies");
+    });
+
+    let score = session.score();
+    assert_eq!(heard(score)[&note(score, 1, 0).id], 89);
     assert_eq!(ties(score), []);
 }
 

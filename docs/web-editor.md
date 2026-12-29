@@ -345,8 +345,10 @@ Afterwards a change stays with its bar:
 - A note that an edit moves into a bar of another instrument, as a note entered
   in insert mode or a longer value in [Setting lengths](#setting-lengths) can, is
   written anew to sound exactly as before, with the accidentals it needs. It is
-  not moved by octaves into the instrument's range. Pasted bars keep their sound
-  too (see Copy and Paste under [Editing the selection](#editing-the-selection)).
+  not moved by octaves into the instrument's range. One that the same edit brings
+  under an octave line, or out from under it, keeps its place on the page and so
+  sounds that many octaves higher or lower. Pasted bars keep their sound too
+  (see Copy and Paste under [Editing the selection](#editing-the-selection)).
 - No tie is made over a change, and one that an edit brings there is taken off,
   so a note cut at that barline is struck again. A tie that a file has over a
   change stays.

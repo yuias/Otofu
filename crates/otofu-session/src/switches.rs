@@ -60,6 +60,22 @@ fn standing(score: &Score) -> HashMap<Id, Standing> {
     notes
 }
 
+/// Whether two placements differ by whole octaves at most, which is how a
+/// batch moves a note that goes under or out of an octave line and keeps its
+/// place on the page. No edit moves a note by an octave of the user's choosing
+/// and to another bar at once.
+fn same_but_octave(a: NotePlacement, b: NotePlacement) -> bool {
+    match (a, b) {
+        (NotePlacement::Pitched(a), NotePlacement::Pitched(b)) => {
+            Pitch {
+                octave: b.octave,
+                ..a
+            } == b
+        }
+        _ => a == b,
+    }
+}
+
 /// `pitch`, written where `from` stands, as it is written to sound the same
 /// where `to` does.
 fn rewritten_for(pitch: Pitch, from: &Standing, to: &Standing) -> Pitch {
@@ -146,7 +162,7 @@ impl Before {
             // One the batch gave another pitch is written for where it is.
             if let Some(was) = self.notes.get(&id)
                 && was.measure != is.measure
-                && was.placement == is.placement
+                && same_but_octave(was.placement, is.placement)
                 && let NotePlacement::Pitched(pitch) = is.placement
             {
                 let to = rewritten_for(pitch, was, is);
@@ -184,7 +200,7 @@ impl Before {
                 continue;
             };
             // Another pitch than the one copied was chosen for this bar.
-            if is.placement != copied {
+            if !same_but_octave(is.placement, copied) {
                 continue;
             }
             let held = written.get(&source).copied().unwrap_or(held);
