@@ -612,6 +612,16 @@ fermata on rests too, or take it off where all have it. Staccato and
 staccatissimo, accent and marcato, up-bow and down-bow, and breath mark and
 caesura, both under Articulation, replace each other.
 
+More Articulations, under it, works the same way and holds the other marks of
+Finale's articulation library: harmonic, snap pizzicato and fingernails;
+stopped or left-hand pizzicato (the plus), half-stopped and open; double and
+triple tongue; stress and unstress. A chord holds one of the plus, half-stopped
+and open, one of the two tonguings, and one of stress and unstress; harmonic,
+snap pizzicato and fingernails stand with any mark. Spiccato, soft accent, thumb
+position and open string have no item: a file or a script gives them, and they
+are selected and deleted like any mark. A staccato or staccatissimo takes the
+place of a spiccato, and an accent or marcato that of a soft accent.
+
 Ornaments and Tremolos works the same way: a trill, short trill, mordent or turn
 over each selected chord, an arpeggio before it, or a tremolo of one to three
 strokes on its stem. A chord holds one of each of the three, so another choice

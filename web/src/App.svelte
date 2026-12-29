@@ -794,6 +794,28 @@
     ['UpBow', m.articulation_up_bow()],
     ['DownBow', m.articulation_down_bow()],
   ]);
+  // The rest of the marks of Finale's library, grouped by who reads them. A
+  // mark that only a file or a script gives has no row.
+  const moreArticulationChoices: [string, string][][] = $derived([
+    [
+      ['Harmonic', m.articulation_harmonic()],
+      ['SnapPizzicato', m.articulation_snap_pizzicato()],
+      ['Fingernails', m.articulation_fingernails()],
+    ],
+    [
+      ['Stopped', m.articulation_stopped()],
+      ['HalfStopped', m.articulation_half_stopped()],
+      ['Open', m.articulation_open()],
+    ],
+    [
+      ['DoubleTongue', m.articulation_double_tongue()],
+      ['TripleTongue', m.articulation_triple_tongue()],
+    ],
+    [
+      ['Stress', m.articulation_stress()],
+      ['Unstress', m.articulation_unstress()],
+    ],
+  ]);
   const caesura: ChordMark = 'Caesura';
   const ornamentChoices: [ChordMark, string][] = $derived([
     [{ Ornament: 'Trill' }, m.ornament_trill()],
@@ -4262,6 +4284,22 @@
                         <ContextMenu.Separator class="menu-separator" />
                         {@render menuToggle(m.ctx_breath(), breath, marked.breath)}
                         {@render chordMarkToggles([[caesura, m.articulation_caesura()]])}
+                      </ContextMenu.SubContent>
+                    </ContextMenu.Sub>
+                    <ContextMenu.Sub>
+                      <ContextMenu.SubTrigger class="menu-item">
+                        <span>{m.ctx_more_articulations()}</span>
+                        <Icon name="right" size={14} />
+                      </ContextMenu.SubTrigger>
+                      <ContextMenu.SubContent class="menu">
+                        {#each moreArticulationChoices as group, at (at)}
+                          {#if at > 0}
+                            <ContextMenu.Separator class="menu-separator" />
+                          {/if}
+                          {#each group as [mark, label] (mark)}
+                            {@render menuToggle(label, () => articulate(mark), marked.articulations.includes(mark))}
+                          {/each}
+                        {/each}
                       </ContextMenu.SubContent>
                     </ContextMenu.Sub>
                     <ContextMenu.Sub>
