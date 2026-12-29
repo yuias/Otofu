@@ -173,6 +173,9 @@ pub(super) fn refusal_words(refusal: BarRefusal) -> String {
         }
         BarRefusal::NotBars => "the copy of the bars could not be read",
         BarRefusal::NoFirstEnding => "a second ending needs a first one before it",
+        BarRefusal::EndingNumbers => {
+            "the first ending needs number 1, and each number can be used once"
+        }
         BarRefusal::NoRoom { number } => {
             return format!("the bars from bar {number} do not fit on one system");
         }

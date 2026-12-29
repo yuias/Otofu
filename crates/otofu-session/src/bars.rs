@@ -39,6 +39,9 @@ pub enum BarRefusal {
     Gone,
     /// A second ending needs a first one that closes a repeat right before it.
     NoFirstEnding,
+    /// An ending would get a number an earlier one of its group has, or the
+    /// first of a group would be without 1.
+    EndingNumbers,
     /// Something in the bar with this number cannot be cut at a new barline.
     Crosses { number: u32 },
     /// The music is in free time.

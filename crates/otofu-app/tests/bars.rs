@@ -1,14 +1,19 @@
 //! Insert, delete, cut, copy and paste on selected bars, driven through the
 //! window's key and clipboard events and the page menu as a user would.
 
+mod reference;
 mod ui_font;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eframe::egui::{
-    self, Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Theme, accesskit::Role, vec2,
+    self, Event, ImeEvent, Key, Modifiers, OutputCommand, PointerButton, Pos2, Theme,
+    accesskit::Role, vec2,
 };
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness, SnapshotResults,
+    kittest::{NodeT, Queryable},
+};
 use otofu_app::{
     App,
     actions::Action,
@@ -27,6 +32,7 @@ use otofu_model::{
     MeasureAttributes, NoteValue,
 };
 use otofu_session::{BarChange, EntryMode, NewDocument, Reading, View};
+use reference::HarnessExt;
 
 const WINDOW: egui::Vec2 = vec2(1280.0, 800.0);
 
@@ -55,6 +61,10 @@ fn turn() -> MutexGuard<'static, ()> {
 /// A window over a piano score of four bars, or `None` where the fonts have
 /// not been fetched.
 fn window() -> Option<Harness<'static, App>> {
+    window_in(Theme::Light)
+}
+
+fn window_in(theme: Theme) -> Option<Harness<'static, App>> {
     let fonts = match Fonts::load() {
         Ok(fonts) if ui_font::ui_font().is_some() => fonts,
         _ => {
@@ -67,7 +77,7 @@ fn window() -> Option<Harness<'static, App>> {
     let mut harness = Harness::builder()
         .with_size(WINDOW)
         .with_pixels_per_point(2.0)
-        .with_theme(Theme::Light)
+        .with_theme(theme)
         .with_context_setup(move |ctx| style::install(ctx, &ui_fonts))
         .allow_missing_glyphs()
         .wgpu()
@@ -1386,4 +1396,183 @@ fn switch_keeps_the_bars_selected() {
     assert_eq!(json(&harness), after);
     assert_eq!(picked(&harness), bars);
     assert_eq!(playing(&harness, 0)[1], Some(Piccolo));
+}
+
+/// The second and third bars under a first and a second ending.
+fn add_endings(harness: &mut Harness<'_, App>) {
+    select(harness, 1, 1);
+    choose(harness, 0, 1, Msg::CtxFirstEnding);
+    select(harness, 2, 2);
+    choose(harness, 0, 2, Msg::CtxSecondEnding);
+}
+
+/// The numbers each bar of the top staff starts an ending with.
+fn ending_starts(harness: &Harness<'_, App>) -> Vec<Option<Vec<u8>>> {
+    let score = harness.state().editor.doc().session().score();
+    let bars = &score.parts[0].staves[0].measures;
+    bars.iter().map(|bar| bar.ending_start.clone()).collect()
+}
+
+fn ask_for_numbers(harness: &mut Harness<'_, App>, bar: usize) {
+    select(harness, bar, bar);
+    choose(harness, 0, bar, Msg::CtxEndingNumbers);
+}
+
+fn numbers_field<'a>(harness: &'a Harness<'_, App>) -> egui_kittest::Node<'a> {
+    harness.get_by_role_and_label(Role::TextInput, tr(Msg::EndingTitle))
+}
+
+/// Replaces what the field of the dialog holds, as a keyboard does.
+fn type_numbers(harness: &mut Harness<'_, App>, text: &str) {
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    match text {
+        "" => harness.key_press(Key::Backspace),
+        text => harness.event(Event::Text(text.to_owned())),
+    }
+    harness.run();
+}
+
+#[test]
+fn ending_numbers_are_asked_for_and_written() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    add_endings(&mut harness);
+    let json = |harness: &Harness<'_, App>| {
+        serde_json::to_string(harness.state().editor.doc().session().score()).unwrap()
+    };
+    let before = json(&harness);
+
+    ask_for_numbers(&mut harness, 1);
+    assert!(harness.state().dialog_open());
+    assert!(numbers_field(&harness).is_focused());
+    assert_eq!(numbers_field(&harness).value().as_deref(), Some("1"));
+    // Selected on opening, so typing replaces it.
+    harness.event(Event::Text("1, 2".to_owned()));
+    harness.run();
+    assert_eq!(numbers_field(&harness).value().as_deref(), Some("1, 2"));
+    press(&mut harness, Key::Enter, Modifiers::NONE);
+    assert!(!harness.state().dialog_open());
+    assert!(harness.state().editor.holds_bars(), "the selection stands");
+    let written = [None, Some(vec![1, 2]), Some(vec![3]), None];
+    assert_eq!(ending_starts(&harness), written);
+    for bar in across(&harness, 1) {
+        assert_eq!(bar.right_barline, Barline::RepeatEnd);
+    }
+
+    let was = revision(&harness);
+    ask_for_numbers(&mut harness, 1);
+    assert_eq!(numbers_field(&harness).value().as_deref(), Some("1, 2"));
+    press(&mut harness, Key::Escape, Modifiers::NONE);
+    assert!(!harness.state().dialog_open());
+    assert_eq!(revision(&harness), was);
+    undo(&mut harness);
+    assert_eq!(json(&harness), before, "one step gives back bars and signs");
+
+    // A number the first ending has is refused, with the reason.
+    let was = revision(&harness);
+    ask_for_numbers(&mut harness, 2);
+    type_numbers(&mut harness, "1");
+    press(&mut harness, Key::Enter, Modifiers::NONE);
+    assert!(!harness.state().dialog_open());
+    assert_eq!(revision(&harness), was);
+    assert_eq!(
+        harness.state().editor.status(),
+        "The first ending needs number 1, and each number can be used once"
+    );
+
+    // The Enter that ends a composition is not the answer.
+    Locale::Ja.set();
+    ask_for_numbers(&mut harness, 1);
+    harness.event(Event::Ime(ImeEvent::Preedit {
+        text: "１、２".to_owned(),
+        active_range_chars: None,
+    }));
+    harness.run();
+    press(&mut harness, Key::Enter, Modifiers::NONE);
+    assert!(harness.state().dialog_open());
+    harness.event(Event::Ime(ImeEvent::Commit("１、２".to_owned())));
+    harness.run();
+    press(&mut harness, Key::Enter, Modifiers::NONE);
+    assert!(!harness.state().dialog_open());
+    assert_eq!(ending_starts(&harness), written);
+    Locale::En.set();
+}
+
+#[test]
+fn ending_numbers_are_offered_under_an_ending_only() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    let offered = |harness: &mut Harness<'_, App>, first: usize, last: usize| {
+        select(harness, first, last);
+        open_menu(harness, 0, last);
+        let shown = harness
+            .query_by_role_and_label(Role::MenuItem, tr(Msg::CtxEndingNumbers))
+            .is_some();
+        harness.key_press(Key::Escape);
+        harness.run();
+        shown
+    };
+    assert!(!offered(&mut harness, 1, 1));
+    add_endings(&mut harness);
+    assert!(!offered(&mut harness, 0, 0));
+    assert!(offered(&mut harness, 1, 1));
+    assert!(offered(&mut harness, 2, 2));
+    assert!(!offered(&mut harness, 3, 3));
+    // Bars under two endings.
+    assert!(!offered(&mut harness, 1, 2));
+}
+
+#[test]
+fn ending_numbers_cannot_be_confirmed_unread() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    add_endings(&mut harness);
+    ask_for_numbers(&mut harness, 1);
+    let was = revision(&harness);
+    let off = |harness: &Harness<'_, App>| {
+        harness
+            .get_by_role_and_label(Role::Button, tr(Msg::TimeOk))
+            .accesskit_node()
+            .is_disabled()
+    };
+
+    for text in ["", "0", "100", "last", "1-", "3-1"] {
+        type_numbers(&mut harness, text);
+        assert!(off(&harness), "{text:?}");
+        press(&mut harness, Key::Enter, Modifiers::NONE);
+        assert!(harness.state().dialog_open(), "{text:?}");
+        assert!(numbers_field(&harness).is_focused(), "{text:?}");
+    }
+    assert_eq!(revision(&harness), was);
+
+    type_numbers(&mut harness, "1-2");
+    assert!(!off(&harness));
+    harness
+        .get_by_role_and_label(Role::Button, tr(Msg::TimeOk))
+        .click();
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    assert_eq!(ending_starts(&harness)[1], Some(vec![1, 2]));
+}
+
+#[test]
+fn ending_numbers_dialog_looks_right() {
+    let _turn = turn();
+    let mut results = SnapshotResults::new();
+    for (theme, name) in [
+        (Theme::Light, "ending_numbers_light"),
+        (Theme::Dark, "ending_numbers_dark"),
+    ] {
+        let Some(mut harness) = window_in(theme) else {
+            return;
+        };
+        add_endings(&mut harness);
+        ask_for_numbers(&mut harness, 1);
+        type_numbers(&mut harness, "1, 2");
+        harness.event(Event::PointerGone);
+        harness.run();
+        harness.snapshot_or_create(name);
+        results.extend(harness.take_snapshot_results());
+    }
 }

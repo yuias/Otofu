@@ -826,6 +826,7 @@ fn a_bar_refusal_crosses_as_err() {
         (BarRefusal::Metre, "Metre"),
         (BarRefusal::Gone, "Gone"),
         (BarRefusal::NoFirstEnding, "NoFirstEnding"),
+        (BarRefusal::EndingNumbers, "EndingNumbers"),
         (BarRefusal::FreeTime, "FreeTime"),
         (BarRefusal::HasNotes, "HasNotes"),
     ] {
@@ -910,6 +911,7 @@ fn bar_marks_cross() {
         first_ending: true,
         next_ending: false,
         next_number: 2,
+        ending: Some(vec![1, 2]),
         times: Some(3),
         clef: Some(Clef::TREBLE),
         takes_clef: true,
@@ -932,7 +934,7 @@ fn bar_marks_cross() {
         json,
         concat!(
             r#"{"barline":"RepeatEnd","repeat":true,"#,
-            r#""first_ending":true,"next_ending":false,"next_number":2,"times":3,"#,
+            r#""first_ending":true,"next_ending":false,"next_number":2,"ending":[1,2],"times":3,"#,
             r#""clef":{"shape":"G","line":2,"octave_change":0},"takes_clef":true,"#,
             r#""key":{"Fifths":-3},"#,
             r#""time":{"Measured":{"groups":[3],"beat_type":4,"symbol":"Numeric"}},"#,
@@ -953,6 +955,7 @@ fn bar_marks_cross() {
         first_ending: false,
         next_ending: false,
         next_number: 2,
+        ending: None,
         times: None,
         clef: None,
         takes_clef: false,
@@ -974,7 +977,7 @@ fn bar_marks_cross() {
         serde_json::to_string(&plain).expect("writable"),
         concat!(
             r#"{"barline":"Regular","repeat":false,"#,
-            r#""first_ending":false,"next_ending":false,"next_number":2,"times":null,"#,
+            r#""first_ending":false,"next_ending":false,"next_number":2,"ending":null,"times":null,"#,
             r#""clef":null,"takes_clef":false,"key":null,"#,
             r#""time":{"Measured":{"groups":[4],"beat_type":4,"symbol":"Numeric"}},"#,
             r#""takes_pickup":false,"pickup":null,"#,

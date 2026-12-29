@@ -408,6 +408,8 @@ export type BarMarks = {
   next_ending: boolean;
   /// The number `NextEnding` gives the bars, or the one they have.
   next_number: number;
+  /// The numbers of the one ending all the bars lie under.
+  ending: number[] | null;
   times: number | null;
   clef: Clef | null;
   takes_clef: boolean;
@@ -463,6 +465,7 @@ export type BarRefusal =
   | 'Drums'
   | 'Gone'
   | 'NoFirstEnding'
+  | 'EndingNumbers'
   | { Crosses: { number: number } }
   | 'FreeTime'
   | 'HasNotes'

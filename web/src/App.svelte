@@ -3,6 +3,7 @@
   import { ContextMenu, Tooltip } from 'bits-ui';
   import { m } from './paraglide/messages.js';
   import { getLocale } from './paraglide/runtime.js';
+  import EndingDialog from './components/EndingDialog.svelte';
   import FileInfoDialog from './components/FileInfoDialog.svelte';
   import InstrumentDialog from './components/InstrumentDialog.svelte';
   import InstrumentPanel from './components/InstrumentPanel.svelte';
@@ -569,6 +570,10 @@
   /// What `InstrumentDialog` was opened on: the held range, and what plays its
   /// first bar.
   let instrumentAsked: { range: string; current: Instrument | null } | null = $state(null);
+  let endingOpen = $state(false);
+  /// What `EndingDialog` was opened on: the held range, and the numbers of its
+  /// ending.
+  let endingAsked: { range: string; numbers: number[] } | null = $state(null);
   let tupletOpen = $state(false);
   /// What `TupletDialog` was opened on: the selection, and the entry mode in
   /// force, which says how room is made.
@@ -2631,6 +2636,20 @@
     changeBars(change);
   }
 
+  /// Opens the Ending Numbers dialog for the held bars.
+  function openEnding() {
+    if (!heldBars || !barMarks?.ending || entering) return;
+    endingAsked = { range: JSON.stringify(heldBars.range), numbers: barMarks.ending };
+    endingOpen = true;
+  }
+
+  /// What the Ending Numbers dialog sends on OK.
+  function applyEnding(numbers: Uint8Array) {
+    // A file that finished loading behind the dialog holds other bars, or none.
+    if (!engine || entering || !endingAsked || JSON.stringify(heldBars?.range) !== endingAsked.range) return;
+    barsDone(JSON.parse(engine.numberEnding(endingAsked.range, numbers)));
+  }
+
   /// Opens the Change Instrument dialog for the held bars.
   function openInstrument() {
     if (!heldBars || !barMarks?.takes_instrument) return;
@@ -2683,6 +2702,9 @@
         break;
       case 'NoFirstEnding':
         status = m.status_no_first_ending();
+        break;
+      case 'EndingNumbers':
+        status = m.status_ending_numbers();
         break;
       case 'FreeTime':
         status = m.status_free_time();
@@ -3190,7 +3212,7 @@
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || timeOpen || instrumentOpen || tupletOpen || textOpen || tempoOpen || typing || along) return false;
+    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || timeOpen || instrumentOpen || endingOpen || tupletOpen || textOpen || tempoOpen || typing || along) return false;
     if (!engine) return false;
     // The window hears every key, including the ones meant for the controls:
     // a field and an open menu take all of them. A selection can make a text
@@ -4069,6 +4091,9 @@
                       {@render menuToggle(m.ctx_repeat(), () => changeBars('Repeat'), barMarks.repeat)}
                       {@render menuToggle(m.ctx_first_ending(), () => changeBars('FirstEnding'), barMarks.first_ending)}
                       {@render menuToggle(nextEnding(barMarks.next_number), () => changeBars('NextEnding'), barMarks.next_ending)}
+                      {#if barMarks.ending}
+                        {@render menuItem(m.ctx_ending_numbers(), openEnding)}
+                      {/if}
                       {#if barMarks.times !== null}
                         {@render menuChoices(m.ctx_times(), timesChoices, barMarks.times, (times) =>
                           changeBars({ Times: times }),
@@ -4500,6 +4525,7 @@
     current={instrumentAsked?.current ?? null}
     onchoose={applyInstrument}
   />
+  <EndingDialog bind:open={endingOpen} held={endingAsked?.numbers ?? null} onapply={applyEnding} />
   <TupletDialog bind:open={tupletOpen} onapply={applyTuplet} />
   <TextDialog bind:open={textOpen} held={textAsked?.held ?? null} onapply={applyText} />
   <TempoDialog bind:open={tempoOpen} held={tempoAsked?.held ?? null} onapply={applyTempo} />

@@ -527,6 +527,9 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
             next_ending(marks.next_number),
             marks.next_ending,
         ));
+        if marks.ending.is_some() {
+            signs.push(plain(Action::EndingNumbers, Msg::CtxEndingNumbers));
+        }
         if let Some(times) = marks.times {
             let counts = [(2, Msg::Times2), (3, Msg::Times3), (4, Msg::Times4)];
             signs.push(Entry::Submenu(Menu {

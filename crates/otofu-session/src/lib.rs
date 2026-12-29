@@ -68,7 +68,7 @@ mod typing;
 
 pub use bars::{BarEdit, BarRefusal};
 pub use breaks::{BreakKind, BreakSign};
-pub use change::{BarChange, BarMarks};
+pub use change::{BarChange, BarMarks, read_ending_numbers};
 use change::{bar_staves, needed};
 use curves::places;
 pub use grace::GraceRefusal;

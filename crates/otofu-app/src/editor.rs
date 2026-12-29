@@ -382,6 +382,8 @@ pub enum Effect {
     ChangeInstrument,
     /// Show the Tuplet dialog for the notes and rests held.
     Tuplet,
+    /// Show the Ending Numbers dialog for the bars held.
+    EndingNumbers,
     /// Show the Text dialog for what is held, on the kind given where the
     /// request settles it.
     Text(Option<TextKind>),
@@ -748,6 +750,7 @@ impl Editor {
                     // `perform` never stores this one, since it says nothing.
                     BarRefusal::Gone => Msg::StatusNothing,
                     BarRefusal::NoFirstEnding => Msg::StatusNoFirstEnding,
+                    BarRefusal::EndingNumbers => Msg::StatusEndingNumbers,
                     BarRefusal::Crosses { number } => {
                         return trf(Msg::StatusBarsCrossing, &[("number", &number.to_string())]);
                     }
@@ -1576,6 +1579,21 @@ impl Editor {
     pub fn make_tuplet(&mut self, ids: &[Id], ratio: TupletRatio, entering: Option<EntryMode>) {
         let edit = self.doc.session().make_tuplet(ids, ratio, entering);
         self.redraw |= self.retupled(edit);
+    }
+
+    /// What the Ending Numbers dialog is to act on, the bars held and the
+    /// numbers of their ending; `None` where the menu does not offer it.
+    pub fn ending_asked(&self) -> Option<(BarRange, Vec<u8>)> {
+        let numbers = self.bar_marks()?.ending?;
+        Some((self.bars()?.range, numbers))
+    }
+
+    /// Gives the ending the Ending Numbers dialog was opened on `numbers`.
+    pub fn number_ending(&mut self, range: &BarRange, numbers: &[u8]) {
+        let edit = self.doc.session().number_ending(range, numbers);
+        if let Some(changed) = self.apply_bars(edit) {
+            self.redraw |= self.settle(&changed);
+        }
     }
 
     /// What the Text dialog is to act on and the words it opens with; `None`
@@ -3243,6 +3261,9 @@ impl Editor {
                 None
             }
             Action::TimeSignature if self.bars().is_some() => return Effect::TimeSignature,
+            Action::EndingNumbers if self.ending_asked().is_some() => {
+                return Effect::EndingNumbers;
+            }
             Action::ChangeInstrument if self.instrument_asked().is_some() => {
                 return Effect::ChangeInstrument;
             }

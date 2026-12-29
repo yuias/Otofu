@@ -42,7 +42,7 @@ use otofu_model::{
 use otofu_session::{
     BarChange, BarRange, ChordMark, EntryMode, KeyEntry, KeyEvent, LengthKey, LengthStep, Lengths,
     LineGrip, LineKind, LineStop, MarkChange, NewDocument, PartEdit, Pressed, Session, TypePlace,
-    View, With,
+    View, With, read_ending_numbers,
 };
 use serde::{
     Serialize,
@@ -431,6 +431,15 @@ impl Otofu {
         let range: BarRange = serde_json::from_str(range).map_err(refused)?;
         let change: BarChange = serde_json::from_str(change).map_err(refused)?;
         written(self.session.change_bars(&range, change))
+    }
+
+    /// Gives the ending the bars of `range` lie under `numbers`, with the
+    /// repeat signs that follow from them. Answers as [`Otofu::insert_bars`]
+    /// does.
+    #[wasm_bindgen(js_name = numberEnding)]
+    pub fn number_ending(&self, range: &str, numbers: &[u8]) -> Result<String, JsError> {
+        let range: BarRange = serde_json::from_str(range).map_err(refused)?;
+        written(self.session.number_ending(&range, numbers))
     }
 
     /// What of that applies to the bars of `range`, for a menu to tick.
@@ -1805,6 +1814,13 @@ pub fn ensembles() -> Result<String, JsError> {
 pub fn placed(held: &str, new: &str) -> Result<Option<usize>, JsError> {
     let held: Vec<Option<Instrument>> = serde_json::from_str(held).map_err(refused)?;
     Ok(instrument::placed(&held, read_name(new)?))
+}
+
+/// The ending numbers a typed list such as "1, 2" or "1-3" stands for, or
+/// nothing where it cannot be read.
+#[wasm_bindgen(js_name = endingNumbers)]
+pub fn ending_numbers(text: &str) -> Option<Vec<u8>> {
+    read_ending_numbers(text)
 }
 
 /// The text of a `.otofu` file's bytes, for the [`Otofu`] constructor.

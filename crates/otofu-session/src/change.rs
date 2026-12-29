@@ -89,6 +89,8 @@ pub struct BarMarks {
     /// The number [`BarChange::NextEnding`] gives the bars, or the one they
     /// have where they are such an ending; 2 where it is refused.
     pub next_number: u8,
+    /// The numbers of the one ending all the bars lie under.
+    pub ending: Option<Vec<u8>>,
     /// `None` where the last bar closes no repeat, or closes it in an ending.
     pub times: Option<u8>,
     /// At the first bar; `None` where the selected staves differ.
@@ -124,6 +126,53 @@ pub struct BarMarks {
     pub instrument: Option<Instrument>,
     /// Whether that part takes a change of instrument: not one of drums.
     pub takes_instrument: bool,
+}
+
+/// Reads "1, 2" or "1-3": 1 to 99, sorted, each once; full-width digits too.
+/// `None` where there is no number or anything else stands there.
+///
+/// Commas, `、`, spaces and full stops part numbers; `-`, `–` and `〜` between
+/// two make a run.
+pub fn read_ending_numbers(text: &str) -> Option<Vec<u8>> {
+    let mut numbers = BTreeSet::new();
+    let mut digits: Option<u32> = None;
+    // The number just read, which a dash may follow, and the one a dash did.
+    let (mut last, mut from) = (None, None);
+    // The space after the text ends its last number.
+    for c in text.chars().chain([' ']) {
+        let digit = match c {
+            '0'..='9' => c.to_digit(10),
+            '０'..='９' => Some(u32::from(c) - u32::from('０')),
+            _ => None,
+        };
+        if let Some(digit) = digit {
+            digits = Some(digits.unwrap_or(0).saturating_mul(10).saturating_add(digit));
+            continue;
+        }
+        if let Some(number) = digits.take() {
+            let number = u8::try_from(number)
+                .ok()
+                .filter(|number| (1..=99).contains(number))?;
+            let start: Option<u8> = from.take();
+            if start.is_some_and(|start| start > number) {
+                return None;
+            }
+            numbers.extend(start.unwrap_or(number)..=number);
+            // A run does not go on into another.
+            last = start.is_none().then_some(number);
+        }
+        match c {
+            // With the full-width forms, and the long vowel mark a Japanese
+            // keyboard types on its hyphen key.
+            '-' | '–' | '〜' | '－' | '～' | '−' | 'ー' => from = Some(last.take()?),
+            ',' | '，' | '、' if from.is_none() => last = None,
+            // A full stop can belong to the number before, as in "1.-3.".
+            '.' | '．' | '。' => {}
+            _ if c.is_whitespace() => {}
+            _ => return None,
+        }
+    }
+    (from.is_none() && !numbers.is_empty()).then(|| numbers.into_iter().collect())
 }
 
 /// One ending of the score as playback reads it, any staff counting.
@@ -265,19 +314,33 @@ impl Session {
                         let before = self
                             .before_next(&endings, a)
                             .ok_or(BarRefusal::NoFirstEnding)?;
+                        let number = number_after(&endings, before);
+                        let nth = endings.partition_point(|ending| ending.start < before.start);
                         // Playback would never reach the new one otherwise.
-                        if !self.closes_repeat(before.end) {
+                        // With it, a pass also follows every earlier one,
+                        // whose numbers need not stand in order.
+                        for (at, ending) in endings
+                            .iter()
+                            .enumerate()
+                            .take(nth + 1)
+                            .skip(group_of(&endings, nth).start)
+                        {
+                            if at < nth && !repeats(ending.numbers, number)
+                                || self.closes_repeat(ending.end)
+                            {
+                                continue;
+                            }
                             for staff in staves() {
-                                let bar = &staff.measures[before.end];
+                                let bar = &staff.measures[ending.end];
                                 set_right(&mut commands, bar, Barline::RepeatEnd);
                             }
                             added.push((
-                                before.start..before.end + 1,
-                                before.numbers.to_vec(),
+                                ending.start..ending.end + 1,
+                                ending.numbers.to_vec(),
                                 EndingStop::Hooked,
                             ));
                         }
-                        (span.clone(), vec![number_after(before)], EndingStop::Open)
+                        (span.clone(), vec![number], EndingStop::Open)
                     };
                     added.push(bracket);
                     for staff in staves() {
@@ -306,9 +369,14 @@ impl Session {
                     cuts.extend([a, b]);
                 } else if !first
                     && self.closes_repeat(b - 1)
-                    && endings.iter().any(|ending| ending.start == b)
+                    // Not the sign of a repeat that starts inside the bracket.
+                    && !staves().any(|staff| {
+                        staff.measures[a + 1..b]
+                            .iter()
+                            .any(|bar| bar.left_barline == Some(Barline::RepeatStart))
+                    })
                 {
-                    // The sign led to the ending after this one, which goes too.
+                    // The sign sent the music back out of this ending.
                     for staff in staves() {
                         set_right(&mut commands, &staff.measures[b - 1], plain(b - 1));
                     }
@@ -419,34 +487,43 @@ impl Session {
                 gone[next] = true;
             }
         }
-        // An ending after the first that is the last again needs no repeat.
-        for (pair, lost) in endings.windows(2).zip(gone.windows(2)) {
+        // Where the last endings of a group go, the highest number of what
+        // stays can be lower, and an ending that held it need repeat no longer.
+        for (nth, (pair, lost)) in endings.windows(2).zip(gone.windows(2)).enumerate() {
             let [ending, next] = pair else { continue };
             let follows = ending.end + 1 == next.start;
             let replaced = added.iter().any(|(bars, ..)| bars.start == next.start);
-            if lost != [false, true]
-                || !follows
-                || replaced
-                || ending.numbers.contains(&1)
-                || !self.closes_repeat(ending.end)
-            {
+            if lost != [false, true] || !follows || replaced {
                 continue;
             }
-            // Before `b` a new barline is there already.
-            if !(matches!(change, BarChange::Barline(_)) && ending.end + 1 == b) {
-                for staff in staves() {
-                    set_right(
-                        &mut commands,
-                        &staff.measures[ending.end],
-                        plain(ending.end),
-                    );
+            let highest = highest_up_to(&endings, nth);
+            for at in group_of(&endings, nth).start..=nth {
+                let ending = &endings[at];
+                if gone[at]
+                    // One with words for numbers keeps its sign, unless the
+                    // ending it led to goes.
+                    || at < nth && ending.numbers.is_empty()
+                    || repeats(ending.numbers, highest)
+                    || !self.closes_repeat(ending.end)
+                {
+                    continue;
                 }
+                // Before `b` a new barline is there already.
+                if !(matches!(change, BarChange::Barline(_)) && ending.end + 1 == b) {
+                    for staff in staves() {
+                        set_right(
+                            &mut commands,
+                            &staff.measures[ending.end],
+                            plain(ending.end),
+                        );
+                    }
+                }
+                added.push((
+                    ending.start..ending.end + 1,
+                    ending.numbers.to_vec(),
+                    EndingStop::Open,
+                ));
             }
-            added.push((
-                ending.start..ending.end + 1,
-                ending.numbers.to_vec(),
-                EndingStop::Open,
-            ));
         }
         let gone: Vec<&Ending> = endings
             .iter()
@@ -483,6 +560,153 @@ impl Session {
         })
     }
 
+    /// Gives the ending all the bars of `range` lie under `numbers`, and
+    /// writes the repeat signs that follow from the numbers of its group. Later
+    /// endings of the group are numbered again where a number would otherwise
+    /// be double or missing. No commands where no one ending covers the bars or
+    /// it has these numbers already.
+    ///
+    /// Refused where `numbers` holds one an earlier ending of the group has, or
+    /// would leave the first of the group without 1.
+    pub fn number_ending(&self, range: &BarRange, numbers: &[u8]) -> Result<BarEdit, BarRefusal> {
+        let span = self.span(range).ok_or(BarRefusal::Gone)?;
+        let len = self.even_len().ok_or(BarRefusal::Uneven)?;
+        let mut edit = BarEdit {
+            commands: Vec::new(),
+            select: Some(*range),
+        };
+        let endings = self.endings(len);
+        let Some(nth) = ending_over(&endings, &span) else {
+            return Ok(edit);
+        };
+        let sorted = |numbers: &[u8]| Vec::from_iter(BTreeSet::from_iter(numbers.iter().copied()));
+        let wanted = sorted(numbers);
+        if wanted == sorted(endings[nth].numbers) {
+            return Ok(edit);
+        }
+
+        let group = group_of(&endings, nth);
+        let mut given: Vec<Vec<u8>> = endings[group.clone()]
+            .iter()
+            .map(|ending| sorted(ending.numbers))
+            .collect();
+        let own = nth - group.start;
+        let mut taken: BTreeSet<u8> = given[..own].iter().flatten().copied().collect();
+        if wanted.is_empty()
+            || wanted
+                .iter()
+                .any(|number| !(1..=99).contains(number) || taken.contains(number))
+            || own == 0 && !wanted.contains(&1)
+        {
+            return Err(BarRefusal::EndingNumbers);
+        }
+        taken.extend(&wanted);
+        given[own] = wanted;
+
+        let mut held = given.concat();
+        held.sort_unstable();
+        if !held.iter().copied().eq((1..=u8::MAX).take(held.len())) {
+            for later in &mut given[own + 1..] {
+                let free: Vec<u8> = (1..=99)
+                    .filter(|number| !taken.contains(number))
+                    .take(later.len())
+                    .collect();
+                if free.len() < later.len() {
+                    return Err(BarRefusal::EndingNumbers);
+                }
+                taken.extend(&free);
+                *later = free;
+            }
+        }
+        let highest = given.iter().flatten().copied().max().unwrap_or(1);
+
+        let staves = || self.score.parts.iter().flat_map(|part| &part.staves);
+        // Every bracket of the group is written whole on every staff, since a
+        // file can have them on some alone, and a start without its stop runs
+        // on. `open` holds those that nothing stops.
+        let mut added = Vec::new();
+        let mut open = Vec::new();
+        let mut cuts = Vec::new();
+        for (ending, numbers) in endings[group].iter().zip(given) {
+            let end = ending.end;
+            // How the bracket stops, where its sign changes.
+            let mut changed = None;
+            // A sign past the start of a later section is that one's, which an
+            // ending that is never closed runs into.
+            let later = staves().any(|staff| {
+                staff.measures[ending.start + 1..=end]
+                    .iter()
+                    .any(|bar| bar.left_barline == Some(Barline::RepeatStart))
+            });
+            // An ending with words for numbers keeps its signs.
+            if !numbers.is_empty() && !later {
+                let closes = repeats(&numbers, highest);
+                let closed = self.closes_repeat(end);
+                // A repeat sign inside the bracket is not the one it closes
+                // with.
+                let inside = ending.stop.is_some_and(|stop| stop > end);
+                if closes && !closed {
+                    for staff in staves() {
+                        set_right(&mut edit.commands, &staff.measures[end], Barline::RepeatEnd);
+                    }
+                    changed = Some(EndingStop::Hooked);
+                    cuts.push(end + 1);
+                } else if closed && !closes && !inside {
+                    let plain = if end + 1 == len {
+                        Barline::Final
+                    } else {
+                        Barline::Regular
+                    };
+                    for staff in staves() {
+                        let bar = &staff.measures[end];
+                        if bar.right_barline == Barline::RepeatEnd {
+                            set_right(&mut edit.commands, bar, plain);
+                        }
+                    }
+                    changed = Some(EndingStop::Open);
+                }
+                // The numbers say how often the repeat plays.
+                if closes && closed {
+                    edit.commands.extend(
+                        staves()
+                            .map(|staff| &staff.measures[end])
+                            .filter(|bar| bar.repeat_times.is_some())
+                            .map(|bar| Command::SetRepeatTimes {
+                                measure: bar.id,
+                                times: None,
+                            }),
+                    );
+                }
+            }
+            let stop = changed.or_else(|| {
+                let at = ending.stop?;
+                staves().find_map(|staff| staff.measures[at].ending_stop)
+            });
+            match stop {
+                Some(stop) => {
+                    let last = ending.stop.unwrap_or(end);
+                    added.push((ending.start..last + 1, numbers, stop));
+                }
+                None => open.push((ending.start, numbers)),
+            }
+        }
+        edit.commands.extend(self.write_endings(&[], &added));
+        for (at, numbers) in open {
+            for staff in staves() {
+                let bar = &staff.measures[at];
+                if bar.ending_start.as_ref() != Some(&numbers) {
+                    edit.commands.push(Command::SetEnding {
+                        measure: bar.id,
+                        start: Some(numbers.clone()),
+                        stop: bar.ending_stop,
+                    });
+                }
+            }
+        }
+        edit.commands.extend(self.split_rests(&cuts));
+        Ok(edit)
+    }
+
     /// What applies to the bars `range` covers, or `None` where the pages draw
     /// none of it or the staves differ in length.
     pub fn bar_marks(&self, range: &BarRange) -> Option<BarMarks> {
@@ -504,9 +728,9 @@ impl Session {
         let (first, last) = (&measures[span.start], &measures[span.end - 1]);
         let closes = last.right_barline == Barline::RepeatEnd;
         // The numbers of the endings say how often a repeat with them plays.
+        let endings = self.endings(measures.len());
         let in_ending = closes
-            && self
-                .endings(measures.len())
+            && endings
                 .iter()
                 .any(|ending| (ending.start..=ending.end).contains(&(span.end - 1)));
         // A sign inside means another section repeats, not these bars as one.
@@ -534,6 +758,7 @@ impl Session {
         let last_line = starts.iter().rposition(|&at| at < span.end);
         let top = self.rows(range).first().map(|&(part, _)| part);
         BarMarks {
+            ending: ending_over(&endings, span).map(|nth| endings[nth].numbers.to_vec()),
             instrument: top.and_then(|part| playing(&self.score, part, span.start)),
             takes_instrument: top.is_some(),
             takes_previous: last_line.is_some_and(|nth| nth > 0),
@@ -561,8 +786,8 @@ impl Session {
             first_ending: bracket.is_some_and(|numbers| numbers.contains(&1)),
             next_ending: next.is_some(),
             next_number: next.unwrap_or_else(|| {
-                self.before_next(&self.endings(measures.len()), span.start)
-                    .map_or(2, number_after)
+                self.before_next(&endings, span.start)
+                    .map_or(2, |before| number_after(&endings, before))
             }),
             times: (closes && !in_ending).then(|| last.repeat_times.unwrap_or(2)),
             clef: self.shared_clef(range, span.start),
@@ -1799,10 +2024,46 @@ fn clef_from(start: Clef, changes: &[(Beats, Clef)], onset: Beats) -> Clef {
         .map_or(start, |&(_, clef)| clef)
 }
 
+/// The indices of the group `endings[nth]` is in: a run of endings each
+/// starting right after the one before, as playback reads them.
+fn group_of(endings: &[Ending], nth: usize) -> Range<usize> {
+    let follows = |next: usize| endings[next - 1].end + 1 == endings[next].start;
+    let start = (1..=nth).rev().find(|&at| !follows(at)).unwrap_or(0);
+    let end = (nth + 1..endings.len())
+        .find(|&at| !follows(at))
+        .unwrap_or(endings.len());
+    start..end
+}
+
+/// The ending all the bars of `span` lie under.
+fn ending_over(endings: &[Ending], span: &Range<usize>) -> Option<usize> {
+    endings.iter().position(|ending| {
+        ending.start <= span.start && span.end <= ending.stop.unwrap_or(ending.end) + 1
+    })
+}
+
+/// The highest number of the group of `endings[nth]`, from its first ending to
+/// that one; 1 where none of them has a number.
+fn highest_up_to(endings: &[Ending], nth: usize) -> u8 {
+    endings[group_of(endings, nth).start..=nth]
+        .iter()
+        .flat_map(|ending| ending.numbers)
+        .copied()
+        .max()
+        .unwrap_or(1)
+}
+
 /// The number of the ending that comes after `ending`.
-fn number_after(ending: &Ending) -> u8 {
-    let highest = ending.numbers.iter().copied().max().unwrap_or(1);
-    highest.saturating_add(1)
+fn number_after(endings: &[Ending], ending: &Ending) -> u8 {
+    let nth = endings.partition_point(|held| held.start < ending.start);
+    highest_up_to(endings, nth).saturating_add(1)
+}
+
+/// Whether an ending of `numbers` goes back to the start of its repeat,
+/// `highest` being the highest number of its group: it is played first, or a
+/// pass after its own follows.
+fn repeats(numbers: &[u8], highest: u8) -> bool {
+    numbers.contains(&1) || numbers.iter().min().is_some_and(|&lowest| lowest < highest)
 }
 
 /// Writes the barline at the right of `bar`. A count of times says nothing once

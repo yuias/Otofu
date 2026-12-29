@@ -10,7 +10,9 @@ use otofu_model::{
     Spanner, SpannerKind, Staff, Step, TimeSignature, Transpose, Voice,
 };
 use otofu_playback::{perform, played_order};
-use otofu_session::{BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, Session, View};
+use otofu_session::{
+    BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, Session, View, read_ending_numbers,
+};
 use std::collections::HashSet;
 
 fn font() -> Option<SmuflFont> {
@@ -149,6 +151,7 @@ fn repeat_marks_every_staff_and_undoes() {
         first_ending: false,
         next_ending: false,
         next_number: 2,
+        ending: None,
         times: None,
         clef: Some(Clef::TREBLE),
         takes_clef: true,
@@ -179,6 +182,7 @@ fn repeat_marks_every_staff_and_undoes() {
         first_ending: false,
         next_ending: false,
         next_number: 2,
+        ending: None,
         times: Some(2),
         clef: Some(Clef::TREBLE),
         takes_clef: true,
@@ -510,6 +514,447 @@ fn a_third_ending_makes_the_second_repeat() {
         assert_eq!(signs(&session, part), (vec![], vec![2], vec![]));
     }
     undone(&mut session, 1, &three);
+}
+
+/// Six bars with endings on the third bar and the ones after it, numbered
+/// from 1, the last without a repeat.
+fn with_endings(count: usize, font: SmuflFont) -> Session {
+    let mut session = opened([finished(6), finished(6)], font);
+    change(&mut session, 2, 2, BarChange::FirstEnding);
+    for bar in 3..2 + count {
+        change(&mut session, bar, bar, BarChange::NextEnding);
+    }
+    session
+}
+
+/// Gives the ending over `bar` `numbers`, as a front end does.
+fn number(session: &mut Session, bar: usize, numbers: &[u8]) {
+    let edit = session
+        .number_ending(&range(bar, bar), numbers)
+        .expect("the numbers can be given");
+    assert_eq!(edit.select, Some(range(bar, bar)));
+    if !edit.commands.is_empty() {
+        session.apply(edit.commands).expect("the batch applies");
+    }
+}
+
+/// The numbers over the bars from the third on, and the bars that close a
+/// repeat, which every part has alike.
+fn numbered_as(session: &Session) -> (Vec<Vec<u8>>, Vec<usize>) {
+    let (starts, ends, times) = signs(session, 0);
+    assert_eq!((starts, times), (vec![], vec![]));
+    assert_eq!(brackets(session, 0), brackets(session, 1));
+    assert_eq!(signs(session, 0), signs(session, 1));
+    let mut numbers = Vec::new();
+    for (at, held, stop) in brackets(session, 0) {
+        assert_eq!(at, 2 + numbers.len());
+        // A bracket is hooked where its repeat sends the music back.
+        let hooked = ends.contains(&at);
+        let wanted = match hooked {
+            true => EndingStop::Hooked,
+            false => EndingStop::Open,
+        };
+        assert_eq!(stop, Some(wanted), "bar {at}");
+        numbers.push(held.expect("an ending starts on each"));
+    }
+    (numbers, ends)
+}
+
+#[test]
+fn ending_numbers_move_the_later_ones() {
+    let mut session = with_endings(3, font_or_skip!());
+    let first = json(&session);
+    let first_order = [0, 1, 2, 0, 1, 3, 0, 1, 4, 5];
+    assert_eq!(played_order(session.score()), first_order);
+
+    number(&mut session, 2, &[1, 2]);
+    let moved = json(&session);
+    assert_eq!(
+        numbered_as(&session),
+        (vec![vec![1, 2], vec![3], vec![4]], vec![2, 3])
+    );
+    assert_eq!(
+        played_order(session.score()),
+        [0, 1, 2, 0, 1, 2, 0, 1, 3, 0, 1, 4, 5]
+    );
+    // The next number follows the highest of the group.
+    let marks = session.bar_marks(&range(5, 5)).expect("drawn");
+    assert_eq!((marks.next_number, marks.ending), (5, None));
+    let marks = session.bar_marks(&range(2, 2)).expect("drawn");
+    assert_eq!((marks.first_ending, marks.ending), (true, Some(vec![1, 2])));
+    let marks = session.bar_marks(&range(3, 3)).expect("drawn");
+    assert_eq!((marks.next_ending, marks.next_number), (true, 3));
+
+    number(&mut session, 2, &[1]);
+    assert_eq!(
+        numbered_as(&session),
+        (vec![vec![1], vec![2], vec![3]], vec![2, 3])
+    );
+    assert_eq!(json(&session), first);
+    assert_eq!(played_order(session.score()), first_order);
+    undone(&mut session, 1, &moved);
+    undone(&mut session, 1, &first);
+
+    // Where no number is then double or missing, the later ones stay.
+    let mut session = with_endings(2, font_or_skip!());
+    number(&mut session, 2, &[1, 3]);
+    assert_eq!(
+        numbered_as(&session),
+        (vec![vec![1, 3], vec![2]], vec![2, 3])
+    );
+    // And the one that then lacks a number after it goes on from the highest,
+    // not from the ending before.
+    let marks = session.bar_marks(&range(4, 4)).expect("drawn");
+    assert_eq!(marks.next_number, 4);
+    change(&mut session, 4, 4, BarChange::NextEnding);
+    assert_eq!(
+        brackets(&session, 0)[2],
+        (4, Some(vec![4]), Some(EndingStop::Open))
+    );
+}
+
+#[test]
+fn ending_numbers_play_in_order() {
+    let mut session = with_endings(2, font_or_skip!());
+    let before = json(&session);
+    number(&mut session, 2, &[1, 2]);
+    assert_eq!(numbered_as(&session), (vec![vec![1, 2], vec![3]], vec![2]));
+    assert_eq!(
+        played_order(session.score()),
+        [0, 1, 2, 0, 1, 2, 0, 1, 3, 4, 5]
+    );
+    undone(&mut session, 1, &before);
+
+    number(&mut session, 3, &[2, 3]);
+    assert_eq!(
+        numbered_as(&session),
+        (vec![vec![1], vec![2, 3]], vec![2, 3])
+    );
+    assert_eq!(
+        played_order(session.score()),
+        [0, 1, 2, 0, 1, 3, 0, 1, 3, 4, 5]
+    );
+    undone(&mut session, 1, &before);
+
+    number(&mut session, 2, &[1, 3]);
+    let passing = json(&session);
+    number(&mut session, 3, &[2, 4]);
+    assert_eq!(
+        numbered_as(&session),
+        (vec![vec![1, 3], vec![2, 4]], vec![2, 3])
+    );
+    assert_eq!(
+        played_order(session.score()),
+        [0, 1, 2, 0, 1, 3, 0, 1, 2, 0, 1, 3, 4, 5]
+    );
+    undone(&mut session, 1, &passing);
+    undone(&mut session, 1, &before);
+}
+
+#[test]
+fn ending_numbers_are_refused_where_they_clash() {
+    let session = with_endings(2, font_or_skip!());
+    let before = json(&session);
+    let refused = |session: &Session, bar, numbers: &[u8]| {
+        assert_eq!(
+            session.number_ending(&range(bar, bar), numbers),
+            Err(BarRefusal::EndingNumbers),
+            "{numbers:?} on bar {bar}"
+        );
+    };
+    // A number the first ending has.
+    refused(&session, 3, &[1]);
+    refused(&session, 3, &[1, 3]);
+    // The first of a group is played first.
+    refused(&session, 2, &[2]);
+    refused(&session, 2, &[]);
+    // Numbers that cannot be read from text either.
+    refused(&session, 2, &[0, 1]);
+    refused(&session, 2, &[1, 100]);
+    // No number is left for the second.
+    let all: Vec<u8> = (1..=99).collect();
+    refused(&session, 2, &all);
+
+    // The numbers it has, a bar under no ending and bars under two.
+    for bars in [(2, 2), (4, 4), (2, 3)] {
+        let edit = session
+            .number_ending(&range(bars.0, bars.1), &[1])
+            .expect("nothing to refuse");
+        assert_eq!(edit.commands, [], "{bars:?}");
+    }
+    assert_eq!(session.bar_marks(&range(2, 3)).expect("drawn").ending, None);
+    assert_eq!(json(&session), before);
+
+    // One ending over several bars, some of them selected.
+    let mut session = opened([finished(6), finished(6)], font_or_skip!());
+    change(&mut session, 2, 3, BarChange::FirstEnding);
+    let marks = session.bar_marks(&range(3, 3)).expect("drawn");
+    assert_eq!(marks.ending, Some(vec![1]));
+    assert_eq!(session.bar_marks(&range(3, 4)).expect("drawn").ending, None);
+    number(&mut session, 3, &[1, 2]);
+    assert_eq!(
+        played_order(session.score()),
+        [0, 1, 2, 3, 0, 1, 2, 3, 4, 5]
+    );
+}
+
+#[test]
+fn ending_numbers_are_read_from_text() {
+    for (text, numbers) in [
+        ("1", vec![1]),
+        ("1, 2", vec![1, 2]),
+        ("1,2.", vec![1, 2]),
+        ("1-3", vec![1, 2, 3]),
+        ("1.2.", vec![1, 2]),
+        ("1 - 3, 5", vec![1, 2, 3, 5]),
+        ("1.-3.", vec![1, 2, 3]),
+        ("1–2", vec![1, 2]),
+        ("1〜2", vec![1, 2]),
+        ("１、２", vec![1, 2]),
+        ("１，２．３。", vec![1, 2, 3]),
+        ("１ー３", vec![1, 2, 3]),
+        ("１－２", vec![1, 2]),
+        ("１～２", vec![1, 2]),
+        ("１−２", vec![1, 2]),
+        ("\u{3000}1\u{3000}2 ", vec![1, 2]),
+        ("3 1 2 1", vec![1, 2, 3]),
+        ("2-2", vec![2]),
+        ("98-99", vec![98, 99]),
+        ("007", vec![7]),
+    ] {
+        assert_eq!(read_ending_numbers(text), Some(numbers), "{text:?}");
+    }
+    for text in [
+        "",
+        " ",
+        ",",
+        ".",
+        "0",
+        "100",
+        "99999999999",
+        "1a",
+        "last",
+        "1st",
+        "-1",
+        "1-",
+        "1--3",
+        "1-2-3",
+        "3-1",
+        "1,-3",
+        "1-,3",
+        "1/2",
+        "1:2",
+        "1;2",
+        "0-2",
+    ] {
+        assert_eq!(read_ending_numbers(text), None, "{text:?}");
+    }
+}
+
+#[test]
+fn ending_numbers_taken_off_leave_no_sign() {
+    // A later ending that closed the repeat, with nothing after it.
+    let mut session = with_endings(2, font_or_skip!());
+    let before = json(&session);
+    change(&mut session, 3, 3, BarChange::NextEnding);
+    let first_alone = json(&session);
+    undone(&mut session, 1, &before);
+    number(&mut session, 3, &[2, 3]);
+    let numbered = json(&session);
+    change(&mut session, 3, 3, BarChange::NextEnding);
+    assert_eq!(json(&session), first_alone);
+    undone(&mut session, 1, &numbered);
+
+    // The one before is the last again, and closes the repeat only if its own
+    // numbers ask for it.
+    let mut session = with_endings(3, font_or_skip!());
+    number(&mut session, 3, &[2, 3]);
+    let three = json(&session);
+    assert_eq!(
+        numbered_as(&session),
+        (vec![vec![1], vec![2, 3], vec![4]], vec![2, 3])
+    );
+    change(&mut session, 4, 4, BarChange::NextEnding);
+    assert_eq!(
+        brackets(&session, 0),
+        [
+            (2, Some(vec![1]), Some(EndingStop::Hooked)),
+            (3, Some(vec![2, 3]), Some(EndingStop::Hooked)),
+        ]
+    );
+    assert_eq!(signs(&session, 0), (vec![], vec![2, 3], vec![]));
+    undone(&mut session, 1, &three);
+
+    // With one number it is the last again, and needs none.
+    number(&mut session, 3, &[2]);
+    let plain = json(&session);
+    change(&mut session, 4, 4, BarChange::NextEnding);
+    assert_eq!(numbered_as(&session), (vec![vec![1], vec![2]], vec![2]));
+    undone(&mut session, 1, &plain);
+
+    // Numbers out of order: a further ending gives the highest a pass after it,
+    // and taking it off takes that sign back.
+    let mut session = with_endings(3, font_or_skip!());
+    number(&mut session, 3, &[3]);
+    let out_of_order = json(&session);
+    assert_eq!(
+        numbered_as(&session),
+        (vec![vec![1], vec![3], vec![2]], vec![2, 4])
+    );
+    change(&mut session, 5, 5, BarChange::NextEnding);
+    assert_eq!(
+        numbered_as(&session),
+        (vec![vec![1], vec![3], vec![2], vec![4]], vec![2, 3, 4])
+    );
+    assert_eq!(
+        played_order(session.score()),
+        [0, 1, 2, 0, 1, 4, 0, 1, 3, 0, 1, 5]
+    );
+    change(&mut session, 5, 5, BarChange::NextEnding);
+    assert_eq!(json(&session), out_of_order);
+
+    // A barline in place of the first's repeat takes the group off.
+    change(&mut session, 2, 2, BarChange::Barline(Barline::Double));
+    for part in 0..2 {
+        assert_eq!(brackets(&session, part), []);
+    }
+}
+
+#[test]
+fn ending_numbers_keep_what_a_file_has_beside_them() {
+    // A gap, a count of times, a last ending that is hooked, and one with words
+    // for numbers whose repeat is its own.
+    let file = || {
+        let mut measures = finished(7);
+        let ending = |measure: &mut Measure, numbers: &[u8], stop| {
+            measure.ending_start = Some(numbers.to_vec());
+            measure.ending_stop = Some(stop);
+        };
+        ending(&mut measures[2], &[1], EndingStop::Hooked);
+        measures[2].right_barline = Barline::RepeatEnd;
+        measures[2].repeat_times = Some(5);
+        ending(&mut measures[3], &[], EndingStop::Hooked);
+        measures[3].right_barline = Barline::RepeatEnd;
+        ending(&mut measures[4], &[3], EndingStop::Hooked);
+        measures
+    };
+    let mut session = opened([file(), file()], font_or_skip!());
+    let before = json(&session);
+    number(&mut session, 2, &[1, 2]);
+    for part in 0..2 {
+        assert_eq!(
+            brackets(&session, part),
+            [
+                (2, Some(vec![1, 2]), Some(EndingStop::Hooked)),
+                (3, Some(vec![]), Some(EndingStop::Hooked)),
+                (4, Some(vec![3]), Some(EndingStop::Hooked)),
+            ]
+        );
+        // The count goes, since the numbers count.
+        assert_eq!(signs(&session, part), (vec![], vec![2, 3], vec![]));
+    }
+    undone(&mut session, 1, &before);
+
+    // A first ending that nothing closes, before a section of its own: the
+    // sign there is that section's.
+    let unclosed = || {
+        let mut measures = finished(7);
+        measures[1].ending_start = Some(vec![1]);
+        measures[3].left_barline = Some(Barline::RepeatStart);
+        measures[4].right_barline = Barline::RepeatEnd;
+        measures
+    };
+    let mut session = opened([unclosed(), unclosed()], font_or_skip!());
+    number(&mut session, 1, &[1, 2]);
+    assert_eq!(signs(&session, 0), (vec![3], vec![4], vec![]));
+    assert_eq!(
+        brackets(&session, 0),
+        [(1, Some(vec![1, 2]), None::<EndingStop>)]
+    );
+
+    // An ending of the group that a file leaves without a sign gets one, as
+    // its numbers ask, and so does the last bar for one nothing closes.
+    let unsigned = || {
+        let mut measures = finished(6);
+        for at in [1, 2] {
+            measures[at].ending_start = Some(vec![at as u8]);
+            measures[at].ending_stop = Some(EndingStop::Open);
+        }
+        measures[4].ending_start = Some(vec![1]);
+        measures
+    };
+    let mut session = opened([unsigned(), unsigned()], font_or_skip!());
+    number(&mut session, 2, &[3]);
+    assert_eq!(signs(&session, 0), (vec![], vec![1], vec![]));
+    assert_eq!(bars(&session, 0)[5].right_barline, Barline::Final);
+    number(&mut session, 4, &[1, 2]);
+    assert_eq!(signs(&session, 0), (vec![], vec![1, 5], vec![]));
+
+    // A repeat sign inside a bracket stays where the ending does not repeat.
+    let inside = || {
+        let mut measures = finished(7);
+        measures[2].ending_start = Some(vec![1]);
+        measures[2].ending_stop = Some(EndingStop::Hooked);
+        measures[2].right_barline = Barline::RepeatEnd;
+        measures[3].ending_start = Some(vec![2]);
+        measures[4].right_barline = Barline::RepeatEnd;
+        measures[5].ending_stop = Some(EndingStop::Open);
+        measures
+    };
+    let mut session = opened([inside(), inside()], font_or_skip!());
+    let before = json(&session);
+    number(&mut session, 5, &[3]);
+    assert_eq!(signs(&session, 0), (vec![], vec![2, 4], vec![]));
+    assert_eq!(
+        brackets(&session, 0),
+        [
+            (2, Some(vec![1]), Some(EndingStop::Hooked)),
+            (3, Some(vec![3]), None),
+            (5, None, Some(EndingStop::Open)),
+        ]
+    );
+    undone(&mut session, 1, &before);
+}
+
+#[test]
+fn ending_numbers_give_every_staff_the_bracket() {
+    // A file with its endings written on the first part alone.
+    let marked = || {
+        let mut measures = finished(6);
+        measures[2].ending_start = Some(vec![1]);
+        measures[2].ending_stop = Some(EndingStop::Hooked);
+        measures[2].right_barline = Barline::RepeatEnd;
+        measures[3].ending_start = Some(vec![2]);
+        measures[4].ending_stop = Some(EndingStop::Open);
+        measures
+    };
+    let mut bare = finished(6);
+    bare[2].right_barline = Barline::RepeatEnd;
+    let mut session = opened([marked(), bare], font_or_skip!());
+    let before = json(&session);
+    let second = session.score().parts[1].id;
+    session.set_view(View::Part(second)).expect("a part");
+    let lower = lower(2, 2);
+    assert_eq!(
+        session.bar_marks(&lower).expect("drawn").ending,
+        Some(vec![1])
+    );
+
+    let edit = session.number_ending(&lower, &[1, 2]).expect("numbered");
+    session.apply(edit.commands).expect("the batch applies");
+    let whole = [
+        (2, Some(vec![1, 2]), Some(EndingStop::Hooked)),
+        (3, Some(vec![3]), None),
+        (4, None, Some(EndingStop::Open)),
+    ];
+    for part in 0..2 {
+        assert_eq!(brackets(&session, part), whole, "part {part}");
+    }
+    assert_eq!(
+        played_order(session.score()),
+        [0, 1, 2, 0, 1, 2, 0, 1, 3, 4, 5]
+    );
+    undone(&mut session, 1, &before);
 }
 
 #[test]

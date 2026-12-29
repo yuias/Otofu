@@ -4,6 +4,7 @@ pub mod actions;
 pub mod assets;
 pub mod bar;
 pub mod dialogs {
+    pub mod ending;
     pub mod file_info;
     pub mod instrument;
     pub mod layout;
@@ -51,7 +52,7 @@ pub mod ui_font;
 use actions::Action;
 use assets::Fonts;
 use dialogs::{
-    file_info, instrument, layout, new_score,
+    ending, file_info, instrument, layout, new_score,
     notice::{self, Answer, Notice},
     pdf_export, preferences, tempo, text, time_signature, tuplet,
 };
@@ -113,6 +114,8 @@ enum Form {
     Instrument(instrument::Wanted),
     /// The page menu's Tuplet…, for what was selected when it opened.
     Tuplet(tuplet::Wanted),
+    /// The page menu's Ending Numbers…, for the bars held when it opened.
+    Ending(ending::Wanted),
     /// The page menu's Text… or Dynamic › Other…, or a double-click on a
     /// dynamic, for what was selected when it opened.
     Text(text::Wanted),
@@ -841,6 +844,12 @@ impl App {
                     ctx.request_repaint();
                 }
             }
+            Effect::EndingNumbers => {
+                if let Some((range, numbers)) = self.editor.ending_asked() {
+                    self.form = Some(Form::Ending(ending::Wanted::new(range, &numbers)));
+                    ctx.request_repaint();
+                }
+            }
             Effect::Tuplet => {
                 if let Some((ids, entering)) = self.editor.tuplet_asked() {
                     self.form = Some(Form::Tuplet(tuplet::Wanted::new(ids, entering)));
@@ -1200,6 +1209,17 @@ impl eframe::App for App {
                 Some(tuplet::Outcome::Cancel) => true,
                 Some(tuplet::Outcome::Apply(ratio)) => {
                     self.editor.make_tuplet(&wanted.ids, ratio, wanted.entering);
+                    if self.editor.take_redraw() {
+                        self.page.invalidate();
+                    }
+                    true
+                }
+            },
+            Some(Form::Ending(wanted)) => match ending::show(&ctx, wanted) {
+                None => false,
+                Some(ending::Outcome::Cancel) => true,
+                Some(ending::Outcome::Apply(numbers)) => {
+                    self.editor.number_ending(&wanted.range, &numbers);
                     if self.editor.take_redraw() {
                         self.page.invalidate();
                     }

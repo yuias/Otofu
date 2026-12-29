@@ -940,8 +940,20 @@ bars, on every staff but for the clef and the instrument:
   the last of them. 2nd Ending does it for the bars right after a first ending,
   and is refused with a message anywhere else, since those bars would never be
   played. Right after a second ending the item reads 3rd Ending, and so on: the
-  ending before it then closes the repeat too. Choosing any of them again takes
-  the bracket off, and the ending that is then the last has no repeat sign.
+  ending before it then closes the repeat too. The number is one above the
+  highest of the endings before. Choosing any of them again takes the bracket
+  off, and the ending that is then the last has a repeat sign only where its
+  numbers ask for one.
+- Ending Numbers… shows where the selected bars all lie under one ending. It
+  takes a list such as `1, 2` or `1-3`, from 1 to 99, and prints "1, 2." over
+  the ending, which is then played on each of those passes. OK is off while the
+  list cannot be read. Endings that follow one another share a repeat: the first
+  needs the number 1 and a later one cannot take a number an earlier one has,
+  and the status line says so. The ones after keep their numbers where the group
+  then counts from 1 up with none left out or repeated, and are otherwise given
+  the lowest numbers still free, each as many as it had. An ending closes the
+  repeat if it has 1 or its lowest number is below the highest of the group, and
+  the repeat signs are written and taken off to match.
 - Times Played shows only where the last bar closes a repeat without an ending
   over it.
 

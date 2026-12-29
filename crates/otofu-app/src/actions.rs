@@ -113,6 +113,9 @@ pub enum Action {
     /// The page menu's Time Signature…, which asks for the metre of the
     /// selected bars.
     TimeSignature,
+    /// Asks for the numbers of the ending over the bars held: the page menu's
+    /// Ending Numbers….
+    EndingNumbers,
     /// The page menu's Change Instrument…, which asks what is to play the
     /// selected bars.
     ChangeInstrument,
