@@ -35,6 +35,7 @@ const MAESTRO: &str = "Maestro";
 const ENGRAVER_FONT_SET: &str = "EngraverFontSet";
 const BROADWAY_COPYIST: &str = "BroadwayCopyist";
 const JAZZ: &str = "Jazz";
+const ENGRAVER_FONT_EXTRAS: &str = "EngraverFontExtras";
 const ARIAL: &str = "Arial";
 
 /// Fonts whose code points are SMuFL's, which Finale 26 and later writes. No
@@ -49,15 +50,21 @@ pub(crate) const SMUFL_FONTS: &[&str] = &[
     "Bravura",
 ];
 
-use Articulation::{Accent, Marcato, Staccatissimo, Staccato, Tenuto};
+use Articulation::{
+    Accent, DoubleTongue, Fingernails, HalfStopped, Harmonic, Marcato, Open, OpenString,
+    SnapPizzicato, SoftAccent, Spiccato, Staccatissimo, Staccato, Stopped, Stress, Tenuto,
+    ThumbPosition, TripleTongue, Unstress,
+};
 
 const BREATH_MARK: Articulation = Articulation::BreathMark(BreathShape::Comma);
 const CAESURA: Articulation = Articulation::Caesura(CaesuraShape::Normal);
 
 /// (fonts, code points, symbol). A symbol has one code point per side of the
 /// note and either can be a definition's main character. The legacy rows are
-/// the (font, code point) pairs seen in Finale files; a pair not here is not
-/// a mark Otofu knows.
+/// (font, code point) pairs that Finale files define. Not every one is assigned
+/// to a note in a file that was looked at: the meaning of the others comes from
+/// their place in Finale's library or from the fonts' SMuFL mapping. A pair not
+/// here is not a mark Otofu knows.
 const GLYPHS: &[(&[&str], &[u32], Symbol)] = &[
     (
         &[MAESTRO, ENGRAVER_FONT_SET, BROADWAY_COPYIST],
@@ -201,6 +208,73 @@ const GLYPHS: &[(&[&str], &[u32], Symbol)] = &[
         Symbol::Ornament(OrnamentKind::Trill),
     ),
     (SMUFL_FONTS, &[0xE567], Symbol::Ornament(OrnamentKind::Turn)),
+    // SMuFL: articStaccatissimoStroke, articSoftAccent, articStress and
+    // articUnstress, each Above/Below.
+    (
+        SMUFL_FONTS,
+        &[0xE4AA, 0xE4AB],
+        Symbol::Articulations(&[Spiccato]),
+    ),
+    (
+        SMUFL_FONTS,
+        &[0xED40, 0xED41],
+        Symbol::Articulations(&[SoftAccent]),
+    ),
+    (
+        SMUFL_FONTS,
+        &[0xE4B6, 0xE4B7],
+        Symbol::Articulations(&[Stress]),
+    ),
+    (
+        SMUFL_FONTS,
+        &[0xE4B8, 0xE4B9],
+        Symbol::Articulations(&[Unstress]),
+    ),
+    // SMuFL: stringsHarmonic, fingering0 (the zero of an open string),
+    // stringsThumbPosition, pluckedSnapPizzicatoBelow/Above and
+    // pluckedWithFingernails.
+    (SMUFL_FONTS, &[0xE614], Symbol::Articulations(&[Harmonic])),
+    (SMUFL_FONTS, &[0xED10], Symbol::Articulations(&[OpenString])),
+    (
+        SMUFL_FONTS,
+        &[0xE624],
+        Symbol::Articulations(&[ThumbPosition]),
+    ),
+    (
+        SMUFL_FONTS,
+        &[0xE630, 0xE631],
+        Symbol::Articulations(&[SnapPizzicato]),
+    ),
+    (
+        SMUFL_FONTS,
+        &[0xE636],
+        Symbol::Articulations(&[Fingernails]),
+    ),
+    // SMuFL: brassMuteClosed and pluckedLeftHandPizzicato, one plus.
+    (
+        SMUFL_FONTS,
+        &[0xE5E5, 0xE633],
+        Symbol::Articulations(&[Stopped]),
+    ),
+    // SMuFL: brassMuteHalfClosed, and pictHalfOpen2, the ring with a stroke that
+    // Finale's libraries draw for it.
+    (
+        SMUFL_FONTS,
+        &[0xE5E6, 0xE7F7],
+        Symbol::Articulations(&[HalfStopped]),
+    ),
+    // SMuFL: brassMuteOpen, doubleTongueAbove/Below and tripleTongueAbove/Below.
+    (SMUFL_FONTS, &[0xE5E7], Symbol::Articulations(&[Open])),
+    (
+        SMUFL_FONTS,
+        &[0xE5F0, 0xE5F1],
+        Symbol::Articulations(&[DoubleTongue]),
+    ),
+    (
+        SMUFL_FONTS,
+        &[0xE5F2, 0xE5F3],
+        Symbol::Articulations(&[TripleTongue]),
+    ),
     // Legacy Maestro, and Engraver Font Set for the caesura.
     (&[MAESTRO], &[44], Symbol::Articulations(&[BREATH_MARK])),
     (
@@ -222,6 +296,30 @@ const GLYPHS: &[(&[&str], &[u32], Symbol)] = &[
     (&[MAESTRO], &[217], Symbol::Ornament(OrnamentKind::Trill)),
     (&[MAESTRO], &[84], Symbol::Ornament(OrnamentKind::Turn)),
     (&[MAESTRO], &[103], Symbol::Arpeggio),
+    // The player's signs that Finale's libraries draw as characters. The plus
+    // is also a left-hand pizzicato, which is how Engraver Font Set names it.
+    // Finale's other such signs are drawn shapes, which have no code point.
+    (
+        &[MAESTRO, ENGRAVER_FONT_SET, BROADWAY_COPYIST, JAZZ],
+        &[43],
+        Symbol::Articulations(&[Stopped]),
+    ),
+    (
+        &[MAESTRO, ENGRAVER_FONT_SET, BROADWAY_COPYIST, JAZZ],
+        &[111],
+        Symbol::Articulations(&[Harmonic]),
+    ),
+    (
+        &[ENGRAVER_FONT_SET],
+        &[169, 253],
+        Symbol::Articulations(&[SnapPizzicato]),
+    ),
+    // The ring with a stroke. The same number is a p in the other fonts.
+    (
+        &[ENGRAVER_FONT_EXTRAS],
+        &[112],
+        Symbol::Articulations(&[HalfStopped]),
+    ),
     // Finale writes a finger as the digit's character in a text font.
     (&[ARIAL], &[49, 50, 51, 52, 53], Symbol::Fingering),
 ];

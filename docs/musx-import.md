@@ -137,6 +137,13 @@ skipped, and the rest of the score is read.
   the normal shape is checked; the short, long, very short and very long
   shapes come from SMuFL font rows and are unverified.
 - **Breath marks, caesuras, up-bows and down-bows.**
+- **Players' signs that Finale stores as characters**: the plus (stopped, and
+  left-hand pizzicato), the circle of a harmonic, snap pizzicato and the
+  half-stopped circle with a stroke. Of these, only the plus and snap pizzicato
+  are on notes in the Finale 25 files tried. The circle is read by its place in
+  Finale's articulation library, and the half-stopped character by the SMuFL
+  mapping alone. The side Finale gives a sign is not kept: it stands above the
+  staff, or below it in a lower voice.
 - **Single-chord tremolos** (three strokes), **trills and turns** written as
   articulation glyphs, **rolled-chord arpeggios** written in the music font,
   and **fingering** (the digits 1 to 5).
@@ -308,6 +315,10 @@ These are not read yet, and are candidates for later work.
   note parentheses, handbell marks, a definition Finale draws as a shape, the
   arpeggio segment when Finale does not copy it up the chord, and a dynamics
   character the reader's table lacks.
+- **Signs drawn as shapes.** Finale 25's articulation library draws snap
+  pizzicato, stress, unstress, double and triple tongue, open, half-stopped and
+  fingernails as shapes, not characters. A file that uses the library's own
+  signs for these loses them; no file tried does.
 
 ## Pitch
 
@@ -380,12 +391,15 @@ source settled it.
 Finale 26 and later can store a music symbol by its SMuFL code point, in a font
 named Finale Maestro, Finale Broadway, Finale Jazz, Finale Ash, Finale Legacy or
 Bravura. The reader recognises those fonts by name, with spaces removed, and
-reads the code points of SMuFL's articulations, fermatas, breath marks,
-caesuras, bowings, tremolo, trill and turn, and of the note symbols of metronome
-marks (whole to sixteenth, and the dot). These rows come from the SMuFL
-glyph names and are not checked against any file. The legacy fonts (Maestro,
-Engraver Font Set, Broadway Copyist, Jazz) were checked against Finale 25
-files.
+reads the code points of SMuFL's articulations (spiccato, soft accent, stress
+and unstress among them), players' signs (bowings, harmonic, open string, thumb
+position, snap pizzicato, fingernails, stopped, half-stopped, open, double and
+triple tongue), fermatas, breath marks, caesuras, tremolo, trill and turn, and
+of the note symbols of metronome marks (whole to sixteenth, and the dot). These
+rows come from the SMuFL glyph names and are not checked against any file. The
+rows of the legacy fonts (Maestro, Engraver Font Set, Broadway Copyist, Jazz,
+Engraver Font Extras) come from Finale 25 files; *Marks* above says which
+players' signs no note of those files carries.
 
 ## Sources
 

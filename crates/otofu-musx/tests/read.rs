@@ -2387,6 +2387,96 @@ fn symbols_marks_from_smufl_glyphs() {
     );
 }
 
+/// What each event of a measure holds, a rest holding nothing.
+fn playing_marks(imported: &Imported, number: usize) -> Vec<&[Articulation]> {
+    events(imported, 0, number)
+        .iter()
+        .map(|event| match event {
+            Event::Chord(chord) => chord.articulations.as_slice(),
+            Event::Rest(_) => &[],
+        })
+        .collect()
+}
+
+#[test]
+fn symbols_marks_playing_marks_from_legacy_fonts() {
+    use Articulation::{HalfStopped, Harmonic, SnapPizzicato, Staccato, Stopped};
+    let imported = read("missing_symbols");
+    // Maestro, Broadway Copyist, Jazz and Engraver Font Set, in that order.
+    assert_eq!(playing_marks(&imported, 7), [[Stopped]; 4]);
+    assert_eq!(playing_marks(&imported, 8), [[Harmonic]; 4]);
+    // Both snap pizzicato characters, the half-stopped one, and a rest, which
+    // holds no mark.
+    assert_eq!(
+        playing_marks(&imported, 9),
+        [&[SnapPizzicato][..], &[SnapPizzicato], &[HalfStopped], &[]]
+    );
+    // Several on a chord, in the file's order; one that the file moves and
+    // flips by hand; the second note of a tie alone.
+    assert_eq!(
+        playing_marks(&imported, 10),
+        [
+            &[Staccato, Stopped, Harmonic, SnapPizzicato][..],
+            &[Stopped],
+            &[],
+            &[Harmonic]
+        ]
+    );
+    assert_eq!(chord(&events(&imported, 0, 10)[0]).notes.len(), 3);
+    assert!(imported.score.parts[0].spanners.iter().any(|spanner| {
+        spanner.kind == SpannerKind::Tie
+            && spanner.from == chord(&events(&imported, 0, 10)[2]).notes[0].id
+    }));
+    // A grace holds no mark and hands none to its principal.
+    let principal = chord(&events(&imported, 0, 11)[0]);
+    assert_eq!(principal.graces.len(), 1);
+    assert_eq!(principal.articulations, []);
+    // The same numbers in a text font or in another music font, a SMuFL code
+    // point in a legacy font and a legacy number in a SMuFL one, and a drawn
+    // shape: none is a mark.
+    assert_eq!(
+        playing_marks(&imported, 11),
+        [[]; 4] as [[Articulation; 0]; 4]
+    );
+}
+
+#[test]
+fn symbols_marks_playing_marks_from_smufl_fonts() {
+    use Articulation::{
+        DoubleTongue, Fingernails, HalfStopped, Harmonic, Open, OpenString, SnapPizzicato,
+        SoftAccent, Spiccato, Stopped, Stress, ThumbPosition, TripleTongue, Unstress,
+    };
+    let imported = read("missing_symbols");
+    // Each note has every code point that means its mark.
+    assert_eq!(
+        playing_marks(&imported, 12),
+        [[Spiccato; 2], [SoftAccent; 2], [Stress; 2], [Unstress; 2]]
+    );
+    assert_eq!(
+        playing_marks(&imported, 13),
+        [
+            &[Harmonic][..],
+            &[OpenString],
+            &[ThumbPosition],
+            &[SnapPizzicato; 2]
+        ]
+    );
+    assert_eq!(
+        playing_marks(&imported, 14),
+        [
+            &[Fingernails][..],
+            &[Stopped; 2],
+            &[HalfStopped; 2],
+            &[Open]
+        ]
+    );
+    assert_eq!(
+        playing_marks(&imported, 15),
+        [&[DoubleTongue; 2][..], &[TripleTongue; 2], &[], &[]]
+    );
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
 #[test]
 fn symbols_cue_a_reduced_entry_is_a_cue() {
     let imported = read("cue_glissando");
