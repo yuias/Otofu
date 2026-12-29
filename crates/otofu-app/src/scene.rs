@@ -196,7 +196,10 @@ pub fn snapped_rect(line: &Line, scale: f32) -> Option<[i32; 4]> {
 }
 
 /// `path` with every point sent through `map`, or `None` for an empty path.
-fn skia_path(path: &Path, mut map: impl FnMut(Point) -> (f32, f32)) -> Option<tiny_skia::Path> {
+pub(crate) fn skia_path(
+    path: &Path,
+    mut map: impl FnMut(Point) -> (f32, f32),
+) -> Option<tiny_skia::Path> {
     let mut builder = tiny_skia::PathBuilder::new();
     for command in &path.commands {
         match *command {

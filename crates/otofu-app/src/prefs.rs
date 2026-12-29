@@ -1,7 +1,7 @@
 //! What the user chose and the app remembers between runs.
 
 use eframe::{Storage, egui};
-use otofu_model::NameLanguage;
+use otofu_model::{NameLanguage, QuarterForm};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -108,6 +108,24 @@ impl InstrumentNames {
             Self::English => "English",
             Self::Japanese => "日本語",
             Self::Italian => "Italiano",
+        }
+    }
+}
+
+/// The signs quarter tones are given in a score that prints neither form, or
+/// both. A mirror of `otofu_model::QuarterForm`, which has no serde.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QuarterSigns {
+    #[default]
+    SteinZimmermann,
+    Arrows,
+}
+
+impl QuarterSigns {
+    pub fn form(self) -> QuarterForm {
+        match self {
+            Self::SteinZimmermann => QuarterForm::Stein,
+            Self::Arrows => QuarterForm::Arrows,
         }
     }
 }
@@ -267,6 +285,7 @@ pub struct Prefs {
     pub theme: Theme,
     pub language: Language,
     pub names: InstrumentNames,
+    pub quarter_signs: QuarterSigns,
     pub font: FontChoice,
     pub paper: Paper,
     pub palette: Placement,
@@ -285,6 +304,7 @@ impl Default for Prefs {
             theme: Theme::default(),
             language: Language::default(),
             names: InstrumentNames::default(),
+            quarter_signs: QuarterSigns::default(),
             font: FontChoice::default(),
             paper: Paper::default(),
             palette: Placement::default(),
@@ -344,6 +364,7 @@ mod tests {
             theme: Theme::Dark,
             language: Language::Japanese,
             names: InstrumentNames::Italian,
+            quarter_signs: QuarterSigns::Arrows,
             font: FontChoice::Family("Example Sans".to_owned()),
             paper: Paper::Warm,
             palette: Placement {
@@ -372,6 +393,23 @@ mod tests {
         // Storage written before a field existed still loads.
         storage.set_string(KEY, "()".to_owned());
         assert_eq!(Prefs::load(Some(&storage)), Prefs::default());
+    }
+
+    #[test]
+    fn quarter_signs_are_stein_zimmermann_where_the_stored_choices_say_nothing() {
+        let mut storage = Memory::default();
+        // Written by a version that had no such setting.
+        storage.set_string(KEY, "(theme: Dark)".to_owned());
+        let older = Prefs::load(Some(&storage));
+        assert_eq!(older.theme, Theme::Dark);
+        assert_eq!(older.quarter_signs, QuarterSigns::SteinZimmermann);
+        assert_eq!(older.quarter_signs.form(), QuarterForm::Stein);
+
+        storage.set_string(KEY, "(quarter_signs: Arrows)".to_owned());
+        assert_eq!(
+            Prefs::load(Some(&storage)).quarter_signs.form(),
+            QuarterForm::Arrows
+        );
     }
 
     #[test]

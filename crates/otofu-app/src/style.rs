@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock};
 
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Event, FontData, FontDefinitions, FontFamily, FontId,
-    Frame, Galley, ImeEvent, Key, Layout, Margin, Modal, Modifiers, Painter, Rect, Response,
+    Frame, Galley, ImeEvent, Key, Layout, Margin, Modal, Modifiers, Painter, Pos2, Rect, Response,
     RichText, Sense, Shadow, Stroke, StrokeKind, Style, TextStyle, Theme, Tooltip, Ui, Vec2,
     WidgetInfo,
     accesskit::Role,
@@ -801,7 +801,38 @@ pub fn radio(ui: &mut Ui, chosen: bool, label: &str) -> egui::Response {
         ui.allocate_exact_size(vec2(22.0 + galley.size().x, 20.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, chosen, label));
     let painter = opaque(ui);
+    radio_dot(
+        &painter,
+        p,
+        pos2(rect.left() + 8.0, rect.center().y),
+        chosen,
+    );
+    painter.galley(
+        pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        p.text,
+    );
+    response
+}
+
+/// A [`radio`] with a picture `size` points large in the label's place. `name`
+/// is what assistive technology reads; the caller draws into the rectangle
+/// answered.
+pub fn picture_radio(ui: &mut Ui, chosen: bool, name: &str, size: Vec2) -> (egui::Response, Rect) {
+    let p = palette_of(ui);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(22.0 + size.x, size.y.max(20.0)), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, chosen, name));
     let centre = pos2(rect.left() + 8.0, rect.center().y);
+    radio_dot(&opaque(ui), p, centre, chosen);
+    let picture = Rect::from_min_size(
+        pos2(rect.left() + 22.0, rect.center().y - size.y / 2.0),
+        size,
+    );
+    (response, picture)
+}
+
+fn radio_dot(painter: &Painter, p: &Palette, centre: Pos2, chosen: bool) {
     painter.circle(
         centre,
         7.25,
@@ -811,12 +842,6 @@ pub fn radio(ui: &mut Ui, chosen: bool, label: &str) -> egui::Response {
     if chosen {
         painter.circle_filled(centre, 3.2, p.accent);
     }
-    painter.galley(
-        pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0),
-        galley,
-        p.text,
-    );
-    response
 }
 
 /// A square choice with its label, 16 points across.

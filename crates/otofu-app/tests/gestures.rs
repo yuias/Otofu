@@ -325,6 +325,7 @@ fn the_context_menu_offers_only_what_applies() {
         Msg::CtxSharp,
         Msg::CtxFlat,
         Msg::CtxNatural,
+        Msg::CtxQuarterTones,
         Msg::CtxDot,
         Msg::CtxStemFlip,
         Msg::CtxStemAuto,
@@ -386,6 +387,7 @@ fn the_context_menu_offers_only_what_applies() {
         Msg::CtxSharp,
         Msg::CtxFlat,
         Msg::CtxNatural,
+        Msg::CtxQuarterTones,
         Msg::CtxNotehead,
     ] {
         assert!(!has_menu_item(&harness, tr(msg)));
@@ -421,6 +423,22 @@ fn the_context_menu_offers_only_what_applies() {
     assert_eq!(harness.state().editor.picks()[0].source, third.source);
     harness.key_press(egui::Key::Escape);
     harness.run();
+}
+
+#[test]
+fn quarter_menu_picture() {
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+        let mut harness = piano(theme, &fonts);
+        let note = noteheads(&harness.state().editor)[0];
+        right_click_on(&mut harness, &note);
+        menu_item(&harness, tr(Msg::CtxQuarterTones)).hover();
+        harness.run();
+        menu_item(&harness, tr(Msg::CtxFlatDown));
+        harness.snapshot_or_create(format!("context_menu_quarter_{name}"));
+        results.extend(harness.take_snapshot_results());
+    }
 }
 
 #[test]

@@ -677,6 +677,13 @@ impl Session {
         self.preferred_form = preferred;
     }
 
+    /// The sign Otofu picks in this score for an alteration of `quarters`:
+    /// what a quarter-tone key gives. `None` past a double sharp or flat.
+    /// Reads every note.
+    pub fn quarter_sign(&self, quarters: i8) -> Option<Accidental> {
+        Accidental::of_quarters(quarters, self.quarter_form())
+    }
+
     /// The form a command writes quarter-tone signs in. Reads every note.
     fn quarter_form(&self) -> QuarterForm {
         self.score.quarter_form(self.preferred_form)

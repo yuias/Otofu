@@ -7,7 +7,7 @@
 use std::{collections::BTreeMap, sync::LazyLock};
 
 use eframe::egui;
-use otofu_model::{Articulation, Clef, NoteValue, NoteheadShape};
+use otofu_model::{Accidental, Articulation, Clef, NoteValue, NoteheadShape};
 use otofu_session::{BarChange, ChordMark, LineKind, RehearsalStyle, RepeatSign, View};
 use serde::Deserialize;
 
@@ -41,6 +41,9 @@ pub enum Action {
     Sharp,
     Flat,
     Natural,
+    /// Alters the held notes by this many quarter tones, under the sign the
+    /// score has for the amount.
+    Quarter(i8),
     /// Ties the held notes, or takes their ties off.
     Tie,
     /// Slurs the held notes, or takes the slur off.
@@ -121,6 +124,9 @@ pub enum Action {
     ExportMusicXml,
     Quantisation,
     Paper(Paper),
+    /// A choice from the page menu's Quarter Tones submenu, which names the
+    /// sign where a key names the amount.
+    QuarterSign(Accidental),
     /// A choice from the page menu's Notehead submenu, where the key only cycles.
     Notehead(NoteheadShape),
     /// The page menu's Edit Text, which acts on the point the menu was opened at.
@@ -202,6 +208,10 @@ impl Action {
             "sharp" => Action::Sharp,
             "flat" => Action::Flat,
             "natural" => Action::Natural,
+            "quarterSharp" => Action::Quarter(1),
+            "quarterFlat" => Action::Quarter(-1),
+            "threeQuarterSharp" => Action::Quarter(3),
+            "threeQuarterFlat" => Action::Quarter(-3),
             "tie" => Action::Tie,
             "slur" => Action::Slur,
             "grace" => Action::Grace,
@@ -288,24 +298,11 @@ impl Action {
             .and_then(|(_, bindings)| bindings.first())
     }
 
-    /// The keycap labels of the action's binding, one per key, as
-    /// `shortcuts.ts` draws them. Empty for an action without a key.
+    /// The keycap labels of the action's binding, empty for an action without
+    /// a key.
     pub fn keys(self, mac: bool) -> Vec<String> {
-        let Some(binding) = self.binding() else {
-            return Vec::new();
-        };
-        let mut keys = Vec::new();
-        if binding.primary {
-            keys.push(if mac { "⌘" } else { "Ctrl" }.to_owned());
-        }
-        if binding.shift {
-            keys.push("Shift".to_owned());
-        }
-        if binding.alt {
-            keys.push(if mac { "⌥" } else { "Alt" }.to_owned());
-        }
-        keys.push(label(&binding.code));
-        keys
+        self.binding()
+            .map_or_else(Vec::new, |binding| binding.keys(mac))
     }
 }
 
@@ -323,6 +320,24 @@ pub struct Binding {
     /// numpad digits and Enter as the main keys, so a numpad binding cannot be
     /// told from the main key's own and is dropped.
     key: Option<egui::Key>,
+}
+
+impl Binding {
+    /// The keycap labels, one per key, as `shortcuts.ts` draws them.
+    pub fn keys(&self, mac: bool) -> Vec<String> {
+        let mut keys = Vec::new();
+        if self.primary {
+            keys.push(if mac { "⌘" } else { "Ctrl" }.to_owned());
+        }
+        if self.shift {
+            keys.push("Shift".to_owned());
+        }
+        if self.alt {
+            keys.push(if mac { "⌥" } else { "Alt" }.to_owned());
+        }
+        keys.push(label(&self.code));
+        keys
+    }
 }
 
 #[derive(Deserialize)]

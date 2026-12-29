@@ -577,7 +577,10 @@ fn menu_rows(ui: &mut Ui, entries: &[Entry]) -> Option<Action> {
     for entry in entries {
         match entry {
             Entry::Item(item) => {
-                let keys = item.action.keys(MAC).join(" ");
+                let keys = item
+                    .accelerator
+                    .map(|binding| binding.keys(MAC).join(" "))
+                    .unwrap_or_default();
                 let row = MenuItem {
                     label: &item.label(),
                     shortcut: &keys,

@@ -11,8 +11,8 @@ use std::borrow::Cow;
 use otofu_engrave::layout::MarkRole;
 use otofu_formats::Format;
 use otofu_model::{
-    Arpeggio, Articulation, Barline, Clef, Duration, Key, NoteValue, NoteheadShape, OrnamentKind,
-    RollDirection,
+    Accidental, Arpeggio, Articulation, Barline, Clef, Duration, Key, NoteValue, NoteheadShape,
+    OrnamentKind, RollDirection,
 };
 use otofu_session::{
     BarChange, BarMarks, ChordMark, LineKind, RehearsalStyle, RepeatSign, TypeLine,
@@ -45,7 +45,8 @@ pub struct Item {
     pub enabled: bool,
     /// `Some` for an item that is ticked or not: the choices of a group.
     pub checked: Option<bool>,
-    /// The first binding of the action in the shared key table.
+    /// The binding the menus show: the action's first in the shared key table,
+    /// or for a quarter-tone sign that of the key which gives it in this score.
     pub accelerator: Option<&'static Binding>,
 }
 
@@ -575,6 +576,38 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
         kinds.push(plain(Action::Sharp, Msg::CtxSharp));
         kinds.push(plain(Action::Flat, Msg::CtxFlat));
         kinds.push(plain(Action::Natural, Msg::CtxNatural));
+        let form = editor.key_form();
+        let choice = |(sign, text): (Accidental, Msg)| {
+            // The key names an amount, so its cap stands by the sign it gives.
+            let key = (Accidental::of_quarters(sign.quarters(), form) == Some(sign))
+                .then(|| Action::Quarter(sign.quarters()).binding())
+                .flatten();
+            Entry::Item(Item {
+                accelerator: key,
+                ..item(Action::QuarterSign(sign), text)
+            })
+        };
+        let stein = [
+            (Accidental::QuarterSharp, Msg::CtxQuarterSharp),
+            (Accidental::ThreeQuarterSharp, Msg::CtxThreeQuarterSharp),
+            (Accidental::QuarterFlat, Msg::CtxQuarterFlat),
+            (Accidental::ThreeQuarterFlat, Msg::CtxThreeQuarterFlat),
+        ];
+        let arrows = [
+            (Accidental::NaturalUp, Msg::CtxNaturalUp),
+            (Accidental::NaturalDown, Msg::CtxNaturalDown),
+            (Accidental::SharpUp, Msg::CtxSharpUp),
+            (Accidental::SharpDown, Msg::CtxSharpDown),
+            (Accidental::FlatUp, Msg::CtxFlatUp),
+            (Accidental::FlatDown, Msg::CtxFlatDown),
+        ];
+        kinds.push(Entry::Submenu(Menu {
+            kind: Kind::Plain(Msg::CtxQuarterTones),
+            entries: (stein.into_iter().map(choice))
+                .chain([Entry::Separator])
+                .chain(arrows.into_iter().map(choice))
+                .collect(),
+        }));
     }
     // Dots go on rests where no chord is held.
     if chords || rests {

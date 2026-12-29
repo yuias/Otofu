@@ -24,8 +24,8 @@ use otofu_app::{
 use otofu_drawlist::{Point, Rect, TextAlign};
 use otofu_engrave::{Target, layout::MarkRole};
 use otofu_model::{
-    Beats, Chord, Command, Direction, DirectionKind, Enclosure, Event, Id, ScoreInfo, Syllabic,
-    TimeSignature,
+    Accidental, Beats, Chord, Command, Direction, DirectionKind, Enclosure, Event, Id, ScoreInfo,
+    Syllabic, TimeSignature,
 };
 use otofu_session::{NewDocument, TypePlace, View};
 
@@ -722,6 +722,41 @@ fn lyrics_keys_put_spaces_and_dashes_inside_and_paste_spreads() {
     press(&mut harness, Key::Enter);
     assert!(harness.state().editor.typing().is_none());
     assert_eq!(picked(&harness), [head(&harness, 7)]);
+}
+
+/// The quarter-tone keys count by where they are, and the character Option or
+/// Alt types with them goes nowhere from a selection.
+#[test]
+fn quarter_key_that_types_a_character_signs_the_note_and_types_nothing() {
+    let Some(mut harness) = window("quarter", &quarters(1, None)) else {
+        return;
+    };
+    let at = on_note(&harness, 0);
+    click(&mut harness, at);
+    let before = score_json(&harness);
+    let [down, up] = key_events(Key::Equals, Modifiers::ALT).map(|event| match event {
+        egui::Event::Key {
+            physical_key,
+            pressed,
+            repeat,
+            modifiers,
+            ..
+        } => egui::Event::Key {
+            // What egui answers for a key that types something it has no name
+            // for is the physical key, and a layout may name another.
+            key: Key::Backslash,
+            physical_key,
+            pressed,
+            repeat,
+            modifiers,
+        },
+        other => other,
+    });
+    at_once(&mut harness, [down, text("\u{2260}"), up]);
+    let note = &chords(&harness)[0].notes[0];
+    assert_eq!(note.accidental, Some(Accidental::QuarterSharp));
+    assert!(harness.state().editor.typing().is_none());
+    assert_eq!(steps_since(&mut harness, &before), 1);
 }
 
 #[test]

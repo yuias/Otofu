@@ -204,7 +204,10 @@ pub struct App {
 
 impl App {
     pub fn new(fonts: Fonts, prefs: Prefs) -> Self {
-        let editor = Editor::new(Doc::startup(prefs.names.language(), &fonts));
+        let mut editor = Editor::new(Doc::startup(prefs.names.language(), &fonts));
+        editor
+            .doc_mut()
+            .set_quarter_form(prefs.quarter_signs.form());
         let schedule = Schedule::new(editor.doc().session().revision());
         Self {
             fonts,
@@ -473,7 +476,14 @@ impl App {
         }
         self.close_playback();
         self.editor = Editor::new(doc);
+        self.hand_quarter_form();
         self.page.invalidate();
+    }
+
+    /// Tells the document held which quarter-tone signs are preferred.
+    fn hand_quarter_form(&mut self) {
+        let form = self.prefs.quarter_signs.form();
+        self.editor.doc_mut().set_quarter_form(form);
     }
 
     /// Stops the sound and closes the device. The performance belongs to the
@@ -735,7 +745,10 @@ impl App {
             return;
         }
         if action == Action::Preferences {
-            self.form = Some(Form::Preferences(preferences::Wanted::new(&self.prefs)));
+            self.form = Some(Form::Preferences(preferences::Wanted::new(
+                &self.prefs,
+                &self.fonts.music(),
+            )));
             ctx.request_repaint();
             return;
         }
@@ -1261,6 +1274,9 @@ impl eframe::App for App {
             self.form = None;
             ctx.request_repaint();
         }
+        // After the dialogs, where the preference changes and a new score is
+        // made.
+        self.hand_quarter_form();
         // After the dialogs, where the setting and the window's language
         // change.
         let names = self.prefs.names.language();

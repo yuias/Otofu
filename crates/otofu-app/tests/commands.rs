@@ -18,8 +18,8 @@ use otofu_engrave::{
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Beats, Command, DirectionKind, Duration, Enclosure,
     Event as Sounding, Fingering, GlissandoLine, Grace, Hairpin, Id, NotePlacement, NoteValue,
-    OrnamentKind, Pitch, Placement, RollDirection, Spanner, SpannerKind, StemDirection, Step,
-    TimeSignature,
+    OrnamentKind, Pitch, Placement, QuarterForm, RollDirection, Spanner, SpannerKind,
+    StemDirection, Step, TimeSignature,
 };
 use otofu_session::{
     ChordMark, EntryMode, KeyEvent, LineKind, NewDocument, Reading, RehearsalStyle, RepeatSign,
@@ -2956,4 +2956,320 @@ fn a_gesture_with_nothing_to_change_leaves_the_document_saved() {
     editor.perform(Action::Delete);
     editor.perform(Action::Rest);
     assert!(!editor.doc().unsaved());
+}
+
+/// The quarter-tone keys, by the physical key and whether Shift is down, with
+/// the quarter tones each gives.
+const QUARTER_KEYS: [(Key, bool, i8); 4] = [
+    (Key::Equals, false, 1),
+    (Key::Minus, false, -1),
+    (Key::Equals, true, 3),
+    (Key::Minus, true, -3),
+];
+
+/// Alt with the key at `physical`, on a keyboard whose layout, or whose Option
+/// key, makes something else of it.
+fn alt(editor: &mut Editor, physical: Key, shift: bool) -> Effect {
+    let event = Event::Key {
+        key: Key::Num0,
+        physical_key: Some(physical),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers {
+            alt: true,
+            shift,
+            ..Modifiers::NONE
+        },
+    };
+    let [action] = pressed(&[event], false, false)[..] else {
+        panic!("Alt with {physical:?} names one action");
+    };
+    editor.perform(action)
+}
+
+/// The sign each of `notes` prints and the quarter tones it is altered by.
+fn signed(editor: &Editor, notes: &[Id]) -> Vec<(Option<Accidental>, i8)> {
+    notes
+        .iter()
+        .map(|&note| {
+            let held = editor.doc().session().score().note(note).unwrap();
+            (held.accidental, held.pitch().unwrap().alter_quarters)
+        })
+        .collect()
+}
+
+#[test]
+fn quarter_keys_set_pitch_and_sign() {
+    let signs = [
+        Accidental::QuarterSharp,
+        Accidental::QuarterFlat,
+        Accidental::ThreeQuarterSharp,
+        Accidental::ThreeQuarterFlat,
+    ];
+    for ((key, shift, quarters), sign) in QUARTER_KEYS.into_iter().zip(signs) {
+        let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+            return;
+        };
+        select(&mut editor, notes[0], false);
+        let before = saved(&editor);
+
+        assert_eq!(alt(&mut editor, key, shift), Effect::Redraw, "{sign:?}");
+        assert_eq!(signed(&editor, &notes), [(Some(sign), quarters)]);
+        assert_eq!(editor.picks().len(), 1, "{sign:?}");
+
+        editor.perform(Action::Undo);
+        assert_eq!(saved(&editor), before, "{sign:?}");
+    }
+}
+
+/// Every selection the sharp takes, once with a key and then again with it.
+#[test]
+fn quarter_key_again_takes_it_off() {
+    let sharp = Some(Accidental::QuarterSharp);
+    let twice = |editor: &mut Editor, notes: &[Id], on: &[(Option<Accidental>, i8)]| {
+        let plain = signed(editor, notes);
+        assert_eq!(alt(editor, Key::Equals, false), Effect::Redraw);
+        assert_eq!(signed(editor, notes), on);
+        assert_eq!(alt(editor, Key::Equals, false), Effect::Redraw);
+        assert_eq!(signed(editor, notes), plain);
+    };
+
+    // Several notes.
+    let Some(Setup { mut editor, notes }) = setup(&[2.0, 3.0]) else {
+        return;
+    };
+    select(&mut editor, notes[0], false);
+    select(&mut editor, notes[1], true);
+    twice(&mut editor, &notes, &[(sharp, 1), (sharp, 1)]);
+
+    // Where only one has it already, the other is given it.
+    select(&mut editor, notes[0], false);
+    alt(&mut editor, Key::Equals, false);
+    select(&mut editor, notes[0], false);
+    select(&mut editor, notes[1], true);
+    alt(&mut editor, Key::Equals, false);
+    assert_eq!(signed(&editor, &notes), [(sharp, 1), (sharp, 1)]);
+
+    // The two notes of a chord.
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    add_to_chord(&mut editor, 3.0);
+    let chord: Vec<Id> = editor
+        .doc()
+        .session()
+        .score()
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .flat_map(|staff| &staff.measures)
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .filter_map(|event| match event {
+            Sounding::Chord(chord) => Some(chord),
+            Sounding::Rest(_) => None,
+        })
+        .flat_map(|chord| chord.notes.iter().map(|note| note.id))
+        .collect();
+    assert_eq!(chord.len(), 2, "{notes:?}");
+    select(&mut editor, chord[0], false);
+    select(&mut editor, chord[1], true);
+    twice(&mut editor, &chord, &[(sharp, 1), (sharp, 1)]);
+
+    // A grace note.
+    let Some((mut editor, first, _)) = side_by_side(2.0, 1.0) else {
+        return;
+    };
+    editor.perform(Action::Select);
+    select(&mut editor, first, false);
+    assert_eq!(editor.perform(Action::Grace), Effect::Redraw);
+    assert_eq!(editor.held().graces.len(), 1, "the grace stays held");
+    let grace = editor.held().notes;
+    twice(&mut editor, &grace, &[(sharp, 1)]);
+
+    // A tie moves as one note, and only its start prints the sign.
+    let Some((mut editor, first, second)) = side_by_side(2.0, 2.0) else {
+        return;
+    };
+    editor.perform(Action::Select);
+    select(&mut editor, first, false);
+    assert_eq!(editor.perform(Action::Tie), Effect::Redraw);
+    select(&mut editor, second, false);
+    twice(&mut editor, &[first, second], &[(sharp, 1), (None, 1)]);
+}
+
+#[test]
+fn quarter_key_while_entering_signs_the_note_just_entered() {
+    // The sharp beside the quarter tone: what the one does the other does.
+    let entered = |sign: fn(&mut Editor) -> Effect| {
+        let Setup { mut editor, .. } = setup(&[])?;
+        editor.perform(Action::Enter);
+        let click = |editor: &mut Editor, across: f32| {
+            let staff = &editor.doc().session().layout().pages[0].systems[0].staves[0];
+            let bar = &staff.measures[0];
+            let at = Point::new(bar.left + (bar.right - bar.left) * across, staff.top + 2.0);
+            editor.click(at, false, false);
+            editor.picks()[0].source.id
+        };
+        let first = click(&mut editor, 0.1);
+        assert_eq!(sign(&mut editor), Effect::Redraw);
+        assert!(editor.entering(), "entry goes on");
+        let second = click(&mut editor, 0.6);
+        assert_ne!(first, second);
+        Some(signed(&editor, &[first, second]))
+    };
+
+    let Some(sharp) = entered(|editor| editor.perform(Action::Sharp)) else {
+        return;
+    };
+    let quarter = entered(|editor| alt(editor, Key::Equals, false)).unwrap();
+    assert_eq!(sharp[0], (Some(Accidental::Sharp), 2));
+    assert_eq!(quarter[0], (Some(Accidental::QuarterSharp), 1));
+    // Neither sign waits for the next note: a click enters the pitch of the
+    // key, which needs a natural after either.
+    assert_eq!(sharp[1], (Some(Accidental::Natural), 0));
+    assert_eq!(quarter[1], sharp[1]);
+}
+
+#[test]
+fn quarter_key_in_a_score_of_arrows_gives_an_arrow() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0, 3.0]) else {
+        return;
+    };
+    select(&mut editor, notes[0], false);
+    editor.perform(Action::QuarterSign(Accidental::NaturalUp));
+    select(&mut editor, notes[1], false);
+
+    let arrows = [
+        Accidental::NaturalUp,
+        Accidental::NaturalDown,
+        Accidental::SharpUp,
+        Accidental::FlatDown,
+    ];
+    for ((key, shift, quarters), sign) in QUARTER_KEYS.into_iter().zip(arrows) {
+        alt(&mut editor, key, shift);
+        assert_eq!(signed(&editor, &notes[1..]), [(Some(sign), quarters)]);
+    }
+    let (key, shift, _) = QUARTER_KEYS[3];
+    alt(&mut editor, key, shift);
+    assert_eq!(signed(&editor, &notes[1..]), [(None, 0)]);
+}
+
+#[test]
+fn quarter_menu_on_a_trill_signs_the_trill() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    let note = notes[0];
+    select(&mut editor, note, false);
+    let chord = chord_of(&editor, note);
+    editor.perform(TRILL);
+    let ornament = editor
+        .doc()
+        .session()
+        .within(0, Rect::new(0.0, 0.0, 1000.0, 1000.0))
+        .into_iter()
+        .find(|target| {
+            target.source.id == chord
+                && matches!(target.source.attachment(), Some((Attached::Ornament, _)))
+        })
+        .expect("the trill is drawn");
+    editor.sweep(ornament.rect, false);
+    assert!(editor.holds_ornaments_only());
+    assert!(
+        submenu(&editor, Msg::CtxQuarterTones).is_some(),
+        "offered with the trill alone"
+    );
+
+    let above = |editor: &Editor| {
+        editor
+            .doc()
+            .session()
+            .score()
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .flat_map(|staff| &staff.measures)
+            .flat_map(|measure| &measure.voices)
+            .flat_map(|voice| &voice.events)
+            .find_map(|event| match event {
+                Sounding::Chord(held) if held.id == chord => held.ornament,
+                _ => None,
+            })
+            .expect("the chord keeps its trill")
+            .accidental_above
+    };
+    let trilled = saved(&editor);
+    let flat = Action::QuarterSign(Accidental::FlatUp);
+    assert_eq!(editor.perform(flat), Effect::Redraw);
+    assert_eq!(above(&editor), Some(Accidental::FlatUp));
+    assert_eq!(editor.perform(flat), Effect::Redraw);
+    assert_eq!(above(&editor), None);
+    alt(&mut editor, Key::Equals, false);
+    assert_eq!(above(&editor), Some(Accidental::QuarterSharp));
+    alt(&mut editor, Key::Equals, false);
+    assert_eq!(above(&editor), None);
+    assert_eq!(signed(&editor, &notes), [(None, 0)]);
+
+    for _ in 0..4 {
+        editor.perform(Action::Undo);
+    }
+    assert_eq!(saved(&editor), trilled);
+}
+
+#[test]
+fn quarter_tone_is_named_in_the_status_line() {
+    let names = ["B¼♯4", "B¼♭4", "B¾♯4", "B¾♭4"];
+    for ((key, shift, _), name) in QUARTER_KEYS.into_iter().zip(names) {
+        let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+            return;
+        };
+        select(&mut editor, notes[0], false);
+        alt(&mut editor, key, shift);
+        let status = editor.status();
+        assert!(status.contains(name), "{name} in {status:?}");
+    }
+}
+
+#[test]
+fn quarter_form_preferred_is_used_in_a_score_without_any() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    select(&mut editor, notes[0], false);
+    let before = saved(&editor);
+    let history = (editor.doc().session().can_undo(), editor.doc().unsaved());
+
+    editor.doc_mut().set_quarter_form(QuarterForm::Arrows);
+    assert_eq!(saved(&editor), before);
+    assert_eq!(
+        (editor.doc().session().can_undo(), editor.doc().unsaved()),
+        history,
+        "a preference is no edit"
+    );
+
+    alt(&mut editor, Key::Equals, false);
+    assert_eq!(signed(&editor, &notes), [(Some(Accidental::NaturalUp), 1)]);
+}
+
+#[test]
+fn quarter_form_of_the_score_goes_before_the_preferred() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0, 3.0]) else {
+        return;
+    };
+    select(&mut editor, notes[0], false);
+    alt(&mut editor, Key::Equals, false);
+    editor.doc_mut().set_quarter_form(QuarterForm::Arrows);
+    // What is written already stays as it is.
+    assert_eq!(
+        signed(&editor, &notes[..1]),
+        [(Some(Accidental::QuarterSharp), 1)]
+    );
+
+    select(&mut editor, notes[1], false);
+    alt(&mut editor, Key::Equals, false);
+    assert_eq!(
+        signed(&editor, &notes[1..]),
+        [(Some(Accidental::QuarterSharp), 1)]
+    );
 }

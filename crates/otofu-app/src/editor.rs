@@ -1,6 +1,9 @@
 //! What a window shows of its document: which page, and at what zoom.
 
-use std::{cell::RefCell, collections::HashSet};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+};
 
 use otofu_drawlist::{DrawItem, FontKind, FontSpec, FontStyle, Page, Point, Rect, Text, TextAlign};
 use otofu_engrave::{
@@ -11,7 +14,7 @@ use otofu_engrave::{
 use otofu_font::TextMetrics;
 use otofu_model::{
     Accidental, Clef, Command, Duration, EditError, Event, EventAt, Hairpin, Id, Instrument,
-    Located, NameLanguage, NoteValue, NoteheadShape, Score, ScoreInfo, TupletRatio,
+    Located, NameLanguage, NoteValue, NoteheadShape, QuarterForm, Score, ScoreInfo, TupletRatio,
 };
 use otofu_playback::Moment;
 use otofu_session::{
@@ -478,6 +481,9 @@ pub struct Editor {
     /// is built on every frame it is open, and working these out over a large
     /// selection takes longer than a frame.
     line_rows: RefCell<Option<LineRows>>,
+    /// [`Editor::key_form`], with the revision and the preference it was found
+    /// for: finding it reads every note, and the page menu asks on every frame.
+    key_form: Cell<Option<((u64, QuarterForm), QuarterForm)>>,
 }
 
 /// A selection, and the lines the menu offers for it with their ticks.
@@ -524,6 +530,7 @@ impl Editor {
             stops: 0,
             context_text: None,
             line_rows: RefCell::new(None),
+            key_form: Cell::new(None),
         }
     }
 
@@ -2510,6 +2517,24 @@ impl Editor {
         }
     }
 
+    /// The form of the signs the quarter-tone keys write in this score.
+    pub(crate) fn key_form(&self) -> QuarterForm {
+        let session = self.doc.session();
+        let asked = (session.revision(), self.doc.preferred_quarter_form());
+        if let Some((found_for, form)) = self.key_form.get()
+            && found_for == asked
+        {
+            return form;
+        }
+        let form = if session.quarter_sign(1).is_some_and(Accidental::is_arrowed) {
+            QuarterForm::Arrows
+        } else {
+            QuarterForm::Stein
+        };
+        self.key_form.set(Some((asked, form)));
+        form
+    }
+
     /// Whether only ornaments are held, which the accidental keys then put
     /// their sign over.
     pub fn holds_ornaments_only(&self) -> bool {
@@ -2921,13 +2946,22 @@ impl Editor {
                 }
                 changed
             }
-            Action::Sharp | Action::Flat | Action::Natural => {
-                let accidental = match action {
-                    Action::Sharp => Accidental::Sharp,
-                    Action::Flat => Accidental::Flat,
-                    _ => Accidental::Natural,
-                };
+            Action::Sharp
+            | Action::Flat
+            | Action::Natural
+            | Action::Quarter(_)
+            | Action::QuarterSign(_) => {
                 let session = self.doc.session();
+                let accidental = match action {
+                    Action::Sharp => Some(Accidental::Sharp),
+                    Action::Flat => Some(Accidental::Flat),
+                    Action::Quarter(quarters) => session.quarter_sign(quarters),
+                    Action::QuarterSign(sign) => Some(sign),
+                    _ => Some(Accidental::Natural),
+                };
+                let Some(accidental) = accidental else {
+                    return Effect::None;
+                };
                 if let Some(commands) = session.ornament_sign(&self.sources(), accidental) {
                     self.remark(Some(commands))
                 } else {

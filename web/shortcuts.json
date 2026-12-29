@@ -55,6 +55,13 @@
   },
   "flat": { "bindings": [{ "code": "Minus" }] },
   "natural": { "bindings": [{ "code": "KeyN" }] },
+  "quarterSharp": {
+    "why": "The sharp's key with Alt, as Alt+9 is the triplet's key for other ratios, and with Shift for three quarters. Matched by position, whatever character Option or Alt types with it.",
+    "bindings": [{ "code": "Equal", "alt": true }]
+  },
+  "quarterFlat": { "bindings": [{ "code": "Minus", "alt": true }] },
+  "threeQuarterSharp": { "bindings": [{ "code": "Equal", "shift": true, "alt": true }] },
+  "threeQuarterFlat": { "bindings": [{ "code": "Minus", "shift": true, "alt": true }] },
   "deselect": { "bindings": [{ "code": "Backspace" }] },
   "delete": {
     "why": "Finale's Simple Entry offers both keys for the same gesture, since a laptop keyboard without a Delete key still has Backspace.",

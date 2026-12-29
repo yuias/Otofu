@@ -20,10 +20,10 @@ use otofu_app::{
     assets::Fonts,
     doc::Doc,
     i18n::{Locale, Msg, tr, trf},
-    prefs::{FontChoice, InstrumentNames, Language, Prefs, Theme as ThemeChoice},
+    prefs::{FontChoice, InstrumentNames, Language, Prefs, QuarterSigns, Theme as ThemeChoice},
     style,
 };
-use otofu_model::Command;
+use otofu_model::{Accidental, Command};
 use otofu_session::{NewDocument, View};
 use reference::HarnessExt;
 
@@ -437,6 +437,96 @@ fn enter_on_the_choice_of_font_opens_it_and_answers_nothing() {
     harness.run();
     assert!(harness.state().dialog_open());
     harness.get_by_role_and_label(Role::MenuItem, tr(Msg::AppPrefsFontSystem));
+}
+
+/// The sign the document held gives a quarter sharp. Where its score prints
+/// none, this is what its session was told to prefer.
+fn quarter_sharp(app: &App) -> Option<Accidental> {
+    app.editor.doc().session().quarter_sign(1)
+}
+
+#[test]
+fn quarter_form_chosen_in_the_dialog_reaches_the_score_without_an_edit() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut harness = window(Theme::Light, Language::English, &fonts);
+    let revision = harness.state().editor.doc().session().revision();
+    assert_eq!(
+        harness.state().prefs.quarter_signs,
+        QuarterSigns::SteinZimmermann
+    );
+    assert_eq!(
+        quarter_sharp(harness.state()),
+        Some(Accidental::QuarterSharp)
+    );
+
+    choose(&mut harness, tr(Msg::PrefsQuarterFormArrows));
+    assert_eq!(harness.state().prefs.quarter_signs, QuarterSigns::Arrows);
+    assert_eq!(quarter_sharp(harness.state()), Some(Accidental::NaturalUp));
+    assert!(untouched(&harness));
+    assert_eq!(harness.state().editor.doc().session().revision(), revision);
+
+    // Cancel puts the choice back, in the score held too.
+    click(&mut harness, Role::Button, tr(Msg::InfoCancel));
+    assert_eq!(
+        harness.state().prefs.quarter_signs,
+        QuarterSigns::SteinZimmermann
+    );
+    assert_eq!(
+        quarter_sharp(harness.state()),
+        Some(Accidental::QuarterSharp)
+    );
+
+    perform(&mut harness, Action::Preferences);
+    choose(&mut harness, tr(Msg::PrefsQuarterFormArrows));
+    click(&mut harness, Role::Button, tr(Msg::InfoOk));
+    assert_eq!(quarter_sharp(harness.state()), Some(Accidental::NaturalUp));
+    assert!(untouched(&harness));
+    assert_eq!(harness.state().editor.doc().session().revision(), revision);
+}
+
+#[test]
+fn quarter_form_preferred_reaches_every_document_opened_or_made() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    Locale::En.set();
+    let arrows = Some(Accidental::NaturalUp);
+    let prefs = || Prefs {
+        quarter_signs: QuarterSigns::Arrows,
+        language: Language::English,
+        ..Prefs::default()
+    };
+    // The score a window starts with, before any frame.
+    let mut app = App::new(Fonts::load().expect("loaded above"), prefs());
+    assert_eq!(quarter_sharp(&app), arrows);
+
+    // One opened from a file, before any frame as well.
+    let path = std::env::temp_dir().join(format!(
+        "otofu-app-preferences-quarter-{}.musicxml",
+        std::process::id()
+    ));
+    Doc::new_blank(&NewDocument::default(), &fonts)
+        .write_export(&path)
+        .unwrap();
+    app.open_path(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert_eq!(quarter_sharp(&app), arrows);
+
+    // One made with File > New.
+    let mut harness = window(Theme::Light, Language::English, &fonts);
+    choose(&mut harness, tr(Msg::PrefsQuarterFormArrows));
+    click(&mut harness, Role::Button, tr(Msg::InfoOk));
+    perform(&mut harness, Action::New);
+    click(&mut harness, Role::Button, tr(Msg::NewCreate));
+    assert!(!harness.state().dialog_open());
+    assert_eq!(quarter_sharp(harness.state()), arrows);
+
+    // The first score made again for the language of its names.
+    let mut harness = window(Theme::Light, Language::English, &fonts);
+    choose(&mut harness, tr(Msg::PrefsQuarterFormArrows));
+    choose_names(&mut harness, "Italiano");
+    assert_eq!(part_names(&harness), ["Pianoforte"]);
+    assert_eq!(quarter_sharp(harness.state()), arrows);
 }
 
 #[test]

@@ -12,7 +12,7 @@ use otofu_document::{Document, DocumentError, Origin, Sound};
 use otofu_drawlist::Point;
 use otofu_engrave::EngraveOptions;
 use otofu_font::FontLibrary;
-use otofu_model::{Command, EditError, Id, NameLanguage};
+use otofu_model::{Command, EditError, Id, NameLanguage, QuarterForm};
 use otofu_session::{
     Changed, Entry, EntryMode, Graced, History, KeyEntry, KeyEvent, LengthKey, LengthStep, Lengths,
     NewDocument, PartEdit, PartRefusal, PartRow, PartsDone, Pressed, Session, View, With,
@@ -89,6 +89,9 @@ pub struct Doc {
     /// The language of the names in the score the app starts with, which
     /// [`Doc::follow_names`] keeps with the setting; `None` for any other.
     started: Option<NameLanguage>,
+    /// The application's choice of quarter-tone signs, which the session is
+    /// given; kept here for a score that is made again.
+    quarter_form: QuarterForm,
 }
 
 /// The file a document is saved to, and what it held when this app last read
@@ -115,6 +118,7 @@ impl Doc {
             name,
             unsaved: false,
             started: None,
+            quarter_form: QuarterForm::default(),
         }
     }
 
@@ -230,10 +234,22 @@ impl Doc {
         if !untouched || self.started.is_none_or(|held| held == names) {
             return false;
         }
-        let view = self.session.view();
+        let (view, form) = (self.session.view(), self.quarter_form);
         *self = Doc::startup(names, fonts);
         self.session.set_view(view);
+        self.set_quarter_form(form);
         true
+    }
+
+    /// Gives the session the preference. Not through [`Doc::session_mut`]: no
+    /// score changes, so there is nothing to save.
+    pub fn set_quarter_form(&mut self, preferred: QuarterForm) {
+        self.quarter_form = preferred;
+        self.session.set_quarter_form(preferred);
+    }
+
+    pub fn preferred_quarter_form(&self) -> QuarterForm {
+        self.quarter_form
     }
 
     pub fn session(&self) -> &Session {

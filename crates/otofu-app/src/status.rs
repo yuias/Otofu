@@ -81,12 +81,16 @@ pub(crate) fn spelled(placement: NotePlacement) -> String {
         NotePlacement::Pitched(pitch) => {
             let alteration = match pitch.alter_quarters {
                 -4 => "𝄫".to_owned(),
+                -3 => "¾♭".to_owned(),
                 -2 => "♭".to_owned(),
+                -1 => "¼♭".to_owned(),
                 0 => String::new(),
+                1 => "¼♯".to_owned(),
                 2 => "♯".to_owned(),
+                3 => "¾♯".to_owned(),
                 4 => "𝄪".to_owned(),
-                // A microtone has no sign in this list, so it is said as a
-                // number of semitones rather than drawn wrongly.
+                // Past a double sharp or flat, which only a file can hold, the
+                // number of semitones is said.
                 quarters => format!("{:+}", f32::from(quarters) / 2.0),
             };
             format!("{:?}{alteration}{}", pitch.step, pitch.octave)

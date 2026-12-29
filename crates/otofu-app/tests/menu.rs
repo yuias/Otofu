@@ -13,7 +13,7 @@ use otofu_app::{
 use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_formats::{Format, FormatError, Imported};
-use otofu_model::{Articulation, Command, DirectionKind, NoteValue};
+use otofu_model::{Accidental, Articulation, Command, DirectionKind, Id, NoteValue, QuarterForm};
 use otofu_session::{BarChange, EntryMode, NewDocument, Reading};
 
 fn editor() -> Option<Editor> {
@@ -639,4 +639,150 @@ fn pickup_is_ticked_and_refused_with_notes() {
     assert_eq!(editor.status(), tr(Msg::StatusHasNotes));
     assert_eq!(editor.doc().session().revision(), revision);
     assert_eq!(pickups(&editor), Some(ticking(Msg::PickupQuarter)));
+}
+
+/// Enters a quarter note on the middle line, `across` of the way along the
+/// first bar, and leaves it held.
+fn held_note(editor: &mut Editor, across: f32) -> Id {
+    editor.perform(Action::Enter);
+    let staff = &editor.doc().session().layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[0];
+    let at = Point::new(bar.left + (bar.right - bar.left) * across, staff.top + 2.0);
+    editor.click(at, false, false);
+    editor.perform(Action::Select);
+    assert_eq!(editor.held().notes.len(), 1);
+    editor.held().notes[0]
+}
+
+fn quarter_tones(editor: &Editor) -> Menu {
+    context(editor)
+        .into_iter()
+        .find_map(|entry| match entry {
+            Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxQuarterTones)) => {
+                Some(menu)
+            }
+            _ => None,
+        })
+        .expect("a note's menu has the quarter tones")
+}
+
+#[test]
+fn quarter_menu_gives_the_sign_it_names() {
+    let Some(mut editor) = editor() else { return };
+    let offered = |editor: &Editor| {
+        context(editor).iter().any(|entry| {
+            matches!(entry, Entry::Submenu(menu)
+                if matches!(menu.kind, Kind::Plain(Msg::CtxQuarterTones)))
+        })
+    };
+    assert!(!offered(&editor), "nothing is held");
+    let note = held_note(&mut editor, 0.1);
+
+    // It follows Natural.
+    let entries = context(&editor);
+    let at = entries
+        .iter()
+        .position(|entry| matches!(entry, Entry::Item(item) if item.action == Action::Natural))
+        .expect("a note takes a natural");
+    assert!(matches!(&entries[at + 1], Entry::Submenu(menu)
+        if matches!(menu.kind, Kind::Plain(Msg::CtxQuarterTones))));
+
+    let rows: Vec<Option<(Accidental, Msg)>> = quarter_tones(&editor)
+        .entries
+        .iter()
+        .map(|entry| match entry {
+            Entry::Item(item) => match item.action {
+                Action::QuarterSign(sign) => Some((sign, item.text)),
+                other => panic!("not a sign: {other:?}"),
+            },
+            Entry::Separator => None,
+            other => panic!("not a row of the submenu: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            Some((Accidental::QuarterSharp, Msg::CtxQuarterSharp)),
+            Some((Accidental::ThreeQuarterSharp, Msg::CtxThreeQuarterSharp)),
+            Some((Accidental::QuarterFlat, Msg::CtxQuarterFlat)),
+            Some((Accidental::ThreeQuarterFlat, Msg::CtxThreeQuarterFlat)),
+            None,
+            Some((Accidental::NaturalUp, Msg::CtxNaturalUp)),
+            Some((Accidental::NaturalDown, Msg::CtxNaturalDown)),
+            Some((Accidental::SharpUp, Msg::CtxSharpUp)),
+            Some((Accidental::SharpDown, Msg::CtxSharpDown)),
+            Some((Accidental::FlatUp, Msg::CtxFlatUp)),
+            Some((Accidental::FlatDown, Msg::CtxFlatDown)),
+        ]
+    );
+
+    let printed = |editor: &Editor| {
+        let held = editor.doc().session().score().note(note).unwrap();
+        (held.accidental, held.pitch().unwrap().alter_quarters)
+    };
+    for (sign, _) in rows.into_iter().flatten() {
+        let item = Action::QuarterSign(sign);
+        assert_eq!(editor.perform(item), Effect::Redraw, "{sign:?}");
+        assert_eq!(printed(&editor), (Some(sign), sign.quarters()));
+        assert_eq!(editor.perform(item), Effect::Redraw, "{sign:?}");
+        assert_eq!(printed(&editor), (None, 0), "{sign:?}");
+    }
+}
+
+#[test]
+fn quarter_menu_shows_the_key_beside_what_it_gives() {
+    let Some(mut editor) = editor() else { return };
+    held_note(&mut editor, 0.1);
+    let capped = |editor: &Editor| -> Vec<(Accidental, String)> {
+        quarter_tones(editor)
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(item) => {
+                    let Action::QuarterSign(sign) = item.action else {
+                        panic!("not a sign: {:?}", item.action);
+                    };
+                    let keys = item.accelerator?.keys(false).join(" ");
+                    Some((sign, keys))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let beside = |signs: [Accidental; 4], keys: [&str; 4]| -> Vec<(Accidental, String)> {
+        signs.into_iter().zip(keys.map(str::to_owned)).collect()
+    };
+    let stein = beside(
+        [
+            Accidental::QuarterSharp,
+            Accidental::ThreeQuarterSharp,
+            Accidental::QuarterFlat,
+            Accidental::ThreeQuarterFlat,
+        ],
+        ["Alt =", "Shift Alt =", "Alt -", "Shift Alt -"],
+    );
+    let arrows = beside(
+        [
+            Accidental::NaturalUp,
+            Accidental::NaturalDown,
+            Accidental::SharpUp,
+            Accidental::FlatDown,
+        ],
+        ["Alt =", "Alt -", "Shift Alt =", "Shift Alt -"],
+    );
+
+    // A score without quarter tones follows the preference, also one changed
+    // since the menu was last asked for.
+    assert_eq!(capped(&editor), stein);
+    editor.doc_mut().set_quarter_form(QuarterForm::Arrows);
+    assert_eq!(capped(&editor), arrows);
+    editor.doc_mut().set_quarter_form(QuarterForm::Stein);
+    assert_eq!(capped(&editor), stein);
+
+    // What the score prints goes before it, and goes with the edit.
+    editor.perform(Action::QuarterSign(Accidental::SharpDown));
+    assert_eq!(capped(&editor), arrows);
+    editor.perform(Action::Undo);
+    held_note(&mut editor, 0.1);
+    assert_eq!(capped(&editor), stein);
 }

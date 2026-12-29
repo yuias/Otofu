@@ -382,6 +382,40 @@ fn japanese_context_menu() {
 }
 
 #[test]
+fn japanese_quarter_menu() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in THEMES {
+        let mut harness = piano(theme, &fonts);
+        let at = c5(&harness);
+        right_click(&mut harness, at);
+        harness
+            .get_by_role_and_label(Role::MenuItem, tr(Msg::CtxQuarterTones))
+            .hover();
+        harness.run();
+        harness.get_by_role_and_label(Role::MenuItem, tr(Msg::CtxFlatDown));
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_context_menu_quarter_{name}"),
+        );
+    }
+}
+
+#[test]
+fn japanese_quarter_tone_in_the_status_line() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut harness = piano(Theme::Light, &fonts);
+    let at = c5(&harness);
+    click(&mut harness, at);
+    perform(&mut harness, Action::Quarter(1));
+    let status = harness.state().editor.status();
+    assert!(status.contains("C¼♯5"), "{status:?}");
+}
+
+#[test]
 fn japanese_new_score() {
     let _turn = turn();
     let Some(fonts) = fonts() else { return };
