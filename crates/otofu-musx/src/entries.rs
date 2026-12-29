@@ -197,6 +197,8 @@ struct Item {
     dura: i32,
     /// Finale starts a new beam group here.
     beam: bool,
+    /// Finale draws level a beam that starts here.
+    flat: bool,
     hidden: bool,
 }
 
@@ -352,6 +354,10 @@ fn beams(items: &mut [Item], enigma: &Enigma) {
             .iter()
             .map(|&index| (10 - (31 - items[index].dura.leading_zeros())) as usize)
             .collect();
+        // Only a flag on the chord that starts the beam flattens it in Finale.
+        // All chords take it, as Flat Beams marks them, so that the group
+        // stays level when edited.
+        let flat = items[chords[0]].flat;
         // Bit n is set where the beam of level n breaks before the chord.
         let breaks: Vec<u32> = chords
             .iter()
@@ -387,6 +393,7 @@ fn beams(items: &mut [Item], enigma: &Enigma) {
                 .collect();
             if let Event::Chord(chord) = &mut items[index].event {
                 chord.beams = actions;
+                chord.flat_beam = flat;
             }
         }
     }
@@ -460,6 +467,7 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
                         note_ids: Vec::new(),
                         dura: spacer,
                         beam: false,
+                        flat: false,
                         hidden: true,
                     });
                 }
@@ -550,6 +558,7 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
                                 note_ids,
                                 dura,
                                 beam: entry.flag("beam"),
+                                flat: entry.flag("flatBeam"),
                                 hidden,
                             });
                         }

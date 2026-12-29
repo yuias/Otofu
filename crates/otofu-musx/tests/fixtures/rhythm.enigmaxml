@@ -426,6 +426,7 @@
       <dura>512</dura>
       <numNotes>1</numNotes>
       <isNote/>
+      <flatBeam/>
       <beam/>
       <note id="1">
         <harmLev>0</harmLev>
@@ -436,6 +437,7 @@
       <dura>512</dura>
       <numNotes>1</numNotes>
       <isNote/>
+      <flatBeam/>
       <note id="1">
         <harmLev>0</harmLev>
         <harmAlt>0</harmAlt>
@@ -445,6 +447,7 @@
       <dura>512</dura>
       <numNotes>1</numNotes>
       <isNote/>
+      <flatBeam/>
       <beam/>
       <note id="1">
         <harmLev>0</harmLev>
@@ -497,6 +500,7 @@
       <dura>512</dura>
       <numNotes>1</numNotes>
       <isNote/>
+      <flatBeam/>
       <note id="1">
         <harmLev>0</harmLev>
         <harmAlt>0</harmAlt>

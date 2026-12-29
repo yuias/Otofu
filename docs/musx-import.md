@@ -113,7 +113,8 @@ skipped, and the rest of the score is read.
   style.
 - Beams. Finale states every beam group, so every beamed chord carries its
   beam marks and an unbeamed chord has none. Secondary beam breaks and beam
-  stubs are read.
+  stubs are read. A beam Finale flattened comes level: the first chord of its
+  group says so, and the flag on a later one alone does nothing.
 - Grace notes, each with its value and slash, attached to the next chord of its
   layer in the measure.
 - Ties, between the matching notes of consecutive chords, across a barline too.

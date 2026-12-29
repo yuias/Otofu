@@ -589,6 +589,23 @@ fn rhythm_beam_groups_follow_the_file() {
 }
 
 #[test]
+fn rhythm_flat_beams_are_read() {
+    let imported = read("rhythm");
+    let flat = |measure: usize| -> Vec<bool> {
+        events(&imported, 0, measure)
+            .iter()
+            .map(|event| matches!(event, Event::Chord(chord) if chord.flat_beam))
+            .collect()
+    };
+    // The first group has the flag on every chord, the second on its first
+    // alone, which flattens all of it, rest and all. The quarter and the lone
+    // eighth after them are under no beam.
+    assert_eq!(flat(7), [true, true, true, false, true, false, false]);
+    // A flag on a later chord alone says nothing.
+    assert_eq!(flat(8), [false; 6]);
+}
+
+#[test]
 fn rhythm_a_secondary_beam_break() {
     use BeamAction::{Begin, Continue, End};
     let imported = read("rhythm");
