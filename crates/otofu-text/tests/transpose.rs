@@ -114,7 +114,7 @@ fn sounding(score: &Score) -> Vec<i32> {
                     notes(score, part, staff, bar)
                         .iter()
                         .filter_map(|note| note.pitch())
-                        .map(|pitch| Transpose::sounding(by, pitch)),
+                        .map(|pitch| Transpose::sounding_quarters(by, pitch).div_euclid(2)),
                 );
             }
         }

@@ -1033,7 +1033,8 @@ pub(crate) fn harmonies(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score
                 Step::from_diatonic_index(spelling.tonic + assign.small(degree).unwrap_or(0));
             HarmonyNote {
                 step,
-                alter: (assign.small(alter).unwrap_or(0) + i32::from(key.alteration(step))) as i8,
+                alter: (assign.small(alter).unwrap_or(0)
+                    + i32::from(key.alteration_quarters(step) / 2)) as i8,
             }
         };
 

@@ -464,10 +464,13 @@ fn note_key(
                     .map(|octave| (Step::from_diatonic_index(diatonic), octave)),
             )
         }
-        NotePlacement::Pitched(pitch) => u8::try_from(Transpose::sounding(transpose, pitch))
-            .ok()
-            .filter(|key| *key <= 127)
-            .map(Key::Pitch),
+        // There is no key for a quarter tone, which sounds as the one below.
+        NotePlacement::Pitched(pitch) => {
+            u8::try_from(Transpose::sounding_quarters(transpose, pitch).div_euclid(2))
+                .ok()
+                .filter(|key| *key <= 127)
+                .map(Key::Pitch)
+        }
     }
 }
 

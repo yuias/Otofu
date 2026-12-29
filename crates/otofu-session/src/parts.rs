@@ -1102,7 +1102,10 @@ fn fit_bars(score: &mut Score, at: usize, bars: &[Range<usize>], range: (u8, u8)
             notes.map(move |note| (note, transpose))
         })
         .filter(|(note, _)| !struck.contains(&note.id))
-        .filter_map(|(note, transpose)| Some(Transpose::sounding(transpose, note.pitch()?)))
+        // A range is in semitones: a quarter tone counts as the one below it.
+        .filter_map(|(note, transpose)| {
+            Some(Transpose::sounding_quarters(transpose, note.pitch()?).div_euclid(2))
+        })
         .collect();
     let octaves = (-4i8..=4)
         .min_by_key(|&octaves| {
@@ -1926,7 +1929,9 @@ fn split_ties(score: &Score) -> HashSet<Id> {
             .iter()
             .flat_map(|staff| staff.measures.iter().zip(&transposes))
             .flat_map(|(measure, &by)| notes_of(measure).map(move |note| (note, by)))
-            .filter_map(|(note, by)| Some((note.id, Transpose::sounding(by, note.pitch()?))))
+            .filter_map(|(note, by)| {
+                Some((note.id, Transpose::sounding_quarters(by, note.pitch()?)))
+            })
             .collect();
         let ties = part.spanners.iter().filter(|s| s.kind == SpannerKind::Tie);
         split.extend(

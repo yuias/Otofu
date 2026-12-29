@@ -27,8 +27,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use otofu_model::{
-    Barline, Beats, Event, Id, NotePlacement, Part, Pitch, Placement, Score, Spanner, SpannerKind,
-    Staff,
+    Barline, Beats, Event, Id, NotePlacement, Part, Placement, Score, Spanner, SpannerKind, Staff,
 };
 
 /// One end of a curve as the source wrote it.
@@ -232,8 +231,7 @@ fn pair_strays(
         if end.at.grace.is_some() {
             continue;
         }
-        let natural = Pitch::altered(pitch.step, 0, pitch.octave);
-        let sound = 2 * natural.midi_number() + i32::from(pitch.alter_quarters);
+        let sound = pitch.quarters();
         let chord = Place {
             note: None,
             ..end.at

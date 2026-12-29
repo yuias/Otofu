@@ -5641,7 +5641,11 @@ fn sibling_event_at_onset(
 /// sounds F sharp with no accidental beside it.
 fn spell(diatonic: i32, key: &Key) -> Pitch {
     let step = Step::from_diatonic_index(diatonic);
-    Pitch::new(step, key.alteration(step), diatonic.div_euclid(7) as i8)
+    Pitch::altered(
+        step,
+        key.alteration_quarters(step),
+        diatonic.div_euclid(7) as i8,
+    )
 }
 
 /// What a note at a staff position is written as, under the clef and key

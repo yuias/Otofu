@@ -61,7 +61,9 @@ fn notes_of(entry: &Element, spelling: Spelling, hidden: bool) -> (Vec<i32>, Vec
         // middle C.
         let position = spelling.tonic + note.small("harmLev").unwrap_or(0);
         let step = Step::from_diatonic_index(position);
-        let alter = note.small("harmAlt").unwrap_or(0) + i32::from(key.alteration(step));
+        // A Finale key alters by whole semitones, so halving drops nothing.
+        let alter =
+            note.small("harmAlt").unwrap_or(0) + i32::from(key.alteration_quarters(step) / 2);
         let pitch = Pitch::new(step, alter as i8, (4 + position.div_euclid(7)) as i8);
         let mut written = Note::new(pitch);
         written.visible = !hidden;

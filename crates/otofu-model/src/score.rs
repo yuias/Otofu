@@ -180,12 +180,12 @@ impl Key {
     }
 
     /// Whether the signature draws nothing at all.
-    /// What this key does to a step, in semitones.
+    /// What this key does to a step, in quarter tones.
     ///
     /// A note written on the F line in G major sounds F sharp without anything
     /// being printed beside it, so a pitch put there has to be spelled with
     /// the signature already applied.
-    pub fn alteration(&self, step: Step) -> i8 {
+    pub fn alteration_quarters(&self, step: Step) -> i8 {
         match self {
             // Sharps are added in fifths upwards from F and flats downwards
             // from B, which is the order a signature is written in.
@@ -208,15 +208,15 @@ impl Key {
                 if !written.contains(&step) {
                     0
                 } else if *fifths >= 0 {
-                    1
+                    2
                 } else {
-                    -1
+                    -2
                 }
             }
             Self::Custom(accidentals) => accidentals
                 .iter()
                 .find(|(written, _)| *written == step)
-                .map_or(0, |(_, accidental)| accidental.alter()),
+                .map_or(0, |(_, accidental)| accidental.alter() * 2),
         }
     }
 
@@ -2319,17 +2319,19 @@ pub struct Transpose {
 }
 
 impl Transpose {
-    /// What `written` sounds at in a bar that transposes `by`.
+    /// What `written` sounds at in a bar that transposes `by`, in quarter
+    /// tones from MIDI key 0.
     ///
-    /// Answers a MIDI number rather than a spelled pitch: a sounding pitch has
+    /// Answers a count rather than a spelled pitch: a sounding pitch has
     /// no spelling of its own, and inventing one would be the model deciding
     /// how a reader of the concert score should write it.
-    pub fn sounding(by: Option<Self>, written: Pitch) -> i32 {
+    pub fn sounding_quarters(by: Option<Self>, written: Pitch) -> i32 {
         match by {
             Some(by) => {
-                written.midi_number() + i32::from(by.chromatic) + 12 * i32::from(by.octave_change)
+                let semitones = i32::from(by.chromatic) + 12 * i32::from(by.octave_change);
+                written.quarters() + 2 * semitones
             }
-            None => written.midi_number(),
+            None => written.quarters(),
         }
     }
 
@@ -4253,21 +4255,21 @@ mod tests {
     fn a_signature_alters_the_steps_it_writes_and_no_others() {
         // A note on the F line in G major sounds F sharp with nothing printed
         // beside it, which is what a click on that line has to be spelled as.
-        assert_eq!(Key::Fifths(1).alteration(Step::F), 1);
-        assert_eq!(Key::Fifths(1).alteration(Step::C), 0);
+        assert_eq!(Key::Fifths(1).alteration_quarters(Step::F), 2);
+        assert_eq!(Key::Fifths(1).alteration_quarters(Step::C), 0);
         // Two flats are B and E, in that order.
-        assert_eq!(Key::Fifths(-2).alteration(Step::B), -1);
-        assert_eq!(Key::Fifths(-2).alteration(Step::E), -1);
-        assert_eq!(Key::Fifths(-2).alteration(Step::A), 0);
-        assert_eq!(Key::C_MAJOR.alteration(Step::B), 0);
+        assert_eq!(Key::Fifths(-2).alteration_quarters(Step::B), -2);
+        assert_eq!(Key::Fifths(-2).alteration_quarters(Step::E), -2);
+        assert_eq!(Key::Fifths(-2).alteration_quarters(Step::A), 0);
+        assert_eq!(Key::C_MAJOR.alteration_quarters(Step::B), 0);
         // Past seven the signature has run out of steps to alter.
-        assert_eq!(Key::Fifths(7).alteration(Step::B), 1);
+        assert_eq!(Key::Fifths(7).alteration_quarters(Step::B), 2);
         assert_eq!(
-            Key::Custom(vec![(Step::D, Accidental::Flat)]).alteration(Step::D),
-            -1
+            Key::Custom(vec![(Step::D, Accidental::Flat)]).alteration_quarters(Step::D),
+            -2
         );
         assert_eq!(
-            Key::Custom(vec![(Step::D, Accidental::Flat)]).alteration(Step::E),
+            Key::Custom(vec![(Step::D, Accidental::Flat)]).alteration_quarters(Step::E),
             0
         );
     }
@@ -5137,8 +5139,8 @@ mod tests {
         let moved = written.transposed(by, &Key::C_MAJOR);
         assert_eq!(moved, Pitch::new(Step::G, 1, 4));
         assert_eq!(
-            Transpose::sounding(clarinet_part.transpose, moved),
-            Transpose::sounding(flute.transpose, written)
+            Transpose::sounding_quarters(clarinet_part.transpose, moved),
+            Transpose::sounding_quarters(flute.transpose, written)
         );
         // And back again.
         assert_eq!(
@@ -5190,8 +5192,8 @@ mod tests {
             ..Part::default()
         };
         assert_eq!(
-            Transpose::sounding(part.transpose, moved),
-            Transpose::sounding(None, written)
+            Transpose::sounding_quarters(part.transpose, moved),
+            Transpose::sounding_quarters(None, written)
         );
     }
 

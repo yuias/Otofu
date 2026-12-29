@@ -111,15 +111,29 @@ impl Pitch {
         self.octave as i32 * 7 + self.step.diatonic_index()
     }
 
-    /// MIDI note number, for playback and for interval arithmetic.
-    ///
-    /// A microtonal alteration has no MIDI number, so it rounds towards the
-    /// natural: a half-sharp C and a half-flat C both answer plain C.
-    pub fn midi_number(self) -> i32 {
+    /// Quarter tones from MIDI key 0.
+    pub fn quarters(self) -> i32 {
         const SEMITONES: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
-        (self.octave as i32 + 1) * 12
-            + SEMITONES[self.step.diatonic_index() as usize]
-            + (self.alter_quarters / 2) as i32
+        let natural =
+            (self.octave as i32 + 1) * 12 + SEMITONES[self.step.diatonic_index() as usize];
+        2 * natural + i32::from(self.alter_quarters)
+    }
+
+    /// MIDI note number of the semitone at or below the pitch: C a quarter
+    /// flat answers B. Rounding one way, rather than towards the natural,
+    /// leaves a quarter tone above that key wherever one is left over.
+    pub fn midi_number(self) -> i32 {
+        self.quarters().div_euclid(2)
+    }
+
+    /// Spells a count of quarter tones from MIDI key 0: as
+    /// [`Pitch::from_midi`] spells the semitone at or below it, a quarter tone
+    /// higher where the count is odd.
+    pub fn from_quarters(quarters: i32, in_key: &Key) -> Self {
+        let semitone = quarters.div_euclid(2).clamp(0, 127) as u8;
+        let mut pitch = Self::from_midi(semitone, in_key);
+        pitch.alter_quarters += quarters.rem_euclid(2) as i8;
+        pitch
     }
 
     /// Spells a MIDI note number the way it would be written under a key
@@ -169,22 +183,19 @@ impl Pitch {
     /// distance exact, quarter-tones included.
     ///
     /// Where that needs more than a double accidental, the note is spelled
-    /// again by [`Pitch::from_midi`] under `key`, as a pitch heard in that
-    /// key would be written. A quarter-tone is rounded to its semitone there.
+    /// again by [`Pitch::from_quarters`] under `key`, as a pitch heard in that
+    /// key would be written.
     pub fn transposed(self, by: Transpose, key: &Key) -> Self {
         let octaves = i32::from(by.octave_change);
         let position = self.diatonic_position() + i32::from(by.diatonic) + 7 * octaves;
         let step = Step::from_diatonic_index(position);
         let octave = position.div_euclid(7).clamp(i8::MIN.into(), i8::MAX.into()) as i8;
 
-        let natural = |pitch: Self| Self::altered(pitch.step, 0, pitch.octave).midi_number();
-        let quarters = 2 * natural(self)
-            + i32::from(self.alter_quarters)
-            + 2 * (i32::from(by.chromatic) + 12 * octaves);
-        let alter = quarters - 2 * natural(Self::new(step, 0, octave));
+        let quarters = self.quarters() + 2 * (i32::from(by.chromatic) + 12 * octaves);
+        let alter = quarters - Self::new(step, 0, octave).quarters();
         match i8::try_from(alter) {
             Ok(alter) if alter.abs() <= 4 => Self::altered(step, alter, octave),
-            _ => Self::from_midi(quarters.div_euclid(2).clamp(0, 127) as u8, key),
+            _ => Self::from_quarters(quarters, key),
         }
     }
 }
@@ -255,12 +266,158 @@ mod tests {
     }
 
     #[test]
-    fn a_microtone_survives_and_sounds_as_its_natural() {
+    fn quarter_flat_is_above_the_semitone_below() {
         let half_sharp = Pitch::altered(Step::C, 1, 4);
         let half_flat = Pitch::altered(Step::C, -1, 4);
-        assert_ne!(half_sharp, half_flat);
+        assert_eq!(half_sharp.quarters(), 121);
         assert_eq!(half_sharp.midi_number(), 60);
-        assert_eq!(half_flat.midi_number(), 60);
+        assert_eq!(half_flat.quarters(), 119);
+        assert_eq!(half_flat.midi_number(), 59);
+        assert_eq!(
+            Pitch::from_quarters(119, &Key::C_MAJOR),
+            Pitch::altered(Step::B, 1, 3)
+        );
+    }
+
+    #[test]
+    fn quarter_tone_past_a_double_sharp_is_respelled_in_tune() {
+        let major_second_up = Transpose {
+            chromatic: 2,
+            diatonic: 1,
+            octave_change: 0,
+        };
+        // F would need five quarters.
+        assert_eq!(
+            Pitch::altered(Step::E, 3, 4).transposed(major_second_up, &Key::C_MAJOR),
+            Pitch::altered(Step::G, 1, 4)
+        );
+    }
+
+    #[test]
+    fn quarter_tone_keeps_its_sound_through_every_interval() {
+        for key in [Key::C_MAJOR, Key::Fifths(-3)] {
+            for step in (0..7).map(Step::from_diatonic_index) {
+                for alter in -4..=4 {
+                    let pitch = Pitch::altered(step, alter, 4);
+                    for diatonic in -7..=7 {
+                        for chromatic in -12..=12 {
+                            let by = Transpose {
+                                chromatic,
+                                diatonic,
+                                octave_change: 0,
+                            };
+                            let to = pitch.transposed(by, &key);
+                            assert_eq!(
+                                to.quarters(),
+                                pitch.quarters() + 2 * i32::from(chromatic),
+                                "{pitch:?} by {by:?}"
+                            );
+                            assert!(to.alter_quarters.abs() <= 4, "{pitch:?} by {by:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The oracle is the arithmetic in semitones: a sum that halves the
+    /// alteration, and a respelling by key number.
+    #[test]
+    fn counting_quarters_leaves_whole_semitones_as_they_were() {
+        fn semitones(pitch: Pitch) -> i32 {
+            const SEMITONES: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
+            (i32::from(pitch.octave) + 1) * 12
+                + SEMITONES[pitch.step.diatonic_index() as usize]
+                + i32::from(pitch.alter_quarters / 2)
+        }
+        fn transposed(pitch: Pitch, by: Transpose, key: &Key) -> Pitch {
+            let octaves = i32::from(by.octave_change);
+            let position = pitch.diatonic_position() + i32::from(by.diatonic) + 7 * octaves;
+            let step = Step::from_diatonic_index(position);
+            let octave = position.div_euclid(7) as i8;
+            let sound = semitones(pitch) + i32::from(by.chromatic) + 12 * octaves;
+            match sound - semitones(Pitch::new(step, 0, octave)) {
+                alter @ -2..=2 => Pitch::new(step, alter as i8, octave),
+                _ => Pitch::from_midi(sound.clamp(0, 127) as u8, key),
+            }
+        }
+        let steps = || (0..7).map(Step::from_diatonic_index);
+
+        for octave in i8::MIN..=i8::MAX {
+            for step in steps() {
+                for alter in -2..=2 {
+                    let pitch = Pitch::new(step, alter, octave);
+                    assert_eq!(pitch.midi_number(), semitones(pitch), "{pitch:?}");
+                    assert_eq!(pitch.quarters(), 2 * semitones(pitch), "{pitch:?}");
+                    let by = Transpose {
+                        chromatic: -2,
+                        diatonic: -1,
+                        octave_change: 0,
+                    };
+                    for by in [None, Some(by)] {
+                        let shift = by.map_or(0, |by| i32::from(by.chromatic));
+                        assert_eq!(
+                            Transpose::sounding_quarters(by, pitch),
+                            2 * (semitones(pitch) + shift),
+                            "{pitch:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        for fifths in -7..=7 {
+            let key = Key::Fifths(fifths);
+            for midi in 0..=127 {
+                assert_eq!(
+                    Pitch::from_quarters(2 * i32::from(midi), &key),
+                    Pitch::from_midi(midi, &key)
+                );
+            }
+            // A step's place on the line of fifths says when a key reaches it.
+            for (step, place) in steps().zip([0, 2, 4, -1, 1, 3, 5]) {
+                let semitones = (fifths - place + 5).div_euclid(7);
+                assert_eq!(key.alteration_quarters(step), 2 * semitones, "{fifths}");
+            }
+        }
+        for (sign, semitones) in [
+            (Accidental::DoubleFlat, -2),
+            (Accidental::Flat, -1),
+            (Accidental::Natural, 0),
+            (Accidental::Sharp, 1),
+            (Accidental::DoubleSharp, 2),
+        ] {
+            let key = Key::Custom(vec![(Step::D, sign)]);
+            assert_eq!(key.alteration_quarters(Step::D), 2 * semitones);
+            assert_eq!(key.alteration_quarters(Step::E), 0);
+        }
+
+        // Past both ends of the key numbers too, where a respelling is clamped.
+        for key in [Key::C_MAJOR, Key::Fifths(-3)] {
+            for octave in -3..=11 {
+                for step in steps() {
+                    for alter in -2..=2 {
+                        let pitch = Pitch::new(step, alter, octave);
+                        for diatonic in -7..=7 {
+                            for chromatic in -12..=12 {
+                                for octave_change in -1..=1 {
+                                    let by = Transpose {
+                                        chromatic,
+                                        diatonic,
+                                        octave_change,
+                                    };
+                                    assert_eq!(
+                                        pitch.transposed(by, &key),
+                                        transposed(pitch, by, &key),
+                                        "{pitch:?} by {by:?}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

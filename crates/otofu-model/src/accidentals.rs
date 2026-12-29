@@ -149,9 +149,7 @@ pub fn read_bar_signs(
         } else if pitch.alter_quarters % 2 == 0 {
             Accidental::from_alter(pitch.alter_quarters / 2)
         } else {
-            // A microtonal alteration has no accidental glyph to
-            // draw, the same way `Pitch::midi_number` rounds one
-            // toward its natural.
+            // No accidental spells a quarter tone, so none is printed.
             None
         };
         visit(note, sign, in_force);
@@ -232,7 +230,7 @@ pub fn read_bar_through(
             let in_force = forced
                 .get(&position)
                 .copied()
-                .unwrap_or_else(|| key.alteration(pitch.step) * 2);
+                .unwrap_or_else(|| key.alteration_quarters(pitch.step));
             visit(note, staff, in_force);
             if let Some(pitch) = note.pitch()
                 && !tied_continuations.contains(&note.id)

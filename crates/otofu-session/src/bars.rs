@@ -648,7 +648,7 @@ pub(super) fn cut_ties(
                 .find(|note| note.id == tie.to)
                 .filter(|note| note.accidental.is_none())
                 .and_then(|note| note.pitch())
-                .filter(|pitch| pitch.alter_quarters != key.alteration(pitch.step) * 2)
+                .filter(|pitch| pitch.alter_quarters != key.alteration_quarters(pitch.step))
                 // A microtone has no accidental to print.
                 .filter(|pitch| pitch.alter_quarters % 2 == 0)
                 .and_then(|pitch| Accidental::from_alter(pitch.alter_quarters / 2));

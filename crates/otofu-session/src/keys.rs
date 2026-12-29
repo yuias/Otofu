@@ -1085,19 +1085,24 @@ fn keyed_pitch(transpose: Option<Transpose>, signature: &Key, key: u8) -> Option
     const NATURALS: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
     // A transposition moves every pitch alike, so any one says by how much.
     let middle = Pitch::new(Step::C, 0, 4);
-    let written = i32::from(key) - (Transpose::sounding(transpose, middle) - middle.midi_number());
+    let shift = Transpose::sounding_quarters(transpose, middle) - middle.quarters();
+    let written = i32::from(key) - shift / 2;
     if !(0..=127).contains(&written) {
         return None;
     }
     let spelled = |alter: &dyn Fn(Step) -> i8| {
         (0..7).map(Step::from_diatonic_index).find_map(|step| {
-            let semitones = alter(step);
-            let from_c = written - NATURALS[step.diatonic_index() as usize] - i32::from(semitones);
-            (from_c % 12 == 0).then(|| Pitch::new(step, semitones, (from_c / 12 - 1) as i8))
+            let quarters = alter(step);
+            let from_c =
+                written - NATURALS[step.diatonic_index() as usize] - i32::from(quarters / 2);
+            // A key struck is a whole semitone, which a step altered by a
+            // quarter tone cannot name.
+            (quarters % 2 == 0 && from_c % 12 == 0)
+                .then(|| Pitch::altered(step, quarters, (from_c / 12 - 1) as i8))
         })
     };
 
-    spelled(&|step| signature.alteration(step))
+    spelled(&|step| signature.alteration_quarters(step))
         .or_else(|| spelled(&|_| 0))
         .or_else(|| {
             // The names are taken from the twelve places on the line of fifths
@@ -1107,8 +1112,8 @@ fn keyed_pitch(transpose: Option<Transpose>, signature: &Key, key: u8) -> Option
             // past the top.
             let sharp = written % 12 * 7 % 12;
             let top = i32::from(signature.fifths().unwrap_or(0)) + 8;
-            let semitones = if sharp <= top { 1 } else { -1 };
-            spelled(&|_| semitones)
+            let quarters = if sharp <= top { 2 } else { -2 };
+            spelled(&|_| quarters)
         })
 }
 

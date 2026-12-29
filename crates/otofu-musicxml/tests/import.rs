@@ -2521,11 +2521,11 @@ fn reads_what_a_transposing_part_sounds() {
     let written = pitched(&chord(&clarinet.staves[0].measures[0].voices[0].events[0]).notes[0]);
     assert_eq!(written, Pitch::new(Step::C, 0, 4));
     assert_eq!(
-        Transpose::sounding(clarinet.transpose, written),
+        Transpose::sounding_quarters(clarinet.transpose, written).div_euclid(2),
         written.midi_number() - 2
     );
     assert_eq!(
-        Transpose::sounding(cello.transpose, written),
+        Transpose::sounding_quarters(cello.transpose, written).div_euclid(2),
         written.midi_number()
     );
 }
@@ -5633,7 +5633,7 @@ fn switch_is_read_from_an_instrument_change() {
 
     let sounding = |part: &Part, at: usize| {
         let note = &chord(&part.staves[0].measures[at].voices[0].events[0]).notes[0];
-        Transpose::sounding(part.transpose_at(at), pitched(note))
+        Transpose::sounding_quarters(part.transpose_at(at), pitched(note)).div_euclid(2)
     };
     // G4, E5, C5 written, then G4 (B flat), G4 (A), A4 (B flat).
     assert_eq!([0, 1, 3].map(|at| sounding(flute, at)), [67, 88, 72]);

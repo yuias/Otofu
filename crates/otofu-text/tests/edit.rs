@@ -1415,7 +1415,7 @@ fn heard(document: &Document, part: usize) -> Vec<i32> {
                 Event::Rest(_) => None,
             })
         })
-        .map(|(by, pitch)| otofu_model::Transpose::sounding(by, pitch))
+        .map(|(by, pitch)| otofu_model::Transpose::sounding_quarters(by, pitch).div_euclid(2))
         .collect()
 }
 

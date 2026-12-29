@@ -595,7 +595,7 @@ fn pitches(score: &Score, part: usize, staff: usize) -> Vec<Pitch> {
 fn sounding(score: &Score, part: usize) -> Vec<i32> {
     (0..score.parts[part].staves.len())
         .flat_map(|staff| pitches(score, part, staff))
-        .map(|pitch| Transpose::sounding(score.parts[part].transpose, pitch))
+        .map(|pitch| Transpose::sounding_quarters(score.parts[part].transpose, pitch).div_euclid(2))
         .collect()
 }
 
@@ -1854,7 +1854,9 @@ fn heard(score: &Score, part: usize) -> Vec<Vec<i32>> {
                 })
                 .flat_map(|chord| &chord.notes)
                 .filter_map(|note| note.pitch())
-                .map(|pitch| Transpose::sounding(held.transpose_at(bar), pitch))
+                .map(|pitch| {
+                    Transpose::sounding_quarters(held.transpose_at(bar), pitch).div_euclid(2)
+                })
                 .collect()
         })
         .collect()
@@ -2745,6 +2747,30 @@ fn change_cuts_a_tie_the_octaves_split() {
         let done = played_edit(&mut session, &edit);
         assert_eq!(done.octaves == 0, kept == 1, "{instrument:?}");
         assert_eq!(session.score().parts[0].spanners.len(), kept);
+    }
+}
+
+#[test]
+fn quarter_tie_is_not_one_pitch_with_its_semitone() {
+    // The flute's D, tied over to the piccolo's D a quarter tone higher, which
+    // the file wrote an octave lower. Only the flute's side moves for a tuba.
+    for (from, kept) in [(0, 1), (1, 0)] {
+        let mut before = switched_flute(Instrument::Piccolo, [(Step::D, 5), (Step::D, 5)]);
+        chord_at(&mut before, 0, 0, 1).notes[0].placement =
+            NotePlacement::Pitched(Pitch::altered(Step::D, from, 6));
+        chord_at(&mut before, 0, 0, 2).notes[0].placement =
+            NotePlacement::Pitched(Pitch::altered(Step::D, 1, 5));
+        tie(&mut before, 1);
+        let mut session = opened(before, font_or_skip!());
+        let part = part_id(&session, 0);
+        let edit = PartEdit::Change {
+            part,
+            instrument: Instrument::Tuba,
+        };
+        assert!(played_edit(&mut session, &edit).octaves < 0);
+        // A tie the change splits is taken off; one that already joined two
+        // pitches is not the change's to take.
+        assert_eq!(session.score().parts[0].spanners.len(), kept, "from {from}");
     }
 }
 

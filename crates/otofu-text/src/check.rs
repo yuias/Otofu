@@ -960,12 +960,8 @@ fn note_name(placement: NotePlacement) -> String {
 /// What a note sounds, so that G sharp tied to A flat is one note. A drum is
 /// told by where it stands.
 pub(crate) fn same_sound(one: NotePlacement, other: NotePlacement) -> bool {
-    let quarters = |pitch: Pitch| {
-        let natural = Pitch::altered(pitch.step, 0, pitch.octave);
-        2 * natural.midi_number() + i32::from(pitch.alter_quarters)
-    };
     match (one.pitch(), other.pitch()) {
-        (Some(one), Some(other)) => quarters(one) == quarters(other),
+        (Some(one), Some(other)) => one.quarters() == other.quarters(),
         _ => match (one, other) {
             (
                 NotePlacement::Unpitched {
@@ -1130,7 +1126,8 @@ fn ranges(score: &Score, notes: &HashMap<Id, NoteAt>, findings: &mut Vec<Finding
                             if !note.visible || note.head != NoteheadShape::Normal {
                                 continue;
                             }
-                            let midi = Transpose::sounding(transpose, written);
+                            let midi =
+                                Transpose::sounding_quarters(transpose, written).div_euclid(2);
                             let stated = transposed || clef.octave_change != 0;
                             let Some((_, range)) = range else {
                                 continue;

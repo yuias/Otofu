@@ -1191,7 +1191,7 @@ fn pressing_in_a_transposing_part_writes_what_sounds_the_key() {
         assert_eq!(Some(written[0]), middle_c);
         let sounded: Vec<i32> = written
             .iter()
-            .map(|&pitch| Transpose::sounding(part.transpose, pitch))
+            .map(|&pitch| Transpose::sounding_quarters(part.transpose, pitch).div_euclid(2))
             .collect();
         assert_eq!(sounded, (60..72).collect::<Vec<i32>>(), "{transpose:?}");
     }

@@ -1422,8 +1422,8 @@ fn paste_between_transposing_parts_keeps_the_sound() {
                 match (then.pitch(), now.pitch()) {
                     (Some(then), Some(now)) => {
                         assert_eq!(
-                            Transpose::sounding(target.transpose, now),
-                            Transpose::sounding(source.transpose, then)
+                            Transpose::sounding_quarters(target.transpose, now),
+                            Transpose::sounding_quarters(source.transpose, then)
                         );
                         // Octave-only: the spelling stays and the octave moves.
                         if part == 2 {
@@ -1610,7 +1610,7 @@ fn sounding(score: &Score) -> Vec<Vec<i32>> {
             notes_in(measure)
                 .iter()
                 .filter_map(|note| note.pitch())
-                .map(|pitch| Transpose::sounding(transpose, pitch))
+                .map(|pitch| Transpose::sounding_quarters(transpose, pitch))
                 .collect()
         })
         .collect()

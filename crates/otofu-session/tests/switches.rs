@@ -176,7 +176,10 @@ fn heard(score: &Score) -> BTreeMap<Id, i32> {
                     .flat_map(notes)
                 {
                     if let Some(pitch) = note.pitch() {
-                        heard.insert(note.id, Transpose::sounding(transpose, pitch));
+                        heard.insert(
+                            note.id,
+                            Transpose::sounding_quarters(transpose, pitch).div_euclid(2),
+                        );
                     }
                 }
             }
