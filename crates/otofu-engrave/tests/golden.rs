@@ -18846,6 +18846,32 @@ fn slide_of_one_voice_clears_the_other() {
     assert_slides_are_clear(&layout, &metrics);
 }
 
+#[test]
+fn slide_has_room_beyond_the_graces_of_the_other_voice() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    // At the start of a bar there is nothing to give way: the plop would stand
+    // on the time signature or the barline.
+    let graced = || {
+        vec![with(
+            slid(NoteValue::Whole, &[(Step::E, 0, 5)], &[]),
+            |chord| {
+                let grace = |step| Grace::single(Pitch::new(step, 0, 5), NoteValue::Eighth);
+                chord.graces = vec![grace(Step::C), grace(Step::D)];
+            },
+        )]
+    };
+    let mut score = slide_bars(vec![graced(), graced()]);
+    for measure in &mut score.parts[0].staves[0].measures {
+        let mut lower = Voice::new(2);
+        lower.events = vec![slid(NoteValue::Whole, &[(Step::A, 0, 4)], &[PLOP])];
+        measure.voices.push(lower);
+    }
+    score.assign_ids();
+    let layout = slide_layout(&score, &font);
+    assert_eq!(assert_slides_are_clear(&layout, &metrics), 2);
+}
+
 /// The ends of the slurs of the first staff, each against the middle of the
 /// notehead it belongs to, which is what spacing moves it with.
 fn slur_ends_by_their_notes(layout: &Layout, score: &Score, metrics: &Metrics) -> Vec<(f32, f32)> {

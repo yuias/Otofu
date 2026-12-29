@@ -6613,6 +6613,7 @@ fn slide_room_past_voices(
                     let reach = accidentals.lead(other_index, event_index)
                         + accidentals.inset(other_index, event_index)
                         + arpeggio
+                        + graces_width(metrics, other)
                         + voice_reach(metrics, other, shift);
                     lead = lead.max(reach + slide_lead(metrics, chord));
                 }
