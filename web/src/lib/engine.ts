@@ -181,6 +181,12 @@ export function instrumentTable(): InstrumentRow[] {
   return (rows ??= JSON.parse(instrumentTableBinding()));
 }
 
+/// The name of an instrument in the language of the interface, `locale`
+/// being the column of `names`.
+export function instrumentName(instrument: Instrument, locale: number): string {
+  return instrumentTable().find((each) => each.instrument === instrument)!.names[locale];
+}
+
 /// What a search field finds, and the one to have chosen already, where
 /// `language` is that of the interface.
 export function searchInstruments(

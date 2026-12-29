@@ -3,7 +3,7 @@
   import { Popover } from 'bits-ui';
   import { m } from '../paraglide/messages.js';
   import { getLocale } from '../paraglide/runtime.js';
-  import { instrumentTable } from '../lib/engine';
+  import { instrumentName } from '../lib/engine';
   import type { Instrument, PartEdit, PartRow } from '../lib/commands';
   import Icon from './Icon.svelte';
   import InstrumentList from './InstrumentList.svelte';
@@ -38,7 +38,8 @@
   let list: HTMLElement;
   let addButton: HTMLButtonElement;
   let adding = $state(false);
-  /// The part whose list of instruments is open.
+  /// The row whose list of instruments is open: a part, or the measure of one
+  /// of its changes.
   let changing: number | null = $state(null);
   /// A press on a grip: the part, where the press was, and where the line that
   /// shows the drop stands, between the rows `gap - 1` and `gap`. Beside the
@@ -51,11 +52,6 @@
 
   function label(row: PartRow, at: number): string {
     return row.label || m.view_part_unnamed({ number: at + 1 });
-  }
-
-  function instrumentName(instrument: Instrument | null): string {
-    const row = instrumentTable().find((each) => each.instrument === instrument);
-    return row ? row.names[locale] : m.parts_none();
   }
 
   function move(at: number, by: -1 | 1) {
@@ -169,12 +165,23 @@
     }
   }
 
+  // A row can go while its list is open, as by Undo from the list. Forgotten,
+  // or the list would open again with the row that a Redo brings back.
+  $effect(() => {
+    if (changing === null) return;
+    const there = rows.some(
+      (row) => row.id === changing || row.switches.some((change) => change.measure === changing),
+    );
+    if (!there) changing = null;
+  });
+
   // A control that goes, or is switched off, takes the focus with it, and the
   // next key would go to the page.
   let held = false;
   $effect.pre(() => {
     void rows;
-    held = panel?.contains(document.activeElement) ?? false;
+    // A row's list is portalled out of the panel.
+    held = !!document.activeElement?.closest('[data-parts]');
   });
   $effect(() => {
     void rows;
@@ -187,16 +194,68 @@
     });
   });
 
+  /// The part that a press on one of its changes is about to select. Its row
+  /// is not scrolled to then: what was pressed would move from under the
+  /// pointer.
+  let pressedChange: number | null = null;
+
+  /// A press or the focus anywhere in a part's rows.
+  function touch(event: Event, part: number) {
+    if (part !== selected && (event.target as Element).closest('.change')) pressedChange = part;
+    onselect(part);
+  }
+
   // The part just added, moved or picked on the page may be out of sight. Only
   // then: the rows stay where they were scrolled to for any other change.
   $effect(() => {
     const id = selected;
     if (chosen < 0) return;
+    const pressed = pressedChange === id;
+    pressedChange = null;
+    if (pressed) return;
     void tick().then(() => {
-      list?.querySelector(`li[data-part="${id}"]`)?.scrollIntoView({ block: 'nearest' });
+      list?.querySelector(`li[data-part="${id}"] .row`)?.scrollIntoView({ block: 'nearest' });
     });
   });
 </script>
+
+<!-- The instrument of the row `key`, a part or one of its changes. -->
+{#snippet instrumentSelect(
+  key: number,
+  current: Instrument | null,
+  named: string,
+  forBars: boolean,
+  onchoose: (instrument: Instrument) => void,
+)}
+  <Popover.Root bind:open={() => changing === key, (open) => (changing = open ? key : null)}>
+    <Popover.Trigger class="part-instrument" aria-label={m.parts_instrument({ part: named })}>
+      <span>{current ? instrumentName(current, locale) : m.parts_none()}</span>
+      <Icon name="down" size={14} />
+    </Popover.Trigger>
+    <Popover.Portal>
+      <Popover.Content
+        class="menu instrument-menu"
+        align="end"
+        sideOffset={6}
+        data-parts
+        onEscapeKeydown={(event) => {
+          // The Escape that gives up a word of an input method is its own.
+          if (event.isComposing || event.keyCode === 229) event.preventDefault();
+        }}
+      >
+        <InstrumentList
+          menu
+          {forBars}
+          {current}
+          onchoose={(instrument) => {
+            changing = null;
+            onchoose(instrument);
+          }}
+        />
+      </Popover.Content>
+    </Popover.Portal>
+  </Popover.Root>
+{/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <aside
@@ -217,76 +276,80 @@
         class:selected={row.id === selected}
         class:dragged={drag?.moved && drag.part === row.id}
         aria-current={row.id === selected ? 'true' : undefined}
-        onpointerdown={() => onselect(row.id)}
-        onfocusin={() => onselect(row.id)}
+        onpointerdown={(event) => touch(event, row.id)}
+        onfocusin={(event) => touch(event, row.id)}
       >
-        <button
-          type="button"
-          class="grip"
-          aria-label={named}
-          onpointerdown={(event) => grab(event, row.id)}
-          onpointermove={dragged}
-          onpointerup={drop}
-          onpointercancel={() => (drag = null)}
-          onkeydown={(event) => gripKey(event, at)}
-        >
-          <Icon name="grip" size={14} />
-        </button>
-        {#each [false, true] as short (short)}
-          {@const text = (short ? row.short : row.name) ?? ''}
-          <input
-            type="text"
-            class:short
-            value={text}
-            title={text}
-            data-shown={text}
-            aria-label={short ? m.parts_short({ part: named }) : m.parts_name({ part: named })}
-            spellcheck="false"
-            autocomplete="off"
-            oninput={(event) => (event.currentTarget.dataset.typed = '')}
-            onchange={(event) => {
-              delete event.currentTarget.dataset.typed;
-              onrename(row.id, short, event.currentTarget.value);
-            }}
-            onkeydown={(event) => {
-              if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
-              if (!event.repeat) enterSame(event.currentTarget, row.id, short);
-            }}
-            onblur={(event) => {
-              const field = event.currentTarget;
-              if (field.dataset.typed !== undefined) enterSame(field, row.id, short);
-            }}
-          />
+        <div class="row">
+          <button
+            type="button"
+            class="grip"
+            aria-label={named}
+            onpointerdown={(event) => grab(event, row.id)}
+            onpointermove={dragged}
+            onpointerup={drop}
+            onpointercancel={() => (drag = null)}
+            onkeydown={(event) => gripKey(event, at)}
+          >
+            <Icon name="grip" size={14} />
+          </button>
+          {#each [false, true] as short (short)}
+            {@const text = (short ? row.short : row.name) ?? ''}
+            <input
+              type="text"
+              class:short
+              value={text}
+              title={text}
+              data-shown={text}
+              aria-label={short ? m.parts_short({ part: named }) : m.parts_name({ part: named })}
+              spellcheck="false"
+              autocomplete="off"
+              oninput={(event) => (event.currentTarget.dataset.typed = '')}
+              onchange={(event) => {
+                delete event.currentTarget.dataset.typed;
+                onrename(row.id, short, event.currentTarget.value);
+              }}
+              onkeydown={(event) => {
+                if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+                if (!event.repeat) enterSame(event.currentTarget, row.id, short);
+              }}
+              onblur={(event) => {
+                const field = event.currentTarget;
+                if (field.dataset.typed !== undefined) enterSame(field, row.id, short);
+              }}
+            />
+          {/each}
+          {@render instrumentSelect(row.id, row.instrument, named, false, (instrument) =>
+            onedit({ Change: { part: row.id, instrument } }),
+          )}
+          <button
+            type="button"
+            class="remove"
+            aria-label={m.parts_remove({ part: named })}
+            disabled={rows.length === 1}
+            onclick={() => onedit({ Remove: { part: row.id } })}
+          >
+            <Icon name="close" size={14} />
+          </button>
+        </div>
+        {#each row.switches as change (change.measure)}
+          {@const from = m.parts_from({ number: change.number })}
+          {@const changed = `${named}, ${from}`}
+          <!-- No grip and no names: a change goes where its part goes. -->
+          <div class="change" data-measure={change.measure}>
+            <span class="from">{from}</span>
+            {@render instrumentSelect(change.measure, change.instrument, changed, true, (instrument) =>
+              onedit({ PlaySwitch: { part: row.id, measure: change.measure, instrument } }),
+            )}
+            <button
+              type="button"
+              class="remove"
+              aria-label={m.parts_remove({ part: changed })}
+              onclick={() => onedit({ DropSwitch: { part: row.id, measure: change.measure } })}
+            >
+              <Icon name="close" size={14} />
+            </button>
+          </div>
         {/each}
-        <Popover.Root
-          bind:open={() => changing === row.id, (open) => (changing = open ? row.id : null)}
-        >
-          <Popover.Trigger class="part-instrument" aria-label={m.parts_instrument({ part: named })}>
-            <span>{instrumentName(row.instrument)}</span>
-            <Icon name="down" size={14} />
-          </Popover.Trigger>
-          <Popover.Portal>
-            <Popover.Content class="menu instrument-menu" align="end" sideOffset={6} data-parts>
-              <InstrumentList
-                menu
-                current={row.instrument}
-                onchoose={(instrument) => {
-                  changing = null;
-                  onedit({ Change: { part: row.id, instrument } });
-                }}
-              />
-            </Popover.Content>
-          </Popover.Portal>
-        </Popover.Root>
-        <button
-          type="button"
-          class="remove"
-          aria-label={m.parts_remove({ part: named })}
-          disabled={rows.length === 1}
-          onclick={() => onedit({ Remove: { part: row.id } })}
-        >
-          <Icon name="close" size={14} />
-        </button>
       </li>
     {/each}
     {#if drag?.moved && drag.gap !== null}
@@ -392,7 +455,8 @@
     font-weight: 600;
   }
 
-  /* The line of a drop is placed within it. */
+  /* The line of a drop is placed within it. It runs on into the panel's
+     padding, where a scrollbar drawn over it does not cover the crosses. */
   .rows {
     position: relative;
     display: flex;
@@ -401,8 +465,8 @@
     gap: var(--space-1);
     min-height: 0;
     overflow-y: auto;
-    margin: 0;
-    padding: 0;
+    margin: 0 -10px 0 0;
+    padding: 0 10px 0 0;
     list-style: none;
   }
 
@@ -414,8 +478,15 @@
   }
 
   li[data-part] {
-    display: grid;
+    display: flex;
     flex: none;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .row,
+  .change {
+    display: grid;
     grid-template-columns: 18px minmax(0, 38fr) minmax(0, 18fr) minmax(0, 44fr) 30px;
     align-items: center;
     gap: var(--space-3);
@@ -423,18 +494,28 @@
     border-radius: var(--radius-lg);
   }
 
-  li.selected {
+  /* Under the two names, in line with the text of the first. */
+  .from {
+    grid-column: 2 / 4;
+    overflow: hidden;
+    padding-left: var(--space-4);
+    color: var(--muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  li.selected .row {
     background: var(--accent-soft);
   }
 
-  li.dragged {
+  li.dragged .row {
     background: var(--item-hover);
   }
 
   .line {
     position: absolute;
     left: 0;
-    right: 0;
+    right: 10px;
     height: 2px;
     margin-top: -1px;
     border-radius: 1px;

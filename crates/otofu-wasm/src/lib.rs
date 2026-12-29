@@ -1952,7 +1952,7 @@ fn refused(error: impl std::fmt::Display) -> JsError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otofu_session::{Changed, HeldBars, PartRefusal, PartRow, PartsDone};
+    use otofu_session::{BarAt, Changed, HeldBars, PartRefusal, PartRow, PartsDone, SwitchRow};
 
     /// `drawnAt`'s answer is read by the front end by these names.
     #[test]
@@ -2101,6 +2101,84 @@ mod tests {
         assert_eq!(
             placed(r#"["Violin","Cello"]"#, "Viola").ok().flatten(),
             Some(1)
+        );
+    }
+
+    /// The page menu and the rows of changes send these edits, and the panel
+    /// reads the changes and the message of the octaves by these names.
+    #[test]
+    fn a_switch_crosses_by_name() {
+        let read = |json: &str| serde_json::from_str::<PartEdit>(json).expect("an edit is read");
+        let id = |number: u64| serde_json::from_str::<Id>(&number.to_string()).expect("an id");
+        let bar = |measure| BarAt {
+            part: 0,
+            staff: 0,
+            measure,
+        };
+        assert_eq!(
+            read(
+                r#"{"PlayBars":{"bars":{"from":{"part":0,"staff":0,"measure":1},"to":{"part":0,"staff":0,"measure":2},"stack":false},"instrument":"ClarinetBFlat"}}"#
+            ),
+            PartEdit::PlayBars {
+                bars: BarRange {
+                    from: bar(1),
+                    to: bar(2),
+                    stack: false
+                },
+                instrument: Instrument::ClarinetBFlat
+            }
+        );
+        assert_eq!(
+            read(r#"{"PlaySwitch":{"part":5,"measure":9,"instrument":"AltoSax"}}"#),
+            PartEdit::PlaySwitch {
+                part: id(5),
+                measure: id(9),
+                instrument: Instrument::AltoSax
+            }
+        );
+        assert_eq!(
+            read(r#"{"DropSwitch":{"part":5,"measure":9}}"#),
+            PartEdit::DropSwitch {
+                part: id(5),
+                measure: id(9)
+            }
+        );
+
+        let row = PartRow {
+            id: id(5),
+            label: "Flute".to_owned(),
+            name: None,
+            short: None,
+            instrument: Some(Instrument::Flute),
+            switches: vec![SwitchRow {
+                measure: id(9),
+                number: 2,
+                instrument: Some(Instrument::Piccolo),
+            }],
+        };
+        assert_eq!(
+            written(row).ok().as_deref(),
+            Some(
+                r#"{"id":5,"label":"Flute","name":null,"short":null,"instrument":"Flute","switches":[{"measure":9,"number":2,"instrument":"Piccolo"}]}"#
+            )
+        );
+        let done = PartsDone {
+            changed: Changed {
+                pages: 1,
+                redraw: vec![],
+                added: vec![],
+                parts: true,
+            },
+            part: Some(id(5)),
+            octaves: 1,
+            instrument: Some(Instrument::Piccolo),
+            parted: false,
+            homeless: vec![],
+        };
+        assert!(
+            written(done)
+                .ok()
+                .is_some_and(|done| done.contains(r#""octaves":1,"instrument":"Piccolo""#))
         );
     }
 

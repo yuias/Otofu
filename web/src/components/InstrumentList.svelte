@@ -7,6 +7,7 @@
 
   let {
     menu = false,
+    forBars = false,
     current = null,
     autofocus = true,
     onchoose,
@@ -14,6 +15,8 @@
     /// Whether this is a menu, where one click chooses. Else it stays open for
     /// the next, and takes a double click or Enter.
     menu?: boolean;
+    /// Whether only what bars of a part can be given to is listed.
+    forBars?: boolean;
     /// The instrument a menu opens on.
     current?: Instrument | null;
     /// Whether the search field takes the focus as the list is shown.
@@ -29,7 +32,18 @@
   let marked: Instrument | null = $state(untrack(() => current));
   let search: HTMLInputElement;
 
-  const found = $derived(new Set(searchInstruments(text, language).found));
+  /// Drums, and the plain staves, which are only a choice of a new one. The
+  /// engine refuses these for bars, and the table it hands over does not say
+  /// which they are.
+  const NOT_FOR_BARS: Instrument[] = ['Percussion', 'DrumSet', 'TrebleStaff', 'BassStaff'];
+
+  const found = $derived(
+    new Set(
+      searchInstruments(text, language).found.filter(
+        (instrument) => !forBars || !NOT_FOR_BARS.includes(instrument),
+      ),
+    ),
+  );
   /// The families with something found, each with those of its instruments.
   const families = $derived.by(() => {
     const groups: { name: string; rows: InstrumentRow[] }[] = [];
@@ -57,8 +71,12 @@
   });
 
   function typed() {
-    const answer = searchInstruments(text, language);
-    marked = answer.best ?? (menu ? current : null);
+    const { best } = searchInstruments(text, language);
+    // The best of all may be one this list leaves out.
+    marked =
+      best && !found.has(best)
+        ? (families[0]?.rows[0].instrument ?? null)
+        : (best ?? (menu ? current : null));
     // Once the list shows what the text finds.
     requestAnimationFrame(() => show(marked));
   }

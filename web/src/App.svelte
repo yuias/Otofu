@@ -2,7 +2,9 @@
   import { flushSync, onMount, tick } from 'svelte';
   import { ContextMenu, Tooltip } from 'bits-ui';
   import { m } from './paraglide/messages.js';
+  import { getLocale } from './paraglide/runtime.js';
   import FileInfoDialog from './components/FileInfoDialog.svelte';
+  import InstrumentDialog from './components/InstrumentDialog.svelte';
   import InstrumentPanel from './components/InstrumentPanel.svelte';
   import LayoutDialog from './components/LayoutDialog.svelte';
   import MidiImportDialog from './components/MidiImportDialog.svelte';
@@ -36,6 +38,7 @@
     importFile,
     importMidi,
     chordNamePaste,
+    instrumentName,
     lyricPaste,
     midiSummary,
     open,
@@ -90,6 +93,7 @@
     type Graced,
     type Gracing,
     type Held,
+    type Instrument,
     type Leave,
     type LengthKey,
     type LengthRefusal,
@@ -557,6 +561,10 @@
   /// What `TimeSignatureDialog` was opened on: the held range, and the metre
   /// in force at its first bar.
   let timeAsked: { range: string; time: TimeSignature } | null = $state(null);
+  let instrumentOpen = $state(false);
+  /// What `InstrumentDialog` was opened on: the held range, and what plays its
+  /// first bar.
+  let instrumentAsked: { range: string; current: Instrument | null } | null = $state(null);
   let tupletOpen = $state(false);
   /// What `TupletDialog` was opened on: the selection, and the entry mode in
   /// force, which says how room is made.
@@ -2570,6 +2578,20 @@
     changeBars(change);
   }
 
+  /// Opens the Change Instrument dialog for the held bars.
+  function openInstrument() {
+    if (!heldBars || !barMarks?.takes_instrument) return;
+    instrumentAsked = { range: JSON.stringify(heldBars.range), current: barMarks.instrument };
+    instrumentOpen = true;
+  }
+
+  /// What the Change Instrument dialog sends when one is chosen.
+  function applyInstrument(instrument: Instrument) {
+    // A file that finished loading behind the dialog holds other bars, or none.
+    if (!heldBars || JSON.stringify(heldBars.range) !== instrumentAsked?.range) return;
+    editParts({ PlayBars: { bars: heldBars.range, instrument } });
+  }
+
   /// Writes `clef` from the one note or rest held up to the next clef change.
   function changeClefHere(clef: Clef) {
     if (!clefHere) return;
@@ -2851,7 +2873,9 @@
     }
     const done = answer.Ok;
     if (!done) return;
-    if (done.part !== null) touched = done.part;
+    // Bars changed from the page touch no row of the panel, which goes on
+    // following the selection.
+    if (done.part !== null && !('PlayBars' in edit)) touched = done.part;
     settle(done.changed);
     // After `settle`, which words the status line from the selection.
     const part = removed ?? (done.part === null ? undefined : namedRow(done.part));
@@ -2863,11 +2887,16 @@
       if (done.octaves !== 0) {
         const count = Math.abs(done.octaves);
         const down = done.octaves < 0;
+        // Where only some bars may have moved, the part's name would say more
+        // than happened.
+        const moved = done.instrument
+          ? instrumentName(done.instrument, getLocale() === 'ja' ? 1 : 0)
+          : part;
         if (count === 1) {
-          said.push((down ? m.status_parts_octave_down : m.status_parts_octave_up)({ part }));
+          said.push((down ? m.status_parts_octave_down : m.status_parts_octave_up)({ part: moved }));
         } else {
           const message = down ? m.status_parts_octaves_down : m.status_parts_octaves_up;
-          said.push(message({ part, count }));
+          said.push(message({ part: moved, count }));
         }
       }
     }
@@ -3102,7 +3131,7 @@
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || timeOpen || tupletOpen || textOpen || tempoOpen || typing || along) return false;
+    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || timeOpen || instrumentOpen || tupletOpen || textOpen || tempoOpen || typing || along) return false;
     if (!engine) return false;
     // The window hears every key, including the ones meant for the controls:
     // a field and an open menu take all of them. A selection can make a text
@@ -3916,6 +3945,9 @@
                           changeBars({ Key: fifths }),
                         )}
                       {/if}
+                      {#if barMarks.takes_instrument}
+                        {@render menuItem(m.ctx_instrument(), openInstrument)}
+                      {/if}
                       {@render menuItem(m.ctx_time(), openTime)}
                       {#if barMarks.takes_pickup}
                         {@render menuChoices(m.ctx_pickup(), pickupChoices, JSON.stringify(barMarks.pickup), (pickup) =>
@@ -4319,6 +4351,11 @@
   />
   <PdfExportDialog bind:open={pdfOpen} onexport={writePdf} />
   <TimeSignatureDialog bind:open={timeOpen} time={timeAsked?.time ?? null} onapply={applyTime} />
+  <InstrumentDialog
+    bind:open={instrumentOpen}
+    current={instrumentAsked?.current ?? null}
+    onchoose={applyInstrument}
+  />
   <TupletDialog bind:open={tupletOpen} onapply={applyTuplet} />
   <TextDialog bind:open={textOpen} held={textAsked?.held ?? null} onapply={applyText} />
   <TempoDialog bind:open={tempoOpen} held={tempoAsked?.held ?? null} onapply={applyTempo} />
