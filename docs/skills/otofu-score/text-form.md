@@ -194,8 +194,9 @@ tie leads to take none. `Twin-` the word goes on, `*` no syllable, `~` a space w
 next syllable, through any `*` (above, `com-` has two notes). Where no syllable follows, write
 `*` in place of the `_`.
 
-**Not in the form**: glissando, trill line, a sign over an ornament, cue notes, two-note tremolo,
-special noteheads, nested tuplets. `show` names what a file has of them (`% P1 also has: ...`); it
+**Not in the form**, among others: glissando, trill line, line bracket, line of dashes, a sign over
+an ornament, cue notes, hidden notes, two-note tremolo, special noteheads, nested tuplets, a key
+signature that names its own signs. `show` names what a file has of them (`% P1 also has: ...`); it
 stays while its notes do.
 A dashed slur shows as `( )` and is named too; `edit` keeps its dashes while its ends stay.
 Nor are kept systems (bars held on the system of the bar before) or the breaks of a part's own

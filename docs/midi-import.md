@@ -8,19 +8,19 @@ where that choice comes from.
 
 The options are named after Finale's Import MIDI File Options dialog, because
 that is the vocabulary the editor's users already have. Where a value below is
-marked **Finale**, the v27 manual states it; **Otofu** marks a choice this
+marked **Finale**, the manual of Finale 27 states it; **Otofu** marks a choice this
 project made, either because the manual is silent or because the model cannot
 hold what Finale holds.
 
-Two front doors read the same options:
+The command line imports with the defaults:
 
 ```sh
 otofu render performance.mid -o performance.pdf
 otofu save performance.mid -o performance.otofu
 ```
 
-and, in the editor, File › Open of a `.mid` (or MIDI › Import MIDI File…),
-which shows the dialog and remembers the settings per browser.
+The editors show the options in a dialog, on File › Open of a `.mid` or MIDI ›
+Import MIDI File…, and remember the answers.
 
 ## Reading the file
 
@@ -95,8 +95,8 @@ measure by measure and documents no thresholds.
 
 | Constant | Value | Why |
 | --- | --- | --- |
-| Window | 9 measures, weighted 1 2 3 2 1 outward from the centre | A single chromatic bar should not move the key. |
-| Margin over the key in force | 0.2 correlation | Without it, real pop files flickered 7–12 times where the key never changed. |
+| Window | 9 measures, weighted 1 2 3 4 5 4 3 2 1, the measure itself the most | A single chromatic bar should not move the key. |
+| Margin over the key in force | 0.2 correlation | Without it, chromatic passages change the signature where the key does not. |
 | Run before a change is written | 16 measures | Same reason; a passing tonicisation is not a modulation. |
 | Run at the end of the piece | 8 measures, if it reaches the last measure | A final key can never have 16 measures of hindsight, so it would never be written at all. |
 | Enharmonic fold | −5..=6 — F-sharp major, never G-flat | A choice; the mirror is as defensible. |
@@ -165,6 +165,6 @@ only the reader.
 
 ## What the command line cannot choose yet
 
-`otofu render` and `otofu save` import with the defaults above. There is no flag
-for the layout, the key or the time signature, and no mapping rows — the
-editor's dialog is the only way to set those today.
+Every `otofu` command that reads a MIDI file imports it with the defaults above.
+There is no flag for the layout, the key or the time signature, and no mapping
+rows — the editors' dialog is the only way to set those today.

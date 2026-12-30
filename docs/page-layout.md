@@ -55,7 +55,7 @@ Each staff, and each verse of lyrics, keeps clear only of its own ink. A system
 may close below its natural spacing, down to 0.65 of it, to take one more
 measure; ink never moves closer than it would at natural spacing.
 
-Flags that restore the older behaviour:
+Flags that turn these off:
 
 | Flag | Effect |
 | --- | --- |
@@ -188,8 +188,8 @@ part in the document. From then on the part no longer follows changes to the
 score's settings; only undoing that change makes it follow them again. A
 part with no entry follows the score as the score changes.
 
-`otofu render`, `otofu inspect --widths` and `otofu export` take
-`--part ID`, the source id that `otofu inspect` lists, such as `P2`. On a
+`otofu render`, `otofu export`, and `otofu inspect` with `--widths` or
+`--overlaps` take `--part ID`, the source id that `otofu inspect` lists, such as `P2`. On a
 `.otofu` document they use the part's saved settings, else the derived ones.
 A layout flag such as `--paper` or `--staff-size` is applied on top of either,
 so an explicit flag wins. `otofu export --part` writes the part alone, with

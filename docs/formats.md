@@ -15,8 +15,9 @@ always present.
 | `otofu-musicxml`, `otofu-midi`, `otofu-musx` | One format each. Each depends on `otofu-format` and `otofu-model` (MIDI and MusicXML also on `otofu-quantise`), and never, as a normal dependency, on `otofu-engrave` or `otofu-document`. |
 | `otofu-formats` | The registry: the formats whose cargo feature is on. |
 
-After this split, nothing outside a format crate names that crate in a normal
-(non-dev) dependency, except `otofu-formats`. `otofu-model`, `otofu-engrave`,
+Outside the format crates, only `otofu-formats` names one in a normal (non-dev)
+dependency. The exception is `otofu-midi`: `otofu-app` and `otofu-wasm` also
+depend on it behind their `midi` feature, for the import dialog. `otofu-model`, `otofu-engrave`,
 `otofu-document` and `otofu-session` know no format.
 
 A format answers five questions:
@@ -116,19 +117,10 @@ With every feature off the registry is empty and still builds:
 `cargo check -p otofu-formats --no-default-features`.
 
 This does not delete the crate's directory. Dev-dependencies cannot be
-optional, and these tests read MusicXML fixtures:
-
-- `otofu-session/tests/schema.rs` and `otofu-session/tests/session.rs`, through
-  the `otofu-musicxml` dev-dependency;
-- `otofu-document/tests/document.rs` and `otofu-document/tests/versions.rs`,
-  through the `otofu-musicxml` dev-dependency;
-- the CLI tests `save.rs`, `inspect.rs`, `lyric_font.rs`, `versions.rs`,
-  `export.rs` and `formats.rs`, which run the binary on fixture files;
-- the desktop app's tests `doc.rs`, `scene.rs` and `menu.rs`.
-
-Deleting the crate means converting these to `.otofu` fixtures, about ten of
-them. The tests that run the binary also need a build that has the MusicXML
-feature on.
+optional, and tests of `otofu-session`, `otofu-document`, `otofu-text`,
+`otofu-cli` and `otofu-app` read MusicXML, much of it from
+`crates/otofu-musicxml/tests/fixtures/`. The CLI tests that run the binary on
+MusicXML also need a build that has the feature on.
 
 ## MusicXML import
 
@@ -406,6 +398,8 @@ back as, where there is one:
 - **An exact-length rest** that is visible, is a 256th or longer, is last in its
   voice or carries any mark. It is written as `<forward>`, so it reads back as
   hidden spacing.
+- **A rest hidden by hand.** It reads back as a hidden rest that keeps no room,
+  so the notes around it close up.
 - **A measure held on the system before.** `new-system="no"` is not read,
   because programs write it without meaning it, so it reads back with no break.
 - **A part's own breaks, in a file of the whole score.** They are not written.

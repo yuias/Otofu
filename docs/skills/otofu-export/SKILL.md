@@ -46,7 +46,8 @@ the document; with `render` they hold for that output alone.
 
 ## Before you say it is done
 
-- Read the output: `render` prints the paths and the number of pages.
+- Read the output: `render` prints each path it wrote, with the number of
+  pages for a PDF and the bars for a PNG.
 - Render a PNG of the same input with the same flags and look at it. The PDF has
   the same layout.
 - "no font assets found": run `scripts/fetch-assets.sh` in the checkout, or set

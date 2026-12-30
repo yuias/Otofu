@@ -11,8 +11,8 @@ way:
 - The engraver (`otofu-engrave`) knows nothing about output formats; it
   produces a draw list (`otofu-drawlist`).
 - A backend (`otofu-render-pdf`, `otofu-render-svg`) knows nothing about music.
-- File formats are reached only through `otofu-formats`; see
-  [formats.md](formats.md).
+- File formats are reached through `otofu-formats`; only the editors' MIDI import
+  dialog also calls `otofu-midi` itself. See [formats.md](formats.md).
 - `otofu-text` is what the command line says about a score: the text form
   `show` prints and `new --from` reads, the checks `lint` makes of its music and
   the names it gives to bars, parts and staves. It also carries a script out on

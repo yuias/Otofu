@@ -4,8 +4,9 @@ What the engraver draws today.
 
 ## Staves and systems
 
-- Staves, clefs (including mid-measure clef changes), key and time signatures,
-  barlines
+- Staves, clefs (including mid-measure clef changes), key signatures, barlines
+- Time signatures, among them C, cut C and additive ones such as 3+2/8; free
+  time prints none
 - Key changes that cancel the previous signature's accidentals; clef, key and
   time changes announced at the end of the line before
 - Staves of percussion, with their noteheads
@@ -13,9 +14,10 @@ What the engraver draws today.
 - [Changes of instrument](web-editor.md#changing-the-instrument-inside-a-piece)
   inside a part, with the new clef and key and, on later systems, the new short
   name
-- Brackets for instrument families, with barlines carried through when the
-  score asks
-- Repeat barlines, and bracketed, numbered first- and second-time bars
+- Brackets, braces or thin lines that join staves, with barlines carried through
+  when the score asks
+- Repeat barlines, and bracketed, numbered endings, also with several numbers on
+  one bracket (1, 2.)
 - Measure numbers at the start of each system after the first,
   raised where the music under one reaches that high
 - Multi-measure rests
@@ -27,8 +29,8 @@ What the engraver draws today.
 - Quarter-tone accidentals, in the Stein-Zimmermann forms and as naturals,
   sharps and flats with arrows, also in a key signature that names its own signs
 - Beams from the source, or reconstructed from the time signature when the
-  source leaves them out; cross-staff beams; the secondary beams broken where the
-  source says so
+  source leaves them out; cross-staff beams; the secondary beams broken, and
+  beams set level, where the score says so
 - Beams over rests where the source writes them: the rest keeps its place and the
   beam moves out to clear it, unless that would lengthen the stems by more than
   an octave, when the rest moves towards the notes, staying in the staff. Beams
@@ -41,6 +43,8 @@ What the engraver draws today.
   heads the down-stem chord steps aside, and a unison of like heads shares one
   notehead. On a drum staff, where the lower voice rests with the upper one for
   another value, its rest also steps clear of the upper one's
+- Rests moved up or down, and hidden notes and rests that keep their time and
+  room
 - Grace notes, single and beamed, with a stroke where the score has one
 - A bar of one staff in slashes, in place of its first voice, whose notes are
   kept: a stemless slash on each beat (slash notation), or the voice's rhythm
@@ -104,7 +108,8 @@ What the engraver draws today.
 - Guitar tablature (fret and string numbers, the `TAB` clef, bends)
 - Accidentals finer than a quarter tone and the signs of other systems; a
   MusicXML note with one prints the nearest of the signs listed here, or none
-- Margins that change from page to page; staff sizes that differ between the
+- Margins that change from page to page, other than mirrored left and right
+  ones; staff sizes that differ between the
   staves of one system
 
 Notation recognition and recording a performance as it is played are out of
