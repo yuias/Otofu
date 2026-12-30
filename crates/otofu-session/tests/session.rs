@@ -7959,6 +7959,7 @@ fn marked_reports_what_the_menu_ticks() {
         Marked {
             breath: true,
             cue: true,
+            tremolo_pair: true,
             ..Marked::default()
         },
         "a chord held by its own id has no first note's fingering"
@@ -7969,6 +7970,7 @@ fn marked_reports_what_the_menu_ticks() {
             breath: true,
             cue: true,
             fingering: Some("12".into()),
+            tremolo_pair: true,
             ..Marked::default()
         },
         "the first held note's fingering, as written"

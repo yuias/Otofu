@@ -5,9 +5,9 @@ use otofu_engrave::EngraveOptions;
 use otofu_engrave::layout::{Attached, Source};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Blank, BreathShape, CaesuraShape, Chord, Duration, Event,
-    Id, NoteValue, Ornament, OrnamentKind, Pitch, Placement, Rest, RollDirection, Score, Step,
-    TREMOLO_PAIR_RATIO, Tremolo,
+    Accidental, Arpeggio, Articulation, BeamAction, Blank, BreathShape, CaesuraShape, Chord,
+    Duration, Event, Grace, Id, NoteValue, Ornament, OrnamentKind, Pitch, Placement, Rest,
+    RollDirection, Score, Spanner, SpannerKind, Step, TREMOLO_PAIR_RATIO, Tremolo, TupletRatio,
 };
 use otofu_session::{ChordMark, Session};
 
@@ -426,4 +426,242 @@ fn mark_comes_back_from_musicxml() {
             assert_eq!(read.tremolo, put.tremolo, "{mark:?}");
         }
     }
+}
+
+fn of(value: NoteValue) -> Event {
+    Event::Chord(Chord::single(
+        Pitch::new(Step::C, 0, 4),
+        Duration::new(value),
+    ))
+}
+
+fn pair_toggle(session: &mut Session, held: &[Id], strokes: u8) {
+    let commands = session
+        .tremolo_pair_toggle(held, strokes)
+        .expect("a change");
+    session.apply(commands).expect("the batch applies");
+}
+
+fn paired_strokes(session: &Session, index: usize) -> Option<u8> {
+    let voice = &session.score().parts[0].staves[0].measures[0].voices[0];
+    (voice.tremolo_pair_of(index) == Some((index, index + 1)))
+        .then(|| chord_at(session, index).tremolo.map(|had| had.strokes))?
+}
+
+fn refused(session: &Session, held: &[Id]) -> bool {
+    session.tremolo_pair_toggle(held, 1).is_none() && !session.marked(held).tremolo_pair
+}
+
+#[test]
+fn a_tremolo_pair_is_made_of_two_chords() {
+    let font = font_or_skip!();
+    let dotted = Duration::dotted(NoteValue::Quarter, 1);
+    let mut pair = [chord(&[Step::C]), chord(&[Step::E])];
+    for (chord, beam) in pair.iter_mut().zip([BeamAction::Begin, BeamAction::End]) {
+        chord.duration = dotted;
+        chord.beams = vec![beam];
+        chord.articulations = vec![Articulation::Staccato];
+    }
+    // A single tremolo gives way to the one between the two.
+    pair[1].tremolo = Some(Tremolo::single(1));
+    let events = pair.map(Event::Chord).to_vec();
+    let mut session = opened(scored(events), font);
+    let held = ids(&session);
+    let before = saved(&session);
+    assert!(session.marked(&held).tremolo_pair);
+    assert_eq!(session.marked(&held).tremolo_pair_strokes, None);
+
+    pair_toggle(&mut session, &held, 2);
+
+    let both = Duration::dotted(NoteValue::Half, 1).with_tuplet(TREMOLO_PAIR_RATIO);
+    for (index, beam) in [BeamAction::Begin, BeamAction::End].into_iter().enumerate() {
+        assert_eq!(chord_at(&session, index).duration, both);
+        assert_eq!(chord_at(&session, index).beams, [beam]);
+        assert_eq!(
+            chord_at(&session, index).articulations,
+            [Articulation::Staccato]
+        );
+    }
+    assert_eq!(paired_strokes(&session, 0), Some(2));
+    assert_eq!(chord_at(&session, 1).tremolo, None);
+    assert_eq!(session.marked(&held).tremolo_pair_strokes, Some(2));
+    session.undo().expect("one step");
+    assert_eq!(saved(&session), before);
+}
+
+#[test]
+fn a_tremolo_pair_takes_other_strokes() {
+    let font = font_or_skip!();
+    let mut session = opened(scored(vec![single(), single()]), font);
+    let held = ids(&session);
+    pair_toggle(&mut session, &held, 1);
+    let written = chord_at(&session, 0).duration;
+
+    pair_toggle(&mut session, &held, 3);
+
+    assert_eq!(paired_strokes(&session, 0), Some(3));
+    assert_eq!(chord_at(&session, 0).duration, written);
+}
+
+#[test]
+fn a_tremolo_pair_taken_off_gives_the_values_back() {
+    let font = font_or_skip!();
+    let mut session = opened(scored(vec![single(), single()]), font);
+    let held = ids(&session);
+    let before = saved(&session);
+    pair_toggle(&mut session, &held, 3);
+
+    pair_toggle(&mut session, &held, 3);
+
+    assert_eq!(saved(&session), before);
+}
+
+#[test]
+fn one_chord_of_a_tremolo_pair_stands_for_both() {
+    let font = font_or_skip!();
+    let mut session = opened(scored(vec![single(), single()]), font);
+    let held = ids(&session);
+    let before = saved(&session);
+    pair_toggle(&mut session, &held, 1);
+
+    pair_toggle(&mut session, &held[1..], 2);
+    assert_eq!(paired_strokes(&session, 0), Some(2));
+
+    pair_toggle(&mut session, &held[..1], 2);
+    assert_eq!(saved(&session), before);
+}
+
+#[test]
+fn a_longer_selection_is_paired_from_its_start() {
+    let font = font_or_skip!();
+    let events = vec![single(), single(), single(), single()];
+    let mut session = opened(scored(events), font);
+    let held = ids(&session);
+    assert!(refused(&session, &held[..3]), "one is left over");
+
+    pair_toggle(&mut session, &held, 2);
+
+    assert_eq!(paired_strokes(&session, 0), Some(2));
+    assert_eq!(paired_strokes(&session, 2), Some(2));
+}
+
+#[test]
+fn taking_off_a_bracketed_tremolo_pair_takes_the_bracket_too() {
+    let font = font_or_skip!();
+    let mut pair = [chord(&[Step::C]), chord(&[Step::E])];
+    for chord in &mut pair {
+        chord.duration = Duration::new(NoteValue::Half).with_tuplet(TREMOLO_PAIR_RATIO);
+    }
+    pair[0].tremolo = Some(Tremolo::alternating(3));
+    pair[0].tuplet_start = true;
+    pair[1].tuplet_stop = true;
+    let mut session = opened(scored(pair.map(Event::Chord).to_vec()), font);
+    let held = ids(&session);
+
+    pair_toggle(&mut session, &held, 3);
+
+    assert!(!chord_at(&session, 0).tuplet_start);
+    assert!(!chord_at(&session, 1).tuplet_stop);
+}
+
+#[test]
+fn a_tremolo_pair_needs_two_neighbours_of_one_plain_value() {
+    let triplet = || {
+        let mut chord = chord(&[Step::C]);
+        chord.duration = Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2));
+        Event::Chord(chord)
+    };
+    let dotted = || {
+        let mut chord = chord(&[Step::C]);
+        chord.duration = Duration::dotted(NoteValue::Quarter, 1);
+        Event::Chord(chord)
+    };
+    let rest = Event::Rest(Rest::new(Duration::new(NoteValue::Quarter)));
+    let cases: [(&str, Vec<Event>, &[usize]); 8] = [
+        ("one chord", vec![single(), single()], &[0]),
+        ("apart", vec![single(), single(), single()], &[0, 2]),
+        ("two values", vec![single(), of(NoteValue::Half)], &[0, 1]),
+        ("a dot", vec![single(), dotted()], &[0, 1]),
+        ("a rest", vec![single(), rest.clone()], &[0, 1]),
+        ("a rest beside", vec![single(), single(), rest], &[0, 1, 2]),
+        ("a tuplet", vec![triplet(), triplet()], &[0, 1]),
+        (
+            "no longer value",
+            vec![of(NoteValue::Maxima), of(NoteValue::Maxima)],
+            &[0, 1],
+        ),
+    ];
+    for (name, events, held) in cases {
+        let font = font_or_skip!();
+        let session = opened(scored(events), font);
+        let all = ids(&session);
+        let held: Vec<Id> = held.iter().map(|&index| all[index]).collect();
+        assert!(refused(&session, &held), "{name}");
+    }
+}
+
+#[test]
+fn a_tied_note_is_in_no_tremolo_pair() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![single(), single(), single()]);
+    let note = |index: usize| match &events(&score)[index] {
+        Event::Chord(chord) => chord.notes[0].id,
+        Event::Rest(_) => panic!("expected a chord"),
+    };
+    let tie = Spanner::new(SpannerKind::Tie, note(1), note(2));
+    score.parts[0].spanners.push(tie);
+    score.assign_ids();
+    let session = opened(score, font);
+    let held = ids(&session);
+
+    assert!(refused(&session, &held[..2]));
+}
+
+#[test]
+fn a_grace_is_in_no_tremolo_pair() {
+    let font = font_or_skip!();
+    let mut first = chord(&[Step::C]);
+    first.graces = vec![Grace::single(Pitch::new(Step::D, 0, 4), NoteValue::Eighth)];
+    let session = opened(scored(vec![Event::Chord(first), single()]), font);
+    let mut held = ids(&session);
+    assert!(!refused(&session, &held), "its chords can be");
+    held.push(chord_at(&session, 0).graces[0].id);
+
+    assert!(refused(&session, &held));
+}
+
+#[test]
+fn a_tremolo_pair_stays_in_one_voice_and_bar() {
+    let font = font_or_skip!();
+    let mut score = Score::blank(&Blank {
+        measures: 2,
+        ..Blank::default()
+    });
+    let measures = &mut score.parts[0].staves[0].measures;
+    let mut second = measures[0].voices[0].clone();
+    second.number = 2;
+    second.events = vec![single()];
+    measures[0].voices[0].events = vec![single()];
+    measures[0].voices.push(second);
+    measures[1].voices[0].events = vec![single()];
+    score.assign_ids();
+    let first = |measure: usize, voice: usize| {
+        score.parts[0].staves[0].measures[measure].voices[voice].events[0].id()
+    };
+    let (here, other_voice, other_bar) = (first(0, 0), first(0, 1), first(1, 0));
+    let session = opened(score, font);
+
+    assert!(refused(&session, &[here, other_voice]));
+    assert!(refused(&session, &[here, other_bar]));
+}
+
+#[test]
+fn a_tremolo_pair_is_not_made_of_sixteenths() {
+    let font = font_or_skip!();
+    let pair = [chord(&[Step::C]), chord(&[Step::E])].map(|mut chord| {
+        chord.duration = Duration::new(NoteValue::Sixteenth);
+        Event::Chord(chord)
+    });
+    let session = opened(scored(pair.to_vec()), font);
+    assert!(refused(&session, &ids(&session)));
 }

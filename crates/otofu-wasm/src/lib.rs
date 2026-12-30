@@ -1272,6 +1272,20 @@ impl Otofu {
             .transpose()
     }
 
+    /// What making, changing or taking off two-note tremolos of `strokes` on
+    /// the held chords takes, as one batch for `apply`.
+    ///
+    /// Answers nothing where what is held cannot be in such tremolos.
+    #[wasm_bindgen(js_name = tremoloPairToggle)]
+    pub fn tremolo_pair_toggle(&self, ids: &str, strokes: u8) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .tremolo_pair_toggle(&ids, strokes)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
     /// What putting `sign`, as a bare name such as `"Flat"`, over every picked
     /// ornament takes, as one batch for `apply`, or taking it off where all
     /// have it. `picks` is a JSON array of `{id, nth}`.

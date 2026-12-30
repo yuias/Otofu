@@ -309,6 +309,8 @@ export type Articulation = string | object;
 /// `chord_marks` are those every held chord that can have them has, and
 /// `arpeggio` says that some held chord has notes enough for one. `grace_slash`
 /// says that some grace note is held and every held one has a stroke.
+/// `tremolo_pair` says that what is held can be, or is, two-note tremolos, and
+/// `tremolo_pair_strokes` how many strokes they have where all have as many.
 /// `curves` are the curves beside the head that every held chord has in some
 /// length, each named by its short one.
 export type Marked = {
@@ -322,6 +324,8 @@ export type Marked = {
   dynamic: string | null;
   chord_marks: ChordMark[];
   arpeggio: boolean;
+  tremolo_pair: boolean;
+  tremolo_pair_strokes: number | null;
   grace_slash: boolean;
   curves: Articulation[];
 };

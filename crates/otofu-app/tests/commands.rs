@@ -3881,3 +3881,41 @@ fn quarter_form_of_the_score_goes_before_the_preferred() {
         [(Some(Accidental::QuarterSharp), 1)]
     );
 }
+
+#[test]
+fn a_two_note_tremolo_is_made_from_the_menu() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    // Shortened first, so that the second entry lands beside it.
+    select(&mut editor, notes[0], false);
+    editor.perform(Action::Value(NoteValue::Eighth));
+    let second = enter(&mut editor, 0, 0.45, 1.0);
+    select(&mut editor, second, false);
+    editor.perform(Action::Value(NoteValue::Eighth));
+    let offered = |editor: &Editor| {
+        submenu(editor, Msg::CtxOrnaments)
+            .expect("a chord is held")
+            .into_iter()
+            .filter(|(action, _)| matches!(action, Action::TremoloPair(_)))
+            .collect::<Vec<_>>()
+    };
+    let row = |strokes, ticked| (Action::TremoloPair(strokes), ticked);
+    select(&mut editor, notes[0], false);
+    assert_eq!(offered(&editor), [], "one note has no partner");
+    select(&mut editor, second, true);
+    assert_eq!(
+        offered(&editor),
+        [row(1, false), row(2, false), row(3, false)]
+    );
+    let before = saved(&editor);
+
+    assert_eq!(editor.perform(Action::TremoloPair(2)), Effect::Redraw);
+
+    assert_eq!(
+        offered(&editor),
+        [row(1, false), row(2, true), row(3, false)]
+    );
+    editor.perform(Action::Undo);
+    assert_eq!(saved(&editor), before);
+}

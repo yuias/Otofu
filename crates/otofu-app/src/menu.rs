@@ -877,6 +877,18 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
             }
             entries.push(Entry::Separator);
             entries.extend(tremolos.into_iter().map(chord_mark));
+            if marked.tremolo_pair {
+                entries.push(Entry::Separator);
+                let pairs = [
+                    (1, Msg::TremoloPair1),
+                    (2, Msg::TremoloPair2),
+                    (3, Msg::TremoloPair3),
+                ];
+                entries.extend(pairs.into_iter().map(|(strokes, text)| {
+                    let ticked = marked.tremolo_pair_strokes == Some(strokes);
+                    toggle(Action::TremoloPair(strokes), text, ticked)
+                }));
+            }
             if !bars {
                 entries.push(Entry::Separator);
                 entries.push(Entry::Item(Item {

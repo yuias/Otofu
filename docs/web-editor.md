@@ -649,6 +649,16 @@ four arpeggios are offered where a selected chord has two notes or more, and go
 on those chords alone. A chord of a two-note tremolo takes no tremolo of its
 own.
 
+After those, the submenu has a two-note tremolo of one to three strokes, offered
+for two selected chords that follow each other in one voice and bar with the
+same value, dots included. Each is then written with the value of both together,
+so two quarter notes become two half notes, and sounds as long as before.
+Choosing the ticked item takes the tremolo off and gives the notes their first
+values back; another one changes the strokes. One chord of a tremolo is enough
+for either. A longer selection is paired from its start, and offered only where
+every chord finds its partner. It is not offered for rests, grace notes,
+tuplets, tied notes, or values shorter than an eighth.
+
 The context menu's Text and Signs puts a rehearsal mark or a repeat sign on a
 bar: the bar of the first note or rest selected, or the first of the selected
 bars. It goes on the top staff drawn there, whichever staff the selection is

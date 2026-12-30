@@ -674,6 +674,8 @@
       chord_marks: [],
       arpeggio: false,
       grace_slash: false,
+      tremolo_pair: false,
+      tremolo_pair_strokes: null,
       curves: [],
     };
   });
@@ -856,6 +858,11 @@
     [{ Tremolo: 1 }, m.tremolo_1()],
     [{ Tremolo: 2 }, m.tremolo_2()],
     [{ Tremolo: 3 }, m.tremolo_3()],
+  ]);
+  const tremoloPairChoices: [number, string][] = $derived([
+    [1, m.tremolo_pair_1()],
+    [2, m.tremolo_pair_2()],
+    [3, m.tremolo_pair_3()],
   ]);
   // By the groups the Lines submenu draws.
   const lineChoices: [LineKind, string][][] = $derived([
@@ -3858,6 +3865,10 @@
     remark(engine?.chordMarkToggle(pickedIds, JSON.stringify(mark)));
   }
 
+  function tremoloPair(strokes: number) {
+    remark(engine?.tremoloPairToggle(pickedIds, strokes));
+  }
+
   function fermata() {
     remark(engine?.fermataToggle(pickedIds));
   }
@@ -4427,6 +4438,12 @@
                         {/if}
                         <ContextMenu.Separator class="menu-separator" />
                         {@render chordMarkToggles(tremoloChoices)}
+                        {#if marked.tremolo_pair}
+                          <ContextMenu.Separator class="menu-separator" />
+                          {#each tremoloPairChoices as [strokes, label] (strokes)}
+                            {@render menuToggle(label, () => tremoloPair(strokes), marked.tremolo_pair_strokes === strokes)}
+                          {/each}
+                        {/if}
                         {#if !heldBars}
                           <ContextMenu.Separator class="menu-separator" />
                           {@render menuToggle(m.ctx_grace(), grace, false, keysFor('grace'))}

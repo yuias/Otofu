@@ -805,6 +805,8 @@ fn a_grace_crosses_as_ok_or_err() {
 
     let marked = Marked {
         grace_slash: true,
+        tremolo_pair: true,
+        tremolo_pair_strokes: Some(2),
         ..Marked::default()
     };
     let json = serde_json::to_string(&marked).expect("serialisable");

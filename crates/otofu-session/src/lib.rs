@@ -471,6 +471,11 @@ pub struct Marked {
     pub chord_marks: Vec<ChordMark>,
     /// Some held chord has two notes or more, which an arpeggio needs.
     pub arpeggio: bool,
+    /// What is held can be, or already is, two-note tremolos: see
+    /// [`Session::tremolo_pair_toggle`].
+    pub tremolo_pair: bool,
+    /// The strokes of those tremolos, where all of it is in ones with as many.
+    pub tremolo_pair_strokes: Option<u8>,
     /// Some grace is held and every held one has a stroke.
     pub grace_slash: bool,
     /// The curves beside the head every held chord has in some length, each
@@ -4100,6 +4105,120 @@ impl Session {
         (!commands.is_empty()).then_some(commands)
     }
 
+    /// The held chords as two-note tremolos, each with the strokes it has if
+    /// it is one already: the pairs they belong to, and the others two by two.
+    /// `None` unless all of what is held goes into such pairs.
+    fn tremolo_pairs(&self, ids: &[Id]) -> Option<Vec<([&Chord; 2], Option<u8>)>> {
+        // A grace is held apart from its chord, so it has no place below.
+        if !self.held(ids).graces.is_empty() {
+            return None;
+        }
+        let tied: HashSet<Id> = self
+            .score
+            .parts
+            .iter()
+            .flat_map(|part| &part.spanners)
+            .filter(|spanner| spanner.kind == SpannerKind::Tie)
+            .flat_map(|spanner| [spanner.from, spanner.to])
+            .collect();
+        // In the order of the music, so that the two of a pair come together.
+        let mut places = self.held_places(ids).into_iter().peekable();
+        let mut pairs = Vec::new();
+        while let Some(at) = places.next() {
+            let voice =
+                &self.score.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice];
+            let chord = |index: usize| match voice.events.get(index) {
+                Some(Event::Chord(chord)) => Some(chord),
+                _ => None,
+            };
+            if let Some((first, second)) = voice.tremolo_pair_of(at.event) {
+                places.next_if_eq(&EventAt {
+                    event: second,
+                    ..at
+                });
+                let first = chord(first)?;
+                pairs.push(([first, chord(second)?], Some(first.tremolo?.strokes)));
+                continue;
+            }
+            let next = places.next_if_eq(&EventAt {
+                event: at.event + 1,
+                ..at
+            })?;
+            let two = [chord(at.event)?, chord(next.event)?];
+            let fits = voice.tremolo_pair_of(next.event).is_none()
+                && two[0].duration == two[1].duration
+                && paired_duration(two[0].duration).is_some()
+                && two.iter().all(|chord| {
+                    !chord.tuplet_start
+                        && !chord.tuplet_stop
+                        && !chord.notes.iter().any(|note| tied.contains(&note.id))
+                });
+            if !fits {
+                return None;
+            }
+            pairs.push((two, None));
+        }
+        (!pairs.is_empty()).then_some(pairs)
+    }
+
+    /// Makes a two-note tremolo of `strokes` out of each two held chords, or
+    /// gives the ones held that many strokes; where all have them already,
+    /// takes them off. The notes sound as long as before either way. One chord
+    /// of a tremolo stands for both.
+    ///
+    /// `None` where some of what is held cannot be in one: a rest or a grace,
+    /// a chord with no neighbour of its voice and bar held with it, two
+    /// different values, one shorter than an eighth, a tuplet or a tied note.
+    pub fn tremolo_pair_toggle(&self, ids: &[Id], strokes: u8) -> Option<Vec<Command>> {
+        let pairs = self.tremolo_pairs(ids)?;
+        let take_off = pairs.iter().all(|&(_, had)| had == Some(strokes));
+        let mut commands = Vec::new();
+        for ([first, second], had) in pairs {
+            if take_off {
+                commands.push(Command::SetTremolo {
+                    chord: first.id,
+                    tremolo: None,
+                });
+                for chord in [first, second] {
+                    commands.push(Command::SetDuration {
+                        event: chord.id,
+                        duration: broken_pair_duration(chord.duration),
+                    });
+                    // A file may bracket the pair as a tuplet, which without
+                    // the ratio would leave a bracket over two plain notes.
+                    if chord.tuplet_start || chord.tuplet_stop {
+                        commands.push(Command::SetTuplet {
+                            event: chord.id,
+                            start: false,
+                            stop: false,
+                        });
+                    }
+                }
+            } else if had != Some(strokes) {
+                commands.push(Command::SetTremolo {
+                    chord: first.id,
+                    tremolo: Some(Tremolo::alternating(strokes)),
+                });
+                if had.is_some() {
+                    continue;
+                }
+                for chord in [first, second] {
+                    commands.push(Command::SetDuration {
+                        event: chord.id,
+                        duration: paired_duration(chord.duration)?,
+                    });
+                }
+                if second.tremolo.is_some() {
+                    commands.push(Command::SetTremolo {
+                        chord: second.id,
+                        tremolo: None,
+                    });
+                }
+            }
+        }
+        (!commands.is_empty()).then_some(commands)
+    }
+
     /// Puts `sign` over every held ornament, or takes it off where all have it.
     ///
     /// `None` where anything but ornaments is held, or nothing would change.
@@ -4325,7 +4444,16 @@ impl Session {
             .collect();
         let places = self.held_places(ids);
         let placed: Vec<(&Chord, bool)> = self.chords_at(&places).collect();
+        let pairs = self.tremolo_pairs(ids);
         Marked {
+            tremolo_pair: pairs.is_some(),
+            tremolo_pair_strokes: pairs.and_then(|pairs| {
+                let had = pairs.first()?.1;
+                pairs
+                    .iter()
+                    .all(|&(_, strokes)| strokes == had)
+                    .then_some(had)?
+            }),
             tuplet: !places.is_empty() && places.iter().all(|&at| self.in_tuplet(at)),
             breath: !chords.is_empty()
                 && chords.iter().all(|chord| {
@@ -6119,6 +6247,28 @@ fn is_tuplet_member(event: &Event) -> bool {
             rest.duration.tuplet().is_some() || rest.tuplet_start || rest.tuplet_stop
         }
     }
+}
+
+/// What each of two chords of `duration` is written with in a two-note
+/// tremolo of the two: the value of both together, under the ratio that keeps
+/// its sounding length. `None` in a tuplet, or where no value fits.
+fn paired_duration(duration: Duration) -> Option<Duration> {
+    let Duration::Written {
+        value,
+        dots,
+        tuplet: None,
+    } = duration
+    else {
+        return None;
+    };
+    Some(Duration::Written {
+        value: NoteValue::ALL
+            .into_iter()
+            // Pairs written with flags are not drawn as one.
+            .find(|longer| longer.halved() == Some(value) && longer.flag_count() == 0)?,
+        dots,
+        tuplet: Some(TREMOLO_PAIR_RATIO),
+    })
 }
 
 /// A slot of a broken two-chord tremolo pair, brought down to its sounding

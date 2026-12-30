@@ -156,6 +156,8 @@ pub enum Action {
     Articulation(Articulation),
     /// A caesura, ornament, arpeggio or tremolo from the page menu, a toggle.
     ChordMark(ChordMark),
+    /// A two-note tremolo of so many strokes from the page menu, a toggle.
+    TremoloPair(u8),
     /// An octave line, trill line or pedal from the page menu, a toggle.
     Line(LineKind),
     /// The page menu's Fermata, a toggle.

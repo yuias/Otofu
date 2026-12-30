@@ -3061,6 +3061,10 @@ impl Editor {
                 let commands = self.doc.session().chord_mark_toggle(&self.ids(), mark);
                 self.remark(commands)
             }
+            Action::TremoloPair(strokes) => {
+                let commands = self.doc.session().tremolo_pair_toggle(&self.ids(), strokes);
+                self.remark(commands)
+            }
             Action::Fermata => {
                 let commands = self.doc.session().fermata_toggle(&self.ids());
                 self.remark(commands)
