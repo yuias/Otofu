@@ -1,8 +1,8 @@
 # The desktop app's style
 
 The desktop editor (`crates/otofu-app`) draws its chrome with egui and looks
-like the web editor: the same spacing, type, radii and colours, in light and
-dark. The source is `web/src/tokens.css`, `web/src/app.css` and the web
+like the web editor: the same spacing, type sizes, radii and colours, in
+light and dark. The source is `web/src/tokens.css`, `web/src/app.css` and the web
 components. `crates/otofu-app/src/style.rs` holds the egui side, and
 `crates/otofu-app/src/icons.rs` the icons.
 
@@ -25,7 +25,7 @@ paper colours (`#f3f3f1`, `#f7f4ec`, `#ffffff`) are the same in both themes.
 
 | Token | Value | In egui |
 | --- | --- | --- |
-| UI font | The system UI font at 400, 500, 600 | Font families `ui`, `ui-medium`, `ui-semibold`. `Proportional` is `ui`. `style::regular`, `medium` and `semibold` give a `FontId`. |
+| UI font | The system UI font at 400, 500, 600 (the web leads with M PLUS 2) | Font families `ui`, `ui-medium`, `ui-semibold`. `Proportional` is `ui`. `style::regular`, `medium` and `semibold` give a `FontId`. |
 | Mono | egui's bundled monospace, 11 px | `Monospace`. Shortcut labels and keycaps. |
 | Text sizes | xs 10, sm 12, md 13, lg 15, xl 19, menu heading 11 | `Small` 10, `Body` and `Button` 13, `Heading` 19 in weight 600, `Monospace` 11, and the named styles `sm`, `lg` and `menu-heading`. |
 | Spacing scale | 2, 4, 6, 8, 12, 16, 22 | `item_spacing` (8, 6). Dialog sections are 16 apart and a heading's gap is 6; the dialog's own widgets set these. |
@@ -41,8 +41,9 @@ paper colours (`#f3f3f1`, `#f7f4ec`, `#ffffff`) are the same in both themes.
 
 The widgets that egui's own cannot be styled into are `icon_button`, `keycap`,
 `text_button`, `primary_button`, `menu_item`, `menu_heading`, `menu_separator`,
-`text_field`, `select` and `select_closing` (a select whose list stays open
-until a click outside or the caller closes it). They exist because egui has no per-side padding, no
+`text_field`, `field`, `radio`, `picture_radio`, `checkbox`, `options`, `select`
+and `select_closing` (a select whose list stays open until a click outside or
+the caller closes it). They exist because egui has no per-side padding, no
 trailing check in a menu row, and no way to colour a tooltip. Each takes an
 accessible name where the control has no text of its own.
 
@@ -50,8 +51,8 @@ accessible name where the control has no text of its own.
 is not bundled: `UiFont::resolve` finds it among the installed fonts, and
 Settings can choose a family instead. By default it is the operating system's
 UI font (SF with Hiragino Sans on macOS, Segoe UI with Yu Gothic UI on Windows,
-and Noto Sans with a Noto CJK or other Japanese font on Linux), and a chosen
-family is followed by those, so that Japanese still shows. A family that lacks
+and on Linux the first of Cantarell, Noto Sans, Ubuntu and DejaVu Sans, with a
+Noto CJK or other Japanese font), and a chosen family is followed by those, so that Japanese still shows. A family that lacks
 a weight is drawn at the nearest it has, never synthesised; a variable font is
 set to the weight. egui's bundled fonts stand behind all of these. egui centres
 a fallback face's line on the lead's, which puts Japanese text off the Latin
@@ -59,7 +60,7 @@ baseline, so `UiFont` shifts each fallback face to the lead's baseline.
 
 ## Where egui differs from the web
 
-- **Blur.** Egui cannot blur what lies behind a surface. The palette would use
+- **Blur.** Egui cannot blur what lies behind a surface. The palette uses
   `--glass` as a translucent fill, and the scrim is `--scrim` without its
   3 px blur.
 - **Shadows.** The light theme writes `--pop-shadow` as two layers; egui draws
@@ -81,7 +82,7 @@ baseline, so `UiFont` shifts each fallback face to the lead's baseline.
   ignore the dimming egui applies to a disabled `Ui`.
 - **Tooltip keycaps.** `app.css` styles a tooltip's keycaps as outlines, but the
   page shows them as light caps, which is what the app follows.
-- **Menus** have a fixed width of 240. On the web it is a minimum, and no menu
+- **Menus** are 240 wide, and widen only where a ticked row would not fit. On the web it is a minimum, and no menu
   measured there is wider. Items inside a radio group on the web have no 1 px
   gap between them; here they do.
 - **Focus ring.** The web draws a 2 px `--accent` ring on keyboard focus. The
@@ -105,7 +106,8 @@ themes. `Icon::ALL` is what the gallery iterates.
 - `widgets_measure_to_the_tokens` measures the controls of the drawn gallery.
 - `light_gallery` and `dark_gallery` compare the gallery (one of each control,
   and every icon) against `crates/otofu-app/tests/snapshots/`. The images are
-  rendered headless on wgpu at 2x, and generated on macOS. A pixel passes
+  rendered headless on wgpu at 2x. They are not kept in git: a missing one is
+  made from the current rendering, so the first run compares nothing. A pixel passes
   within egui_kittest's default colour threshold of 0.6, and no pixel may fail.
 
 The window tests do not use the system's font, which differs between machines:

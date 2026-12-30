@@ -441,7 +441,7 @@ its choice until the numbers are 4/4 or 2/2 again.
 
 **View › Instrument names** is Same as the interface (the default), English,
 日本語 or Italiano, and the browser remembers it. In the desktop app it is in
-Settings (the application menu on macOS, Edit › Preferences… elsewhere). It
+Settings (the application menu on macOS, Edit › Preferences… on Windows). It
 is the language of the names put into a score. The lists of instruments and
 ensembles stay in the language of the interface.
 

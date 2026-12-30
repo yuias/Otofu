@@ -38,9 +38,9 @@ where you can choose again or take it off. See
 | `0` | enters a rest |
 | `.` | dots the note |
 | `T` / `S` | tie / slur |
-| `\` | makes the beam level, or slopes it again |
+| `\` (on a Japanese keyboard the `]` key; the browser takes `¥` and `ろ` too) | makes the beam level, or slopes it again |
 | `9` | starts a triplet with the note just entered |
-| `=` `-` `N` | sharp, flat, natural |
+| `=` `-` `N` (on a Japanese keyboard the sharp is the `^` key) | sharp, flat, natural |
 | Alt+`=` / Alt+`-` (Option on a Mac), with Shift | a quarter tone sharp / flat, three quarters |
 | ↑ ↓, with Shift | moves the note by a step, by an octave |
 | Shift+click | adds a note to a chord |
@@ -151,7 +151,7 @@ These change the editor, not the scores you have.
 | no sound while entering notes | has no sound | Settings › **Play notes while editing** (macOS) |
 
 Settings is in the application menu on a Mac, and **Edit › Preferences…**
-elsewhere. The language of instrument names is used for new scores. A part added
+on Windows. The language of instrument names is used for new scores. A part added
 to a score follows the names that are already there. A score that already
 prints one kind of quarter-tone sign keeps to it, whatever the setting says.
 

@@ -2,7 +2,8 @@
 
 The desktop app plays the score on macOS, through the General MIDI instrument
 that comes with the system. Nothing has to be installed. The web editor and the
-app on other systems have no playback and show no control for it.
+app on other systems have no playback; there, the app's setting **Play notes
+while editing** has no effect.
 
 ## Using it
 
@@ -65,8 +66,8 @@ app on other systems have no playback and show no control for it.
   [MIDI keyboard](midi-input.md) as from a click. A click on a
   notehead sounds that note alone and a click on a stem its chord. Up and
   Down, with Shift or not, and the end of a drag sound the notes moved, at
-  their new pitch. At most ten notes sound at once; more
-  stay silent. A rest, a slur and every
+  their new pitch. More than ten notes at once
+  make no sound. A rest, a slur and every
   other mark, a block of bars, a marquee, Shift+click, a paste, an undo or
   redo, and a cue note that is silent in Play make no sound, and nothing
   sounds while the score plays. "Play notes while editing" in Settings turns it
@@ -178,8 +179,8 @@ error output, and no note tries the device again for five seconds.
     at the last coda sign, or the word "Coda", after it. Without a coda after
     that point, "al Coda" plays on to the end. A coda that is passed by
     playing straight on is just played.
-  - The words and signs are all there is: the signs come from MusicXML, and
-    `<sound>` is not read. A Finale file has the words only, since the import
+  - The words and signs are all there is: the jumps in
+    MusicXML's `<sound>`, such as `dacapo`, are not read. A Finale file has the words only, since the import
     reads no segno or coda sign, so its "D.S." does nothing and its "D.C." goes
     to the start. Play from a note in a bar that a jump leaves out (after
     the "Fine", or between "To Coda" and the coda) acts as with nothing
