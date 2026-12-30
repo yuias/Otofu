@@ -8,5 +8,6 @@ exports:
       - _LMGetKbdType
       - _TISCopyCurrentKeyboardLayoutInputSource
       - _TISGetInputSourceProperty
+      - _UCKeyTranslate
       - _kTISPropertyUnicodeKeyLayoutData
 ...
