@@ -123,11 +123,22 @@ fn what_a_selection_holds_crosses_whole() {
 
 #[test]
 fn a_line_kind_crosses_by_name() {
-    let kinds = [LineKind::OctaveUp, LineKind::PedalLine];
+    let kinds = [
+        LineKind::OctaveUp,
+        LineKind::PedalLine,
+        LineKind::DashedSlur,
+        LineKind::Line,
+        LineKind::DashedLine,
+        LineKind::Bracket,
+        LineKind::DashedBracket,
+    ];
     let json = serde_json::to_string(&kinds).expect("writable");
-    assert_eq!(json, r#"["OctaveUp","PedalLine"]"#);
     assert_eq!(
-        serde_json::from_str::<[LineKind; 2]>(&json).expect("and readable"),
+        json,
+        r#"["OctaveUp","PedalLine","DashedSlur","Line","DashedLine","Bracket","DashedBracket"]"#
+    );
+    assert_eq!(
+        serde_json::from_str::<[LineKind; 7]>(&json).expect("and readable"),
         kinds
     );
 }

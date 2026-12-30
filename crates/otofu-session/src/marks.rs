@@ -5,6 +5,7 @@
 //! on the top staff of the score, and staff text for one player stays on the
 //! part's own.
 
+use crate::brackets::bare_line;
 use crate::hairpins::Rewritten;
 use crate::{BarAt, BarRange, Session, View, filled_value, is_dynamic};
 use otofu_engrave::layout::{Attached, Source};
@@ -695,7 +696,7 @@ impl Session {
             let (events, _) = self.sounding(place.part, place.staff, place.measure)?;
             self.part_from_words(&events, place.moment, rewritten);
             let (italic, placement) = style_for(change.kind, self.is_sung(place.part, place.staff));
-            self.slots(rewritten, id).push(Some(Direction {
+            let words = Direction {
                 placement,
                 offset,
                 ..plain_mark(DirectionKind::Words {
@@ -704,7 +705,14 @@ impl Session {
                     bold: false,
                     size: None,
                 })
-            }));
+            };
+            match bare_line(&events, place.moment, id) {
+                Some(line) => {
+                    let staff = (place.part, place.staff);
+                    self.open_with_words(staff, line, words, rewritten)?;
+                }
+                None => self.slots(rewritten, id).push(Some(words)),
+            }
         }
         Some(())
     }

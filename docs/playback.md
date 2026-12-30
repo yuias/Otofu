@@ -243,8 +243,9 @@ error output, and no note tries the device again for five seconds.
   slow to 75 % of the tempo, and "accel." and "stringendo" speed up to 133 %,
   short or written out, in a step at each eighth note, and reach it where the
   change ends: at the next mark or word that sets a tempo, at the end of the
-  dashes written right after the words, or at the start of the fourth bar
-  after the one the words are in, whichever is first. A slowing that reaches
+  dashes or line bracket written right after the words (a bracket's last note
+  included), or at the start of the fourth bar after the one the words are in,
+  whichever is first. A slowing that reaches
   its own end, with music after it, is back at the tempo from before, since
   scores write far fewer "a tempo" than "rit."; a faster tempo stays until a
   mark, a word or "a tempo". A text with such a word is a gradual change

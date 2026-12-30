@@ -1,7 +1,7 @@
 use otofu_model::{
     Articulation, Barline, Beats, CaesuraShape, Chord, Direction, DirectionKind, Duration,
-    Enclosure, EndingStop, Event, Fermata, FermataShape, Measure, NoteValue, Part, Pitch, Rest,
-    Score, Spanner, SpannerKind, Staff, Step, TimeSignature, Voice,
+    Enclosure, EndingStop, Event, Fermata, FermataShape, LineEnd, Measure, NoteValue, Part, Pitch,
+    Rest, Score, Spanner, SpannerKind, Staff, Step, TimeSignature, Voice,
 };
 use otofu_playback::{PPQ, Performance, Tempo, Tick, perform, played_order};
 
@@ -535,6 +535,33 @@ fn dashes_start(number: u8) -> Direction {
 
 fn dashes_stop(number: u8) -> Direction {
     direction(DirectionKind::DashesStop { number })
+}
+
+#[test]
+fn a_line_bracket_ends_a_slowing_where_dashes_over_the_same_notes_do() {
+    // Both cover the first two quarters.
+    let played = |start: DirectionKind, mut stop: Direction, offset: Beats| {
+        stop.offset = offset;
+        let rit = bar(vec![(0, words("rit.")), (0, direction(start)), (1, stop)]);
+        tempos(&play(&one_part(vec![rit])))
+    };
+    let start = DirectionKind::BracketStart {
+        number: 1,
+        end: LineEnd::None,
+        dashed: false,
+    };
+    let stop = direction(DirectionKind::BracketStop {
+        number: 1,
+        end: LineEnd::Down,
+    });
+    assert_eq!(
+        played(start, stop, Beats::default()),
+        played(
+            DirectionKind::DashesStart { number: 1 },
+            dashes_stop(1),
+            Beats::new(1, 4)
+        ),
+    );
 }
 
 /// A bar of chords of the given values, in a metre of `time` if one is given.

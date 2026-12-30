@@ -1381,6 +1381,70 @@ pub fn is_sign_words(text: &str) -> bool {
         .any(|words| text.eq_ignore_ascii_case(words))
 }
 
+/// What a text that names a gradual change of tempo asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TempoChange {
+    Slower,
+    Faster,
+    /// It names a change and asks for none: "no rit.", "senza rit." and "rit.
+    /// last time", which every pass would otherwise have.
+    Refused,
+}
+
+/// The gradual change of tempo `text` names, if it has a whole word that does.
+/// Playback slows by it, and a part without the staff prints it.
+pub fn tempo_change(text: &str) -> Option<TempoChange> {
+    let text = text.to_lowercase();
+    let words: Vec<&str> = text
+        .split(|ch: char| !ch.is_alphabetic())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let change = words.iter().find_map(|word| match *word {
+        "rit" | "ritard" | "ritardando" | "ritenuto" | "rall" | "rallentando" | "allargando" => {
+            Some(TempoChange::Slower)
+        }
+        "accel" | "accelerando" | "stringendo" => Some(TempoChange::Faster),
+        _ => None,
+    })?;
+    let refused = words
+        .iter()
+        .any(|word| matches!(*word, "no" | "senza" | "time"));
+    Some(if refused {
+        TempoChange::Refused
+    } else {
+        change
+    })
+}
+
+/// Words set as an alteration of the tempo: italic, above the staff, and naming
+/// no technique.
+fn is_alteration(direction: &Direction) -> bool {
+    matches!(
+        direction.kind,
+        DirectionKind::Words {
+            ref text,
+            italic: true,
+            bold: false,
+            ..
+        } if direction.placement == Some(Placement::Above) && !names_a_technique(text)
+    )
+}
+
+/// Whether a part without its staff prints `directions[index]` too: what is for
+/// the score, and a change of tempo whose words open a line, which would
+/// otherwise leave the other parts as soon as it got one. The line stays with
+/// its staff.
+fn is_repeated_in_parts(directions: &[Direction], index: usize) -> bool {
+    let changes = |direction: &Direction| {
+        matches!(&direction.kind, DirectionKind::Words { text, .. }
+            if matches!(tempo_change(text), Some(TempoChange::Slower | TempoChange::Faster)))
+    };
+    is_for_the_score(directions, index)
+        || directions.get(index).is_some_and(|direction| {
+            is_alteration(direction) && changes(direction) && opens_a_line(directions, index)
+        })
+}
+
 /// Whether `directions[index]` is for every player rather than for its staff.
 ///
 /// The model has no category for words, so they are told by what is printed:
@@ -1396,17 +1460,9 @@ pub fn is_for_the_score(directions: &[Direction], index: usize) -> bool {
         | DirectionKind::Metronome { .. }
         | DirectionKind::Segno
         | DirectionKind::Coda => true,
-        DirectionKind::Words {
-            ref text,
-            italic,
-            bold,
-            ..
-        } => {
-            let alteration = italic
-                && !bold
-                && direction.placement == Some(Placement::Above)
-                && !names_a_technique(text);
-            is_tempo_words(directions, index) || alteration && !opens_a_line(directions, index)
+        DirectionKind::Words { .. } => {
+            is_tempo_words(directions, index)
+                || is_alteration(direction) && !opens_a_line(directions, index)
         }
         _ => false,
     }
@@ -4112,7 +4168,7 @@ impl Score {
                             .collect();
                         for (index, moment) in moments(timed) {
                             let direction = &directions[index];
-                            if !is_for_the_score(directions, index) || taken.contains(&index) {
+                            if !is_repeated_in_parts(directions, index) || taken.contains(&index) {
                                 continue;
                             }
                             shared.push(match direction.kind {
@@ -4608,6 +4664,55 @@ mod tests {
         assert!(alone(metronome));
         assert!(!alone(dynamic));
         assert!(!is_for_the_score(&[tempo], 1));
+    }
+
+    #[test]
+    fn a_tempo_change_with_a_line_still_prints_in_another_part() {
+        let repeated = |text: &str| {
+            let part = || {
+                let rest = Rest::new(Duration::new(NoteValue::Whole));
+                let voice = Voice {
+                    number: 1,
+                    events: vec![Event::Rest(rest)],
+                };
+                Part {
+                    staves: vec![Staff::new(vec![Measure {
+                        voices: vec![voice],
+                        ..Measure::default()
+                    }])],
+                    ..Part::default()
+                }
+            };
+            let mut score = Score {
+                parts: vec![part(), part()],
+                ..Score::default()
+            };
+            score.assign_ids();
+            let mark = |kind| Direction {
+                kind,
+                placement: Some(Placement::Above),
+                source_height: None,
+                offset: Beats::from_integer(0),
+                shift: 0,
+                align: None,
+            };
+            let words = mark(DirectionKind::Words {
+                text: text.to_owned(),
+                italic: true,
+                bold: false,
+                size: None,
+            });
+            *score.parts[0].staves[0].measures[0].voices[0].events[0].directions_mut() =
+                vec![words, mark(DirectionKind::DashesStart { number: 1 })];
+            let shown = score.with_shared_marks(score.parts[1].id);
+            shown.parts[1].staves[0].measures[0].voices[0].events[0]
+                .directions()
+                .len()
+        };
+        // The words alone, without the line.
+        assert_eq!(repeated("rit."), 1);
+        assert_eq!(repeated("con sord."), 0);
+        assert_eq!(repeated("senza rit."), 0);
     }
 
     #[test]

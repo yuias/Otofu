@@ -48,6 +48,7 @@ use std::mem::discriminant;
 
 mod bars;
 mod beaming;
+mod brackets;
 mod breaks;
 mod change;
 mod clip;
@@ -2167,6 +2168,8 @@ impl Session {
     ///
     /// Ink of any part of a pedal takes the whole of it, changes included.
     ///
+    /// Ink of dashes or a line bracket takes both of its ends.
+    ///
     /// A tie, a slur, a hairpin, a pedal or a line has no owner to select next:
     /// it hangs on two, and neither is the obvious one.
     pub fn erasure(&self, picks: &[(Source, MarkRole)]) -> Option<Erasure> {
@@ -2251,6 +2254,11 @@ impl Session {
             }
         }
 
+        // So do dashes and brackets; the words they go on from stay.
+        for (event, index) in self.line_ends_picked(picks.iter().map(|&(source, _)| source)) {
+            wanted_of(&mut taken, event).directions.insert(index);
+        }
+
         // A hairpin goes whole, whichever of its ends the ink names.
         let hairpins = self.picked_hairpins(picks.iter().map(|&(source, _)| source));
         for end in hairpins.iter().flat_map(hairpins::Wedge::ends) {
@@ -2324,6 +2332,10 @@ impl Session {
                                     | DirectionKind::Coda
                                     | DirectionKind::HairpinStart { .. }
                                     | DirectionKind::HairpinStop { .. }
+                                    | DirectionKind::DashesStart { .. }
+                                    | DirectionKind::DashesStop { .. }
+                                    | DirectionKind::BracketStart { .. }
+                                    | DirectionKind::BracketStop { .. }
                                     | DirectionKind::PedalDown { .. }
                                     | DirectionKind::PedalUp
                                     | DirectionKind::PedalChange

@@ -165,7 +165,9 @@ part is engraved or written out; the document holds each only once.
   from any staff of another part; from the score's top staff only, tempo words
   (bold and upright), tempo alterations such as "rit." (italic, set above) and
   the words of repeats such as "D.C. al Fine". A bold "Solo" lower down is
-  therefore not repeated, and nor are words that open dashes or a bracket.
+  therefore not repeated, and nor are words that open dashes or a bracket,
+  except italic ones above the staff that name a gradual change of tempo
+  ("rit.", "accel."): from the top staff those are repeated without the line.
   A guitar position in bold ("VII", a Roman numeral from II to XIX) is no
   tempo, and italic words that name a technique or a manner of playing ("pizz.",
   "arco", "div.", "unis.", "sim.", "dolce", "espressivo" and the others the

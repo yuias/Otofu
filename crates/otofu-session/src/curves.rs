@@ -120,6 +120,16 @@ fn untie(score: &mut Score, parted: &[Id]) {
     }
 }
 
+/// What makes `slur` dashed or plain, keeping its id and side.
+fn redrawn(slur: Spanner, dashed: bool) -> [Command; 2] {
+    [
+        Command::RemoveSpanner { id: slur.id },
+        Command::AddSpanner {
+            spanner: Spanner { dashed, ..slur },
+        },
+    ]
+}
+
 fn chord_at(score: &Score, at: EventAt) -> Option<&Chord> {
     match score.event(at)? {
         Event::Chord(chord) => Some(chord),
@@ -328,15 +338,19 @@ impl Session {
     }
 
     /// Slurs the held chords of each voice from the first to the last, or takes
-    /// those slurs off where every one is already there. A chord held alone is
-    /// slurred to the next event, or from the one before where no chord comes
-    /// next.
+    /// those slurs off where every one is already there. A dashed one among
+    /// them is made plain instead. A chord held alone is slurred to the next
+    /// event, or from the one before where no chord comes next.
     ///
     /// `None` where no voice has two chords to slur.
     pub fn slur_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        self.slurred(ids, false)
+    }
+
+    /// The chords a slur over the held notes joins, voice by voice.
+    fn slur_ends(&self, ids: &[Id]) -> Vec<(Id, Id)> {
         let score = &self.score;
-        let mut had = BTreeSet::new();
-        let mut missing = Vec::new();
+        let mut joined = Vec::new();
         for chords in self.held_voices(ids) {
             let ends = match &chords[..] {
                 [] => None,
@@ -351,32 +365,88 @@ impl Session {
                 }
                 [first, .., last] => Some((first.chord.id, last.chord.id)),
             };
-            let Some((from, to)) = ends else {
-                continue;
-            };
-            let mut there = score
-                .parts
-                .iter()
-                .flat_map(|part| &part.spanners)
-                .filter(|slur| slur.kind == SpannerKind::Slur && slur.from == from && slur.to == to)
-                .map(|slur| slur.id)
-                .peekable();
-            if there.peek().is_none() {
-                missing.push(Command::AddSpanner {
-                    spanner: Spanner::new(SpannerKind::Slur, from, to),
-                });
+            joined.extend(ends);
+        }
+        joined
+    }
+
+    fn slurs_between(&self, from: Id, to: Id) -> impl Iterator<Item = &Spanner> {
+        self.curves().filter(move |slur| {
+            slur.kind == SpannerKind::Slur && slur.from == from && slur.to == to
+        })
+    }
+
+    /// The held slurs, where curves alone are held.
+    fn slurs_alone(&self, ids: &[Id]) -> Option<Vec<Spanner>> {
+        let curves = self.held(ids).curves;
+        if ids.is_empty() || !ids.iter().all(|id| curves.contains(id)) {
+            return None;
+        }
+        let slurs = self
+            .curves()
+            .filter(|curve| curve.kind == SpannerKind::Slur && curves.contains(&curve.id))
+            .copied()
+            .collect();
+        Some(slurs)
+    }
+
+    /// Adds the slurs missing over the held notes and draws those there as
+    /// `dashed` says, or takes them off where all are so already.
+    fn slurred(&self, ids: &[Id], dashed: bool) -> Option<Vec<Command>> {
+        let mut had = BTreeSet::new();
+        let mut changed = Vec::new();
+        for (from, to) in self.slur_ends(ids) {
+            let there: Vec<&Spanner> = self.slurs_between(from, to).collect();
+            if there.is_empty() {
+                let mut spanner = Spanner::new(SpannerKind::Slur, from, to);
+                spanner.dashed = dashed;
+                changed.push(Command::AddSpanner { spanner });
             }
-            had.extend(there);
+            for slur in there {
+                had.insert(slur.id);
+                if slur.dashed != dashed {
+                    changed.extend(redrawn(*slur, dashed));
+                }
+            }
         }
 
-        let commands: Vec<Command> = if missing.is_empty() {
+        let commands: Vec<Command> = if changed.is_empty() {
             had.into_iter()
                 .map(|id| Command::RemoveSpanner { id })
                 .collect()
         } else {
-            missing
+            changed
         };
         (!commands.is_empty()).then_some(commands)
+    }
+
+    /// [`Session::line_toggle`] for dashed slurs.
+    pub(super) fn dashed_slur_toggle(&self, held: &[Source]) -> Option<Vec<Command>> {
+        let ids: Vec<Id> = held.iter().map(|source| source.id).collect();
+        let Some(slurs) = self.slurs_alone(&ids) else {
+            return self.slurred(&ids, true);
+        };
+        let dashed = !slurs.iter().all(|slur| slur.dashed);
+        let commands: Vec<Command> = slurs
+            .into_iter()
+            .filter(|slur| slur.dashed != dashed)
+            .flat_map(|slur| redrawn(slur, dashed))
+            .collect();
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// Whether the menu ticks Dashed Slur for what is held.
+    pub(super) fn dashed_slurs_there(&self, held: &[Source]) -> bool {
+        let ids: Vec<Id> = held.iter().map(|source| source.id).collect();
+        if let Some(slurs) = self.slurs_alone(&ids) {
+            return !slurs.is_empty() && slurs.iter().all(|slur| slur.dashed);
+        }
+        let ends = self.slur_ends(&ids);
+        !ends.is_empty()
+            && ends.iter().all(|&(from, to)| {
+                let mut there = self.slurs_between(from, to).peekable();
+                there.peek().is_some() && there.all(|slur| slur.dashed)
+            })
     }
 
     /// The notes glissandi over the held ones join: each held note of a chord

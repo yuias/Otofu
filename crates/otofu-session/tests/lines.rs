@@ -11,12 +11,13 @@ use otofu_engrave::metrics::Metrics;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Beats, Blank, Chord, Clef, Command, Direction, DirectionKind, Duration, Event,
-    GlissandoLine, Grace, Hairpin, Id, Note, NotePlacement, NoteValue, Ornament, OrnamentKind,
-    Pitch, Placement, Rest, Score, Spanner, SpannerKind, Step, TimeSignature, Transpose, Voice,
+    GlissandoLine, Grace, Hairpin, Id, LineEnd, Note, NotePlacement, NoteValue, Ornament,
+    OrnamentKind, Pitch, Placement, Rest, Score, Spanner, SpannerKind, Step, TimeSignature,
+    Transpose, Voice,
 };
 use otofu_session::{
     BarAt, BarEdit, BarRange, BarRefusal, EntryMode, GripEnd, LineGrip, LineKind, LineMove,
-    LineStop, Session, View,
+    LineStop, MarkChange, Session, StaffText, TextKind, View,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -3882,4 +3883,220 @@ fn unmoved_under_random_edits() {
         }
     }
     assert!(cut > 0, "no line was cut back");
+}
+
+// Solid and dashed lines and line brackets.
+
+/// The directions on an event of a staff of the first part.
+fn marks_on(session: &Session, staff: usize, bar: usize, event: usize) -> &[Direction] {
+    session.score().parts[0].staves[staff].measures[bar].voices[0].events[event].directions()
+}
+
+fn kinds_on(session: &Session, staff: usize, bar: usize, event: usize) -> Vec<DirectionKind> {
+    let marks = marks_on(session, staff, bar, event);
+    marks.iter().map(|mark| mark.kind.clone()).collect()
+}
+
+/// One bar of quarters with a line of `kind` over its first three notes, those
+/// notes, and the ink of the line's start.
+fn lined(font: SmuflFont, kind: LineKind) -> (Session, Vec<Source>, Source) {
+    let mut session = opened(scored(vec![quarters([Step::C; 4])]), font);
+    let picked = held([0, 1, 2].map(|at| note(session.score(), 0, 0, 0, at)));
+    toggle(&mut session, &picked, kind);
+    let first = chord_of(session.score(), 0, 0, 0, 0).id;
+    (
+        session,
+        picked,
+        Source::attached(first, Attached::Direction, 0),
+    )
+}
+
+/// Enters words of `kind` at the notes held.
+fn say(session: &mut Session, held: &[Source], text: &str, kind: TextKind) {
+    let change = MarkChange::Text(StaffText {
+        text: text.to_owned(),
+        kind,
+    });
+    let commands = session.mark_set(held, &change).expect("words go on");
+    session.apply(commands).expect("the batch applies");
+}
+
+fn words(text: &str) -> DirectionKind {
+    DirectionKind::Words {
+        text: text.to_owned(),
+        italic: true,
+        bold: false,
+        size: None,
+    }
+}
+
+fn bracket_start(number: u8, end: LineEnd) -> DirectionKind {
+    DirectionKind::BracketStart {
+        number,
+        end,
+        dashed: false,
+    }
+}
+
+fn bracket_stop(number: u8, end: LineEnd) -> DirectionKind {
+    DirectionKind::BracketStop { number, end }
+}
+
+#[test]
+fn a_bracket_goes_over_the_held_notes_and_chosen_again_comes_off() {
+    let (mut session, picked, _) = lined(font_or_skip!(), LineKind::Bracket);
+    let down = LineEnd::Down;
+    assert_eq!(kinds_on(&session, 0, 0, 0), [bracket_start(1, down)]);
+    assert_eq!(kinds_on(&session, 0, 0, 2), [bracket_stop(1, down)]);
+    assert_eq!(session.line_marks(&picked), [LineKind::Bracket]);
+
+    let drawn = saved(&session);
+    toggle(&mut session, &picked, LineKind::Bracket);
+    assert!(kinds_on(&session, 0, 0, 0).is_empty());
+    assert!(kinds_on(&session, 0, 0, 2).is_empty());
+    session.undo().expect("one step");
+    assert_eq!(saved(&session), drawn);
+}
+
+#[test]
+fn dashes_after_rit_take_its_side_and_end_with_the_last_note() {
+    let left = [Step::C, Step::D, Step::E, Step::F].map(|step| low(NoteValue::Quarter, step));
+    let score = piano(vec![left.to_vec(), left.to_vec()]);
+    let mut session = opened(score, font_or_skip!());
+    let upper = right(session.score());
+    let lower = session.score().parts[0].staves[1].measures[0].voices[0].events[2].id();
+    let picked = held([upper[1], upper[2], lower]);
+    say(&mut session, &picked, "rit.", TextKind::TempoAlteration);
+    toggle(&mut session, &picked, LineKind::DashedLine);
+
+    let starts = marks_on(&session, 0, 0, 1);
+    assert_eq!(
+        kinds_on(&session, 0, 0, 1),
+        [words("rit."), DirectionKind::DashesStart { number: 1 }]
+    );
+    assert_eq!(starts[1].placement, starts[0].placement);
+    assert_eq!(starts[1].placement, Some(Placement::Above));
+    let stop = &marks_on(&session, 0, 0, 2)[0];
+    assert_eq!(stop.kind, DirectionKind::DashesStop { number: 1 });
+    assert_eq!(stop.offset, Beats::new(1, 4));
+    assert!(kinds_on(&session, 1, 0, 2).is_empty());
+}
+
+#[test]
+fn words_entered_at_the_start_of_a_line_go_before_it_and_turn_it_to_their_side() {
+    let (mut session, picked, _) = lined(font_or_skip!(), LineKind::Bracket);
+    say(&mut session, &picked, "con sord.", TextKind::Expressive);
+
+    let start = marks_on(&session, 0, 0, 0);
+    assert_eq!(
+        kinds_on(&session, 0, 0, 0),
+        [words("con sord."), bracket_start(1, LineEnd::None)]
+    );
+    assert_eq!(start[1].placement, Some(Placement::Below));
+    assert_eq!(kinds_on(&session, 0, 0, 2), [bracket_stop(1, LineEnd::Up)]);
+}
+
+#[test]
+fn a_bracket_held_alone_turns_into_dashes() {
+    let (mut session, _, line) = lined(font_or_skip!(), LineKind::Bracket);
+    toggle(&mut session, &[line], LineKind::DashedLine);
+
+    let start = DirectionKind::DashesStart { number: 1 };
+    assert_eq!(kinds_on(&session, 0, 0, 0), [start]);
+    let stop = &marks_on(&session, 0, 0, 2)[0];
+    assert_eq!(stop.kind, DirectionKind::DashesStop { number: 1 });
+    assert_eq!(stop.offset, Beats::new(1, 4));
+    assert_eq!(session.line_marks(&[line]), [LineKind::DashedLine]);
+}
+
+#[test]
+fn flip_turns_a_line_with_its_words_and_hooks() {
+    let mut session = opened(scored(vec![quarters([Step::C; 4])]), font_or_skip!());
+    let picked = held([0, 1, 2].map(|at| note(session.score(), 0, 0, 0, at)));
+    say(&mut session, &picked, "rit.", TextKind::TempoAlteration);
+    toggle(&mut session, &picked, LineKind::Bracket);
+    let first = chord_of(session.score(), 0, 0, 0, 0).id;
+    let line = Source::attached(first, Attached::Direction, 1);
+    let commands = session.line_flip(&[line]).expect("a line turns");
+    session.apply(commands).expect("the batch applies");
+
+    let sides: Vec<_> = [0, 2]
+        .into_iter()
+        .flat_map(|event| marks_on(&session, 0, 0, event))
+        .map(|mark| mark.placement)
+        .collect();
+    assert_eq!(sides, [Some(Placement::Below); 3]);
+    assert_eq!(kinds_on(&session, 0, 0, 2), [bracket_stop(1, LineEnd::Up)]);
+}
+
+#[test]
+fn delete_takes_both_ends_of_a_line_and_leaves_its_words() {
+    let (mut session, picked, _) = lined(font_or_skip!(), LineKind::Bracket);
+    say(&mut session, &picked, "con sord.", TextKind::Expressive);
+    let first = chord_of(session.score(), 0, 0, 0, 0).id;
+    let line = Source::attached(first, Attached::Direction, 1);
+    let erasure = session
+        .erasure(&[(line, MarkRole::Direction)])
+        .expect("a line is a mark");
+    assert!(erasure.owners.is_empty());
+    session.apply(erasure.commands).expect("the batch applies");
+
+    assert_eq!(kinds_on(&session, 0, 0, 0), [words("con sord.")]);
+    assert!(kinds_on(&session, 0, 0, 2).is_empty());
+}
+
+#[test]
+fn a_new_line_takes_a_number_no_line_around_it_has() {
+    let (mut session, _, _) = lined(font_or_skip!(), LineKind::Bracket);
+    let inner = held([1, 3].map(|at| note(session.score(), 0, 0, 0, at)));
+    toggle(&mut session, &inner, LineKind::Line);
+
+    assert_eq!(
+        kinds_on(&session, 0, 0, 1),
+        [bracket_start(2, LineEnd::None)]
+    );
+    assert_eq!(
+        kinds_on(&session, 0, 0, 3),
+        [bracket_stop(2, LineEnd::None)]
+    );
+}
+
+#[test]
+fn a_line_over_rests_alone_is_drawn() {
+    let rest = || Event::Rest(Rest::new(Duration::new(NoteValue::Half)));
+    let mut session = opened(scored(vec![vec![rest(), rest()]]), font_or_skip!());
+    let events = &session.score().parts[0].staves[0].measures[0].voices[0].events;
+    let ids: Vec<Id> = events.iter().map(Event::id).collect();
+    toggle(&mut session, &held(ids.clone()), LineKind::Line);
+
+    let line = Some(Source::attached(ids[0], Attached::Direction, 0));
+    let pages = &session.layout().pages;
+    let mut marks = pages
+        .iter()
+        .flat_map(|page| &page.systems)
+        .flat_map(|system| system.marks());
+    assert!(marks.any(|mark| mark.source == line));
+}
+
+#[test]
+fn a_slur_is_made_dashed_and_plain_again() {
+    let mut session = opened(scored(vec![quarters([Step::C; 4])]), font_or_skip!());
+    let ids = [0, 2].map(|at| note(session.score(), 0, 0, 0, at));
+    let picked = held(ids);
+    toggle(&mut session, &picked, LineKind::DashedSlur);
+    let slur = session.score().parts[0].spanners[0];
+    assert!(slur.dashed);
+    assert_eq!(session.line_marks(&picked), [LineKind::DashedSlur]);
+
+    let commands = session.slur_toggle(&ids).expect("it is made plain");
+    session.apply(commands).expect("the batch applies");
+    let plain = Spanner {
+        dashed: false,
+        ..slur
+    };
+    assert_eq!(session.score().parts[0].spanners, [plain]);
+
+    // Held by itself it is dashed again.
+    toggle(&mut session, &held([slur.id]), LineKind::DashedSlur);
+    assert_eq!(session.score().parts[0].spanners, [slur]);
 }

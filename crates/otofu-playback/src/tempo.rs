@@ -1,5 +1,6 @@
 use std::ops::RangeInclusive;
 
+use otofu_model::score::{TempoChange, tempo_change};
 use otofu_model::{
     Articulation, Beats, DirectionKind, Event, FermataShape, NoteValue, Score, TimeSignature,
 };
@@ -40,7 +41,7 @@ enum Ask {
     /// "Tempo I": the first tempo of the score.
     First,
     /// "rit.", "accel.": the tempo times `factor`, reached by the end of its
-    /// dashes, if any.
+    /// line, if any.
     Gradual { factor: f64, until: Option<Tick> },
 }
 
@@ -93,10 +94,11 @@ pub(crate) fn tempos(score: &Score, lengths: &[Tick], bars: &[PlayedBar]) -> Vec
     // asks of the same kind at one moment.
     for staff in score.parts.iter().flat_map(|part| &part.staves) {
         let mut time = TimeSignature::new(4, 4);
-        // Dashes that extend the words just before them, and where each one
-        // ends: both in this staff only.
-        let mut dashed: Vec<(usize, u8)> = Vec::new();
-        let mut stops: Vec<(u8, Tick)> = Vec::new();
+        // Dashes and brackets that extend the words just before them, and where
+        // each one ends: both in this staff only. A line is told by whether it
+        // is a bracket and by its number.
+        let mut dashed: Vec<(usize, (bool, u8))> = Vec::new();
+        let mut stops: Vec<((bool, u8), Tick)> = Vec::new();
         for (measure_index, measure) in staff.measures.iter().enumerate() {
             if let Some(stated) = &measure.attributes.time {
                 time = stated.clone();
@@ -175,13 +177,20 @@ pub(crate) fn tempos(score: &Score, lengths: &[Tick], bars: &[PlayedBar]) -> Vec
                                 let Some(ask) = word_ask(text, &time) else {
                                     continue;
                                 };
-                                // Dashes written with the words, at the same spot.
+                                // A line written with the words, at the same spot.
                                 if let (Ask::Gradual { .. }, Some(next)) =
                                     (ask, directions.get(index + 1))
-                                    && let DirectionKind::DashesStart { number } = next.kind
                                     && next.offset == direction.offset
                                 {
-                                    dashed.push((items.len(), number));
+                                    match next.kind {
+                                        DirectionKind::DashesStart { number } => {
+                                            dashed.push((items.len(), (false, number)));
+                                        }
+                                        DirectionKind::BracketStart { number, .. } => {
+                                            dashed.push((items.len(), (true, number)));
+                                        }
+                                        _ => {}
+                                    }
                                 }
                                 items.push(Item {
                                     at,
@@ -191,7 +200,17 @@ pub(crate) fn tempos(score: &Score, lengths: &[Tick], bars: &[PlayedBar]) -> Vec
                                     ask,
                                 });
                             }
-                            DirectionKind::DashesStop { number } => stops.push((*number, at)),
+                            DirectionKind::DashesStop { number } => {
+                                stops.push(((false, *number), at));
+                            }
+                            DirectionKind::BracketStop { number, .. } => {
+                                // A bracket is drawn over the note its stop
+                                // hangs on, so it lasts as long as dashes over
+                                // the same notes.
+                                let over = direction.offset == Beats::default();
+                                let at = if over { moment(end).0 } else { at };
+                                stops.push(((true, *number), at));
+                            }
                             _ => {}
                         }
                     }
@@ -200,12 +219,12 @@ pub(crate) fn tempos(score: &Score, lengths: &[Tick], bars: &[PlayedBar]) -> Vec
             }
         }
         stops.sort_unstable();
-        for (index, number) in dashed {
+        for (index, line) in dashed {
             let at = items[index].at;
-            // The first stop of that number after the start.
-            let found = stops.partition_point(|&stop| stop <= (number, at));
-            if let Some(&(found_number, stop)) = stops.get(found)
-                && found_number == number
+            // The first stop of that line after the start.
+            let found = stops.partition_point(|&stop| stop <= (line, at));
+            if let Some(&(found_line, stop)) = stops.get(found)
+                && found_line == line
                 && let Ask::Gradual { until, .. } = &mut items[index].ask
             {
                 *until = Some(stop);
@@ -462,32 +481,23 @@ fn hold_divisors(
 /// A gradual change comes before the others, since "rit. al Adagio" slows
 /// first; of tempo words the longest counts.
 fn word_ask(text: &str, time: &TimeSignature) -> Option<Ask> {
-    let text = text.to_lowercase();
-    let words: Vec<&str> = text
-        .split(|ch: char| !ch.is_alphabetic())
-        .filter(|word| !word.is_empty())
-        .collect();
-    let gradual = words.iter().find_map(|word| match *word {
-        "rit" | "ritard" | "ritardando" | "ritenuto" | "rall" | "rallentando" | "allargando" => {
-            Some(0.75)
-        }
-        "accel" | "accelerando" | "stringendo" => Some(1.33),
-        _ => None,
-    });
-    if let Some(factor) = gradual {
-        // "no rit." asks for none, and "rit. last time" for one in a single
-        // pass, which every pass would otherwise have.
-        if words
-            .iter()
-            .any(|word| matches!(*word, "no" | "senza" | "time"))
-        {
-            return None;
-        }
+    let factor = match tempo_change(text) {
+        Some(TempoChange::Slower) => Some(0.75),
+        Some(TempoChange::Faster) => Some(1.33),
+        Some(TempoChange::Refused) => return None,
+        None => None,
+    };
+    if let Some(factor) = factor {
         return Some(Ask::Gradual {
             factor,
             until: None,
         });
     }
+    let text = text.to_lowercase();
+    let words: Vec<&str> = text
+        .split(|ch: char| !ch.is_alphabetic())
+        .filter(|word| !word.is_empty())
+        .collect();
     if let Some(phrase) = words.windows(2).find_map(|pair| match pair {
         ["a", "tempo"] => Some(Ask::Resume),
         ["tempo", "i" | "primo"] => Some(Ask::First),

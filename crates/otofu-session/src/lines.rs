@@ -39,6 +39,13 @@ pub enum LineKind {
     /// A straight line from note to note.
     Glissando,
     GlissandoWavy,
+    DashedSlur,
+    /// A solid line beside the staff, over the notes.
+    Line,
+    DashedLine,
+    /// A line with hooks at its ends.
+    Bracket,
+    DashedBracket,
 }
 
 /// An end of a line: the earlier or the later.
@@ -136,11 +143,14 @@ enum Family {
         line: bool,
     },
     Glissando(GlissandoLine),
+    DashedSlur,
+    /// Dashes and line brackets, which are directions.
+    Direction,
 }
 
 impl LineKind {
     /// What the page menu offers, which is all it can tick.
-    const OFFERED: [Self; 9] = [
+    const OFFERED: [Self; 14] = [
         Self::OctaveUp,
         Self::OctaveDown,
         Self::TwoOctavesUp,
@@ -150,6 +160,11 @@ impl LineKind {
         Self::PedalLine,
         Self::Glissando,
         Self::GlissandoWavy,
+        Self::DashedSlur,
+        Self::Line,
+        Self::DashedLine,
+        Self::Bracket,
+        Self::DashedBracket,
     ];
 
     fn family(self) -> Family {
@@ -163,6 +178,10 @@ impl LineKind {
             Self::PedalLine => Family::Pedal { line: true },
             Self::Glissando => Family::Glissando(GlissandoLine::Straight),
             Self::GlissandoWavy => Family::Glissando(GlissandoLine::Wavy),
+            Self::DashedSlur => Family::DashedSlur,
+            Self::Line | Self::DashedLine | Self::Bracket | Self::DashedBracket => {
+                Family::Direction
+            }
         }
     }
 }
@@ -467,7 +486,7 @@ pub(super) fn paired_pedals<'a, M: PartialEq>(
 }
 
 /// The length of each bar of a staff, or `None` in free time.
-fn bar_lengths(staff: &Staff) -> Vec<Option<Beats>> {
+pub(super) fn bar_lengths(staff: &Staff) -> Vec<Option<Beats>> {
     let mut time = TimeSignature::new(4, 4);
     staff
         .measures
@@ -483,7 +502,7 @@ fn bar_lengths(staff: &Staff) -> Vec<Option<Beats>> {
 
 /// `moment`, with a barline named as the start of the next bar, so that the two
 /// ways of writing it compare equal.
-fn barred((bar, onset): Moment, lengths: &[Option<Beats>]) -> Moment {
+pub(super) fn barred((bar, onset): Moment, lengths: &[Option<Beats>]) -> Moment {
     match lengths[bar] {
         Some(length) if onset >= length => (bar + 1, Beats::default()),
         _ => (bar, onset),
@@ -1706,6 +1725,14 @@ impl Session {
     /// the first held chord or rest to the end of the last, in place of those
     /// it overlaps.
     ///
+    /// Dashed slurs are made as [`Session::slur_toggle`] makes plain ones, and
+    /// a plain one there is dashed; with slurs alone held, those are dashed, or
+    /// made plain where all are.
+    ///
+    /// A line or line bracket goes beside the top held staff of each part, over
+    /// the held chords and rests of its lowest held voice, going on from words
+    /// at its start. Chosen again it comes off; another of the four turns it.
+    ///
     /// `None` where nothing would change.
     pub fn line_toggle(&self, held: &[Source], kind: LineKind) -> Option<Vec<Command>> {
         let commands = match kind.family() {
@@ -1713,6 +1740,8 @@ impl Session {
             Family::Trill => self.trill_toggle(held),
             Family::Pedal { line } => self.pedal_toggle(held, line)?,
             Family::Glissando(line) => self.glissando_toggle(held, line),
+            Family::DashedSlur => return self.dashed_slur_toggle(held),
+            Family::Direction => return self.direction_line_toggle(held, kind),
         };
         (!commands.is_empty()).then_some(commands)
     }
@@ -1782,6 +1811,7 @@ impl Session {
             Picks::Notes(ids) => self.pedal_aims(&ids).iter().map(PedalAim::line).collect(),
         };
         let glissandi = self.glissando_aims(held);
+        let direction_lines = self.direction_line_marks(held);
         LineKind::OFFERED
             .into_iter()
             .filter(|kind| match kind.family() {
@@ -1797,6 +1827,8 @@ impl Session {
                 Family::Glissando(line) => {
                     !glissandi.is_empty() && glissandi.iter().all(|aim| aim.is(line))
                 }
+                Family::DashedSlur => self.dashed_slurs_there(held),
+                Family::Direction => direction_lines.contains(kind),
             })
             .collect()
     }
