@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Break, BreathShape,
+    Accidental, Arpeggio, Articulation, BarStyle, Barline, BeamAction, Beats, Break, BreathShape,
     CaesuraShape, Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
     DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, GlissandoLine,
     GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Instrument, InstrumentSwitch, Key, LineEnd,
@@ -6687,4 +6687,36 @@ fn slides_go_to_the_ends_of_a_note_that_is_split() {
         split("<scoop/><falloff line-length=\"long\"/><breath-mark/>"),
         [vec![A::Scoop], vec![long, comma]]
     );
+}
+
+#[test]
+fn a_slash_style_holds_on_its_staff_from_its_start_to_its_stop() {
+    let bar = |number: u32, attributes: &str| {
+        format!(
+            "<measure number=\"{number}\"><attributes>{attributes}</attributes>\
+             <note><rest measure=\"yes\"/><duration>4</duration><staff>1</staff></note>\
+             <backup><duration>4</duration></backup>\
+             <note><rest measure=\"yes\"/><duration>4</duration><staff>2</staff></note>\
+             </measure>"
+        )
+    };
+    let style = |kind: &str| {
+        format!("<measure-style number=\"2\"><slash type=\"{kind}\"/></measure-style>")
+    };
+    let score = parse(&format!(
+        "<score-partwise><part-list><score-part id=\"P1\"><part-name/></score-part></part-list>\
+         <part id=\"P1\">{}{}{}{}</part></score-partwise>",
+        bar(1, "<divisions>1</divisions><staves>2</staves>"),
+        bar(2, &style("start")),
+        bar(3, ""),
+        bar(4, &style("stop")),
+    ));
+
+    let styles: Vec<Vec<Option<BarStyle>>> = score.parts[0]
+        .staves
+        .iter()
+        .map(|staff| staff.measures.iter().map(|measure| measure.style).collect())
+        .collect();
+    let slashes = Some(BarStyle::Slashes);
+    assert_eq!(styles, [[None; 4], [None, slashes, slashes, None]]);
 }

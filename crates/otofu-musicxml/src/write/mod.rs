@@ -15,7 +15,7 @@ use std::io::{Cursor, Write};
 
 use otofu_format::SourceLayout;
 use otofu_model::{
-    Accidental, Barline, Beats, Break, Clef, ClefShape, EndingStop, Event, GroupSymbol,
+    Accidental, BarStyle, Barline, Beats, Break, Clef, ClefShape, EndingStop, Event, GroupSymbol,
     InstrumentSwitch, Key, Measure, MeasureAttributes, NameLanguage, NotePlacement, Part,
     PartGroup, Score, ScoreInfo, Staff, TimeSignature, TimeSymbol, Transpose, Voice,
 };
@@ -481,6 +481,7 @@ struct Bar<'a> {
     multiple_rest: Option<u32>,
     repeat_times: Option<u8>,
     hidden: bool,
+    style: Option<BarStyle>,
     system_break: Option<Break>,
     staff_size: Option<u16>,
 }
@@ -562,8 +563,10 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
 
     xml.open("part", &[("id", id)]);
     // What the reader carries from one measure to the next: whether each staff
-    // is hidden, and the numbers of the ending a stop will close.
+    // is hidden or in slashes, and the numbers of the ending a stop will close.
     let mut hidden = vec![false; staves.len()];
+    // As the `use-stems` and `use-dots` of the `<slash>` in force.
+    let mut slashes: Vec<Option<(bool, bool)>> = vec![None; staves.len()];
     let mut open_ending: Option<String> = None;
     for (index, time) in metres.iter().enumerate() {
         let bars: Vec<Bar> = staves
@@ -587,7 +590,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                     part_break: _,
                     staff_size,
                     closing_clef,
-                    style: _,
+                    style,
                 } = measures.get(index)?;
                 let MeasureAttributes {
                     clef,
@@ -615,6 +618,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                     multiple_rest: *multiple_rest,
                     repeat_times: *repeat_times,
                     hidden: *hidden_in_source,
+                    style: *style,
                     system_break: *system_break,
                     staff_size: *staff_size,
                 })
@@ -675,6 +679,22 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
         for (staff, now) in &hidden_changes {
             hidden[*staff] = *now;
         }
+        // A slash beat is dotted in a compound metre, so a change of metre
+        // can restart a style that goes on.
+        let dotted = *time.beat_length().numer() == 3;
+        let slash_changes: Vec<(usize, Option<(bool, bool)>)> = bars
+            .iter()
+            .filter_map(|bar| {
+                let now = bar.style.map(|style| match style {
+                    BarStyle::Slashes => (false, dotted),
+                    BarStyle::Rhythm => (true, false),
+                });
+                (now != slashes[bar.staff]).then_some((bar.staff, now))
+            })
+            .collect();
+        for &(staff, now) in &slash_changes {
+            slashes[staff] = now;
+        }
         // An unnumbered element reads back on every staff, so staves share one
         // only when all of them state it and agree; otherwise each staff that
         // states one gets its own with a `number`.
@@ -691,6 +711,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
             || !times.is_empty()
             || !clefs.is_empty()
             || !hidden_changes.is_empty()
+            || !slash_changes.is_empty()
             || lead.multiple_rest.is_some()
             || lead.staff_size.is_some()
             || switch.is_some()
@@ -771,6 +792,23 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
             if let Some(count) = lead.multiple_rest {
                 xml.open("measure-style", &[]);
                 xml.text("multiple-rest", &[], &count.to_string());
+                xml.close("measure-style");
+            }
+            let yes = |is: bool| if is { "yes" } else { "no" };
+            for &(staff, now) in &slash_changes {
+                let number = (staff + 1).to_string();
+                xml.open("measure-style", &[("number", &number)]);
+                match now {
+                    Some((stems, dots)) => xml.empty(
+                        "slash",
+                        &[
+                            ("type", "start"),
+                            ("use-dots", yes(dots)),
+                            ("use-stems", yes(stems)),
+                        ],
+                    ),
+                    None => xml.empty("slash", &[("type", "stop")]),
+                }
                 xml.close("measure-style");
             }
             xml.close("attributes");

@@ -289,10 +289,19 @@ and no encoding date is written.
 Every part, staff, voice and event the model holds, with its notations,
 directions, chord names, lyrics, spanners (ties, slurs, octave lines, trill
 lines, glissandi), measure marks (barlines, repeats, endings, multiple rests),
-part groups and the score's title, subtitle, composer, arranger, lyricist and
-rights. Each `Duration`, `Key`, `TimeSignature` and the rest is written by an
-exhaustive match, so a variant added to the model fails to compile until the
-writer handles it.
+slash and rhythmic notation, part groups and the score's title, subtitle,
+composer, arranger, lyricist and rights. Each `Duration`, `Key`,
+`TimeSignature` and the rest is written by an exhaustive match, so a variant
+added to the model fails to compile until the writer handles it.
+
+Slash and rhythmic notation are `<measure-style><slash>`, numbered with the
+staff: a `start` where the style begins or changes, with `use-stems="yes"` for
+rhythmic notation and `use-dots="yes"` for slashes in a compound metre, and a
+`stop` on the first bar without it. The notes under it are written as the model
+holds them. Reading, one without a `number` covers every staff of the part, one
+left open runs to the part's end, and one stated after the start of a bar counts
+from the next bar. `<slash-type>` and `<except-voice>` are neither read nor
+written, so another program may print or hide a second voice differently.
 
 A part that holds an instrument declares it as a `<score-instrument>`, with the
 instrument's English name and its `<instrument-sound>`. A drum part declares

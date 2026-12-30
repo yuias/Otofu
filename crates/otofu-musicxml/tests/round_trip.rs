@@ -12,7 +12,7 @@ use otofu_format::{
     SourcePage,
 };
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Break, BreathShape,
+    Accidental, Arpeggio, Articulation, BarStyle, Barline, BeamAction, Beats, Break, BreathShape,
     CaesuraShape, Chord, Clef, Direction, DirectionKind, Duration, Enclosure, EndingStop, Event,
     Fermata, FermataShape, Fingering, Grace, Hairpin, Harmony, Id, Instrument, InstrumentSwitch,
     Key, Lyric, LyricAlign, Measure, NameLanguage, Note, NotePlacement, NoteValue, Ornament,
@@ -2289,4 +2289,20 @@ fn playing_marks_are_written_in_the_order_they_are_held() {
         "playing_marks_are_written_in_the_order_they_are_held",
         &score,
     );
+}
+
+#[test]
+fn slash_styles_round_trip() {
+    let styled = |number, clef, style| {
+        let notes = vec![Event::Chord(note(Step::C, 5, NoteValue::Whole))];
+        let mut measure = measure_of(number, clef, notes);
+        measure.style = style;
+        measure
+    };
+    let score = score_of(vec![Staff::new(vec![
+        styled(1, Some(Clef::TREBLE), Some(BarStyle::Slashes)),
+        styled(2, None, Some(BarStyle::Rhythm)),
+        styled(3, None, None),
+    ])]);
+    assert_round_trips("slash_styles_round_trip", &score);
 }

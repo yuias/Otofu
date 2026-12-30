@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use otofu_model::score::{is_dynamic_name, smufl_dynamic_letters};
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Break, BreathShape,
+    Accidental, Arpeggio, Articulation, BarStyle, Barline, BeamAction, Beats, Break, BreathShape,
     CaesuraShape, Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
     DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, Fingering,
     GlissandoLine, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Instrument,
@@ -1105,6 +1105,11 @@ struct PartReader<'a> {
     /// `<staff-details print-object>`, carried forward from the measure that
     /// sets it until the next marker for that staff.
     hidden: Vec<bool>,
+    /// The `<measure-style><slash>` in force on each staff.
+    styles: Vec<Option<BarStyle>>,
+    /// Those stated after the start of the bar being read, which count from the
+    /// next one. The staff is `None` for all of them.
+    later_styles: Vec<(Option<usize>, Option<BarStyle>)>,
     staves: Vec<Staff>,
     /// Numbers of the measures already emitted, used to back-fill a staff that
     /// only appears part way through the part.
@@ -1144,6 +1149,8 @@ impl<'a> PartReader<'a> {
             time: None,
             staff_count: 1,
             hidden: Vec::new(),
+            styles: Vec::new(),
+            later_styles: Vec::new(),
             staves: Vec::new(),
             numbers: Vec::new(),
             counter: 0,
@@ -1595,6 +1602,27 @@ impl<'a> PartReader<'a> {
         {
             for measure in measures.iter_mut() {
                 measure.multiple_rest = Some(measures_rested);
+            }
+        }
+        // A bar may stop one style and start another, so every one is taken.
+        for declaration in element.children("measure-style") {
+            let staff = declaration
+                .attribute("number")
+                .map(|number| staff_index(Some(number)));
+            for slash in declaration.children("slash") {
+                let style = match slash.attribute("type") {
+                    Some("start") if slash.attribute("use-stems") == Some("yes") => {
+                        Some(BarStyle::Rhythm)
+                    }
+                    Some("start") => Some(BarStyle::Slashes),
+                    Some("stop") => None,
+                    _ => continue,
+                };
+                if at == Beats::from_integer(0) {
+                    self.set_style(staff, style);
+                } else {
+                    self.later_styles.push((staff, style));
+                }
             }
         }
         for declaration in element.children("clef") {
@@ -2764,6 +2792,7 @@ impl<'a> PartReader<'a> {
         // effect, matching how Finale places it in the bar it opens.
         self.ensure_hidden(count);
         let hidden = self.hidden.clone();
+        self.styles.resize(self.styles.len().max(count), None);
         measures.resize_with(count, StaffMeasure::default);
         for (staff, (staff_state, mut measure)) in self.staves.iter_mut().zip(measures).enumerate()
         {
@@ -2772,11 +2801,27 @@ impl<'a> PartReader<'a> {
                 self.overruled
                     .insert((self.numbers.len(), staff), overruled);
             }
-            staff_state
-                .measures
-                .push(measure.into_measure(number, hidden[staff], system_break));
+            staff_state.measures.push(measure.into_measure(
+                number,
+                hidden[staff],
+                self.styles[staff],
+                system_break,
+            ));
+        }
+        for (staff, style) in std::mem::take(&mut self.later_styles) {
+            self.set_style(staff, style);
         }
         self.numbers.push(number);
+    }
+
+    /// Sets the slash style of one staff, or of all of them.
+    fn set_style(&mut self, staff: Option<usize>, style: Option<BarStyle>) {
+        let count = staff.map_or(self.staff_count, |staff| staff + 1);
+        self.styles.resize(self.styles.len().max(count), None);
+        match staff {
+            Some(staff) => self.styles[staff] = style,
+            None => self.styles.fill(style),
+        }
     }
 
     /// Grows `hidden` to at least `count` staves, a newly seen staff
@@ -2831,6 +2876,7 @@ impl StaffMeasure {
         mut self,
         number: u32,
         hidden_in_source: bool,
+        style: Option<BarStyle>,
         system_break: Option<Break>,
     ) -> Measure {
         // A measure's voices are held in ascending order of number, so that a
@@ -2853,7 +2899,7 @@ impl StaffMeasure {
             part_break: None,
             staff_size: None,
             closing_clef: None,
-            style: None,
+            style,
         }
     }
 }
