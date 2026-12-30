@@ -56,7 +56,7 @@ jobs:
           NOD_DEPLOY_KEY: ${{ secrets.NOD_DEPLOY_KEY }}
         run: |
           if [ -z "$NOD_DEPLOY_KEY" ]; then
-            echo "::error::The NOD_DEPLOY_KEY secret is not set; see docs/development.md."
+            echo "::error::The NOD_DEPLOY_KEY secret is not set."
             exit 1
           fi
           mkdir -p ~/.ssh

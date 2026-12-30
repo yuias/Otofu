@@ -4,15 +4,7 @@ How to build, test, package and deploy Otofu. The
 [README](../README.md#building) has the first build. For how the crates fit
 together, see [architecture.md](architecture.md).
 
-## Access to nod
-
-`otofu-audio` and `otofu-midi-input` use the private `nod` audio engine. Cargo
-reads its repository over SSH while it resolves the workspace, so every build
-and test needs access once per pinned revision. That includes the browser build
-and the command line, although nothing of `nod` is compiled there.
-
-`.cargo/config.toml` makes Cargo fetch with the system `git`, so the SSH key has
-to work for a plain `git clone`.
+Every build needs `nod`, the audio engine, whose repository is still private.
 
 ## Fonts
 
@@ -89,17 +81,14 @@ reloads only the TypeScript and Svelte sources.
 
 ### Deploy
 
-The browser editor is served on `otofu.rly3h.app` by the `otofu` Cloudflare
-Worker. Run from `web/`:
+The browser editor is a set of static files served by a Cloudflare Worker. Run
+from `web/`:
 
 ```sh
 cp wrangler.example.jsonc wrangler.jsonc   # once, then set the hostname in routes
 pnpm exec wrangler login                   # once
 pnpm run deploy                            # wasm, Vite build, wrangler deploy
 ```
-
-`wrangler.jsonc` is git-ignored because it holds the account's hostname; only
-`wrangler.example.jsonc` is tracked.
 
 ## Desktop app
 
@@ -136,28 +125,17 @@ cargo run -p otofu-app --example icon
 ## Releases
 
 `.github/workflows/release.yml` packages the desktop app for Windows (x64) on a
-Windows runner and for macOS (arm64) on a Linux one. Started by hand, it leaves the packages on the run's
-summary page. Started by a version tag, it also drafts a GitHub release with
-them, to be published by hand:
+Windows runner and for macOS (arm64) on a Linux one. Started by hand, it leaves
+the packages on the run's summary page. Started by a version tag, it also drafts
+a GitHub release with them, to be published by hand:
 
 1. Set `version` under `[workspace.package]` in `Cargo.toml`, let Cargo update
    `Cargo.lock`, and commit both.
 2. Push a tag of the same version with no prefix, such as `0.1.0`. The run fails
    if the two differ.
 
-The runners need access to `nod`. Once, make a key pair without a passphrase,
-add the public key to the `nod` repository as a read-only deploy key, and the
-private key to this repository as the Actions secret `NOD_DEPLOY_KEY`:
-
-```sh
-ssh-keygen -t ed25519 -N "" -C otofu-release -f nod-deploy-key
-gh repo deploy-key add nod-deploy-key.pub -R yuias/nod -t otofu-release
-gh secret set NOD_DEPLOY_KEY -R yuias/Otofu < nod-deploy-key
-rm nod-deploy-key nod-deploy-key.pub
-```
-
-GitHub removes a deploy key added by `gh` when that `gh` login is revoked; one
-added on the repository's settings page stays.
+The runners read `nod` with the deploy key in the Actions secret
+`NOD_DEPLOY_KEY`.
 
 ## Crates
 

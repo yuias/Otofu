@@ -1,7 +1,8 @@
 # Otofu
 
 A music engraving engine, with a command line and a notation editor (browser
-and desktop) built on it.
+and desktop) built on it. The browser editor is at
+[otofu.rly3h.app](https://otofu.rly3h.app).
 
 ![Entering notes in the browser editor: an inserted note pushes the later notes on and ties the whole note across the barline](docs/images/note-entry.gif)
 
@@ -13,18 +14,20 @@ and desktop) built on it.
 - Read Finale `.musx` files (optional, read only)
 - Edit scores in the browser or in a desktop app for macOS and Windows, with
   the mouse, the computer keyboard or a MIDI keyboard
+- Play a score in the desktop app on macOS
 - Save a score with its layout settings as a `.otofu` document, or export it as
   MusicXML
 - Write and change scores as text from the command line
 
 [Supported notation](docs/notation.md) lists what is engraved.
 
+> [!NOTE]
+> Otofu cannot be built from a clone yet: it depends on `nod`, an audio engine
+> whose repository is still private.
+
 ## Requirements
 
 - Rust 1.100 or later
-- SSH access to the private `nod` audio engine repository. Every build needs
-  it, the browser build included; see
-  [Access to nod](docs/development.md#access-to-nod).
 - For the browser editor only: the `wasm32-unknown-unknown` target,
   `wasm-pack`, Node.js and pnpm
 

@@ -379,12 +379,9 @@ error output, and no note tries the device again for five seconds.
 
 `otofu-playback` turns a score into bars in playing order, timed notes and
 tempos. It depends on `otofu-model` only and builds for the browser.
-`otofu-audio` plays the result through the private `nod` engine. It builds on
+`otofu-audio` plays the result through the `nod` engine. It builds on
 every system, but only macOS has an output and an instrument for it. Each part
 has a MIDI channel of its own, one more for each further sound it changes to,
 and one for each of its sounds that plays quarter tones. Up to 15 of these share
-one instrument, with their drums on its channel 10,
-and more of them open another instrument.
-
-Every Cargo build of the workspace needs access to the `nod` repository; see
-[Access to nod](development.md#access-to-nod).
+one instrument, with their drums on its channel 10, and more of them open
+another instrument.
