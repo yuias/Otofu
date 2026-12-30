@@ -8,8 +8,8 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
       line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
       line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
-      glyph Direction dynamicPiano x=45.307 y=19.057 scale=1.000
-      glyph Direction dynamicPiano x=46.767 y=19.057 scale=1.000
+      glyph Direction dynamicPiano x=45.733 y=19.057 scale=1.000
+      glyph Direction dynamicPiano x=47.193 y=19.057 scale=1.000
       measure 1 left=14.271 right=45.177
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
@@ -65,8 +65,8 @@ page 0 210.0x297.0mm staff_space=1.750mm
       glyph Direction dynamicPiano x=25.930 y=23.911 scale=1.000
       glyph Direction dynamicPiano x=69.097 y=23.911 scale=1.000
       glyph Direction dynamicPiano x=70.557 y=23.911 scale=1.000
-      glyph Direction dynamicPiano x=89.934 y=23.911 scale=1.000
-      glyph Direction dynamicPiano x=91.394 y=23.911 scale=1.000
+      glyph Direction dynamicPiano x=90.360 y=23.911 scale=1.000
+      glyph Direction dynamicPiano x=91.820 y=23.911 scale=1.000
       measure 1 left=14.271 right=45.177
         glyph Clef fClef x=15.271 y=25.929 scale=1.000
         glyph TimeSignature timeSig4 x=19.007 y=25.929 scale=1.000

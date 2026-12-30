@@ -54,7 +54,10 @@ What the engraver draws today.
   cross-staff beam or the staves' notes leave no common height); hairpins that
   meet leave a gap, one over a system break is drawn again on each system it
   passes,
-  a dynamic written at a bar's end stands before the barline, and nothing on
+  a dynamic written at a bar's end stands before the barline, one on a bar's
+  first note starts after the barline rather than centred where the barline
+  would run through it (where the barlines of joined staves cross that gap),
+  and at a system's start after the clef and signatures, and nothing on
   the row runs past the system's right edge where the last bar has room for
   it; what it cannot hold may stand in up to half the right margin (the
   narrower one where pages are mirrored), and beyond that reaches back over the

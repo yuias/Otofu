@@ -9249,6 +9249,8 @@ fn emit_system(
     // runs through the gaps between staves, so a direction set there must stop
     // short of it, not of the paper-side edge `right`.
     let mut closing_barline_left = right;
+    // Whether each staff's barlines run on into the gap under it.
+    let mut joined = vec![false; staves.len()];
 
     for (staff_index, key) in staves.iter().enumerate() {
         let staff_top = top + offsets[staff_index];
@@ -9261,6 +9263,7 @@ fn emit_system(
                     group.barline && group.contains(key.part) && group.contains(next.part)
                 })
         });
+        joined[staff_index] = joins_next;
         let barline_bottom = if joins_next {
             top + offsets[staff_index + 1]
         } else {
@@ -9669,7 +9672,18 @@ fn emit_system(
         }
     }
     // Before the footprints, so that every reader below sees the same lifts.
-    for anchors in &mut directions {
+    for (staff_index, anchors) in directions.iter_mut().enumerate() {
+        keep_dynamics_off_barline(
+            metrics,
+            score,
+            staves[staff_index],
+            &system.staves[staff_index].measures,
+            [
+                staff_index > 0 && joined[staff_index - 1],
+                joined[staff_index],
+            ],
+            anchors,
+        );
         let followed = follow_words(metrics, anchors);
         keep_directions_inside(
             metrics,
@@ -17805,6 +17819,60 @@ fn follow_words(metrics: &Metrics, anchors: &mut [DirectionAnchor]) -> Vec<(usiz
     pairs
 }
 
+/// Moves a dynamic right where its ink would stand on what opens its bar: a
+/// barline that runs on into the gap the dynamic is set in, or at a system's
+/// start the clef and signatures, which it must not reach under. It is centred
+/// on its note, and a wide one on a bar's first note reaches back that far. One
+/// wholly before that edge was put there.
+///
+/// `joined` says whether the staff's barlines run on above it and below it.
+fn keep_dynamics_off_barline(
+    metrics: &Metrics,
+    score: &Score,
+    key: StaffKey,
+    measures: &[MeasureLayout],
+    joined: [bool; 2],
+    anchors: &mut [DirectionAnchor],
+) {
+    for anchor in anchors {
+        if !matches!(anchor.kind, DirectionKind::Dynamic(_)) {
+            continue;
+        }
+        let Some(slot) = measures.iter().rposition(|bar| bar.left <= anchor.x) else {
+            continue;
+        };
+        let bar = &measures[slot];
+        let edge = if slot == 0 {
+            // A repeat that opens a system stands after the signatures.
+            bar.content_start
+                - if opens_repeat(score, key, bar.index) {
+                    MEASURE_START_PADDING
+                } else {
+                    PREFIX_END_GAP
+                }
+        } else if !joined[usize::from(anchor.below)] {
+            continue;
+        } else if let Some(form) = left_barline_form(score, key, bar.index, false) {
+            bar.left + barline_width(metrics, form)
+        } else if barline_width(
+            metrics,
+            right_barline_form(score, key, measures[slot - 1].index, false),
+        ) > 0.0
+        {
+            bar.left
+        } else {
+            continue;
+        };
+        let Some(reference) = direction_reference(anchor) else {
+            continue;
+        };
+        let ink = direction_bounds(metrics, anchor, reference, 0.0);
+        if ink.left < edge && ink.right > edge {
+            anchor.shift += edge + DYNAMIC_BARLINE_GAP - ink.left;
+        }
+    }
+}
+
 /// Moves every direction drawn from a box whose box ends past `limit`, the
 /// system's closing barline less [`SYSTEM_EDGE_GAP`], left by the excess, so
 /// that it ends there. A note near the system's end carries its dynamic or
@@ -17883,6 +17951,10 @@ fn text_align(align: Option<DirectionAlign>) -> TextAlign {
 const TIER_GAP: f32 = 0.5;
 /// Float noise allowed when comparing box edges for overlap and clearance.
 const TIER_EPSILON: f32 = 1e-3;
+
+/// Clear space between a dynamic and the barline or signature it is moved
+/// right of by [`keep_dynamics_off_barline`], in staff spaces.
+const DYNAMIC_BARLINE_GAP: f32 = 0.2;
 
 /// Clear space between a direction's box and the system's closing barline, in
 /// staff spaces, when [`keep_directions_inside`] moves it back from the edge.
@@ -35786,6 +35858,204 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// The ink of the dynamic on bar `bar` of staff `staff`, the middle of the
+    /// head it is written on, and the bar.
+    fn dynamic_on_first_note(
+        score: &Score,
+        metrics: &Metrics,
+        font: &otofu_font::SmuflFont,
+        staff: usize,
+        bar: usize,
+    ) -> (Rect, f32, MeasureLayout) {
+        let layout = engrave(
+            score,
+            font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let drawn = &layout.pages[0].systems[0].staves[staff];
+        let measure = drawn.measures[bar].clone();
+        let ink = drawn
+            .marks
+            .iter()
+            .chain(drawn.measures.iter().flat_map(|measure| &measure.marks))
+            .filter(|mark| mark.role() == MarkRole::Direction)
+            .map(|mark| hit::bounds(mark, metrics))
+            .reduce(|a, b| {
+                Rect::new(
+                    a.left.min(b.left),
+                    a.top.min(b.top),
+                    a.right.max(b.right),
+                    a.bottom.max(b.bottom),
+                )
+            })
+            .expect("the dynamic is drawn");
+        let head = measure.columns[0].x + metrics.width("noteheadBlack") * 0.5;
+        (ink, head, measure)
+    }
+
+    /// Two bars of quarters on a grand staff, `upper` on the second bar's first
+    /// note.
+    fn second_bar_opens_with(upper: Direction) -> Score {
+        let plain = |number| quarter_bar(number, [vec![], vec![], vec![], vec![]]);
+        grand_staff_score_of_bars(
+            vec![
+                plain(1),
+                quarter_bar(2, [vec![upper], vec![], vec![], vec![]]),
+            ],
+            vec![plain(1), plain(2)],
+        )
+    }
+
+    fn below(text: &str) -> Direction {
+        direction(DirectionKind::Dynamic(text.into()), Placement::Below)
+    }
+
+    #[test]
+    fn a_wide_dynamic_starts_past_the_barline_of_joined_staves() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        // The barline ends where the bar begins.
+        let score = second_bar_opens_with(below("sffz"));
+        let (ink, _, bar) = dynamic_on_first_note(&score, &metrics, &font, 0, 1);
+        assert!(
+            (ink.left - (bar.left + DYNAMIC_BARLINE_GAP)).abs() < 1e-3,
+            "ink={ink:?} barline={}",
+            bar.left
+        );
+    }
+
+    #[test]
+    fn a_wide_dynamic_moves_only_on_the_side_a_barline_runs_on() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let plain = |number| quarter_bar(number, [vec![], vec![], vec![], vec![]]);
+        // On the lower of two joined staves the barline comes from above and
+        // ends at the staff's bottom line.
+        for (placement, moved) in [(Placement::Above, true), (Placement::Below, false)] {
+            let lower = direction(DirectionKind::Dynamic("sffz".into()), placement);
+            let score = grand_staff_score_of_bars(
+                vec![plain(1), plain(2)],
+                vec![
+                    plain(1),
+                    quarter_bar(2, [vec![lower], vec![], vec![], vec![]]),
+                ],
+            );
+            let (ink, _, bar) = dynamic_on_first_note(&score, &metrics, &font, 1, 1);
+            assert_eq!(ink.left > bar.left, moved, "{placement:?}: ink={ink:?}");
+        }
+    }
+
+    #[test]
+    fn a_dynamic_clear_of_the_barline_stays_on_its_head() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let score = second_bar_opens_with(below("f"));
+        let (ink, head, bar) = dynamic_on_first_note(&score, &metrics, &font, 0, 1);
+        assert!(ink.left > bar.left, "premise: it clears the barline");
+        // Its ink leans left of the advance that is centred, so compare loosely.
+        assert!(
+            ((ink.left + ink.right) * 0.5 - head).abs() < 0.5,
+            "ink={ink:?} head={head}"
+        );
+    }
+
+    #[test]
+    fn a_wide_dynamic_under_a_lone_staff_stays_on_its_head() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let score = bars_of_quarters(vec![
+            vec![vec![], vec![], vec![], vec![]],
+            vec![vec![below("sffz")], vec![], vec![], vec![]],
+        ]);
+        let (ink, _, bar) = dynamic_on_first_note(&score, &metrics, &font, 0, 1);
+        assert!(ink.left < bar.left, "no barline runs below: ink={ink:?}");
+    }
+
+    #[test]
+    fn a_wide_dynamic_at_a_system_start_stays_out_from_under_the_signatures() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let first =
+            |text: &str| bars_of_quarters(vec![vec![vec![below(text)], vec![], vec![], vec![]]]);
+        let (ink, _, bar) = dynamic_on_first_note(&first("sffz"), &metrics, &font, 0, 0);
+        let signatures = bar.content_start - PREFIX_END_GAP;
+        assert!(
+            (ink.left - (signatures + DYNAMIC_BARLINE_GAP)).abs() < 1e-3,
+            "ink={ink:?} signatures end at {signatures}"
+        );
+        // "ff" reaches back into the room after them only, and stays.
+        let (ink, head, _) = dynamic_on_first_note(&first("ff"), &metrics, &font, 0, 0);
+        assert!(
+            ((ink.left + ink.right) * 0.5 - head).abs() < 0.5,
+            "ink={ink:?}"
+        );
+    }
+
+    #[test]
+    fn a_wide_dynamic_starts_past_a_repeat_that_opens_its_bar() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut score = second_bar_opens_with(below("sffz"));
+        for staff in &mut score.parts[0].staves {
+            staff.measures[1].left_barline = Some(Barline::RepeatStart);
+        }
+        let (ink, _, bar) = dynamic_on_first_note(&score, &metrics, &font, 0, 1);
+        let repeat = bar.left + barline_width(&metrics, BarlineForm::Plain(Barline::RepeatStart));
+        assert!(
+            (ink.left - (repeat + DYNAMIC_BARLINE_GAP)).abs() < 1e-3,
+            "ink={ink:?} repeat ends at {repeat}"
+        );
+    }
+
+    #[test]
+    fn a_wide_dynamic_stays_where_no_barline_is_printed() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut score = second_bar_opens_with(below("sffz"));
+        for staff in &mut score.parts[0].staves {
+            staff.measures[0].right_barline = Barline::None;
+        }
+        let (ink, _, bar) = dynamic_on_first_note(&score, &metrics, &font, 0, 1);
+        assert!(ink.left < bar.left, "ink={ink:?} bar={}", bar.left);
+    }
+
+    #[test]
+    fn a_dynamic_moved_back_past_the_barline_stays_there() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let score = second_bar_opens_with(Direction {
+            shift: -60,
+            ..below("sffz")
+        });
+        let (ink, _, bar) = dynamic_on_first_note(&score, &metrics, &font, 0, 1);
+        assert!(ink.right < bar.left, "ink={ink:?} bar={}", bar.left);
     }
 
     #[test]
