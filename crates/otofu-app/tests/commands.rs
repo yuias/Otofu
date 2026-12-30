@@ -3934,3 +3934,73 @@ fn a_two_note_tremolo_is_made_from_the_menu() {
     editor.perform(Action::Undo);
     assert_eq!(saved(&editor), before);
 }
+
+#[test]
+fn h_hides_and_shows_the_selected_note() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    let note = notes[0];
+    select(&mut editor, note, false);
+    let score = editor.doc().session().score().clone();
+
+    assert_eq!(editor.perform(Action::Hide), Effect::Redraw);
+    assert!(editor.marked().hidden);
+    assert_eq!(editor.picks().len(), 1, "the selection stands");
+    // What is hidden can still be picked on the screen.
+    editor.perform(Action::Deselect);
+    select(&mut editor, note, false);
+
+    editor.perform(Action::Hide);
+    assert_eq!(editor.doc().session().score(), &score);
+}
+
+#[test]
+fn a_selected_rest_moves_and_the_rests_of_selected_bars_do_not() {
+    let Some(Setup { mut editor, .. }) = setup(&[2.0]) else {
+        return;
+    };
+    let rest =
+        editor.doc().session().score().parts[0].staves[0].measures[2].voices[0].events[0].id();
+    let position = |editor: &Editor| match editor.doc().session().score().parts[0].staves[0]
+        .measures[2]
+        .voices[0]
+        .events[0]
+    {
+        Sounding::Rest(ref rest) => rest.position,
+        Sounding::Chord(_) => panic!("the bar holds a rest"),
+    };
+    let drawn = |editor: &Editor| {
+        let whole = Rect::new(f32::MIN, f32::MIN, f32::MAX, f32::MAX);
+        let inks = editor.doc().session().within(0, whole);
+        let ink = inks
+            .into_iter()
+            .find(|target| target.source.id == rest && target.role == MarkRole::Rest);
+        centre(ink.expect("the rest is drawn").rect)
+    };
+
+    // A click on the staff line selects the bar, rest and all.
+    let staff = &editor.doc().session().layout().pages[0].systems[0].staves[0];
+    let line = Point::new(staff.measures[2].left + 1.0, staff.top + 3.0);
+    editor.click(line, false, false);
+    assert!(editor.holds_bars());
+    assert_eq!(editor.perform(Action::PitchUp), Effect::None);
+
+    editor.click(drawn(&editor), false, false);
+    assert!(!editor.holds_bars());
+    assert_eq!(editor.perform(Action::Up), Effect::Redraw);
+    let up = position(&editor).expect("the rest states its place");
+
+    let at = drawn(&editor);
+    assert!(editor.grab(at));
+    editor.drag(-2);
+    editor.drop_at(-2);
+    assert_ne!(position(&editor), Some(up));
+    assert!(drawn(&editor).y > at.y);
+
+    // The drag is one step back.
+    editor.perform(Action::Undo);
+    assert_eq!(position(&editor), Some(up));
+    editor.perform(Action::RestAuto);
+    assert_eq!(position(&editor), None);
+}

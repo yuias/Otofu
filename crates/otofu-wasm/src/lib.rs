@@ -789,6 +789,46 @@ impl Otofu {
             .transpose()
     }
 
+    /// What moving the rests among `ids` by `steps` lines and spaces takes,
+    /// upwards for a positive number, as one batch for `apply`.
+    ///
+    /// Answers nothing where nothing would change, as for a gathered rest.
+    #[wasm_bindgen(js_name = restMoving)]
+    pub fn rest_moving(&self, ids: &str, steps: i32) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .rest_moving(&ids, steps)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What puts the held rests back where the engraver has them, as one batch
+    /// for `apply`; nothing where none of them states a place.
+    #[wasm_bindgen(js_name = restAuto)]
+    pub fn rest_auto(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .rest_auto(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What hiding every held chord and rest from print takes, as one batch for
+    /// `apply`, or showing them again where every one already is hidden.
+    ///
+    /// Answers nothing where nothing would change.
+    #[wasm_bindgen(js_name = hideToggle)]
+    pub fn hide_toggle(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .hide_toggle(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
     /// The entry next to `id` in the direction `toward` asks for: `"Next"`,
     /// `"Previous"`, `"NextMeasure"`, `"PreviousMeasure"`, `"Up"` or
     /// `"Down"`. Answers a note id — the highest by staff position of a chord
@@ -1379,7 +1419,7 @@ impl Otofu {
     }
 
     /// What the page menu ticks for a selection: `{"breath", "articulations",
-    /// "fermata", "cue", "double_dot", "tuplet", "fingering", "dynamic",
+    /// "fermata", "cue", "hidden", "double_dot", "tuplet", "fingering", "dynamic",
     /// "chord_marks", "arpeggio", "grace_slash"}`, `fingering` the first held
     /// note's finger as written and `dynamic` the one a choice would replace,
     /// each `null` where there is none.

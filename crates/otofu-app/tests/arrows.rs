@@ -320,7 +320,7 @@ fn entry_keeps_the_arrows_and_takes_no_break() {
 }
 
 #[test]
-fn a_rest_walks_the_staves_and_takes_no_pitch() {
+fn a_rest_walks_the_staves_and_moves_with_the_arrows() {
     let Some(mut harness) = window(4) else { return };
     // The upper staff's whole rest of the second bar.
     let rest = |harness: &Harness<'_, App>, staff: usize| {
@@ -342,17 +342,14 @@ fn a_rest_walks_the_staves_and_takes_no_pitch() {
     strike(&mut harness, Key::ArrowDown, PRIMARY);
     assert_eq!(picked(&harness), [lower]);
     assert_eq!(revision(&harness), before);
-    nothing(
-        &mut harness,
-        &[
-            (Key::ArrowUp, NONE),
-            (Key::ArrowDown, NONE),
-            (Key::ArrowUp, ALT),
-            (Key::ArrowDown, ALT),
-            (Key::ArrowUp, SHIFT),
-            (Key::ArrowDown, SHIFT),
-        ],
-    );
+    for modifiers in [NONE, ALT, SHIFT] {
+        for key in [Key::ArrowUp, Key::ArrowDown] {
+            let before = revision(&harness);
+            strike(&mut harness, key, modifiers);
+            assert_ne!(revision(&harness), before, "{key:?} with {modifiers:?}");
+            assert_eq!(picked(&harness), [lower]);
+        }
+    }
     nothing(&mut harness, &ENTERS);
 }
 

@@ -674,6 +674,7 @@
       articulations: [],
       fermata: false,
       cue: false,
+      hidden: false,
       double_dot: false,
       tuplet: false,
       fingering: null,
@@ -721,6 +722,9 @@
     const answer = engine?.clef_there(events[0]);
     return answer ? { id: events[0], clef: JSON.parse(answer) } : null;
   });
+  /// Whether a held rest states a place to take back. Names `ids` so that it
+  /// is read again after an edit.
+  const canRestAuto = $derived.by(() => engine?.restAuto(JSON.stringify(ids)) !== undefined);
   /// `dragged`, as `PageView` wants it: a note's notehead and accidental are
   /// drawn under separate sources that share only the id.
   const draggedNotes = $derived(new Set(dragged));
@@ -1655,7 +1659,12 @@
     if (!answer) return false;
     const hit: Hit = JSON.parse(answer);
     const reading = readingOf(hit.source.id);
-    if (reading && isNote(reading) && !engine.attached(hit.source.nth)) {
+    // A gathered rest does not move, which only the engine knows.
+    const rest = JSON.stringify([hit.source.id]);
+    const movable =
+      (reading && isNote(reading)) ||
+      (hit.role === 'Rest' && (engine.restMoving(rest, 1) ?? engine.restMoving(rest, -1)) !== undefined);
+    if (movable && !engine.attached(hit.source.nth)) {
       grabbedHit = hit;
       return true;
     }
@@ -1666,9 +1675,10 @@
   }
 
   /// Drives the drag preview; no engine edit happens here. The first call
-  /// after `SLIP` decides which notes move — the whole selection if the
-  /// pressed note was part of it, otherwise just the pressed note, replacing
-  /// the selection the way a plain click would — and every call after just
+  /// after `SLIP` decides what moves — the selected notes if the pressed one
+  /// was among them, likewise the selected rests for a rest, otherwise just
+  /// what was pressed, replacing the selection the way a plain click would —
+  /// and every call after just
   /// updates the step offset the preview is drawn at. An end of a line moves
   /// no ink: only where it would stop is shown.
   function ondrag(steps: number, x: number, y: number) {
@@ -1685,8 +1695,9 @@
       if (grabbedHit === null) return;
       leaveField();
       const id = grabbedHit.source.id;
-      if (notes.includes(id)) {
-        dragged = [...notes];
+      const alike = grabbedHit.role === 'Rest' ? holding.rests : notes;
+      if (alike.includes(id)) {
+        dragged = [...alike];
       } else {
         picks = [held(grabbedHit.source, grabbedHit.role)];
         dragged = [id];
@@ -1705,10 +1716,13 @@
       return;
     }
     const ids = dragged;
+    const rests = grabbedHit?.role === 'Rest';
     dragged = [];
     dragSteps = 0;
     grabbedHit = null;
-    if (steps !== 0) move(steps, ids);
+    if (steps === 0) return;
+    if (rests) carryOut(engine?.restMoving(JSON.stringify(ids), steps));
+    else move(steps, ids);
   }
 
   /// The release of an end at a point: one batch, after which the line is
@@ -3424,6 +3438,12 @@
       restToggle();
       return;
     }
+    if (action === 'hide' || action === 'restAuto') {
+      event.preventDefault();
+      if (action === 'hide') hide();
+      else restAuto();
+      return;
+    }
     if (action === 'enterRest') {
       // There is no caret to act at outside entry, and a key held a moment too
       // long must not enter several.
@@ -3567,15 +3587,19 @@
       return;
     }
 
-    if (notes.length === 0) return;
-    if (action === 'up' || action === 'down' || action === 'pitchUp' || action === 'pitchDown') {
-      event.preventDefault();
-      move(action === 'up' || action === 'pitchUp' ? 1 : -1);
+    const steps = ARROW_STEPS[action];
+    if (notes.length === 0) {
+      // With no note held the arrows move the rests, but not those of selected
+      // bars, where the notes alone are meant, and not while entering.
+      if (steps !== undefined && holding.rests.length > 0 && !heldBars && !entering) {
+        event.preventDefault();
+        carryOut(engine?.restMoving(pickedIds, steps));
+      }
       return;
     }
-    if (action === 'octaveUp' || action === 'octaveDown') {
+    if (steps !== undefined) {
       event.preventDefault();
-      move(action === 'octaveUp' ? 7 : -7);
+      move(steps);
       return;
     }
     if (action === 'head') {
@@ -3593,6 +3617,16 @@
     if (over) remark(over);
     else carryOut(engine?.accidentalToggle(pickedIds, sign));
   }
+
+  /// How far each arrow action moves what is held, in lines and spaces.
+  const ARROW_STEPS: Partial<Record<Action, number>> = {
+    up: 1,
+    down: -1,
+    pitchUp: 1,
+    pitchDown: -1,
+    octaveUp: 7,
+    octaveDown: -7,
+  };
 
   /// What each accidental action sets, before the engine decides whether that
   /// means taking it off instead.
@@ -3913,6 +3947,14 @@
 
   function cue() {
     carryOut(engine?.cueToggle(pickedIds));
+  }
+
+  function hide() {
+    carryOut(engine?.hideToggle(pickedIds));
+  }
+
+  function restAuto() {
+    carryOut(engine?.restAuto(pickedIds));
   }
 
   /// Sets every selected note's fingering to the one chosen from the context
@@ -4539,6 +4581,10 @@
                   {#if chords.length > 0 || holding.rests.length > 0}
                     {@render menuToggle(m.ctx_fermata(), fermata, marked.fermata)}
                     {@render menuToggle(m.ctx_cue(), cue, marked.cue)}
+                    {@render menuToggle(m.ctx_hide(), hide, marked.hidden, keysFor('hide'))}
+                    {#if canRestAuto}
+                      {@render menuItem(m.ctx_rest_auto(), restAuto, keysFor('restAuto'))}
+                    {/if}
                   {/if}
                   {#if notes.length > 0 && chords.length > 0}
                     <ContextMenu.Sub>

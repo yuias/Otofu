@@ -41,6 +41,8 @@ export type Action =
   | 'paste'
   | 'selectAll'
   | 'rest'
+  | 'hide'
+  | 'restAuto'
   | 'head'
   | 'stem'
   | 'stemAuto'
@@ -89,8 +91,8 @@ export const ALTERNATE_KEY = MAC ? '⌥' : 'Alt';
 /// arrives as `key: "Process"`.
 ///
 /// A held key gives no value, which would run down the melody in the lengths
-/// mode, no dot, tie, beam or break, which it would make and take off in turn, and not
-/// the lengths mode. The Enter that answered a dialog is also still down once
+/// mode, no dot, tie, beam, hiding or break, which it would make and take off in turn,
+/// not the default rest position, and not the lengths mode. The Enter that answered a dialog is also still down once
 /// the dialog has gone.
 export function actionFor(event: KeyboardEvent): Action | undefined {
   const primary = MAC ? event.metaKey : event.ctrlKey;
@@ -108,6 +110,8 @@ export function actionFor(event: KeyboardEvent): Action | undefined {
           action === 'tie' ||
           action === 'beam' ||
           action === 'flatBeam' ||
+          action === 'hide' ||
+          action === 'restAuto' ||
           action === 'lengths' ||
           action === 'systemBreak' ||
           action === 'pageBreak';

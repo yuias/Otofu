@@ -70,6 +70,10 @@ pub enum Action {
     /// Selects every bar on every staff.
     SelectAll,
     Rest,
+    /// Hides the held notes and rests from print, or shows them again.
+    Hide,
+    /// Puts the held rests back where the engraver has them.
+    RestAuto,
     Head,
     Stem,
     StemAuto,
@@ -243,6 +247,8 @@ impl Action {
             "paste" => Action::Paste,
             "selectAll" => Action::SelectAll,
             "rest" => Action::Rest,
+            "hide" => Action::Hide,
+            "restAuto" => Action::RestAuto,
             "head" => Action::Head,
             "stem" => Action::Stem,
             "stemAuto" => Action::StemAuto,
@@ -415,7 +421,9 @@ pub fn table() -> impl Iterator<Item = (Action, &'static [Binding])> {
 /// milliseconds, so a repeated key gives neither play action. Nor does it give:
 /// a value, which would run down the melody in the lengths mode; a rest, which a
 /// key held a moment too long would enter several of; a dot, a tie, a beam, a
-/// tuplet or a grace note, which it would make and take off in turn; a system or page
+/// tuplet or a grace note, which it would make and take off in turn, as it would
+/// hide and show; the default rest position, which it would ask for again to no
+/// end; a system or page
 /// break, for the same reason and because the Enter that answered a dialog is
 /// still down once the dialog has gone; the lengths mode; the
 /// Tuplet, Text or Tempo Mark dialog, which would open again once dismissed; or
@@ -490,6 +498,8 @@ pub fn pressed(events: &[egui::Event], mac: bool, native_menu: bool) -> Vec<Acti
                         | Action::EnterRest
                         | Action::Tuplet
                         | Action::Grace
+                        | Action::Hide
+                        | Action::RestAuto
                         | Action::TupletOther
                         | Action::Text
                         | Action::Tempo

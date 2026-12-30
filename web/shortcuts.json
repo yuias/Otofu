@@ -89,8 +89,16 @@
     "why": "Finale's Simple Entry key for swapping a note and a rest in place.",
     "bindings": [{ "code": "KeyR" }]
   },
+  "hide": {
+    "why": "As in Finale, H hides the selected notes and rests, and shows them again.",
+    "bindings": [{ "code": "KeyH" }]
+  },
+  "restAuto": {
+    "why": "The rest's key with Shift, as Shift puts stems and beams back: a moved rest returns to its own place.",
+    "bindings": [{ "code": "KeyR", "shift": true }]
+  },
   "head": {
-    "why": "Finale reserves H for hiding a notehead, not yet implemented; left unbound rather than pointed at the wrong action.",
+    "why": "No key: H hides notes and rests, and a notehead is chosen from the menus.",
     "bindings": []
   },
   "stem": { "bindings": [{ "code": "KeyL" }] },

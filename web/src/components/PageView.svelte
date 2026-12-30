@@ -73,7 +73,7 @@
     /// editor stands where it was, and two copies of a title would show.
     muted?: string;
     zoom?: number;
-    /// The notes a drag is moving, by id rather than by `key`: a notehead and
+    /// The notes or rests a drag is moving, by id rather than by `key`: a notehead and
     /// its accidental are separate sources that share only the id. Empty
     /// outside a drag.
     dragged?: Set<number>;

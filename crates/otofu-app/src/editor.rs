@@ -1889,8 +1889,8 @@ impl Editor {
     }
 
     /// A press at `point` on the page shown. True when it landed on a note's
-    /// own drawing or an end of a line, which makes the gesture a drag
-    /// candidate rather than a marquee. A mark written on the note (a
+    /// own drawing, a rest that can move or an end of a line, which makes the
+    /// gesture a drag candidate rather than a marquee. A mark written on the note (a
     /// fingering, an articulation) is no candidate: marks must not move notes.
     /// It asks in both modes, since what is under the pointer means the same to
     /// each.
@@ -1900,11 +1900,14 @@ impl Editor {
             .session()
             .hit(self.index, point, HIT_SLACK / self.zoom)
             .filter(|target| {
+                let session = self.doc.session();
+                let id = [target.source.id];
+                // A gathered rest does not move, which only the session knows.
                 target.source.attachment().is_none()
-                    && matches!(
-                        self.doc.session().read(target.source.id),
-                        Some(Reading::Note { .. })
-                    )
+                    && (matches!(session.read(id[0]), Some(Reading::Note { .. }))
+                        || target.role == MarkRole::Rest
+                            && (session.rest_moving(&id, 1).is_some()
+                                || session.rest_moving(&id, -1).is_some()))
             });
         self.grabbed = target;
         self.held_end = None;
@@ -1923,17 +1926,23 @@ impl Editor {
         target.is_some() || self.held_end.is_some()
     }
 
-    /// The pointer has gone past the slip with a note grabbed, and stands
-    /// `steps` lines and spaces from where it went down. The first call decides
-    /// what moves: the whole selection if the grabbed note is in it, otherwise
-    /// the note alone, which a plain click would have selected. Nothing is
-    /// edited until the drop.
+    /// The pointer has gone past the slip with a note or rest grabbed, and
+    /// stands `steps` lines and spaces from where it went down. The first call
+    /// decides what moves: the selected notes if the grabbed one is among them,
+    /// likewise the selected rests for a rest, otherwise what was grabbed
+    /// alone, which a plain click would have selected. Nothing is edited until
+    /// the drop.
     pub fn drag(&mut self, steps: i32) {
         if self.dragged.is_empty() {
             let Some(target) = self.grabbed else { return };
-            let notes = self.held().notes;
-            if notes.contains(&target.source.id) {
-                self.dragged = notes;
+            let held = self.held();
+            let alike = if target.role == MarkRole::Rest {
+                held.rests
+            } else {
+                held.notes
+            };
+            if alike.contains(&target.source.id) {
+                self.dragged = alike;
             } else {
                 self.picks = vec![self.pick(target.source, target.role)];
                 self.dragged = vec![target.source.id];
@@ -1946,13 +1955,21 @@ impl Editor {
     /// The release of a drag, `steps` from the press: one batch, so one undo
     /// puts everything back. Nothing is sent where the pointer came back.
     pub fn drop_at(&mut self, steps: i32) {
+        let rests = self
+            .grabbed
+            .is_some_and(|target| target.role == MarkRole::Rest);
         let ids = std::mem::take(&mut self.dragged);
         self.abandon();
-        let commands = self.doc.session().moving(&ids, steps);
+        let session = self.doc.session();
+        let commands = if rests {
+            session.rest_moving(&ids, steps)
+        } else {
+            session.moving(&ids, steps)
+        };
         if let Some(changed) = self.carry_out(commands) {
             self.redraw |= self.settle(&changed);
             // Dragging a block of bars changes every note in it.
-            if self.bars().is_none() {
+            if self.bars().is_none() && !rests {
                 self.hear(ids);
             }
         }
@@ -2043,13 +2060,13 @@ impl Editor {
         !self.dragged.is_empty() || self.held_end.as_ref().is_some_and(|held| held.moved)
     }
 
-    /// The ids of the notes a drag has lifted, as the page's drawing list
+    /// The ids of the notes or rests a drag has lifted, as the page's drawing list
     /// numbers them: a note's head and accidental share only that.
     pub fn lifted(&self) -> HashSet<u64> {
         self.dragged.iter().map(|id| id.number()).collect()
     }
 
-    /// How far a drag has taken the notes, in lines and spaces.
+    /// How far a drag has taken them, in lines and spaces.
     pub fn drag_steps(&self) -> i32 {
         self.drag_steps
     }
@@ -3020,11 +3037,19 @@ impl Editor {
                     _ => -7,
                 };
                 let session = self.doc.session();
-                let notes = session.held(&self.ids()).notes;
-                let commands = session.moving(&notes, steps);
+                let held = session.held(&self.ids());
+                let notes = held.notes;
+                // With no note held the arrows move the rests, but not those
+                // of selected bars, where the notes alone are meant, and not
+                // while entering.
+                let commands = if notes.is_empty() && !self.entering && self.bars().is_none() {
+                    session.rest_moving(&held.rests, steps)
+                } else {
+                    session.moving(&notes, steps)
+                };
                 let changed = self.carry_out(commands);
                 // Selected bars are a passage, not notes to hear.
-                if changed.is_some() && self.bars().is_none() {
+                if changed.is_some() && self.bars().is_none() && !notes.is_empty() {
                     self.hear(notes);
                 }
                 changed
@@ -3222,6 +3247,14 @@ impl Editor {
             }
             Action::Cue => {
                 let commands = self.doc.session().cue_toggle(&self.ids());
+                self.carry_out(commands)
+            }
+            Action::Hide => {
+                let commands = self.doc.session().hide_toggle(&self.ids());
+                self.carry_out(commands)
+            }
+            Action::RestAuto => {
+                let commands = self.doc.session().rest_auto(&self.ids());
                 self.carry_out(commands)
             }
             Action::Fingering(finger) => {

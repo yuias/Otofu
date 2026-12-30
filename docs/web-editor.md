@@ -534,6 +534,20 @@ transposition, except that an arrow stays an arrow. The setting belongs to the
 editor and not to the score: changing it leaves the signs there are, takes no
 undo step and leaves nothing to save.
 
+`H`, or Hide in the context menu, hides the selected chords and rests: they are
+left out of print and PDF but keep their time and room. A selected note stands
+for its whole chord. On the screen they stay, in light grey, so that they can be
+clicked, and `H` shows them again. Where only some of the selected ones are
+hidden, it hides the others too. A later note that relied on a hidden note's sign
+prints its own.
+
+With rests selected and no note, Up and Down move them by a line or space, and
+with Shift by an octave. The arrows move no rest of selected bars, and none while
+entering. Dragging a selected rest moves the selected rests and no notes;
+dragging one that is not selected moves it alone. Shift+R, or Default Rest
+Position in the context menu, puts a rest back where Otofu has it. A gathered
+rest does not move.
+
 No edit leaves a note to be read as another pitch. Where one deletes, moves or
 writes over the note whose sign a later one relied on, or changes which of two
 is read first, as a longer value, a tuplet or an octave line can, the later

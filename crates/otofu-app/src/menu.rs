@@ -988,6 +988,13 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                 checked: Some(marked.cue),
                 ..item(Action::Cue, Msg::CtxCue)
             }));
+            kinds.push(Entry::Item(Item {
+                checked: Some(marked.hidden),
+                ..item(Action::Hide, Msg::CtxHide)
+            }));
+            if editor.doc().session().rest_auto(&editor.ids()).is_some() {
+                kinds.push(plain(Action::RestAuto, Msg::CtxRestAuto));
+            }
         }
         // A fingering belongs to a chord, not to a grace.
         if notes && chords {

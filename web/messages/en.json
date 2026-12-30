@@ -313,6 +313,8 @@
   "tremolo_pair_3": "Two-Note Tremolo, 3 Strokes",
   "ctx_fermata": "Fermata",
   "ctx_cue": "Cue Note",
+  "ctx_hide": "Hide",
+  "ctx_rest_auto": "Default Rest Position",
   "ctx_grace": "Grace Note",
   "ctx_grace_slash": "Slash",
   "ctx_fingering": "Fingering",

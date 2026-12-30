@@ -313,6 +313,8 @@
   "tremolo_pair_3": "2音間のトレモロ (3本)",
   "ctx_fermata": "フェルマータ",
   "ctx_cue": "キュー音符",
+  "ctx_hide": "隠す",
+  "ctx_rest_auto": "休符を標準の位置に戻す",
   "ctx_grace": "装飾音符",
   "ctx_grace_slash": "斜線",
   "ctx_fingering": "運指",
