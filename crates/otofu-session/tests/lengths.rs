@@ -2339,6 +2339,28 @@ fn delete_closes_the_gap_over_barlines() {
 }
 
 #[test]
+fn delete_moves_the_end_of_a_slur_to_the_note_left() {
+    let font = font_or_skip!();
+    let mut score = common("C4:4 D4:4 E4:4 F4:4 | G4:4 A4:4 r:2 |");
+    let [from, to] = [0, 2].map(|index| chord_at(&score, 0, index).id);
+    curve(&mut score, SpannerKind::Slur, from, to);
+    let session = open(score.clone(), font);
+    let third = at(&session, 0, 2);
+    let mut mode = Mode::on(session, third);
+
+    assert!(delete(&mut mode));
+
+    assert_eq!(mode.read(), "C4:4 D4:4 F4:4 G4:4 | A4:4 r:4 r:2 | r:w");
+    let [slur] = mode.session.score().parts[0].spanners[..] else {
+        panic!("the slur stays");
+    };
+    let second = chord_at(mode.session.score(), 0, 1).id;
+    assert_eq!((slur.from, slur.to), (from, second));
+    mode.history(false);
+    same(&mode.session, &score);
+}
+
+#[test]
 fn delete_of_a_rest_pulls_the_music_up() {
     let font = font_or_skip!();
     let session = open(common("C4:4 r:4 D4:4 E4:4 | F4:4 r:4 r:2 |"), font);

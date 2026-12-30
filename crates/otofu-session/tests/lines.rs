@@ -905,6 +905,216 @@ fn spans(session: &Session) -> Vec<(Id, Id)> {
         .collect()
 }
 
+/// A slur between the chords of each pair of notes, on a score opened fresh.
+fn slurred(mut score: Score, ends: &[(Id, Id)], font: SmuflFont) -> Session {
+    let chord = |score: &Score, note: Id| {
+        score.parts[0]
+            .staves
+            .iter()
+            .flat_map(|staff| &staff.measures)
+            .flat_map(|measure| &measure.voices)
+            .flat_map(|voice| &voice.events)
+            .find(|event| event.ids().contains(&note))
+            .expect("the note is in a chord")
+            .id()
+    };
+    let slurs: Vec<Spanner> = ends
+        .iter()
+        .map(|&(from, to)| Spanner::new(SpannerKind::Slur, chord(&score, from), chord(&score, to)))
+        .collect();
+    score.parts[0].spanners = slurs;
+    score.assign_ids();
+    opened(score, font)
+}
+
+/// The slurs of the first part as the first note of each end chord.
+fn slurred_over(session: &Session) -> Vec<(Id, Id)> {
+    let first_note = |chord: Id| {
+        session.score().parts[0]
+            .staves
+            .iter()
+            .flat_map(|staff| &staff.measures)
+            .flat_map(|measure| &measure.voices)
+            .flat_map(|voice| &voice.events)
+            .find_map(|event| match event {
+                Event::Chord(held) if held.id == chord => Some(held.notes[0].id),
+                _ => None,
+            })
+            .expect("a slur ends on a chord")
+    };
+    session.score().parts[0]
+        .spanners
+        .iter()
+        .filter(|spanner| spanner.kind == SpannerKind::Slur)
+        .map(|spanner| (first_note(spanner.from), first_note(spanner.to)))
+        .collect()
+}
+
+/// The slur of `had` over the run of eight quarters, the notes deleted, and what
+/// is left of it, undone again.
+fn delete_under_a_slur(had: (usize, usize), deleted: &[usize], left: Option<(usize, usize)>) {
+    let score = run();
+    let notes = notes_at(
+        &score,
+        [0, 1, 2, 3, 4, 5, 6, 7].map(|at: usize| (at / 4, at % 4)),
+    );
+    let pair = |(from, to): (usize, usize)| (notes[from], notes[to]);
+    let Some(assets) = otofu_font::assets_dir() else {
+        eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+        return;
+    };
+    let font = SmuflFont::load_bravura(&assets).expect("unreadable assets");
+    let mut session = slurred(score, &[pair(had)], font);
+    let id = session.score().parts[0].spanners[0].id;
+    let saved_as = saved(&session);
+    let deleted: Vec<Id> = deleted.iter().map(|&at| notes[at]).collect();
+    delete(&mut session, &deleted);
+    assert_eq!(
+        slurred_over(&session),
+        Vec::from_iter(left.map(pair)),
+        "{deleted:?} of {had:?}"
+    );
+    // It is the slur there was, with its side and name.
+    if left.is_some() {
+        assert_eq!(session.score().parts[0].spanners[0].id, id);
+    }
+    session.undo().expect("undoable");
+    assert_eq!(saved(&session), saved_as, "{deleted:?} of {had:?}");
+}
+
+#[test]
+fn slur_end_moves_to_the_note_left_inside_it() {
+    delete_under_a_slur((0, 2), &[2], Some((0, 1)));
+    delete_under_a_slur((0, 2), &[0], Some((1, 2)));
+    delete_under_a_slur((0, 3), &[0, 3], Some((1, 2)));
+}
+
+#[test]
+fn slur_left_with_one_note_or_none_goes() {
+    delete_under_a_slur((0, 2), &[0, 2], None);
+    delete_under_a_slur((0, 1), &[1], None);
+    delete_under_a_slur((0, 1), &[0, 1], None);
+}
+
+#[test]
+fn slur_end_moves_past_a_bar_of_deleted_notes() {
+    delete_under_a_slur((2, 5), &[4, 5, 6, 7], Some((2, 3)));
+    delete_under_a_slur((2, 5), &[2, 3], Some((4, 5)));
+}
+
+#[test]
+fn slur_keeps_to_its_own_voice() {
+    let font = font_or_skip!();
+    let mut score = run();
+    score.parts[0].staves[0].measures[0].voices.push(Voice {
+        number: 2,
+        events: [Step::C, Step::D, Step::E, Step::F]
+            .map(|step| quarter(step, 4))
+            .into(),
+    });
+    score.assign_ids();
+    let [c, d, e] = notes_at(&score, [(0, 0), (0, 1), (0, 2)]);
+    let mut session = slurred(score, &[(c, e)], font);
+    delete(&mut session, &[e]);
+    assert_eq!(slurred_over(&session), [(c, d)]);
+    delete(&mut session, &[d]);
+    assert!(
+        slurred_over(&session).is_empty(),
+        "the other voice gives it no end"
+    );
+}
+
+#[test]
+fn slur_end_made_a_rest_moves_to_the_note_left() {
+    let score = run();
+    let [c, d, e, f] = notes_at(&score, [(0, 0), (0, 1), (0, 2), (0, 3)]);
+    let mut session = slurred(score, &[(c, f)], font_or_skip!());
+    let saved_as = saved(&session);
+    rest_toggle(&mut session, &[f]);
+    assert_eq!(slurred_over(&session), [(c, e)]);
+    rest_toggle(&mut session, &[c]);
+    assert_eq!(slurred_over(&session), [(d, e)]);
+    session.undo().expect("undoable");
+    session.undo().expect("undoable");
+    assert_eq!(saved(&session), saved_as);
+}
+
+#[test]
+fn slur_end_written_over_goes_to_the_note_written() {
+    let score = run();
+    let [d, f] = notes_at(&score, [(0, 1), (0, 3)]);
+    let mut session = slurred(score, &[(d, f)], font_or_skip!());
+    let saved_as = saved(&session);
+    let point = beside(&session, d, 0.3, 1.0);
+    let entered = click(&mut session, point, NoteValue::Half, EntryMode::Overwrite);
+    assert_eq!(slurred_over(&session), [(entered[0], f)]);
+    session.undo().expect("undoable");
+    assert_eq!(saved(&session), saved_as);
+}
+
+#[test]
+fn slur_written_over_down_to_one_note_goes() {
+    let score = run();
+    let [c, d] = notes_at(&score, [(0, 0), (0, 1)]);
+    let mut session = slurred(score, &[(c, d)], font_or_skip!());
+    let point = beside(&session, c, 0.3, 1.0);
+    click(&mut session, point, NoteValue::Half, EntryMode::Overwrite);
+    assert!(slurred_over(&session).is_empty());
+}
+
+#[test]
+fn slur_end_in_a_removed_bar_moves_to_the_note_left() {
+    let score = four_bars();
+    let [c, high] = notes_at(&score, [(0, 0), (1, 3)]);
+    let [f] = notes_at(&score, [(0, 3)]);
+    let mut session = slurred(score, &[(c, high)], font_or_skip!());
+    let saved_as = saved(&session);
+    let edit = session.remove_bars(&bar(1));
+    apply_bars(&mut session, edit);
+    assert_eq!(slurred_over(&session), [(c, f)]);
+    session.undo().expect("undoable");
+    assert_eq!(saved(&session), saved_as);
+}
+
+#[test]
+fn slur_end_in_a_pasted_bar_goes_to_the_note_pasted() {
+    let score = four_bars();
+    let [c, high] = notes_at(&score, [(0, 0), (1, 3)]);
+    let mut session = slurred(score, &[(c, high)], font_or_skip!());
+    let saved_as = saved(&session);
+    paste(&mut session, 2, 2, 1);
+    let [(from, to)] = slurred_over(&session)[..] else {
+        panic!("the slur stays");
+    };
+    assert_eq!(from, c);
+    let pasted = &session.score().parts[0].staves[0].measures[1].voices[0].events[0];
+    assert!(pasted.ids().contains(&to));
+    session.undo().expect("undoable");
+    assert_eq!(saved(&session), saved_as);
+}
+
+#[test]
+fn slur_with_one_note_outside_removed_bars_or_none_goes() {
+    let score = four_bars();
+    let [c, f, g] = notes_at(&score, [(0, 0), (0, 3), (1, 0)]);
+    for ends in [(c, f), (f, g)] {
+        let mut session = slurred(score.clone(), &[ends], font_or_skip!());
+        let edit = session.remove_bars(&bar(0));
+        apply_bars(&mut session, edit);
+        assert!(slurred_over(&session).is_empty(), "{ends:?}");
+    }
+}
+
+#[test]
+fn slur_taken_off_with_both_notes_standing_stays_off() {
+    let score = run();
+    let [c, e] = notes_at(&score, [(0, 0), (0, 2)]);
+    let mut session = slurred(score, &[(c, e)], font_or_skip!());
+    let commands = session.slur_toggle(&[c, e]).expect("a slur to take off");
+    session.apply(commands).expect("the batch applies");
+    assert!(slurred_over(&session).is_empty());
+}
+
 #[test]
 fn follow_a_deleted_end() {
     let score = run();

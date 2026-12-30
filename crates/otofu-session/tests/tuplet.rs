@@ -1537,7 +1537,8 @@ fn inside_overwrite_replaces_a_note() {
     members[1].directions_mut().push(dynamic("p"));
     let plain = triplet_bar(members);
 
-    // A curve on the note replaced goes with it.
+    // A tie on the note replaced goes with it; a slur goes on to the note
+    // written there.
     let mut tied = plain.clone();
     tie(&mut tied, (0, 1), (0, 2));
     let mut slurred = plain.clone();
@@ -1547,14 +1548,18 @@ fn inside_overwrite_replaces_a_note() {
         .spanners
         .push(Spanner::new(SpannerKind::Slur, from, to));
     slurred.assign_ids();
-    for score in [tied, slurred] {
+    for (score, curves) in [(tied, 0), (slurred, 1)] {
         let mut session = opened(score);
         let at = standing(beats(1, 12));
         let entry = session.entry_at(at, None, entering(Eighth), EntryMode::Overwrite);
         put(&mut session, entry);
         assert_eq!(shown(&session, 0), "[C8/3:2 G8/3:2 D8/3:2] r4 r2");
         assert_eq!(events(&session, 0)[1].directions(), [dynamic("p")]);
-        assert_eq!(session.score().parts[0].spanners, []);
+        let spanners = &session.score().parts[0].spanners;
+        assert_eq!(spanners.len(), curves);
+        for slur in spanners {
+            assert_eq!((slur.from, slur.to), (from, events(&session, 0)[1].id()));
+        }
     }
 
     let mut session = opened(plain);

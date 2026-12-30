@@ -362,7 +362,7 @@ fn paste_brings_ties_and_slurs_inside() {
 }
 
 #[test]
-fn paste_drops_a_slur_into_the_replaced_bars() {
+fn paste_puts_a_slur_into_the_replaced_bars_on_the_pasted_notes() {
     assets_or_skip!();
     let mut bars = numbered(6);
     // F sharp in bars 4 and 5, the second reached by a tie and printing nothing.
@@ -446,7 +446,13 @@ fn paste_drops_a_slur_into_the_replaced_bars() {
             events(bar(&before, 0, 2))[0].id(),
         ),
     );
-    assert_eq!(kept, [over, beside]);
+    // The one that ended in the block ends on the note pasted there, the one
+    // that began in it begins on one, and the one within it goes.
+    let pasted = |at| events(bar(score, 0, at))[0].id();
+    let was = |at| events(bar(&before, 0, at))[0].id();
+    let into = (SpannerKind::Slur, was(1), pasted(3));
+    let out = (SpannerKind::Slur, pasted(4), was(5));
+    assert_eq!(kept, [over, beside, into, out]);
 
     // The hairpin that ran into the block lost its start; the one over it stays.
     let hairpins = |at| {

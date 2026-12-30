@@ -1344,15 +1344,18 @@ fn a_point_on_a_note_writes_over_the_nearest_event() {
     assert_eq!(entry.onset, beats(1, 4));
     assert_eq!(replaced(&entry), vec![second]);
 
-    // The slur starting on the first note goes with it, or the model would
-    // refuse to take the note out.
+    // The slur starting on the first note comes off with it, since the model
+    // would refuse to take the note out, and goes back on the note written.
     let entry = session
         .entry(early, None, quarter(), EntryMode::Overwrite)
         .expect("on the staff");
     session.apply(entry.commands).expect("the batch applies");
     assert_eq!(voice_events(&session, 0, 0).len(), 4);
     assert_eq!(voice_length(&session, 0, 0), beats(1, 1));
-    assert_eq!(session.score().parts[0].spanners.len(), 1);
+    let written = voice_events(&session, 0, 0)[0].id();
+    let spanners = &session.score().parts[0].spanners;
+    assert_eq!(spanners.len(), 2);
+    assert!(spanners.iter().any(|spanner| spanner.from == written));
     session.undo().expect("undoable");
     assert_restored(session.score(), &score);
 }

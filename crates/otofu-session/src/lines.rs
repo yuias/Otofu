@@ -340,8 +340,10 @@ fn end_chords<R: Ord>(
 /// `line` over what a batch has left of the notes it covered in `before`: the
 /// chords it covered that still stand, and those the batch put in between its
 /// two old moments, save under a line the batch brings. `None` where neither is
-/// left, where only chords of replaced bars would be (`whole_bars`), and where
-/// both its ends stand, since it was then taken off on purpose.
+/// left, where only chords of replaced bars would be (`whole_bars`), where a
+/// slur is left with one moment, which is no curve, and where both its ends
+/// stand, since it was then taken off on purpose. A slur between two staves has
+/// no staff that holds both its ends, and is not followed.
 fn followed(before: &Part, after: &Part, line: Spanner, whole_bars: bool) -> Option<Spanner> {
     before
         .staves
@@ -357,7 +359,7 @@ fn followed(before: &Part, after: &Part, line: Spanner, whole_bars: bool) -> Opt
                 return None;
             }
 
-            // A trill line runs over the chords of its own voice only.
+            // A slur or a trill line runs over the chords of its own voice only.
             let voices: Vec<u8> = had
                 .iter()
                 .filter(|timed| [line.from, line.to].contains(&timed.chord.id))
@@ -381,7 +383,8 @@ fn followed(before: &Part, after: &Part, line: Spanner, whole_bars: bool) -> Opt
             // A chord that was there goes by where it was, so that one which only
             // slid up into the span is not taken in.
             chords.retain(|timed| {
-                (line.kind != SpannerKind::TrillLine || voices.contains(&timed.voice))
+                (matches!(line.kind, SpannerKind::OctaveLine { .. })
+                    || voices.contains(&timed.voice))
                     && match was.get(&timed.chord.id) {
                         Some(old) => span.contains(old),
                         None => {
@@ -397,6 +400,9 @@ fn followed(before: &Part, after: &Part, line: Spanner, whole_bars: bool) -> Opt
             }
             let from = chords.iter().map(|timed| timed.moment).min()?;
             let to = chords.iter().map(|timed| timed.moment).max()?;
+            if line.kind == SpannerKind::Slur && from == to {
+                return None;
+            }
             let (first, last) = end_chords(&chords, from, to, |timed| {
                 let own = [line.from, line.to].contains(&timed.chord.id);
                 (!own, timed.voice)
@@ -1795,9 +1801,9 @@ impl Session {
             .collect()
     }
 
-    /// What puts back the octave and trill lines that `commands` take off with
-    /// an end that leaves the score, over what is left of their notes. The
-    /// pitches are [`Session::held_in_place`]'s to settle. A trill line that
+    /// What puts back the slurs, octave lines and trill lines that `commands`
+    /// take off with an end that leaves the score, over what is left of their
+    /// notes. The pitches are [`Session::held_in_place`]'s to settle. A trill line that
     /// loses the chord with its `tr` hands the sign to its new start, unless
     /// that has an ornament of its own.
     pub(super) fn followed_lines(&self, commands: &[Command], whole_bars: bool) -> Vec<Command> {
@@ -1823,7 +1829,7 @@ impl Session {
             .filter(|(_, line)| {
                 matches!(
                     line.kind,
-                    SpannerKind::OctaveLine { .. } | SpannerKind::TrillLine
+                    SpannerKind::Slur | SpannerKind::OctaveLine { .. } | SpannerKind::TrillLine
                 ) && taken.contains(&line.id)
             })
             .collect();

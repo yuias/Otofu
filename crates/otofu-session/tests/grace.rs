@@ -636,7 +636,8 @@ fn toggle_takes_ties_slurs_and_syllables_as_delete_does() {
 
     let spanners = |session: &Session| session.score().parts[0].spanners.clone();
     assert_eq!(spanners(&session), spanners(&deleted));
-    assert_eq!(spanners(&session).len(), 1, "only the outer slur is left");
+    // The tie goes; the slur from the note taken runs from the next one.
+    assert_eq!(spanners(&session).len(), 2, "both slurs are left");
     let lyrics = |session: &Session, index| chord(session, 0, index).lyrics.clone();
     for index in [0, 1] {
         assert_eq!(lyrics(&session, index), lyrics(&deleted, index));

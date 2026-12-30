@@ -583,7 +583,9 @@ An octave line or trill line stays when a note it ends on is deleted, written
 over or made a rest, or its bar is pasted over or removed: it runs over the
 notes that are left, and a note entered or pasted between them joins it. It goes
 when none of its notes is left. A trill line that loses its first note takes its
-`tr` to the new one, unless that has an ornament already.
+`tr` to the new one, unless that has an ornament already. A slur does the same
+with the notes of its voice, but goes once one note or chord is all it has left,
+since a curve needs two. A slur between two staves still goes with either end.
 
 An edit that slides notes, or an end of an octave line, so that other notes come
 under the line or out from under it moves none of them on the page: their

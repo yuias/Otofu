@@ -661,14 +661,16 @@ fn remove_the_first_bar_states_all_three() {
 }
 
 #[test]
-fn remove_drops_a_slur_into_the_block_and_keeps_one_over_it() {
+fn remove_shortens_a_slur_into_the_block_and_keeps_one_over_it() {
     let font = font_or_skip!();
     let mut score = score_of(vec![lettered()]);
     let chords: Vec<Id> = (0..6).map(|bar| chord_in(&score, 0, bar)).collect();
     let slur = |from: usize, to: usize| Spanner::new(SpannerKind::Slur, chords[from], chords[to]);
     score.parts[0].spanners = vec![slur(0, 2), slur(1, 4), slur(2, 3), slur(3, 5)];
     score.assign_ids();
-    let over = score.parts[0].spanners[1];
+    let [into, over, within, out] = score.parts[0].spanners[..] else {
+        panic!("four slurs");
+    };
     let before = score.clone();
     let mut session = opened(score, font);
 
@@ -677,10 +679,21 @@ fn remove_drops_a_slur_into_the_block_and_keeps_one_over_it() {
         .expect("two bars are selected");
     applied(&mut session, &edit);
 
+    let left = [
+        over,
+        Spanner {
+            to: chords[1],
+            ..into
+        },
+        Spanner {
+            from: chords[4],
+            ..out
+        },
+    ];
     assert_eq!(
         session.score().parts[0].spanners,
-        [over],
-        "only the slur over the block stays"
+        left,
+        "the slur within the block goes, {within:?}"
     );
     assert_eq!(lengths(session.score()), [4]);
 
