@@ -42,6 +42,7 @@ use otofu_model::{
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem::discriminant;
 
@@ -69,6 +70,7 @@ mod typing;
 
 pub use bars::{BarEdit, BarRefusal};
 pub use beaming::{BeamMarks, keep_beams};
+use breaks::Tried;
 pub use breaks::{BreakKind, BreakSign};
 pub use change::{BarChange, BarMarks, read_ending_numbers};
 use change::{bar_staves, needed};
@@ -620,6 +622,10 @@ pub struct Session {
     text: Box<dyn TextMetrics>,
     layout: Layout,
     drawing: DrawList,
+    /// What a change of breaks was last tried with, which applying the same
+    /// commands need not engrave again. Only while nothing has changed since:
+    /// every change goes through [`Session::redraw`], which drops it.
+    tried: Cell<Option<Tried>>,
     /// Whether the score is engraved as it changes: see
     /// [`Session::open_undrawn`].
     drawn: bool,
@@ -685,6 +691,7 @@ impl Session {
             text,
             layout: Layout::default(),
             drawing: DrawList::new(),
+            tried: Cell::new(None),
             drawn: false,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -5296,6 +5303,7 @@ impl Session {
         replaced: Option<Id>,
         pitches: Pitches,
     ) -> Result<Changed, EditError> {
+        let tried = self.tried.take().filter(|tried| tried.commands == commands);
         let parts = reparts(&commands);
         let had: Vec<Id> = self.score.parts.iter().map(|part| part.id).collect();
         // Taken before the batch changes anything, since it may remove the only
@@ -5358,7 +5366,7 @@ impl Session {
         Ok(Changed {
             added,
             parts,
-            ..self.reengrave()
+            ..self.redraw(tried)
         })
     }
 
@@ -5584,6 +5592,13 @@ impl Session {
 
     /// Engraves again and says which pages came out different.
     fn reengrave(&mut self) -> Changed {
+        self.redraw(None)
+    }
+
+    /// [`Session::reengrave`], where `tried` is what the score as it now stands
+    /// was engraved to already, if its settings are still the same.
+    fn redraw(&mut self, tried: Option<Tried>) -> Changed {
+        self.tried.set(None);
         // A part that is gone, by an edit or by Undo, is not shown any more.
         if let View::Part(id) = self.view
             && !self.score.parts.iter().any(|part| part.id == id)
@@ -5595,7 +5610,10 @@ impl Session {
             return Changed::default();
         }
         let before = std::mem::take(&mut self.layout);
-        self.layout = self.engrave(&self.score);
+        self.layout = match tried {
+            Some(tried) if tried.engraved == self.engraved => tried.layout,
+            _ => self.engrave(&self.score),
+        };
         self.drawing = to_drawlist(&self.layout, &self.font);
         Changed {
             pages: self.layout.pages.len(),

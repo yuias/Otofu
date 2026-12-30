@@ -10,7 +10,7 @@ use super::bars::stronger;
 use super::{BarAt, BarRange, BarRefusal, Session};
 use otofu_drawlist::Point;
 use otofu_engrave::layout::{MarkKind, MarkRole, SystemLayout};
-use otofu_engrave::{Layout, kept_systems};
+use otofu_engrave::{EngraveOptions, Layout, kept_systems};
 use otofu_model::{Break, Command};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -34,6 +34,14 @@ pub struct BreakSign {
     pub kind: BreakKind,
     /// The right end of the system's top staff line, in staff spaces.
     pub at: Point,
+}
+
+/// A change of breaks tried on a copy of the score, for [`Session::redraw`].
+pub(super) struct Tried {
+    pub(super) commands: Vec<Command>,
+    /// What it was engraved with: taking the last page break off changes that.
+    pub(super) engraved: EngraveOptions,
+    pub(super) layout: Layout,
 }
 
 /// What a bar is to hold in the shown view's break field.
@@ -347,7 +355,8 @@ impl Session {
     }
 
     /// Engraves a copy of the score with `commands` applied, and refuses where
-    /// one of `groups` does not come out as a system of exactly its bars.
+    /// one of `groups` does not come out as a system of exactly its bars. Keeps
+    /// the pages for applying `commands`, which would come out the same.
     fn trial(&self, commands: &[Command], groups: &[Range<usize>]) -> Result<(), BarRefusal> {
         if !self.drawn {
             return Ok(());
@@ -361,7 +370,14 @@ impl Session {
             score
                 .apply_all(commands.to_vec())
                 .expect("breaks go on the score's own bars");
-            starts_of(&self.engrave(&score))
+            let layout = self.engrave(&score);
+            let starts = starts_of(&layout);
+            self.tried.set(Some(Tried {
+                commands: commands.to_vec(),
+                engraved: self.engraved.clone(),
+                layout,
+            }));
+            starts
         };
         let len = self.score.measure_count();
         let whole = |group: &Range<usize>| {

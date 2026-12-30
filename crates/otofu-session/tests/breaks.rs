@@ -8,8 +8,8 @@ use otofu_engrave::layout::{MarkKind, MarkRole};
 use otofu_engrave::{EngraveOptions, HideEmptyStaves, Parts};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Break, Chord, Command, Duration, Event, Id, Instrument, Key, Measure, NameLanguage, NoteValue,
-    Part, Pitch, Rest, Score, Staff, Step, Voice,
+    Barline, Break, Chord, Command, Duration, Event, Id, Instrument, Key, Measure, NameLanguage,
+    NoteValue, Part, Pitch, Rest, Score, Staff, Step, Voice,
 };
 use otofu_session::{
     BarAt, BarChange, BarMarks, BarRange, BarRefusal, BreakKind, PartEdit, Session, View,
@@ -1599,4 +1599,45 @@ fn a_single_bar_beside_a_kept_system_does_not_keep_its_break() {
     assert!(step(&mut session, chosen, BarChange::OneSystem));
     assert_eq!(held(&session, 5), setting.written(Some(Break::System)));
     assert_held(&session, 6..10, setting.written(None));
+}
+
+/// Checks that `session` shows what its document opens to.
+fn assert_as_opened(session: &Session, font: SmuflFont) {
+    let mut fresh = Session::open(session.document(), font, Box::new(NominalText));
+    fresh.set_view(session.view()).expect("the part is there");
+    assert_eq!(session.layout(), fresh.layout());
+}
+
+#[test]
+fn a_change_tried_out_draws_what_the_score_opens_to() {
+    for setting in SETTINGS {
+        let mut session = opened_at(setting, LONG, font_or_skip!(), |_| {});
+        let part = setting.part();
+        let bar = lines(&session)[2];
+        let chosen = range(part, bar, bar);
+        let plan = |session: &Session| {
+            let edit = session.change_bars(&chosen, BarChange::Previous);
+            let commands = edit.expect("the bar fits the system before").commands;
+            assert!(!commands.is_empty(), "{setting:?}");
+            commands
+        };
+
+        let commands = plan(&session);
+        session.apply(commands).expect("the batch applies");
+        assert_as_opened(&session, font_or_skip!());
+        session.undo().expect("a step to undo");
+
+        // The pages tried out are not those of another batch.
+        plan(&session);
+        let double = BarChange::Barline(Barline::Double);
+        let other = session.change_bars(&chosen, double).expect("drawn");
+        session.apply(other.commands).expect("the batch applies");
+        assert_as_opened(&session, font_or_skip!());
+
+        // Nor of the same one after the score has changed.
+        let commands = plan(&session);
+        session.undo().expect("a step to undo");
+        session.apply(commands).expect("the batch applies");
+        assert_as_opened(&session, font_or_skip!());
+    }
 }
