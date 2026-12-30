@@ -2662,6 +2662,12 @@ const QUINDICESIMA_BASSA: Action = Action::Line(LineKind::TwoOctavesDown);
 const TRILL_LINE: Action = Action::Line(LineKind::Trill);
 const PEDAL: Action = Action::Line(LineKind::Pedal);
 const PEDAL_LINE: Action = Action::Line(LineKind::PedalLine);
+const STRAIGHT_LINES: [Action; 4] = [
+    Action::Line(LineKind::Line),
+    Action::Line(LineKind::DashedLine),
+    Action::Line(LineKind::Bracket),
+    Action::Line(LineKind::DashedBracket),
+];
 
 /// The items of the Lines submenu with their ticks, a rule as `None`.
 fn lines_menu(editor: &Editor) -> Option<Vec<Option<(Action, bool)>>> {
@@ -2741,7 +2747,7 @@ fn lines_from_the_menu_are_ticked() {
     select(&mut editor, notes[1], true);
     let offered = |ticked: &[Action]| {
         let row = |action| Some((action, ticked.contains(&action)));
-        vec![
+        let mut rows = vec![
             row(Action::Crescendo),
             row(Action::Diminuendo),
             None,
@@ -2754,7 +2760,12 @@ fn lines_from_the_menu_are_ticked() {
             None,
             row(PEDAL),
             row(PEDAL_LINE),
-        ]
+            None,
+            row(Action::Line(LineKind::DashedSlur)),
+            None,
+        ];
+        rows.extend(STRAIGHT_LINES.map(row));
+        rows
     };
     assert_eq!(lines_menu(&editor), Some(offered(&[])));
     // The hairpins have no rows of their own, and Lines stands where they did.
@@ -2802,7 +2813,8 @@ fn lines_from_the_menu_are_ticked() {
     }
     assert_eq!(saved(&editor), bare);
 
-    // A rest takes a pedal and a hairpin, but no line over notes.
+    // A rest takes a hairpin, a pedal and the straight lines, but no line that
+    // needs notes.
     select(&mut editor, notes[0], false);
     editor.perform(Action::Rest);
     assert!(!editor.held().rests.is_empty(), "the rest stays held");
@@ -2812,10 +2824,9 @@ fn lines_from_the_menu_are_ticked() {
         .flatten()
         .map(|(action, _)| action)
         .collect();
-    assert_eq!(
-        actions,
-        [Action::Crescendo, Action::Diminuendo, PEDAL, PEDAL_LINE]
-    );
+    let mut takes = vec![Action::Crescendo, Action::Diminuendo, PEDAL, PEDAL_LINE];
+    takes.extend(STRAIGHT_LINES);
+    assert_eq!(actions, takes);
 
     // A grace note alone takes none.
     let chord = chord_of(&editor, notes[1]);
@@ -2888,19 +2899,23 @@ fn lines_held_alone_offer_the_other_kinds() {
     assert!(spanners(&editor).is_empty());
     assert!(editor.picks().is_empty(), "got {:?}", editor.picks());
 
-    // A pedal's ink hangs on a note, so the note's own rows stay, hairpins
-    // among them; of the other lines only the pedals are offered.
+    // A pedal's ink hangs on a note, so the note's own rows stay, hairpins and
+    // the straight lines among them; of the other lines only the pedals are
+    // offered.
     select_both(&mut editor);
     editor.perform(PEDAL);
     click_ink(&mut editor, MarkRole::Pedal);
     let pedals = |ticked: Action| {
-        Some(vec![
+        let mut rows = vec![
             Some((Action::Crescendo, false)),
             Some((Action::Diminuendo, false)),
             None,
             Some((PEDAL, ticked == PEDAL)),
             Some((PEDAL_LINE, ticked == PEDAL_LINE)),
-        ])
+            None,
+        ];
+        rows.extend(STRAIGHT_LINES.map(|action| Some((action, false))));
+        Some(rows)
     };
     assert_eq!(lines_menu(&editor), pedals(PEDAL));
     let down = editor.picks()[0].source;

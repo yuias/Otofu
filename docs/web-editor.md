@@ -570,12 +570,31 @@ from the first selected note or rest to the end of the last, and each turns a
 pedal already there into its own form. Glissando and Wavy Glissando draw a line
 from each selected note to the note in its place, counted from the top, in the
 next chord of the voice, and none where a rest comes next; each turns the other
-into its own form. A new line replaces those of its kind that it overlaps. Rests alone take a hairpin or a pedal but no other line, and
-grace notes alone take none. With only an octave line, a pedal or a glissando
+into its own form. A new line replaces those of its kind that it overlaps.
+Rests alone take a hairpin, a pedal, or one of the four lines below, and grace
+notes alone take none. With only an octave line, a pedal or a glissando
 selected, Lines turns it into another of its kind or takes it off.
 
-Delete takes off a selected octave line, trill line, glissando or pedal too; a
-pedal goes whole from any part of it. Taking off an octave line moves no note on
+Dashed Slur draws a slur in dashes over the selected notes, and makes a plain
+slur there dashed; `s` or Slur makes a dashed one plain again. With slurs alone
+selected it dashes them, or makes them plain where all are dashed.
+
+Line, Dashed Line, Bracket and Dashed Bracket draw a line above the top selected
+staff of each part, over the selected notes and rests of its lowest selected
+voice; the brackets have hooks at their ends. After words entered with Text…
+(`rit.`, `con sord.`) where the selection starts, the line begins right of them,
+on their side of the staff, without a hook there; words entered later where a
+line starts go before it in the same way. A tempo change such as `rit.` is
+entered on the top staff of the score, so for `rit. - - -` select the notes on
+that staff. With the ticked one chosen again the line goes and the words stay;
+another of the four turns it, over the same notes or with the line alone
+selected. To make it longer or shorter, select the new notes and choose it
+again. With only such lines selected, `L` or Flip in the context menu moves
+them, with their words, to the other side of the staff.
+
+Delete takes off a selected octave line, trill line, glissando, pedal, or one of
+the four lines too; a pedal goes whole from any part of it, and a line goes from
+any of its ink while its words stay. Taking off an octave line moves no note on
 the page: the notes that were under it change pitch instead, and sound as they
 are written.
 

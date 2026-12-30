@@ -2620,7 +2620,7 @@ impl Editor {
     /// The lines that choosing would do something about for the selection,
     /// each with whether it would be taken off.
     pub fn line_rows(&self) -> Vec<(LineKind, bool)> {
-        const KINDS: [LineKind; 9] = [
+        const KINDS: [LineKind; 14] = [
             LineKind::OctaveUp,
             LineKind::OctaveDown,
             LineKind::TwoOctavesUp,
@@ -2630,6 +2630,11 @@ impl Editor {
             LineKind::PedalLine,
             LineKind::Glissando,
             LineKind::GlissandoWavy,
+            LineKind::DashedSlur,
+            LineKind::Line,
+            LineKind::DashedLine,
+            LineKind::Bracket,
+            LineKind::DashedBracket,
         ];
         let sources = self.sources();
         if let Some((asked, rows)) = &*self.line_rows.borrow()
@@ -2646,6 +2651,12 @@ impl Editor {
             .collect();
         self.line_rows.replace(Some((sources, rows.clone())));
         rows
+    }
+
+    /// What flipping the held lines takes; `None` unless marks alone are held
+    /// and some are solid or dashed lines or brackets.
+    pub fn line_flip(&self) -> Option<Vec<Command>> {
+        self.doc.session().line_flip(&self.sources())
     }
 
     /// What the page menu ticks for the selection.
@@ -3141,8 +3152,13 @@ impl Editor {
             }
             // With no chord held, the stem keys turn the held slurs and ties.
             Action::Stem | Action::StemAuto => {
+                // A line's ink names the event it hangs on, so this comes
+                // before the stems.
+                let flipped = (action == Action::Stem).then(|| self.line_flip()).flatten();
                 let (session, ids) = (self.doc.session(), self.ids());
-                if session.held(&ids).chords.is_empty() {
+                if flipped.is_some() {
+                    self.remark(flipped)
+                } else if session.held(&ids).chords.is_empty() {
                     let commands = match action {
                         Action::Stem => session.curve_flip(&ids),
                         _ => session.curve_auto(&ids),

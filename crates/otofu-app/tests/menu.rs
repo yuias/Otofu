@@ -16,7 +16,7 @@ use otofu_formats::{Format, FormatError, Imported};
 use otofu_model::{
     Accidental, Articulation, Command, DirectionKind, Id, Key as Signature, NoteValue, QuarterForm,
 };
-use otofu_session::{BarChange, EntryMode, NewDocument, Reading};
+use otofu_session::{BarChange, EntryMode, LineKind, NewDocument, Reading};
 
 fn editor() -> Option<Editor> {
     let Ok(fonts) = Fonts::load() else {
@@ -877,4 +877,50 @@ fn quarter_menu_shows_the_key_beside_what_it_gives() {
     editor.perform(Action::Undo);
     held_note(&mut editor, 0.1);
     assert_eq!(capped(&editor), stein);
+}
+
+#[test]
+fn lines_are_ticked_turned_and_taken_off() {
+    let Some(mut editor) = editor() else { return };
+    held_note(&mut editor, 0.3);
+    // The straight lines the Lines submenu offers, each with its tick.
+    let rows = |editor: &Editor| {
+        let entries = context(editor);
+        let lines = entries.iter().find_map(|entry| match entry {
+            Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxLines)) => Some(menu),
+            _ => None,
+        });
+        (lines.expect("a note's menu has Lines").entries.iter())
+            .filter_map(|entry| match entry {
+                Entry::Item(item) => match item.action {
+                    Action::Line(
+                        LineKind::Line
+                        | LineKind::DashedLine
+                        | LineKind::Bracket
+                        | LineKind::DashedBracket,
+                    ) => Some((item.text, item.checked == Some(true))),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let ticked = |kind: Option<Msg>| {
+        [
+            Msg::LineSolid,
+            Msg::LineDashed,
+            Msg::LineBracket,
+            Msg::LineDashedBracket,
+        ]
+        .map(|text| (text, Some(text) == kind))
+        .to_vec()
+    };
+
+    assert_eq!(rows(&editor), ticked(None));
+    editor.perform(Action::Line(LineKind::Bracket));
+    assert_eq!(rows(&editor), ticked(Some(Msg::LineBracket)));
+    editor.perform(Action::Line(LineKind::DashedBracket));
+    assert_eq!(rows(&editor), ticked(Some(Msg::LineDashedBracket)));
+    editor.perform(Action::Line(LineKind::DashedBracket));
+    assert_eq!(rows(&editor), ticked(None));
 }

@@ -891,6 +891,13 @@
       ['Glissando', m.line_glissando()],
       ['GlissandoWavy', m.line_glissando_wavy()],
     ],
+    [['DashedSlur', m.line_dashed_slur()]],
+    [
+      ['Line', m.line_solid()],
+      ['DashedLine', m.line_dashed()],
+      ['Bracket', m.line_bracket()],
+      ['DashedBracket', m.line_dashed_bracket()],
+    ],
   ]);
   /// The lines that choosing would do something about for the selection, each
   /// with whether it would be taken off. Read only inside the open page menu,
@@ -3499,7 +3506,7 @@
     }
 
     if (
-      (chords.length > 0 || holding.curves.length > 0) &&
+      (chords.length > 0 || holding.curves.length > 0 || holding.rests.length > 0) &&
       (action === 'stem' || action === 'stemAuto')
     ) {
       event.preventDefault();
@@ -3738,7 +3745,10 @@
   /// scatter a selection rather than settle it. With no chord selected, the
   /// selected slurs and ties turn the same way.
   function turn() {
-    if (chords.length > 0) carryOut(engine?.stemFlip(pickedIds));
+    // A line's ink names the event it hangs on, so this comes before the stems.
+    const flipped = engine?.lineFlip(sources());
+    if (flipped !== undefined) remark(flipped);
+    else if (chords.length > 0) carryOut(engine?.stemFlip(pickedIds));
     else remark(engine?.curveFlip(pickedIds));
   }
 
@@ -4152,6 +4162,7 @@
                   {@const hasLines = hasHairpins || lineRows.length > 0}
                   {@const topGroup = canDelete || canRestToggle}
                   {@const midGroup = notes.length > 0 || hasLines || clefHere !== null}
+                  {@const flipsLines = engine?.lineFlip(sources()) !== undefined}
                   {#if heldBars}
                     {@render menuItem(m.ctx_cut(), () => void copyBars(true), keysFor('cut'))}
                     {@render menuItem(m.ctx_copy(), () => void copyBars(false), keysFor('copy'))}
@@ -4239,6 +4250,9 @@
                     <!-- Delete only empties selected bars; the group above takes them out. -->
                     {@render menuItem(heldBars ? m.ctx_clear_bars() : m.ctx_delete(), erase, keysFor('delete'))}
                   {/if}
+                  {#if flipsLines}
+                    {@render menuItem(m.ctx_curve_flip(), turn, keysFor('stem'))}
+                  {/if}
                   {#if canRestToggle}
                     {@render menuItem(m.ctx_rest(), restToggle, keysFor('rest'))}
                   {/if}
@@ -4288,8 +4302,11 @@
                     {/if}
                   {/if}
                   {#if chords.length > 0}
-                    {@render menuItem(m.ctx_stem_flip(), turn, keysFor('stem'))}
-                    {@render menuItem(m.ctx_stem_auto(), autoStem, keysFor('stemAuto'))}
+                    <!-- A held line stands on its chord, and Flip is the line's then. -->
+                    {#if !flipsLines}
+                      {@render menuItem(m.ctx_stem_flip(), turn, keysFor('stem'))}
+                      {@render menuItem(m.ctx_stem_auto(), autoStem, keysFor('stemAuto'))}
+                    {/if}
                     <!-- The menu is long already, so the beam items share a
                          submenu, and they and the staff items stand only
                          where they do something. -->

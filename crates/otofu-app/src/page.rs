@@ -536,14 +536,7 @@ impl PageView {
                 Popup::context_menu(&response)
                     .style(style::menu_style)
                     .show(|ui| {
-                        // With bars held the menu can be taller than the
-                        // window. The margin is for the frame around the rows.
-                        let room = ui.ctx().content_rect().height() - 16.0;
-                        // The minimum too, or the popup's default height
-                        // caps the rows well short of the window.
-                        let mut rows = ScrollArea::vertical()
-                            .max_height(room)
-                            .min_scrolled_height(room);
+                        let mut rows = menu_scroll(ui);
                         // Each opening starts at the top.
                         if response.secondary_clicked() {
                             rows = rows.vertical_scroll_offset(0.0);
@@ -687,6 +680,17 @@ impl PageView {
     }
 }
 
+/// What holds a menu's rows, which can be taller than a low window.
+fn menu_scroll(ui: &Ui) -> ScrollArea {
+    // The margin is for the frame around the rows.
+    let room = ui.ctx().content_rect().height() - 16.0;
+    // The minimum too, or the popup's default height caps the rows well short
+    // of the window.
+    ScrollArea::vertical()
+        .max_height(room)
+        .min_scrolled_height(room)
+}
+
 /// The rows of a menu model, and what was clicked among them.
 fn menu_rows(ui: &mut Ui, entries: &[Entry]) -> Option<Action> {
     let mut asked = None;
@@ -718,15 +722,18 @@ fn menu_rows(ui: &mut Ui, entries: &[Entry]) -> Option<Action> {
                 };
                 let button = menu_item(ui, &row);
                 let chosen = SubMenu::new().show(ui, &button, |ui| {
-                    menu_body(ui);
-                    let ticked: Vec<_> = (menu.entries.iter())
-                        .filter_map(|entry| match entry {
-                            Entry::Item(item) if item.checked.is_some() => Some(item.label()),
-                            _ => None,
-                        })
-                        .collect();
-                    menu_fit(ui, ticked.iter().map(AsRef::as_ref));
-                    menu_rows(ui, &menu.entries)
+                    let rows = menu_scroll(ui).show(ui, |ui| {
+                        menu_body(ui);
+                        let ticked: Vec<_> = (menu.entries.iter())
+                            .filter_map(|entry| match entry {
+                                Entry::Item(item) if item.checked.is_some() => Some(item.label()),
+                                _ => None,
+                            })
+                            .collect();
+                        menu_fit(ui, ticked.iter().map(AsRef::as_ref));
+                        menu_rows(ui, &menu.entries)
+                    });
+                    rows.inner
                 });
                 asked = chosen.and_then(|shown| shown.inner).or(asked);
             }

@@ -1131,6 +1131,21 @@ impl Otofu {
         written(self.session.line_marks(&picks))
     }
 
+    /// What turning the held solid and dashed lines and brackets to the side
+    /// opposite the first one's takes, as one batch for `apply`. `picks` is a
+    /// JSON array of `{id, nth}`.
+    ///
+    /// Answers nothing unless marks alone are picked and some are such lines.
+    #[wasm_bindgen(js_name = lineFlip)]
+    pub fn line_flip(&self, picks: &str) -> Result<Option<String>, JsError> {
+        let picks: Vec<Source> = serde_json::from_str(picks).map_err(refused)?;
+        self.session
+            .line_flip(&picks)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
     /// The end of a line a press at a point of a page takes hold of, with
     /// `slack` as for `hit`: what `lineStop` and `lineMove` take as `grip`.
     #[wasm_bindgen(js_name = lineGrip)]

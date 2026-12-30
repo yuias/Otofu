@@ -406,9 +406,16 @@ fn lines(editor: &Editor, hairpins: bool) -> Option<Entry> {
         (LineKind::Glissando, Msg::LineGlissando),
         (LineKind::GlissandoWavy, Msg::LineGlissandoWavy),
     ]);
+    let slur = rows(&[(LineKind::DashedSlur, Msg::LineDashedSlur)]);
+    let straight = rows(&[
+        (LineKind::Line, Msg::LineSolid),
+        (LineKind::DashedLine, Msg::LineDashed),
+        (LineKind::Bracket, Msg::LineBracket),
+        (LineKind::DashedBracket, Msg::LineDashedBracket),
+    ]);
 
     let mut entries = Vec::new();
-    for group in [hairpins, octaves, trill, pedals, glissandi] {
+    for group in [hairpins, octaves, trill, pedals, glissandi, slur, straight] {
         if group.is_empty() {
             continue;
         }
@@ -570,6 +577,10 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
         };
         top.push(plain(Action::Delete, text));
     }
+    let flips_lines = editor.line_flip().is_some();
+    if flips_lines {
+        top.push(plain(Action::Stem, Msg::CtxCurveFlip));
+    }
     if curves && !(notes || chords || graces || rests) {
         top.push(plain(Action::Stem, Msg::CtxCurveFlip));
         top.push(plain(Action::StemAuto, Msg::CtxCurveAuto));
@@ -651,8 +662,11 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
         }
     }
     if chords {
-        kinds.push(plain(Action::Stem, Msg::CtxStemFlip));
-        kinds.push(plain(Action::StemAuto, Msg::CtxStemAuto));
+        // A held line stands on its chord, and Flip is the line's then.
+        if !flips_lines {
+            kinds.push(plain(Action::Stem, Msg::CtxStemFlip));
+            kinds.push(plain(Action::StemAuto, Msg::CtxStemAuto));
+        }
         // The menu is long already, so the beam items share a submenu, and they
         // and the staff items stand only where they do something.
         let (session, ids) = (editor.doc().session(), editor.ids());
