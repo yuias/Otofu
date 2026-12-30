@@ -459,12 +459,19 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
             };
             let spelling = addr.spelling[measure_index];
             // Only the layers the measure has: one with layer 2 alone has
-            // voice 2 alone.
+            // voice 2 alone, unless a bar style needs a first voice.
             let mut voices = Vec::new();
             // Clef changes already given to an event, so that a second layer
             // does not repeat one the first carries.
             let mut placed_clefs: Vec<i32> = Vec::new();
             for (layer, frame_field) in LAYER_FRAMES.iter().enumerate() {
+                // A bar style restyles the first voice, so a styled bar with
+                // nothing in layer 1 keeps its rest there, or a later layer
+                // would be the one in slashes. It goes in before that layer's
+                // entries are addressed by their voice.
+                if layer == 1 && voices.is_empty() && measure.style.is_some() {
+                    voices.push(measure.voices[0].clone());
+                }
                 let Some(frame) = gfhold.small(frame_field) else {
                     continue;
                 };

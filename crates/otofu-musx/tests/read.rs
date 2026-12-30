@@ -5,7 +5,7 @@ use std::path::Path;
 
 use otofu_format::{Format, Imported, SourceLayout, SourceMeasureNumbers};
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Break, BreathShape,
+    Accidental, Arpeggio, Articulation, BarStyle, Barline, BeamAction, Beats, Break, BreathShape,
     CaesuraShape, Chord, ChordKind, Clef, Direction, DirectionKind, Duration, Enclosure,
     EndingStop, Event, Fermata, FermataShape, GlissandoLine, GroupSymbol, Hairpin, Harmony,
     HarmonyNote, Id, Instrument, Key, LineEnd, Lyric, Measure, Note, NotePlacement, NoteValue,
@@ -3056,4 +3056,30 @@ fn a_blank_staff_has_no_instrument() {
     );
     assert_eq!(score.parts[5].staves.len(), 2);
     assert_eq!(score.parts[5].instrument, None);
+}
+
+#[test]
+fn staff_styles_print_bars_in_slashes_or_as_rhythm() {
+    let score = read("slash_styles").score;
+    let measures = &score.parts[0].staves[0].measures;
+    assert_eq!(
+        measures
+            .iter()
+            .map(|measure| measure.style)
+            .collect::<Vec<_>>(),
+        [
+            None,
+            Some(BarStyle::Slashes),
+            Some(BarStyle::Slashes),
+            Some(BarStyle::Rhythm),
+            // Slashes over part of a bar would hide the notes beside them.
+            None,
+        ]
+    );
+    // Bar 3 has layer 2 alone. The first voice is the one in slashes, so it
+    // gets a rest there and layer 2 stays as written.
+    let voices = &measures[2].voices;
+    assert_eq!(voices.iter().map(|v| v.number).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(rest(&voices[0].events[0]).duration, Duration::Measure);
+    assert_eq!(chord(&voices[1].events[0]).notes.len(), 1);
 }

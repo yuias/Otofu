@@ -6,8 +6,8 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use otofu_model::{
-    Barline, Clef, ClefShape, Duration, EndingStop, Event, GroupSymbol, Key, Measure, Part,
-    PartGroup, Rest, Score, Staff, TimeSignature, TimeSymbol, Transpose, Voice,
+    BarStyle, Barline, Beats, Clef, ClefShape, Duration, EndingStop, Event, GroupSymbol, Key,
+    Measure, Part, PartGroup, Rest, Score, Staff, TimeSignature, TimeSymbol, Transpose, Voice,
 };
 
 use crate::MusxError;
@@ -129,6 +129,13 @@ struct MeasureFacts {
     ending_start: Option<Vec<u8>>,
     ending_stop: Option<EndingStop>,
     multiple_rest: Option<u32>,
+}
+
+/// What a staff style prints in slashes. Each end is a bar and a position in it.
+struct Styled {
+    from: (i32, i32),
+    to: (i32, i32),
+    style: BarStyle,
 }
 
 /// Builds the parts, staves, groups and measures. Returns [`MusxError::Empty`]
@@ -352,6 +359,36 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
             let fixed_clef = percussion || transposition.set_to_clef;
             let mut clef_in_force = first_clef;
 
+            // Only layer 1's counts: the model restyles a bar's first voice.
+            let styled: Vec<Styled> = enigma
+                .others_of("staffStyleAssign")
+                .filter(|((staff, _), _)| *staff == cmper)
+                .filter_map(|(_, assign)| {
+                    let style = enigma.other("staffStyle", assign.small("style")?, 0)?;
+                    // A style changes only what its mask names.
+                    style.child("mask")?.child("altNotation")?;
+                    if style.small("altLayer").unwrap_or(0) != 0 {
+                        return None;
+                    }
+                    let bar_style = match style.text_of("altNotation")? {
+                        "slashBeats" => BarStyle::Slashes,
+                        "rhythmic" => BarStyle::Rhythm,
+                        _ => return None,
+                    };
+                    Some(Styled {
+                        from: (
+                            assign.small("startMeas")?,
+                            assign.small("startEdu").unwrap_or(0),
+                        ),
+                        to: (
+                            assign.small("endMeas")?,
+                            assign.small("endEdu").unwrap_or(i32::MAX),
+                        ),
+                        style: bar_style,
+                    })
+                })
+                .collect();
+
             let mut measures = Vec::with_capacity(facts.len());
             let mut spelling = Vec::with_capacity(facts.len());
             let mut clef_changes = Vec::with_capacity(facts.len());
@@ -411,6 +448,21 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
                 measure.ending_start = fact.ending_start.clone();
                 measure.ending_stop = fact.ending_stop;
                 measure.multiple_rest = fact.multiple_rest;
+                // A bar has one style. Rhythm over part of a bar takes all of
+                // it, but slashes do not: they would hide the notes beside them.
+                let number = fact.number as i32;
+                let length = fact.time.measure_length() * Beats::from_integer(4096);
+                measure.style = styled
+                    .iter()
+                    .filter(|styled| {
+                        let ((first, start), (last, end)) = (styled.from, styled.to);
+                        let whole = (first < number || start <= 0)
+                            && (last > number || Beats::from_integer(i64::from(end) + 1) >= length);
+                        (first..=last).contains(&number)
+                            && (whole || styled.style == BarStyle::Rhythm)
+                    })
+                    .map(|styled| styled.style)
+                    .max_by_key(|style| *style == BarStyle::Rhythm);
                 measure.attributes.time =
                     (index == 0 || facts[index - 1].time != fact.time).then(|| fact.time.clone());
                 measure.attributes.key_hidden = fact.key_hidden || spec.flag("hideKeySigs");

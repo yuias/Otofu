@@ -134,6 +134,13 @@ skipped, and the rest of the score is read.
   is not one of Otofu's shapes (a circled head, a slashed one) reads as a normal
   head. These positions follow the file and musxdom's reading of it; no page
   printed by Finale was compared.
+- **Slash and rhythmic notation**, set by a staff style on layer 1, as the bar
+  style of each bar it covers; the notes are read as stored. Rhythmic
+  notation over part of a bar takes the whole bar; slashes over part of one are
+  not read, since they would hide the notes beside them. A bar with nothing
+  in layer 1 gets a full-measure rest there, so that another layer is not the
+  one in slashes. The style's choices of what to hide (the `altHide…` flags) are
+  not read, so other layers print as written.
 
 ### Marks
 
@@ -298,11 +305,11 @@ These are not read yet, and are candidates for later work.
   bracket, a line between two staves, and the plain `solidLine` shape are
   skipped. A style with words that leave nothing once the music-font
   characters are dropped is skipped too.
-- **Cross-staff notes and beams, tablature, slash and rhythmic notation**, a
-  staff with fewer than five lines, and a percussion map set by a staff style.
-- **Independent keys or metres per staff, staff styles, and a composite
-  metre with a composite denominator.** A measure with one keeps the previous
-  metre.
+- **Cross-staff notes and beams, tablature**, a staff with fewer than five
+  lines, and a percussion map set by a staff style.
+- **Independent keys or metres per staff, staff styles other than slash and
+  rhythmic notation, and a composite metre with a composite denominator.** A
+  measure with one keeps the previous metre.
 - **A change of instrument inside the piece.** A part keeps one instrument and
   transposition throughout.
 - **Rest positions, beams across a barline, and a clef after a measure's last
@@ -358,7 +365,8 @@ the reader works the pitch out:
 
 Finale has four layers per staff. Layer *n* is `Voice::number` *n*, on every
 staff of a part, including the lower staff of a grand staff. A measure holds
-only the layers it has: a measure with layer 2 and no layer 1 has voice 2 only.
+only the layers it has: a measure with layer 2 and no layer 1 has voice 2 only,
+unless it is in slash or rhythmic notation.
 Finale's own MusicXML export does not always number voices this way (it mostly
 numbers a part's voices consecutively, upper staff first, but not in every
 file), so a score read here can number its voices differently from that export.

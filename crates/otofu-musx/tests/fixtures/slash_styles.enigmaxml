@@ -1,0 +1,114 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <options/>
+  <others>
+    <frameSpec cmper="1" inci="0">
+      <startEntry>1</startEntry>
+      <endEntry>1</endEntry>
+    </frameSpec>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <measSpec cmper="1">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="2">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="3">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="4">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="5">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+    </staffSpec>
+    <staffStyle cmper="1">
+      <altNotation>slashBeats</altNotation>
+      <mask>
+        <altNotation/>
+      </mask>
+    </staffStyle>
+    <staffStyle cmper="2">
+      <altNotation>rhythmic</altNotation>
+      <mask>
+        <altNotation/>
+      </mask>
+    </staffStyle>
+    <!-- A notation Otofu does not have, and slashes on layer 4. -->
+    <staffStyle cmper="3">
+      <altNotation>blankWithRests</altNotation>
+      <mask>
+        <altNotation/>
+      </mask>
+    </staffStyle>
+    <staffStyle cmper="4">
+      <altNotation>slashBeats</altNotation>
+      <altLayer>3</altLayer>
+      <mask>
+        <altNotation/>
+      </mask>
+    </staffStyle>
+    <staffStyleAssign cmper="1" inci="0">
+      <style>3</style>
+      <startMeas>1</startMeas>
+      <endMeas>1</endMeas>
+    </staffStyleAssign>
+    <staffStyleAssign cmper="1" inci="1">
+      <style>4</style>
+      <startMeas>1</startMeas>
+      <endMeas>1</endMeas>
+    </staffStyleAssign>
+    <staffStyleAssign cmper="1" inci="2">
+      <style>1</style>
+      <startMeas>2</startMeas>
+      <endMeas>3</endMeas>
+    </staffStyleAssign>
+    <!-- Bar 4 is shared: rhythm on beats 1 to 3, slashes on beat 4. -->
+    <staffStyleAssign cmper="1" inci="3">
+      <style>2</style>
+      <startMeas>4</startMeas>
+      <endMeas>4</endMeas>
+      <endEdu>3071</endEdu>
+    </staffStyleAssign>
+    <staffStyleAssign cmper="1" inci="4">
+      <style>1</style>
+      <startMeas>4</startMeas>
+      <startEdu>3072</startEdu>
+      <endMeas>4</endMeas>
+    </staffStyleAssign>
+    <!-- Slashes on beats 1 to 3 of bar 5. -->
+    <staffStyleAssign cmper="1" inci="5">
+      <style>1</style>
+      <startMeas>5</startMeas>
+      <endMeas>5</endMeas>
+      <endEdu>3071</endEdu>
+    </staffStyleAssign>
+  </others>
+  <details>
+    <gfhold cmper1="1" cmper2="3">
+      <frame2>1</frame2>
+    </gfhold>
+  </details>
+  <entries>
+    <entry entnum="1" prev="0" next="0">
+      <dura>4096</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+  </entries>
+  <texts/>
+</finale>
