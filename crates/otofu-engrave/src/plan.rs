@@ -1027,6 +1027,9 @@ const PEDAL_NOTCH_HALF: f32 = 0.35;
 /// Space kept between a pedal's release star and the next Ped. on its row.
 const PEDAL_STAR_GAP: f32 = 0.3;
 
+/// The shortest piece of a pedal line cut by a system break.
+const PEDAL_STUB: f32 = 1.5;
+
 /// Space kept between an octave line's sign and the staff ink it clears.
 const OCTAVE_LINE_GAP: f32 = 1.0;
 
@@ -2132,14 +2135,29 @@ fn engrave_pass(
         let frame = frame_at(first);
         let last_plan = &plans[range.end - 1];
         let last = last_plan.index + last_plan.span - 1;
-        let visible = visible_staves(
-            score,
-            &staves,
-            first..=last,
-            opts.system.hide_empty,
-            index == 0,
-            &places,
-        );
+        // A part whose pedal line runs over one of the system's ends shows even
+        // where it rests throughout, or the line would have a gap.
+        let shown_in = |first: usize, last: usize, is_first_system: bool| {
+            let mut visible = visible_staves(
+                score,
+                &staves,
+                first..=last,
+                opts.system.hide_empty,
+                is_first_system,
+                &places,
+            );
+            for span in pedal_spans.iter().filter(|span| {
+                span.line
+                    && (span.held_into(first)
+                        || span.start <= last && span.end.is_some_and(|end| end > last))
+            }) {
+                for (shown, key) in visible.iter_mut().zip(&staves) {
+                    *shown |= key.part == span.staff.part;
+                }
+            }
+            visible
+        };
+        let visible = shown_in(first, last, index == 0);
         let mut shown = Shown::build(&staves, &attributes, &octave_spans, &trill_spans, &visible);
         // Visibility of the system before matters only where this one opens on
         // a change of key.
@@ -2150,13 +2168,10 @@ fn engrave_pass(
         .then(|| {
             let before = &breaks[index - 1];
             let last_before = &plans[before.end - 1];
-            visible_staves(
-                score,
-                &staves,
-                plans[before.start].index..=last_before.index + last_before.span - 1,
-                opts.system.hide_empty,
+            shown_in(
+                plans[before.start].index,
+                last_before.index + last_before.span - 1,
                 index == 1,
-                &places,
             )
         });
         let plans_here = plans_for_shown(
@@ -4417,14 +4432,15 @@ fn line_spans(
     spans
 }
 
-/// A sign pedal (`PedalDown { line: false }`) by measure range, for drawing its
-/// release on the systems that do not hold its down.
+/// A pedal by measure range, for drawing it on the systems that do not hold its
+/// down.
 ///
 /// A pedal is paired within one system by [`emit_pedals`], which cannot see a
 /// down on an earlier system. This list is what lets `emit_system` carry such a
-/// down onto the system holding its release, so that the release is drawn
-/// there instead of the star standing past the edge of the system that held
-/// the down.
+/// down onto the later systems: a sign pedal to the one holding its release, so
+/// that the star is drawn there instead of past the edge of the system that
+/// held the down; a line pedal to every system it lasts through, where the
+/// line goes on.
 struct PedalSpan {
     /// Matched against the staves a system shows, not by index: a system that
     /// hides a staff renumbers them.
@@ -4438,13 +4454,33 @@ struct PedalSpan {
     /// The measure holding the up, or the down that closes it, or `None` where
     /// nothing does.
     end: Option<usize>,
+    /// Whether it is drawn as a line.
+    line: bool,
 }
 
-/// Every sign pedal of every staff, replayed as [`emit_pedals`] pairs them: in
+impl PedalSpan {
+    /// Whether the pedal is still down where a system starting on measure
+    /// `first` begins. A line nothing releases is not, as with a hairpin: it
+    /// would fill every system to the end of the score.
+    fn held_into(&self, first: usize) -> bool {
+        self.start < first && self.end.map_or(!self.line, |end| end >= first)
+    }
+}
+
+/// What one side of a staff's pedal row owes to the systems around it.
+#[derive(Debug, Clone, Copy, Default)]
+struct PedalBreak {
+    /// The pedal still down from an earlier system, and whether it is a line.
+    held: Option<(Source, bool)>,
+    /// Whether a line pedal is still down at this system's end and released
+    /// further on.
+    runs_on: bool,
+}
+
+/// Every pedal of every staff, replayed as [`emit_pedals`] pairs them: in
 /// the order the directions are collected (measure, voice, event, direction),
 /// not the order they sound in, which differs where two voices of one measure
-/// hold a down and an up. A line pedal is tracked so that it closes what it
-/// should, but it is drawn as it always was and has no span.
+/// hold a down and an up.
 fn pedal_spans(
     score: &Score,
     staves: &[StaffKey],
@@ -4460,13 +4496,14 @@ fn pedal_spans(
 
     let mut spans = Vec::new();
     let mut close = |open: Option<Open>, key: &StaffKey, below: bool, end: Option<usize>| {
-        if let Some(open) = open.filter(|open| !open.line) {
+        if let Some(open) = open {
             spans.push(PedalSpan {
                 staff: *key,
                 source: open.source,
                 below,
                 start: open.measure,
                 end,
+                line: open.line,
             });
         }
     };
@@ -9289,6 +9326,28 @@ fn emit_system(
                 floor: music_left,
             });
         }
+        // A pedal line held from an earlier system goes down again at the
+        // music's left. That is what gives it a row, and the room the row
+        // takes, also on a system that holds neither of its ends.
+        for span in pedal_spans
+            .iter()
+            .filter(|span| span.staff == *key && span.line && span.held_into(first_measure))
+        {
+            spans.directions.push(DirectionAnchor {
+                source: span.source,
+                kind: DirectionKind::PedalDown { line: true },
+                x: music_left,
+                moment: music_left,
+                shift: 0.0,
+                align: None,
+                middle: music_left,
+                end: music_left,
+                below: span.below,
+                source_height: None,
+                lift: 0.0,
+                floor: music_left,
+            });
+        }
         for (index, plan) in plans.iter().enumerate() {
             staff.measures.push(emit_measure(
                 &context,
@@ -9370,23 +9429,28 @@ fn emit_system(
     let last_measure = plans
         .last()
         .map_or(first_measure, |plan| plan.index + plan.span - 1);
-    // The sign pedal still down from an earlier system on each side of each
-    // staff, whose release this system draws.
-    let carried_pedals: Vec<[Option<Source>; 2]> = staves
+    // What each side of each staff's pedal row takes over from the system
+    // before and hands on to the one after.
+    let pedal_breaks: Vec<[PedalBreak; 2]> = staves
         .iter()
         .map(|key| {
-            let carried = |below: bool| {
-                pedal_spans
-                    .iter()
-                    .find(|span| {
-                        span.staff == *key
-                            && span.below == below
-                            && span.start < first_measure
-                            && span.end.is_none_or(|end| end >= first_measure)
-                    })
-                    .map(|span| span.source)
-            };
-            [carried(false), carried(true)]
+            [false, true].map(|below| {
+                let on_side = || {
+                    pedal_spans
+                        .iter()
+                        .filter(move |span| span.staff == *key && span.below == below)
+                };
+                PedalBreak {
+                    held: on_side()
+                        .find(|span| span.held_into(first_measure))
+                        .map(|span| (span.source, span.line)),
+                    runs_on: on_side().any(|span| {
+                        span.line
+                            && span.start <= last_measure
+                            && span.end.is_some_and(|end| end > last_measure)
+                    }),
+                }
+            })
         })
         .collect();
 
@@ -9631,7 +9695,7 @@ fn emit_system(
                 &offsets,
                 top,
                 columns,
-                carried_pedals[index],
+                pedal_breaks[index],
             ),
             above: row_footprint(
                 metrics,
@@ -9642,7 +9706,7 @@ fn emit_system(
                 &offsets,
                 top,
                 columns,
-                carried_pedals[index],
+                pedal_breaks[index],
             ),
             below_dashes: dashes_footprint(
                 metrics,
@@ -9653,7 +9717,7 @@ fn emit_system(
                 &offsets,
                 top,
                 columns,
-                carried_pedals[index],
+                pedal_breaks[index],
             ),
             above_dashes: dashes_footprint(
                 metrics,
@@ -9664,7 +9728,7 @@ fn emit_system(
                 &offsets,
                 top,
                 columns,
-                carried_pedals[index],
+                pedal_breaks[index],
             ),
         })
         .collect();
@@ -9683,7 +9747,7 @@ fn emit_system(
         &footprints,
         &obstacle_free,
         &cross,
-        &carried_pedals,
+        &pedal_breaks,
     );
     emit_system_furniture(
         &mut system,
@@ -15967,7 +16031,7 @@ fn place_directions(
     footprints: &[RowFootprints],
     obstacle_free: &[bool],
     cross: &CrossStaff,
-    carried_pedals: &[[Option<Source>; 2]],
+    pedal_breaks: &[[PedalBreak; 2]],
 ) {
     let (left, right) = (system.left, system.right);
     let ink: Vec<(f32, f32)> = system
@@ -16369,7 +16433,7 @@ fn place_directions(
             left,
             right,
             cross,
-            carried_pedals[index],
+            pedal_breaks[index],
         );
         // Appended before the next staff is placed, so the order of marks and
         // what a later staff's dodges read stay as if pushed one by one.
@@ -16539,7 +16603,7 @@ fn emit_rows(
     left: f32,
     right: f32,
     cross: &CrossStaff,
-    carried_pedals: [Option<Source>; 2],
+    pedal_breaks: [PedalBreak; 2],
 ) {
     // Chord names sit on `over` itself, the row nearest the staff; every
     // other above-placed direction is pushed further out to clear them.
@@ -16731,7 +16795,7 @@ fn emit_rows(
             baseline,
             left,
             right,
-            carried_pedals[usize::from(below)],
+            pedal_breaks[usize::from(below)],
         );
     }
 }
@@ -16811,7 +16875,7 @@ fn row_footprint(
     offsets: &[f32],
     top: f32,
     columns: usize,
-    carried_pedals: [Option<Source>; 2],
+    pedal_breaks: [PedalBreak; 2],
 ) -> Option<Skyline> {
     footprint_of(
         metrics,
@@ -16822,7 +16886,7 @@ fn row_footprint(
         offsets,
         top,
         columns,
-        carried_pedals,
+        pedal_breaks,
         false,
     )
 }
@@ -16841,7 +16905,7 @@ fn dashes_footprint(
     offsets: &[f32],
     top: f32,
     columns: usize,
-    carried_pedals: [Option<Source>; 2],
+    pedal_breaks: [PedalBreak; 2],
 ) -> Option<Skyline> {
     footprint_of(
         metrics,
@@ -16852,7 +16916,7 @@ fn dashes_footprint(
         offsets,
         top,
         columns,
-        carried_pedals,
+        pedal_breaks,
         true,
     )
 }
@@ -16867,7 +16931,7 @@ fn footprint_of(
     offsets: &[f32],
     top: f32,
     columns: usize,
-    carried_pedals: [Option<Source>; 2],
+    pedal_breaks: [PedalBreak; 2],
     dashes: bool,
 ) -> Option<Skyline> {
     let side: Vec<DirectionAnchor> = anchors
@@ -16905,7 +16969,7 @@ fn footprint_of(
         system.left,
         system.right,
         &CrossStaff::default(),
-        carried_pedals,
+        pedal_breaks,
     );
     placed.retain(|mark| lines.contains(&mark.source) == dashes);
     if placed.is_empty() {
@@ -18608,12 +18672,13 @@ struct Pedal {
     line: bool,
     source: Source,
     notches: Vec<f32>,
-    /// Whether the word is drawn: not on the system a pedal carried over from
-    /// an earlier one is released on.
-    ped: bool,
-    /// Whether the star is drawn: not where the system ends with the pedal
-    /// still down, since the star stands where it comes up.
-    star: bool,
+    /// Whether the word, or a line's opening hook, is drawn: not on a system
+    /// the pedal is carried onto from an earlier one.
+    opens: bool,
+    /// Whether the star, or a line's closing hook, is drawn: not where the
+    /// system ends with the pedal still down, since it stands where the pedal
+    /// comes up.
+    closes: bool,
 }
 
 /// Draws the pedal marks of one staff along a row of their own.
@@ -18625,8 +18690,10 @@ struct Pedal {
 /// the same thing, but a reader follows them differently.
 ///
 /// A sign pedal still down at the end of the system has no star there; the
-/// system that holds its release is given it as `carried` and draws the star
-/// alone. A line pedal at a break is drawn as it stands.
+/// system that holds its release is given it in `breaks` and draws the star
+/// alone. A line pedal at a break runs to the system's edge without a hook, and
+/// goes on from the music's left of each later system without one, down to the
+/// hook where it comes up.
 #[allow(clippy::too_many_arguments)]
 fn emit_pedals(
     marks: &mut Marks<'_>,
@@ -18636,7 +18703,7 @@ fn emit_pedals(
     baseline: f32,
     left: f32,
     right: f32,
-    carried: Option<Source>,
+    breaks: PedalBreak,
 ) {
     // A pedal line is named by where it goes down, which is the first thing in
     // its span, and keeps that name through every retake to where it comes up.
@@ -18644,9 +18711,12 @@ fn emit_pedals(
     // shift has moved, so two downs written at one moment still compare equal.
     // The pedals are gathered before any is drawn, since a star has to know
     // where the next word stands. A carried pedal is down from the start of
-    // the system, at no moment a down could be written at.
-    let mut open: Option<(f32, bool, Source, f32, bool)> =
-        carried.map(|source| (left, false, source, f32::NEG_INFINITY, true));
+    // the system, at no moment a down could be written at. A carried sign has
+    // no anchor here; a carried line has one, among the downs below.
+    let mut open: Option<(f32, bool, Source, f32, bool)> = breaks
+        .held
+        .filter(|&(_, line)| !line)
+        .map(|(source, _)| (left, false, source, f32::NEG_INFINITY, true));
     let mut notches: Vec<f32> = Vec::new();
     let mut pedals: Vec<Pedal> = Vec::new();
     let close = |pedals: &mut Vec<Pedal>,
@@ -18661,8 +18731,9 @@ fn emit_pedals(
                 line,
                 source,
                 notches: std::mem::take(notches),
-                ped: !carried,
-                star: !ends_system,
+                opens: !carried,
+                // A line nothing releases is closed where it is drawn.
+                closes: !ends_system || line && !breaks.runs_on,
             });
         }
     };
@@ -18683,7 +18754,13 @@ fn emit_pedals(
                     &mut notches,
                     false,
                 );
-                open = Some((anchor.position(), line, anchor.source, anchor.moment, false));
+                let carried = breaks.held == Some((anchor.source, true));
+                let moment = if carried {
+                    f32::NEG_INFINITY
+                } else {
+                    anchor.moment
+                };
+                open = Some((anchor.position(), line, anchor.source, moment, carried));
             }
             DirectionKind::PedalChange => notches.push(anchor.position()),
             DirectionKind::PedalUp => close(
@@ -18720,21 +18797,28 @@ fn emit_pedals(
             .min(right - star.right);
             let to = pedal.to.min(latest);
             let touching = pedal.from + word.right - star.left;
-            if pedal.ped && to < touching {
+            if pedal.opens && to < touching {
                 to.max((touching + PEDAL_STAR_GAP).min(latest))
             } else {
                 to
             }
         };
+        // A line released on a system's first note, or put down at its end,
+        // has no length on this system: the piece with its hook would be lost.
+        let from = if pedal.line && !(pedal.opens && pedal.closes) {
+            pedal.from.min(to - PEDAL_STUB)
+        } else {
+            pedal.from
+        };
         push_pedal(
             &mut marks.on(pedal.source),
             metrics,
-            pedal.from,
+            from,
             to,
             baseline,
             below,
             pedal.line,
-            (pedal.ped, pedal.star),
+            (pedal.opens, pedal.closes),
             &pedal.notches,
         );
     }
@@ -18749,15 +18833,15 @@ fn push_pedal(
     baseline: f32,
     below: bool,
     line: bool,
-    (ped, star): (bool, bool),
+    (opens, closes): (bool, bool),
     notches: &[f32],
 ) {
     if !line {
         // The word sits under where the pedal goes down and the star under
         // where it comes up; nothing joins them.
         for (glyph, x, drawn) in [
-            ("keyboardPedalPed", from, ped),
-            ("keyboardPedalUp", to, star),
+            ("keyboardPedalPed", from, opens),
+            ("keyboardPedalUp", to, closes),
         ] {
             if drawn {
                 marks.push(GlyphMark {
@@ -18788,11 +18872,15 @@ fn push_pedal(
     // way that is depends on the side the row sits on: a pedal above a staff
     // hooks downwards, or the bracket would point away from the music it holds.
     let hook = if below { -PEDAL_HOOK } else { PEDAL_HOOK };
-    push(
-        Point::new(from, baseline + hook),
-        Point::new(from, baseline),
-    );
-    push(Point::new(to, baseline + hook), Point::new(to, baseline));
+    if opens {
+        push(
+            Point::new(from, baseline + hook),
+            Point::new(from, baseline),
+        );
+    }
+    if closes {
+        push(Point::new(to, baseline + hook), Point::new(to, baseline));
+    }
 
     // The line is broken by a notch wherever the pedal is retaken. A notch is
     // held inside the bracket rather than dropped when it lands on an end or
@@ -26475,7 +26563,7 @@ mod tests {
                 &offsets,
                 top,
                 columns,
-                [None; 2],
+                Default::default(),
             )
         };
         let under = footprint(&system, 0, true).expect("the staff has directions below");
@@ -26502,7 +26590,7 @@ mod tests {
             &footprints,
             &[true],
             &CrossStaff::default(),
-            &[[None; 2], [None; 2]],
+            &[Default::default(), Default::default()],
         );
         let staff = &system.staves[0];
         let (mut below, mut above) = (Vec::new(), Vec::new());
@@ -26775,7 +26863,7 @@ mod tests {
             0.0,
             100.0,
             &CrossStaff::default(),
-            [None; 2],
+            Default::default(),
         );
         let ys: Vec<f32> = placed
             .iter()
@@ -37041,29 +37129,299 @@ mod tests {
         assert!((glyphs[1].1 - heads[2]).abs() < 1e-3);
     }
 
+    fn line_down() -> Direction {
+        direction(DirectionKind::PedalDown { line: true }, Placement::Below)
+    }
+
+    /// The pieces of a system's pedal line that a pedal draws: how far the flat
+    /// runs reach, and where its opening or closing hooks stand. A hook is
+    /// upright and a notch slopes.
+    fn line_pedal(layout: &Layout, system: usize) -> Option<(f32, f32, Vec<f32>)> {
+        let (glyphs, lines) = system_pedals(layout, system);
+        assert!(glyphs.is_empty(), "a line has no signs: {glyphs:?}");
+        let flats = || lines.iter().filter(|line| line.from.y == line.to.y);
+        let from = flats().map(|line| line.from.x).reduce(f32::min)?;
+        let to = flats().map(|line| line.to.x).reduce(f32::max)?;
+        let mut hooks: Vec<f32> = lines
+            .iter()
+            .filter(|line| line.from.x == line.to.x)
+            .map(|line| line.from.x)
+            .collect();
+        hooks.sort_by(f32::total_cmp);
+        Some((from, to, hooks))
+    }
+
+    fn system_edges(layout: &Layout, system: usize) -> (f32, f32) {
+        let system = &layout.pages[0].systems[system];
+        (system.left, system.right)
+    }
+
     #[test]
-    fn a_line_pedal_at_a_system_end_is_unchanged() {
+    fn a_line_pedal_goes_on_over_a_system_break_without_hooks_there() {
         let Some(font) = spacing_test_font() else {
             eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
             return;
         };
-        let line_down = direction(DirectionKind::PedalDown { line: true }, Placement::Below);
         let layout = engrave_bars(
             &font,
             vec![
-                quarter_bar(1, [vec![], vec![line_down], vec![], vec![]]),
+                quarter_bar(1, [vec![], vec![line_down()], vec![], vec![]]),
+                system_bar(2, NONE),
+                system_bar(3, [vec![], vec![], vec![pedal_up()], vec![]]),
+                system_bar(4, NONE),
+            ],
+        );
+        assert_eq!(layout.pages[0].systems.len(), 4, "premise: four systems");
+
+        let (from, to, hooks) = line_pedal(&layout, 0).expect("the first system");
+        assert_eq!(to, system_edges(&layout, 0).1);
+        assert_eq!(hooks, [from], "only the hook where it goes down");
+
+        // A system with neither end: the music's width, and no hook.
+        let (from, to, hooks) = line_pedal(&layout, 1).expect("the system between");
+        let (left, right) = system_edges(&layout, 1);
+        assert!(
+            from > left && to == right,
+            "{from}..{to} in {left}..{right}"
+        );
+        assert!(hooks.is_empty(), "{hooks:?}");
+
+        let (_, to, hooks) = line_pedal(&layout, 2).expect("the last system");
+        assert_eq!(hooks, [to], "only the hook where it comes up");
+        assert!(to < system_edges(&layout, 2).1);
+
+        assert!(line_pedal(&layout, 3).is_none(), "and nothing after it");
+    }
+
+    #[test]
+    fn a_retake_after_a_break_stands_on_the_continued_line() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let change = direction(DirectionKind::PedalChange, Placement::Below);
+        let layout = engrave_bars(
+            &font,
+            vec![
+                quarter_bar(1, [vec![], vec![line_down()], vec![], vec![]]),
+                system_bar(2, [vec![], vec![], vec![change], vec![pedal_up()]]),
+            ],
+        );
+        let slopes = |system| {
+            system_pedals(&layout, system)
+                .1
+                .iter()
+                .filter(|line| line.from.x != line.to.x && line.from.y != line.to.y)
+                .count()
+        };
+        assert_eq!((slopes(0), slopes(1)), (0, 2));
+    }
+
+    /// The release on the first note of a system, and the down at the barline
+    /// that ends one, leave no length on that system for the hook to end.
+    #[test]
+    fn a_line_pedal_cut_at_its_very_end_still_shows_both_hooks() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let released = engrave_bars(
+            &font,
+            vec![
+                quarter_bar(1, [vec![], vec![], vec![], vec![line_down()]]),
+                system_bar(2, [vec![pedal_up()], vec![], vec![], vec![]]),
+            ],
+        );
+        let (from, to, hooks) = line_pedal(&released, 1).expect("the release is shown");
+        assert_eq!(hooks, [to]);
+        assert!((to - from - PEDAL_STUB).abs() < 1e-3, "{from}..{to}");
+
+        let at_the_barline = Direction {
+            offset: Beats::new(1, 4),
+            ..line_down()
+        };
+        let put_down = engrave_bars(
+            &font,
+            vec![
+                quarter_bar(1, [vec![], vec![], vec![], vec![at_the_barline]]),
                 system_bar(2, [vec![], vec![pedal_up()], vec![], vec![]]),
             ],
         );
-        let (glyphs, lines) = system_pedals(&layout, 0);
-        assert!(glyphs.is_empty());
-        let reach = lines.iter().map(|line| line.to.x).fold(f32::MIN, f32::max);
-        assert_eq!(
-            reach, layout.pages[0].systems[0].right,
-            "the line runs to the end of the system"
+        let (from, to, hooks) = line_pedal(&put_down, 0).expect("the down is shown");
+        assert_eq!(hooks, [from]);
+        assert_eq!(to, system_edges(&put_down, 0).1);
+        assert!((to - from - PEDAL_STUB).abs() < 1e-3, "{from}..{to}");
+    }
+
+    #[test]
+    fn a_later_down_closes_a_line_pedal_carried_to_its_system() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let layout = engrave_bars(
+            &font,
+            vec![
+                quarter_bar(1, [vec![], vec![line_down()], vec![], vec![]]),
+                system_bar(2, [vec![], vec![], vec![line_down()], vec![pedal_up()]]),
+            ],
         );
-        let (glyphs, lines) = system_pedals(&layout, 1);
-        assert!(glyphs.is_empty() && lines.is_empty(), "and nothing follows");
+        let heads = head_xs(&layout);
+        let (_, _, hooks) = line_pedal(&layout, 1).expect("the second system");
+        // The first line ends where the second begins, which the second ends.
+        assert_eq!(hooks.len(), 3, "{hooks:?}");
+        assert_eq!(hooks[0], hooks[1]);
+        assert_eq!(heads.len(), 4, "premise: the first system's notes");
+    }
+
+    /// As with a hairpin, a source that left the release out would otherwise
+    /// have every later system underlined.
+    #[test]
+    fn a_line_pedal_nobody_releases_does_not_go_on() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let layout = engrave_bars(
+            &font,
+            vec![
+                quarter_bar(1, [vec![], vec![line_down()], vec![], vec![]]),
+                system_bar(2, NONE),
+            ],
+        );
+        let (from, to, hooks) = line_pedal(&layout, 0).expect("the first system");
+        assert_eq!(hooks, [from, to]);
+        assert!(line_pedal(&layout, 1).is_none());
+    }
+
+    #[test]
+    fn a_line_pedal_goes_on_over_a_page_break_and_a_gathered_rest() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let mut bars = vec![quarter_bar(1, [vec![], vec![line_down()], vec![], vec![]])];
+        for number in 2..5 {
+            let mut bar = Measure::new(number);
+            let mut voice = Voice::new(1);
+            voice
+                .events
+                .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+            bar.voices.push(voice);
+            bars.push(bar);
+        }
+        bars[1].system_break = Some(Break::Page);
+        let mut last = system_bar(5, [vec![], vec![pedal_up()], vec![], vec![]]);
+        last.right_barline = Barline::Final;
+        bars.push(last);
+        let mut score = score_of(vec![part_of("P1", vec![bars])]);
+        score.assign_ids();
+        let mut options = EngraveOptions::default();
+        options.system.breaks = SystemBreaks::Written;
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let rest = &layout.pages[1].systems[0];
+        assert_eq!(rest.staves[0].measures.len(), 1, "premise: gathered");
+        let flat: Vec<&LineMark> = rest.staves[0]
+            .marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::Pedal => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(flat.len(), 1, "one run and no hook: {flat:?}");
+        assert_eq!(flat[0].to.x, rest.right);
+    }
+
+    #[test]
+    fn a_part_resting_under_a_held_pedal_is_not_hidden() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let silent = |number| {
+            let mut bar = Measure::new(number);
+            let mut voice = Voice::new(1);
+            voice
+                .events
+                .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+            bar.voices.push(voice);
+            bar.system_break = Some(Break::System);
+            bar
+        };
+        let other = || {
+            vec![
+                quarter_bar(1, NONE),
+                system_bar(2, NONE),
+                system_bar(3, NONE),
+            ]
+        };
+        let shown = |down: Vec<Direction>| {
+            let held = vec![
+                quarter_bar(1, [vec![], down, vec![], vec![]]),
+                silent(2),
+                system_bar(3, [vec![], vec![pedal_up()], vec![], vec![]]),
+            ];
+            let mut score = score_of(vec![
+                part_of("P1", vec![held]),
+                part_of("P2", vec![other()]),
+            ]);
+            score.assign_ids();
+            let mut options = EngraveOptions::default();
+            options.system.breaks = SystemBreaks::Written;
+            options.system.hide_empty = HideEmptyStaves::Always;
+            let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+            layout.pages[0].systems[1].staves.len()
+        };
+        assert_eq!(shown(vec![line_down()]), 2);
+        assert_eq!(shown(Vec::new()), 1, "premise: else it hides");
+    }
+
+    /// The line on a system with neither end counts in the room the system
+    /// takes, below notes that reach far under their staff.
+    #[test]
+    fn a_continued_pedal_line_has_room_of_its_own() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let low = |number| {
+            let mut bar = system_bar(number, NONE);
+            for event in &mut bar.voices[0].events {
+                let Event::Chord(chord) = event else {
+                    unreachable!("the bar holds only chords");
+                };
+                chord.notes = Chord::single(Pitch::new(Step::C, 0, 1), chord.duration).notes;
+            }
+            bar
+        };
+        let layout = |down: Vec<Direction>| {
+            engrave_bars(
+                &font,
+                vec![
+                    quarter_bar(1, [vec![], down, vec![], vec![]]),
+                    low(2),
+                    system_bar(3, [vec![], vec![pedal_up()], vec![], vec![]]),
+                ],
+            )
+        };
+        let pedalled = layout(vec![line_down()]);
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let system = &pedalled.pages[0].systems[1];
+        let line = system_pedals(&pedalled, 1).1[0].from.y;
+        let notes = system.staves[0]
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .map(|mark| hit::bounds(mark, &metrics).bottom)
+            .fold(f32::MIN, f32::max);
+        assert!(
+            line > notes,
+            "the line at {line} is in the notes at {notes}"
+        );
+        assert!(line < pedalled.pages[0].systems[2].staves[0].top);
+        let top_of_third = |layout: &Layout| layout.pages[0].systems[2].staves[0].top;
+        assert!(top_of_third(&pedalled) > top_of_third(&layout(Vec::new())));
     }
 
     /// A slur over four high quarters with an 8va line over the same four.

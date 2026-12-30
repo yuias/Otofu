@@ -2065,11 +2065,6 @@ fn end_is_not_the_cut_of_a_line_at_a_system_break() {
         let end = |point| session.line_grip(0, point, SLACK).map(|grip| grip.end);
         assert_eq!(end(left(&pieces[0])), Some(GripEnd::From), "{role:?}");
         assert_eq!(end(right(&pieces[0])), None, "{role:?}");
-        if role == MarkRole::Pedal {
-            // A pedal line cut by a break is drawn no further.
-            assert!(pieces[1].is_empty());
-            continue;
-        }
         assert_eq!(end(left(&pieces[1])), None, "{role:?}");
         assert_eq!(end(right(&pieces[1])), Some(GripEnd::To), "{role:?}");
         // Both ends name the line as its start does.
@@ -2079,6 +2074,86 @@ fn end_is_not_the_cut_of_a_line_at_a_system_break() {
             "{role:?}"
         );
     }
+}
+
+#[test]
+fn end_of_a_pedal_line_cut_by_a_break_is_dragged_on_either_system() {
+    let score = long();
+    font_or_skip!();
+    let breaks = second_system(&opened(score.clone(), bravura()));
+    let from = note(&score, 0, breaks - 1, 0, 1);
+    let to = note(&score, 0, breaks, 0, 2);
+    let mut session = opened(score.clone(), bravura());
+    toggle(&mut session, &held([from, to]), LineKind::PedalLine);
+    let line = only(&session, MarkRole::Pedal);
+
+    // A click on the continued line picks the pedal.
+    let metrics = Metrics::new(session.music_font(), &NominalText);
+    let targets = hit::targets(&session.layout().pages[0], &metrics);
+    let carried = session.layout().pages[0].systems[1]
+        .marks()
+        .find(|mark| mark.role() == MarkRole::Pedal)
+        .expect("the line goes on");
+    let rect = hit::bounds(carried, &metrics);
+    let middle = Point::new(
+        (rect.left + rect.right) * 0.5,
+        (rect.top + rect.bottom) * 0.5,
+    );
+    assert_eq!(
+        hit::at(&targets, middle).map(|target| target.source),
+        Some(line)
+    );
+
+    // The end of the line's ink in one system: where the pedal goes down on the
+    // first, and where it comes up on whichever holds its release.
+    let tip = |session: &Session, system: usize, end: GripEnd| {
+        let metrics = Metrics::new(session.music_font(), &NominalText);
+        let rects = session.layout().pages[0].systems[system]
+            .marks()
+            .filter(|mark| mark.role() == MarkRole::Pedal)
+            .map(|mark| hit::bounds(mark, &metrics));
+        let point =
+            |x: f32, rect: otofu_drawlist::Rect| Point::new(x, (rect.top + rect.bottom) * 0.5);
+        match end {
+            GripEnd::From => rects
+                .map(|rect| point(rect.left, rect))
+                .min_by(|a, b| a.x.total_cmp(&b.x)),
+            GripEnd::To => rects
+                .map(|rect| point(rect.right, rect))
+                .max_by(|a, b| a.x.total_cmp(&b.x)),
+        }
+        .expect("the line is drawn")
+    };
+
+    // The release, held on the second system, goes to another of its notes.
+    let onto = over(&session, note(&score, 0, breaks, 0, 1));
+    let at = tip(&session, 1, GripEnd::To);
+    drag(&mut session, at, onto);
+    assert_eq!(
+        pedals(session.score(), 0),
+        [(true, (breaks - 1, 1), (breaks, 1))]
+    );
+    // The down, on the first.
+    let onto = over(&session, note(&score, 0, breaks - 1, 0, 2));
+    let at = tip(&session, 0, GripEnd::From);
+    drag(&mut session, at, onto);
+    assert_eq!(
+        pedals(session.score(), 0),
+        [(true, (breaks - 1, 2), (breaks, 1))]
+    );
+    // The release back onto the first system leaves nothing on the second.
+    let onto = over(&session, note(&score, 0, breaks - 1, 0, 3));
+    let at = tip(&session, 1, GripEnd::To);
+    drag(&mut session, at, onto);
+    assert_eq!(
+        pedals(session.score(), 0),
+        [(true, (breaks - 1, 2), (breaks - 1, 3))]
+    );
+    assert!(
+        session.layout().pages[0].systems[1]
+            .marks()
+            .all(|mark| mark.role() != MarkRole::Pedal)
+    );
 }
 
 #[test]

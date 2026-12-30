@@ -59,7 +59,9 @@ What the engraver draws today.
   it; what it cannot hold may stand in up to half the right margin (the
   narrower one where pages are mirrored), and beyond that reaches back over the
   bar before, no further than where the line's music starts
-- Pedal marks: bracket with retake notches, or the word and release sign
+- Pedal marks: bracket with retake notches, or the word and release sign. A
+  bracket cut by a system or page break goes on over every system until the
+  pedal comes up, with no hook at the break
 - Octave lines
 - Fingering, bowing marks, and other players' signs above the staff (below it in
   a lower voice): harmonic, open string, thumb position, snap pizzicato,
