@@ -1134,6 +1134,60 @@ fn names_a_technique(text: &str) -> bool {
     })
 }
 
+/// Words that change the tempo or the way an instrument is handled. Not
+/// [`TECHNIQUE_WORDS`], which also holds "dolce" and its like: that list says
+/// whose words they are, and this one whether they read after a dynamic.
+const NOT_EXPRESSION_WORDS: [&str; 36] = [
+    "accel",
+    "accelerando",
+    "allarg",
+    "allargando",
+    "mosso",
+    "rall",
+    "rallentando",
+    "rit",
+    "ritard",
+    "ritardando",
+    "riten",
+    "ritenuto",
+    "rubato",
+    "stringendo",
+    "tempo",
+    "arco",
+    "div",
+    "divisi",
+    "legno",
+    "muta",
+    "mute",
+    "muted",
+    "open",
+    "pizz",
+    "pizzicato",
+    "pont",
+    "ponticello",
+    "soli",
+    "solo",
+    "sord",
+    "sordino",
+    "tasto",
+    "tutti",
+    "unis",
+    "vib",
+    "vibrato",
+];
+
+/// Whether italic words say how to play, as "dolce" does, and not how fast, as
+/// "rit." does, nor with what technique. The model has no category for words,
+/// so they are told by what they name.
+pub fn is_expression(text: &str) -> bool {
+    !is_sign_words(text)
+        && !text.split(|ch: char| !ch.is_alphabetic()).any(|word| {
+            NOT_EXPRESSION_WORDS
+                .iter()
+                .any(|known| word.eq_ignore_ascii_case(known))
+        })
+}
+
 /// Whether `text` is a guitar position alone, a Roman numeral that is printed
 /// bold as tempo words are. "I" is left out, which more often labels a part of
 /// the piece.
@@ -4147,6 +4201,31 @@ mod tests {
         attributes.remove("time_hidden");
         let read: Measure = serde_json::from_value(json).expect("an older measure reads");
         assert_eq!(read, shown);
+    }
+
+    #[test]
+    fn expression_words_are_told_from_tempo_and_technique() {
+        for yes in [
+            "dolce",
+            "espr.",
+            "sempre",
+            "cresc.",
+            "con brio",
+            "Ritornello",
+        ] {
+            assert!(is_expression(yes), "{yes}");
+        }
+        for no in [
+            "più mosso",
+            "rit.",
+            "poco accel.",
+            "a tempo",
+            "pizz.",
+            "con sord.",
+            "Fine",
+        ] {
+            assert!(!is_expression(no), "{no}");
+        }
     }
 
     #[test]

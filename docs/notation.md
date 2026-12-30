@@ -62,6 +62,9 @@ What the engraver draws today.
   it; what it cannot hold may stand in up to half the right margin (the
   narrower one where pages are mirrored), and beyond that reaches back over the
   bar before, no further than where the line's music starts
+- Italic words of expression that belong to a dynamic ("p dolce") on its line,
+  where the next mark leaves room; segno and coda signs outside other words,
+  but for those of a jump ("D.S. al Coda")
 - Pedal marks: bracket with retake notches, or the word and release sign. A
   bracket cut by a system or page break goes on over every system until the
   pedal comes up, with no hook at the break

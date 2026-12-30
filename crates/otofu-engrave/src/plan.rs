@@ -21,7 +21,7 @@ use otofu_model::{
     LyricAlign, Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup,
     Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Step,
     Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
-    score::is_dynamic_name,
+    score::{is_dynamic_name, is_expression, is_sign_words},
 };
 
 use crate::beam;
@@ -9684,7 +9684,13 @@ fn emit_system(
             ],
             anchors,
         );
-        let followed = follow_words(metrics, anchors);
+        let mut followed = follow_words(metrics, anchors);
+        join_expressions(
+            metrics,
+            anchors,
+            &mut followed,
+            closing_barline_left - SYSTEM_EDGE_GAP,
+        );
         keep_directions_inside(
             metrics,
             anchors,
@@ -17819,6 +17825,88 @@ fn follow_words(metrics: &Metrics, anchors: &mut [DirectionAnchor]) -> Vec<(usiz
     pairs
 }
 
+/// Puts the italic words that belong to a dynamic ("p dolce") on its line,
+/// right of it, where the next mark leaves them room: they would otherwise be
+/// stacked away from the staff. Words belong to a dynamic of their own moment
+/// and side that they would stand on; words the source put well before it, or
+/// clear of it, stay. The `(dynamic, words)` pairs are added to `paired`, so
+/// that the two are moved and lifted together.
+///
+/// `limit` is the right edge the words may reach, the system's closing barline
+/// less [`SYSTEM_EDGE_GAP`].
+fn join_expressions(
+    metrics: &Metrics,
+    anchors: &mut [DirectionAnchor],
+    paired: &mut Vec<(usize, usize)>,
+    limit: f32,
+) {
+    let space = metrics.text.width(" ", true, false) * WORDS_SIZE;
+    let box_of = |anchor: &DirectionAnchor| {
+        direction_reference(anchor)
+            .map(|reference| direction_bounds(metrics, anchor, reference, 0.0))
+    };
+    for dynamic in 0..anchors.len() {
+        if !matches!(anchors[dynamic].kind, DirectionKind::Dynamic(_)) {
+            continue;
+        }
+        let at = &anchors[dynamic];
+        let Some(own) = box_of(at) else {
+            continue;
+        };
+        let belongs = |index: usize| {
+            let words = &anchors[index];
+            matches!(&words.kind, DirectionKind::Words { text, italic: true, bold: false, .. }
+                if is_expression(text))
+                && words.below == at.below
+                && (words.moment - at.moment).abs() < TIER_EPSILON
+                && words.position() >= at.position() - EXPRESSION_REACH
+                // A source that drew the two on lines of their own meant it.
+                && words
+                    .source_height
+                    .zip(at.source_height)
+                    .is_none_or(|(words, dynamic)| words.abs_diff(dynamic) <= ONE_LINE_TENTHS)
+                && !paired.iter().any(|&(a, b)| a == index || b == index)
+        };
+        let Some((words, drawn)) = (0..anchors.len())
+            .filter(|&index| belongs(index))
+            .find_map(|index| Some((index, box_of(&anchors[index])?)))
+            .filter(|(_, drawn)| drawn.left < own.right + space)
+        else {
+            continue;
+        };
+        let start = own.right + space;
+        let end = start + drawn.right - drawn.left;
+        let in_the_way = |from: f32, to: f32| from < end + space && to > own.right;
+        let side: Vec<DirectionAnchor> = anchors
+            .iter()
+            .filter(|anchor| anchor.below == at.below)
+            .cloned()
+            .collect();
+        let blocked = end > limit
+            || wedge_spans(&side)
+                .into_iter()
+                .any(|(from, to)| in_the_way(from, to))
+            || anchors.iter().enumerate().any(|(index, other)| {
+                // A tempo or a sign at the same moment stands outside whatever
+                // is under it.
+                let outside = (other.moment - at.moment).abs() < TIER_EPSILON
+                    && !matches!(other.kind, DirectionKind::Dynamic(_));
+                index != dynamic
+                    && index != words
+                    && other.below == at.below
+                    && !outside
+                    && box_of(other).is_some_and(|other| in_the_way(other.left, other.right))
+            });
+        if blocked {
+            continue;
+        }
+        let words_at = &mut anchors[words];
+        words_at.align = Some(DirectionAlign::Left);
+        words_at.shift = start - words_at.moment;
+        paired.push((dynamic, words));
+    }
+}
+
 /// Moves a dynamic right where its ink would stand on what opens its bar: a
 /// barline that runs on into the gap the dynamic is set in, or at a system's
 /// start the clef and signatures, which it must not reach under. It is centred
@@ -17951,6 +18039,15 @@ fn text_align(align: Option<DirectionAlign>) -> TextAlign {
 const TIER_GAP: f32 = 0.5;
 /// Float noise allowed when comparing box edges for overlap and clearance.
 const TIER_EPSILON: f32 = 1e-3;
+
+/// How far before its dynamic a line of words may start and still belong after
+/// it, in staff spaces. A dynamic is centred on its note and words start at it,
+/// so words left alone start within this.
+const EXPRESSION_REACH: f32 = 0.5;
+
+/// How far apart a source may draw a dynamic and its words, in tenths of a
+/// staff space, and still have written them on one line.
+const ONE_LINE_TENTHS: u32 = 10;
 
 /// Clear space between a dynamic and the barline or signature it is moved
 /// right of by [`keep_dynamics_off_barline`], in staff spaces.
@@ -18227,7 +18324,11 @@ fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor], followed: &[
                         }
                     }
                     (_, _, DirectionKind::Words { bold: true, .. }) => 3,
+                    // "D.S. al Coda" and its like belong with the sign.
+                    (_, _, DirectionKind::Words { text, .. }) if is_sign_words(text) => 3,
                     (_, _, DirectionKind::Words { .. }) => 1 + i32::from(line_words[index]),
+                    // A sign to jump to stands outside what is played by.
+                    (_, _, DirectionKind::Segno | DirectionKind::Coda) => 2,
                     // A tempo or a rehearsal mark stands outermost, as bold words do.
                     (_, _, DirectionKind::Metronome { .. } | DirectionKind::Rehearsal { .. }) => 3,
                     _ => 0,
@@ -36058,6 +36159,245 @@ mod tests {
         assert!(ink.right < bar.left, "ink={ink:?} bar={}", bar.left);
     }
 
+    fn italic(text: &str) -> DirectionKind {
+        DirectionKind::Words {
+            text: text.into(),
+            italic: true,
+            bold: false,
+            size: None,
+        }
+    }
+
+    /// The box and baseline of the words `text` and of the first dynamic of the
+    /// first staff, over a bar of quarters carrying `directions` and a bar of
+    /// quarters after it.
+    fn words_and_dynamic(
+        font: &otofu_font::SmuflFont,
+        directions: [Vec<Direction>; 4],
+        text: &str,
+    ) -> (Rect, f32, Rect, f32) {
+        let metrics = Metrics::new(font, &otofu_font::NominalText);
+        let layout = engrave_bars(
+            font,
+            vec![
+                quarter_bar(1, directions),
+                quarter_bar(2, [vec![], vec![], vec![], vec![]]),
+            ],
+        );
+        let (_, marks) = first_staff_marks(&layout);
+        let words = marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Text(drawn) if drawn.content == text => {
+                    Some((hit::bounds(mark, &metrics), drawn.position.y))
+                }
+                _ => None,
+            })
+            .expect("the words are drawn");
+        let glyphs: Vec<(Rect, f32)> = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Direction)
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.glyph.starts_with("dynamic") => {
+                    Some((hit::bounds(mark, &metrics), glyph.position.y))
+                }
+                _ => None,
+            })
+            .take(1)
+            .collect();
+        let (dynamic, baseline) = glyphs[0];
+        (words.0, words.1, dynamic, baseline)
+    }
+
+    /// Whether `words` stand on the dynamic's line, a word space to its right.
+    fn on_its_line(found: (Rect, f32, Rect, f32)) -> bool {
+        let (words, words_baseline, dynamic, baseline) = found;
+        (words_baseline - baseline).abs() < 1e-3
+            && words.left > dynamic.right
+            && words.left - dynamic.right < 1.0
+    }
+
+    #[test]
+    fn expression_words_stand_on_the_line_of_their_dynamic() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        // Written in either order.
+        for directions in [
+            vec![below("p"), direction(italic("dolce"), Placement::Below)],
+            vec![direction(italic("dolce"), Placement::Below), below("p")],
+        ] {
+            let found = words_and_dynamic(&font, [directions, vec![], vec![], vec![]], "dolce");
+            assert!(on_its_line(found), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn technique_and_tempo_words_keep_their_own_line() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        for kind in [words("dolce"), italic("pizz."), italic("poco rit.")] {
+            let text = match &kind {
+                DirectionKind::Words { text, .. } => text.clone(),
+                _ => unreachable!(),
+            };
+            let pair = vec![below("p"), direction(kind, Placement::Below)];
+            let (_, words_baseline, _, baseline) =
+                words_and_dynamic(&font, [pair, vec![], vec![], vec![]], &text);
+            assert!(words_baseline > baseline + 0.5, "{text}");
+        }
+    }
+
+    #[test]
+    fn expression_words_with_no_room_keep_their_own_line() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let long = "dolce ma con molta espressione e calore";
+        let pair = || vec![below("p"), direction(italic(long), Placement::Below)];
+        let stacked = |found: (Rect, f32, Rect, f32)| found.1 > found.3 + 0.5;
+        // The next note's dynamic stands in the way.
+        let next = words_and_dynamic(&font, [pair(), vec![below("f")], vec![], vec![]], long);
+        assert!(stacked(next), "{next:?}");
+        // A hairpin that opens on the note does.
+        let mut hairpin = pair();
+        hairpin.push(hairpin_start(1, Hairpin::Crescendo, Placement::Below));
+        let stop = vec![hairpin_stop(1, Placement::Below)];
+        let wedge = words_and_dynamic(&font, [hairpin, vec![], stop, vec![]], long);
+        assert!(stacked(wedge), "{wedge:?}");
+        // And the end of the system.
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = engrave_bars(
+            &font,
+            vec![quarter_bar(1, [vec![], vec![], vec![], pair()])],
+        );
+        let drawn = direction_box_of(&layout, &metrics, long);
+        let dynamic = dynamic_spans(&layout, &metrics)[0];
+        assert!(
+            drawn.left < dynamic.0,
+            "words={drawn:?} dynamic={dynamic:?}"
+        );
+    }
+
+    #[test]
+    fn expression_words_on_the_other_side_or_placed_aside_stay() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let above = vec![below("p"), direction(italic("dolce"), Placement::Above)];
+        let found = words_and_dynamic(&font, [above, vec![], vec![], vec![]], "dolce");
+        assert!(found.1 < found.3 - 4.0, "{found:?}");
+        // The source put the words well before the dynamic, or well after it.
+        for shift in [-60, 60] {
+            let moved = Direction {
+                shift,
+                ..direction(italic("dolce"), Placement::Below)
+            };
+            let left = |first: Vec<Direction>| {
+                let bar = [vec![], first, vec![], vec![]];
+                words_and_dynamic(&font, bar, "dolce").0.left
+            };
+            let alone = {
+                let metrics = Metrics::new(&font, &otofu_font::NominalText);
+                let layout = engrave_bars(
+                    &font,
+                    vec![
+                        quarter_bar(1, [vec![], vec![moved.clone()], vec![], vec![]]),
+                        quarter_bar(2, [vec![], vec![], vec![], vec![]]),
+                    ],
+                );
+                direction_box_of(&layout, &metrics, "dolce").left
+            };
+            let beside = left(vec![below("p"), moved.clone()]);
+            assert!(
+                (beside - alone).abs() < 1e-3,
+                "shift {shift}: {beside} {alone}"
+            );
+        }
+    }
+
+    #[test]
+    fn technique_words_stack_beyond_a_dynamic_and_its_expression() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let three = vec![
+            below("p"),
+            direction(italic("dolce"), Placement::Below),
+            direction(words("sul G"), Placement::Below),
+        ];
+        let found = words_and_dynamic(&font, [three.clone(), vec![], vec![], vec![]], "dolce");
+        assert!(on_its_line(found), "{found:?}");
+        let other = words_and_dynamic(&font, [three, vec![], vec![], vec![]], "sul G");
+        assert!(other.1 > other.3 + 0.5, "{other:?}");
+    }
+
+    #[test]
+    fn a_segno_stands_outside_technique_words() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        for sign in [DirectionKind::Segno, DirectionKind::Coda] {
+            let layout = engrave_bars(
+                &font,
+                vec![quarter_bar(
+                    1,
+                    [
+                        vec![
+                            direction(sign, Placement::Above),
+                            direction(words("pizz."), Placement::Above),
+                        ],
+                        vec![],
+                        vec![],
+                        vec![],
+                    ],
+                )],
+            );
+            let (_, marks) = first_staff_marks(&layout);
+            let sign = marks
+                .iter()
+                .filter(|mark| mark.role() == MarkRole::Direction)
+                .find(|mark| matches!(mark.kind, MarkKind::Glyph(_)))
+                .map(|mark| hit::bounds(mark, &metrics))
+                .expect("the sign is drawn");
+            let text = direction_box_of(&layout, &metrics, "pizz.");
+            assert!(sign.bottom <= text.top, "sign={sign:?} text={text:?}");
+        }
+        // The words of a jump stay outside the sign, however they are set.
+        let layout = engrave_bars(
+            &font,
+            vec![quarter_bar(
+                1,
+                [
+                    vec![
+                        direction(DirectionKind::Coda, Placement::Above),
+                        direction(words("D.S. al Coda"), Placement::Above),
+                    ],
+                    vec![],
+                    vec![],
+                    vec![],
+                ],
+            )],
+        );
+        let (_, marks) = first_staff_marks(&layout);
+        let sign = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Direction)
+            .find(|mark| matches!(mark.kind, MarkKind::Glyph(_)))
+            .map(|mark| hit::bounds(mark, &metrics))
+            .expect("the sign is drawn");
+        let text = direction_box_of(&layout, &metrics, "D.S. al Coda");
+        assert!(text.bottom <= sign.top, "sign={sign:?} text={text:?}");
+    }
+
     #[test]
     fn a_dynamic_after_the_last_note_ends_at_the_barline() {
         let Some(font) = spacing_test_font() else {
@@ -40877,11 +41217,11 @@ mod tests {
         }
         let boxes = tiered_boxes(
             vec![
-                styled_words_at("Durchaus", false, None, Placement::Above),
+                styled_words_at("sul tasto", false, None, Placement::Above),
                 styled_words_at("Alla Marcia", true, None, Placement::Above),
                 dynamic_at("pp", None, Placement::Above),
             ],
-            &["Alla Marcia", "Durchaus", ""],
+            &["Alla Marcia", "sul tasto", ""],
         );
         assert!(
             boxes[0].bottom < boxes[1].top + 1e-3 && boxes[1].bottom < boxes[2].top + 1e-3,
@@ -41101,9 +41441,9 @@ mod tests {
         let boxes = tiered_boxes(
             vec![
                 dynamic_at("pp", Some(50), Placement::Above),
-                styled_words_at("dolce", false, None, Placement::Above),
+                styled_words_at("sul tasto", false, None, Placement::Above),
             ],
-            &["dolce", ""],
+            &["sul tasto", ""],
         );
         assert!(
             boxes[0].bottom < boxes[1].top + 1e-3,
