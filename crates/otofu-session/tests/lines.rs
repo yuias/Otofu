@@ -3474,6 +3474,31 @@ fn brought_together_no_line_a_file_had_overlapping_is_cut() {
     assert_eq!(lines(&session, 0), was);
 }
 
+#[test]
+fn a_line_taken_off_one_end_of_a_tie_takes_the_tie_off() {
+    // As a file may write it: both notes of one pitch, one drawn under a line.
+    let mut score = scored(vec![quarters([Step::C, Step::D, Step::D, Step::F])]);
+    let [first, from, to] = [0, 1, 2].map(|event| chord_of(&score, 0, 0, 0, event).id);
+    let ends = [1, 2].map(|event| note(&score, 0, 0, 0, event));
+    let line = SpannerKind::OctaveLine { octaves: 1 };
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(line, first, from));
+    assert_ne!(from, to);
+    tie(&mut score, ends[0], ends[1]);
+    let mut session = opened(score, font_or_skip!());
+    let line = session.score().parts[0].spanners[0].id;
+    let was = saved_in_any_order(&session);
+
+    let picked = [(Source::new(line), MarkRole::OctaveLine)];
+    let erasure = session.erasure(&picked).expect("a line is a mark");
+    session.apply(erasure.commands).expect("the batch applies");
+
+    assert!(session.score().parts[0].spanners.is_empty());
+    session.undo().expect("one step");
+    assert_eq!(saved_in_any_order(&session), was);
+}
+
 /// A small linear congruential generator, for edits that are the same on every
 /// run.
 struct Lcg(u64);

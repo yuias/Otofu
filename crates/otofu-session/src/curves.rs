@@ -55,6 +55,71 @@ pub(super) fn preceding(score: &Score, at: EventAt) -> Option<EventAt> {
     })
 }
 
+/// The ties of `after` that no longer join a chord to the one right after it,
+/// or two notes of one pitch, where those they joined in `before` did. A tie is
+/// judged by the ends it had, since an edit may rename them. One that did not
+/// before, as a file may write it across staves or over a change of
+/// instrument, stays.
+fn parted_ties(before: &Score, after: &Score) -> Vec<Id> {
+    fn ties(score: &Score) -> impl Iterator<Item = &Spanner> {
+        score
+            .parts
+            .iter()
+            .flat_map(|part| &part.spanners)
+            .filter(|spanner| spanner.kind == SpannerKind::Tie)
+    }
+    // Whether the two are neighbours, and whether they have one pitch.
+    let joined = |score: &Score, places: &HashMap<Id, EventAt>, (from, to): (Id, Id)| {
+        let end = |id: Id| {
+            let at = *places.get(&id)?;
+            let Some(Event::Chord(chord)) = score.event(at) else {
+                return None;
+            };
+            let graces = chord.graces.iter().flat_map(|grace| &grace.notes);
+            let note = graces.chain(&chord.notes).find(|note| note.id == id)?;
+            Some((at, note.placement))
+        };
+        match (end(from), end(to)) {
+            (Some((from, one)), Some((to, other))) => {
+                (following(score, from) == Some(to), one == other)
+            }
+            _ => (false, false),
+        }
+    };
+    let had: HashMap<Id, (Id, Id)> = ties(before)
+        .map(|tie| (tie.id, (tie.from, tie.to)))
+        .collect();
+    let (old, new) = (places(before), places(after));
+    ties(after)
+        .filter(|tie| {
+            let ends = (tie.from, tie.to);
+            let was = joined(before, &old, had.get(&tie.id).copied().unwrap_or(ends));
+            let is = joined(after, &new, ends);
+            was.0 && !is.0 || was.1 && !is.1
+        })
+        .map(|tie| tie.id)
+        .collect()
+}
+
+/// The notes a tie leads to, of any pitch.
+fn led_to(score: &Score) -> HashSet<Id> {
+    score
+        .parts
+        .iter()
+        .flat_map(|part| &part.spanners)
+        .filter(|spanner| spanner.kind == SpannerKind::Tie)
+        .map(|spanner| spanner.to)
+        .collect()
+}
+
+/// Takes the ties `parted` names off `score`.
+fn untie(score: &mut Score, parted: &[Id]) {
+    for part in &mut score.parts {
+        part.spanners
+            .retain(|spanner| !parted.contains(&spanner.id));
+    }
+}
+
 fn chord_at(score: &Score, at: EventAt) -> Option<&Chord> {
     match score.event(at)? {
         Event::Chord(chord) => Some(chord),
@@ -423,11 +488,11 @@ impl Session {
     /// `commands`, and what the syllables, lines, ties and written beams they
     /// leave behind need: the beam levels are made to agree with the values, the
     /// hyphens beside a syllable that goes with its chord are put right, a line
-    /// that loses an end note keeps the rest of its notes, a tie they pull
-    /// apart from the note it led to comes off, the pitches
-    /// under octave lines change so that no other note moves on the page, and
-    /// the notes of a bar whose ties changed gain or lose the signs that the
-    /// change makes needed or not.
+    /// that loses an end note keeps the rest of its notes, a tie they leave
+    /// over a rest or between two pitches comes off, the pitches under octave
+    /// lines change so that no other note moves on the page, and the notes of a
+    /// bar whose ties changed gain or lose the signs that the change makes
+    /// needed or not.
     ///
     /// A batch the score refuses is not looked into past its lines, and is
     /// left for [`Session::apply`] to report.
@@ -435,19 +500,13 @@ impl Session {
         commands.extend(self.evened_beams(&commands));
         commands.extend(self.mended_hyphens(&commands));
         commands.extend(self.followed_lines(&commands, false));
-        let ties: Vec<_> = self
-            .score
-            .parts
-            .iter()
-            .flat_map(|part| &part.spanners)
-            .filter(|spanner| spanner.kind == SpannerKind::Tie)
-            .collect();
+        let was_tied = led_to(&self.score);
         // Spares the copy of the score where there is nothing to repair.
         let adds = commands
             .iter()
             .any(|command| matches!(command, Command::AddSpanner { .. }));
         let lined = self.score.parts.iter().any(has_octave_lines);
-        if commands.is_empty() || ties.is_empty() && !adds && !lined {
+        if commands.is_empty() || was_tied.is_empty() && !adds && !lined {
             return commands;
         }
         let mut after = self.score.clone();
@@ -455,33 +514,11 @@ impl Session {
             return commands;
         }
 
-        let before = places(&self.score);
-        let now = places(&after);
-        let joined = |score: &Score, places: &HashMap<Id, EventAt>, from: Id, to: Id| {
-            let (Some(&from), Some(&to)) = (places.get(&from), places.get(&to)) else {
-                return false;
-            };
-            following(score, from) == Some(to)
-        };
-        // A tie that never joined neighbours, such as one across staves, is as
-        // the source wrote it and stays.
-        let parted: Vec<Id> = after
-            .parts
-            .iter()
-            .flat_map(|part| &part.spanners)
-            .filter(|tie| {
-                tie.kind == SpannerKind::Tie
-                    && joined(&self.score, &before, tie.from, tie.to)
-                    && !joined(&after, &now, tie.from, tie.to)
-            })
-            .map(|tie| tie.id)
-            .collect();
+        // Before the lines, which grow over a tie that they would part.
+        let parted = parted_ties(&self.score, &after);
         commands.extend(parted.iter().map(|&id| Command::RemoveSpanner { id }));
         // Off the copy too, so that the notes they led to get their signs.
-        for part in &mut after.parts {
-            part.spanners
-                .retain(|spanner| !parted.contains(&spanner.id));
-        }
+        untie(&mut after, &parted);
         if lined {
             let settled = self.held_in_place(&after, &commands, &HashMap::new());
             if after.apply_all(settled.clone()).is_err() {
@@ -489,16 +526,41 @@ impl Session {
             }
             commands.extend(settled);
         }
+        commands.extend(self.retied_signs(&after, &was_tied));
+        commands
+    }
 
-        let tied: HashSet<Id> = after
-            .parts
-            .iter()
-            .flat_map(|part| &part.spanners)
-            .filter(|spanner| spanner.kind == SpannerKind::Tie)
-            .map(|spanner| spanner.to)
-            .collect();
-        let was_tied: HashSet<Id> = ties.iter().map(|tie| tie.to).collect();
-        let changed: HashSet<Id> = tied.symmetric_difference(&was_tied).copied().collect();
+    /// [`Session::mended`]'s taking off of ties alone, for a batch that writes
+    /// whole bars: it keeps every curve it is given, and settles its lines and
+    /// signs itself.
+    pub(super) fn untied(&self, mut commands: Vec<Command>) -> Vec<Command> {
+        // Ties the batch makes are between neighbours.
+        if commands.is_empty() || led_to(&self.score).is_empty() {
+            return commands;
+        }
+        let mut after = self.score.clone();
+        // A batch the score refuses is left for `apply` to report.
+        if after.apply_all(commands.clone()).is_err() {
+            return commands;
+        }
+        let parted = parted_ties(&self.score, &after);
+        if parted.is_empty() {
+            return commands;
+        }
+        let was_tied = led_to(&after);
+        commands.extend(parted.iter().map(|&id| Command::RemoveSpanner { id }));
+        untie(&mut after, &parted);
+        commands.extend(self.retied_signs(&after, &was_tied));
+        commands
+    }
+
+    /// The signs notes gain or lose where `after` ties into other notes than
+    /// `was_tied`.
+    fn retied_signs(&self, after: &Score, was_tied: &HashSet<Id>) -> Vec<Command> {
+        let mut commands = Vec::new();
+        let tied = led_to(after);
+        let changed: HashSet<Id> = tied.symmetric_difference(was_tied).copied().collect();
+        let now = places(after);
         let parts: BTreeSet<usize> = changed
             .iter()
             .filter_map(|id| now.get(id))
@@ -509,7 +571,7 @@ impl Session {
             // The bars of every staff of the part, since a chord drawn on
             // another staff is read by that staff's key and notes.
             let held: Vec<Vec<_>> = (0..after.parts[part].staves.len())
-                .map(|staff| sign_context(&after, part, staff).1.collect())
+                .map(|staff| sign_context(after, part, staff).1.collect())
                 .collect();
             for at in 0..held.iter().map(Vec::len).max().unwrap_or(0) {
                 let bar: Vec<_> = held.iter().filter_map(|staff| staff.get(at)).collect();
@@ -529,7 +591,7 @@ impl Session {
                         form,
                     )
                 };
-                let (needed_before, needed_now) = (signed(&was_tied), signed(&tied));
+                let (needed_before, needed_now) = (signed(was_tied), signed(&tied));
                 commands.extend(
                     bar.iter()
                         .flat_map(|held| notes_of(held.0))

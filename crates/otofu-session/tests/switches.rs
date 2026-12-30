@@ -1029,3 +1029,35 @@ fn notes_are_judged_by_the_clef_where_they_stand() {
     assert_eq!(bar_of(session.score(), last), 2);
     assert!(drums.iter().all(|id| held.drum_notes().contains(id)));
 }
+
+/// No tie joins the two notes a change cuts one into, so the pieces after it
+/// are found by their place in the chord when a dot makes the unit whole again.
+#[test]
+fn dot_on_a_note_cut_over_a_change_and_tied_beyond_it_applies() {
+    let c = chord(Step::C, 0, 5, NoteValue::Eighth);
+    let first = vec![
+        rest(NoteValue::Quarter),
+        rest(NoteValue::Quarter),
+        rest(NoteValue::Eighth),
+        c,
+        rest(NoteValue::Quarter),
+    ];
+    let score = played(vec![first, vec![rest(NoteValue::Whole)]], 1, 9);
+    let mut session = open_or_skip!(score);
+    let score = session.score();
+    let at = score.parts[0].staves[0].measures[0].voices[0].events[3].ids()[1];
+    let mut keys = KeyEntry::default();
+    keys.start(&session, &[at], None, 0);
+    let mut lengths =
+        Lengths::start(&session, &mut keys, &[at], None, None, 0).expect("the mode starts");
+
+    // Cut at the barline, the part after it a half and an eighth, tied.
+    for key in [LengthKey::Value(NoteValue::Whole), LengthKey::Dot] {
+        let current = lengths.current().to_vec();
+        lengths
+            .act(&mut session, &current, key)
+            .expect("the batch applies");
+    }
+
+    assert_eq!(lint(session.score()), Vec::new());
+}

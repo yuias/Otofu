@@ -277,7 +277,8 @@ impl Session {
             commands.extend(rewritten);
             commands
         };
-        commands = self.bars_with_lines(commands, &HashMap::new());
+        // Untied first, so that no line goes on over a tie that comes off.
+        commands = self.bars_with_lines(self.untied(commands), &HashMap::new());
         Ok(Moved {
             commands,
             unit: plan.unit,
@@ -393,7 +394,7 @@ impl Session {
             .map_err(|_| LengthRefusal::NoPlace)??;
         commands.extend(moved);
         Ok(Some(Moved {
-            commands: self.bars_with_lines(commands, &HashMap::new()),
+            commands: self.bars_with_lines(self.untied(commands), &HashMap::new()),
             unit: Vec::new(),
             last,
         }))
@@ -920,11 +921,7 @@ impl Session {
         // position of the event each hung on.
         let mut stays: Vec<(usize, Beats, Vec<Direction>)> = Vec::new();
 
-        // The notes of the run, those whose start moves and those whose end
-        // does, and what cutting and joining does to the curves.
-        let mut run_notes: HashSet<Id> = HashSet::new();
-        let mut started: HashSet<Id> = HashSet::new();
-        let mut ended: HashSet<Id> = HashSet::new();
+        // What cutting and joining does to the curves.
         let mut joined: HashMap<Id, Id> = HashMap::new();
         let mut last_piece: HashMap<Id, Id> = HashMap::new();
         let mut ties: Vec<(Id, Id)> = Vec::new();
@@ -981,7 +978,6 @@ impl Session {
                 stays.push((held.bar, run.position(item), run.stays[item].clone()));
                 let event = held.event.clone();
                 travels.extend(rehomed(event.directions().to_vec(), held.at, head.at));
-                run_notes.extend(event.ids());
                 events.push(event);
             }
             if taken {
@@ -1085,9 +1081,7 @@ impl Session {
                     let event = &mut laid[*bar][*place].1;
                     if one.moved {
                         unsign(event, &before);
-                        started.extend(event.ids());
                     }
-                    ended.extend(event.ids());
                     if resized {
                         unit.extend(named_by(event));
                     }
@@ -1240,12 +1234,6 @@ impl Session {
             let held = curve.kind == SpannerKind::Tie && from == to && curve.from != curve.to;
             (curve.from, curve.to) = (from, to);
             !held
-        });
-        // A tie out of the run no longer meets the note it was tied to.
-        curves.retain(|curve| {
-            curve.kind != SpannerKind::Tie
-                || !(ended.contains(&curve.from) && !run_notes.contains(&curve.to)
-                    || started.contains(&curve.to) && !run_notes.contains(&curve.from))
         });
         for curve in curves.iter_mut() {
             let last = |id: Id| *last_piece.get(&id).unwrap_or(&id);
@@ -2036,11 +2024,15 @@ fn one_event(
                 continue;
             };
             joined.insert(piece.id, first.id);
-            for (note, reached) in first.notes.iter().zip(&mut tied) {
-                if let Some(&(.., to)) = named(ends, *reached)
+            for (place, (note, reached)) in first.notes.iter().zip(&mut tied).enumerate() {
+                let to = named(ends, *reached)
                     .iter()
                     .find(|&&(kind, starts, _)| kind == SpannerKind::Tie && starts)
-                {
+                    .map(|&(.., to)| to)
+                    // No tie leads over a change of instrument, and what leaves
+                    // the note there must not be left naming one that is gone.
+                    .or_else(|| piece.notes.get(place).map(|held| held.id));
+                if let Some(to) = to {
                     joined.insert(to, note.id);
                     *reached = to;
                 }

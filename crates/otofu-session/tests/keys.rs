@@ -1614,6 +1614,34 @@ fn chord_tied_over_a_barline_takes_the_note_and_its_tie_in_each_piece() {
 }
 
 #[test]
+fn chord_joined_after_a_rest_came_between_its_pieces_gets_no_tie() {
+    let font = font_or_skip!();
+    let mut session = opened(treble(2), font);
+    let mut keys = started(&session);
+    for _ in 0..3 {
+        tap(
+            &mut session,
+            &mut keys,
+            60,
+            with(NoteValue::Quarter, EntryMode::Insert),
+        );
+    }
+    let half = with(NoteValue::Half, EntryMode::Insert);
+    down(&mut session, &mut keys, 60, half);
+    // With the key still down, the first piece is made shorter.
+    let first = note_ids(&session, 0, 3);
+    let shorter = session
+        .revaluing(&first, NoteValue::Eighth)
+        .expect("a shorter value fits");
+    session.apply(shorter).expect("the batch applies");
+
+    entered(down(&mut session, &mut keys, F_SHARP, half));
+
+    let spanners = &session.score().parts[0].spanners;
+    assert!(spanners.iter().all(|line| line.kind != SpannerKind::Tie));
+}
+
+#[test]
 fn chord_is_written_under_the_signature_of_its_own_bar() {
     let font = font_or_skip!();
     let mut score = treble(2);

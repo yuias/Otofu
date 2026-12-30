@@ -1359,18 +1359,23 @@ impl Session {
             entered.extend(notes);
             added.push(id);
         }
-        let next = added.iter().skip(1);
-        commands.extend(
-            added
-                .iter()
-                .zip(next)
-                .map(|(&from, &to)| Command::AddSpanner {
-                    spanner: Spanner {
-                        id: mint.id(),
-                        ..Spanner::new(SpannerKind::Tie, from, to)
-                    },
-                }),
-        );
+        // An edit since the keys went down may have put something between two
+        // pieces. Those a change of instrument parts are tied here too: the tie
+        // tells what note the later one is to sound, and is then taken off.
+        let places = places(&self.score);
+        let at = |chord: &Chord| places.get(&chord.id).copied();
+        commands.extend(pieces.windows(2).zip(added.windows(2)).filter_map(|pair| {
+            let ([one, next], &[from, to]) = pair else {
+                return None;
+            };
+            let follows = at(one).and_then(|one| following(&self.score, one)) == at(next);
+            follows.then(|| Command::AddSpanner {
+                spanner: Spanner {
+                    id: mint.id(),
+                    ..Spanner::new(SpannerKind::Tie, from, to)
+                },
+            })
+        }));
         ChordAddition {
             commands,
             entered,

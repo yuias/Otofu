@@ -11,7 +11,7 @@ use otofu_model::{
     Accidental, Articulation, Barline, Beats, Blank, BreathShape, Chord, Clef, Command, Direction,
     DirectionKind, Duration, Event, Fermata, GlissandoLine, Hairpin, Harmony, Id, Key, Lyric,
     LyricAlign, Note, NotePlacement, NoteValue, Pitch, Rest, Score, Spanner, SpannerKind, Step,
-    Syllabic, TimeSignature, Transpose, TupletRatio, Voice,
+    Syllabic, TimeSignature, Transpose, TupletRatio, Voice, VoiceRef,
 };
 use otofu_session::{
     BarAt, BarRange, EntryMode, KeyEntry, KeyEvent, LengthKey, LengthRefusal, LengthStep, Lengths,
@@ -1095,6 +1095,144 @@ fn move_takes_a_tie_off_where_a_rest_comes_between() {
     assert_eq!(read(&session), "C4:8 D4:4 E4:4 r:8 E4:4 | r:w");
     assert!(session.score().parts[0].spanners.is_empty());
     assert_eq!(chord_at(session.score(), 0, 2).id, chord);
+}
+
+fn ties(session: &Session) -> usize {
+    let curves = &session.score().parts[0].spanners;
+    curves
+        .iter()
+        .filter(|curve| curve.kind == SpannerKind::Tie)
+        .count()
+}
+
+#[test]
+fn move_takes_a_tie_off_where_a_triplet_leaves_a_rest_inside_it() {
+    // The triplet takes the first of the tied pair, and what its rests have
+    // beyond one member stays behind it, between the two.
+    let score = common("C5:2 D5:4 r:4 | r:4 Bb4!:4~ Bb4:4 Bb4!:4 | r:w");
+    let session = open(score, font_or_skip!());
+    let before = json(&session);
+    let unit = at(&session, 0, 1);
+    let mut mode = Mode::on(session, unit);
+
+    mode.press("9");
+
+    assert_eq!(ties(&mode.session), 0, "{}", mode.read());
+    // The note the tie led to needs its own flat again, which then covers the
+    // one after it.
+    assert!(
+        mode.read().contains("| r:4 Bb4!:4 Bb4:4"),
+        "{}",
+        mode.read()
+    );
+    let after = json(&mode.session);
+    mode.history(false);
+    assert_eq!(json(&mode.session), before);
+    mode.history(true);
+    assert_eq!(json(&mode.session), after);
+}
+
+#[test]
+fn move_takes_a_tie_off_a_joined_note_where_a_rest_comes_after_it() {
+    // The triplet's last member is the two pieces joined, and the tie that left
+    // the second of them now leaves the first, a rest away from its note.
+    let score = common("D4:4 r:4 r:4 E4:4~ | E4:4~ E4:4 r:2 | r:w");
+    let session = open(score, font_or_skip!());
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+
+    mode.press("9");
+
+    assert_eq!(ties(&mode.session), 0, "{}", mode.read());
+}
+
+#[test]
+fn move_keeps_a_tie_of_a_triplet_that_leaves_no_rest() {
+    let score = common("D4:4 r:4 E4:4~ E4:4 |");
+    let session = open(score, font_or_skip!());
+    let first = at(&session, 0, 0);
+    let mut mode = Mode::on(session, first);
+
+    mode.press("9");
+
+    assert_eq!(ties(&mode.session), 1, "{}", mode.read());
+}
+
+#[test]
+fn mode_delete_takes_off_a_tie_to_a_note_that_stays() {
+    // The mode remembers that its run ends at the first E. The E put in after
+    // that, and tied to it, stays where it is when Delete moves the rest up.
+    let mut mode = Mode::at_first_bar("C4:4 D4:4 E4:4 r:4 |", 0, font_or_skip!());
+    let session = &mut mode.session;
+    let (end, rest) = (chord_at(session.score(), 0, 2).id, at(session, 0, 3));
+    let measure = session.score().parts[0].staves[0].measures[0].id;
+    let again = Event::Chord(Chord::single(Pitch::new(Step::E, 0, 4), value("4")));
+    session
+        .apply(vec![
+            Command::InsertEvent {
+                voice: VoiceRef { measure, number: 1 },
+                after: Some(end),
+                event: again,
+            },
+            Command::RemoveEvent { id: rest },
+        ])
+        .expect("the batch applies");
+    let ends = [at(session, 0, 2), at(session, 0, 3)];
+    let tie = session.tie_toggle(&ends).expect("a tie");
+    session.apply(tie).expect("the batch applies");
+    assert_eq!(mode.read(), "C4:4 D4:4 E4:4~ E4:4 | r:w");
+
+    mode.step(LengthKey::Delete);
+
+    assert_eq!(ties(&mode.session), 0, "{}", mode.read());
+}
+
+#[test]
+fn move_does_not_grow_a_line_over_a_tie_it_takes_off() {
+    // The first E comes under the other voice's line, while the second stays
+    // where it was, a rest away: no tie for the line to go on over.
+    let mut score = common("C4:4 D4:4 E4:4~ E4:4 |");
+    fill(&mut score, 0, 2, "G4:8 G4:8 G4:8 G4:8 r:2 |");
+    let under = &score.parts[0].staves[0].measures[0].voices[1].events;
+    let [from, to] = [2, 3].map(|index| under[index].id());
+    let line = SpannerKind::OctaveLine { octaves: 1 };
+    curve(&mut score, line, from, to);
+    let mut session = open(score, font_or_skip!());
+    let first = at(&session, 0, 0);
+    let kept = at(&session, 0, 2);
+    let lines = octave_lines(&session);
+
+    relength(&mut session, first, "8", Some(kept));
+
+    assert_eq!(ties(&session), 0);
+    assert_eq!(octave_lines(&session), lines);
+    // The second E still sounds as it did.
+    assert!(
+        read(&session).contains("E5:4 r:8 E4:4"),
+        "{}",
+        read(&session)
+    );
+}
+
+#[test]
+fn move_keeps_the_ties_the_source_wrote_oddly() {
+    // Between two written pitches, as over a change to an instrument of another
+    // transposition, and over a rest.
+    let mut score = common("C4:4 r:4 D4:2 | E4:4 r:4 G4:4 r:4 | r:w");
+    for [from, to] in [[(0, 2), (1, 0)], [(1, 0), (1, 2)]] {
+        let [from, to] = [from, to].map(|(bar, index)| chord_at(&score, bar, index).notes[0].id);
+        curve(&mut score, SpannerKind::Tie, from, to);
+    }
+    let mut session = open(score, font_or_skip!());
+    let first = at(&session, 0, 0);
+
+    // Only the first note and the rest after it move.
+    relength(&mut session, first, "8", Some(first));
+
+    assert_eq!(
+        read(&session),
+        "C4:8 r:8 r:4 D4:2~ | E4:4~ r:4 G4:4 r:4 | r:w"
+    );
 }
 
 #[test]

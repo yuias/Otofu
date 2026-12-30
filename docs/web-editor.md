@@ -540,6 +540,11 @@ each staff is handled by itself, and rests and grace notes take no curve. A
 tied note prints no sign; after a tie over a barline, the next note struck on
 that line or space prints its own. Delete takes off a selected tie or slur.
 
+A tie stays only while it joins two chords that follow each other directly, on
+one pitch: an edit that brings a rest or another note between them, turns their
+order or gives one of them another pitch takes it off, and the note it led to
+gets its sign back. A tie that a file writes otherwise stays as it is.
+
 With only slurs and ties selected, `L`, the key that turns stems, turns them to
 the side opposite the first one's, and Shift+L leaves their sides to Otofu
 again; the context menu offers the two as Flip and Automatic Side. With a note
@@ -1250,7 +1255,7 @@ further key is refused; press `E` to enter more.
 | Another voice or staff | never moves in time or on the page; under an octave line that moves with the voice being set, its pitches follow the line |
 | The voice being set, under another voice's octave line | keeps its pitches: a note that comes under the line, or out from under it, sounds as before and is written where it then has to stand. The line does not grow over a tie of this voice |
 | Written beams | cleared in the bars written, except in free time |
-| Ties | kept while the two notes stay neighbours; a rest put between them takes the tie off |
+| Ties | kept while the two notes stay neighbours on one pitch; a rest that comes between them, as a triplet may leave one, takes the tie off |
 
 ### What else is selected
 
