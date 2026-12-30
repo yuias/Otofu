@@ -2853,6 +2853,7 @@ impl StaffMeasure {
             part_break: None,
             staff_size: None,
             closing_clef: None,
+            style: None,
         }
     }
 }

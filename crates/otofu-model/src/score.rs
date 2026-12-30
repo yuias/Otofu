@@ -2214,6 +2214,16 @@ pub enum Break {
     Never,
 }
 
+/// How one staff prints one bar in place of its notes. The notes are kept, and
+/// still played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BarStyle {
+    /// A stemless slash on each beat in place of the first voice.
+    Slashes,
+    /// The first voice's rhythm, printed with slash heads.
+    Rhythm,
+}
+
 /// One measure of one staff.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Measure {
@@ -2285,6 +2295,10 @@ pub struct Measure {
     /// engraver draws it at change size before the final barline.
     #[serde(default)]
     pub closing_clef: Option<Clef>,
+    /// On the measure and not in [`attributes`](Self::attributes), which later
+    /// measures inherit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<BarStyle>,
 }
 
 impl Measure {
@@ -3031,7 +3045,8 @@ eq_ignoring_id!(Measure, |a, b| a.number == b.number
     && a.system_break == b.system_break
     && a.part_break == b.part_break
     && a.staff_size == b.staff_size
-    && a.closing_clef == b.closing_clef);
+    && a.closing_clef == b.closing_clef
+    && a.style == b.style);
 
 eq_ignoring_id!(Staff, |a, b| a.measures == b.measures);
 

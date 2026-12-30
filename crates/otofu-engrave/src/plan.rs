@@ -18,12 +18,13 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Break, Chord, Clef, ClefShape,
     Direction, DirectionAlign, DirectionKind, Duration, Enclosure, EndingStop, Event, EventAt,
     Fermata, Fingering, GlissandoLine, Grace, GroupSymbol, Hairpin, Id, Key, LineEnd, Located,
-    LyricAlign, Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup,
-    Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Step,
-    Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
+    LyricAlign, Measure, MeasureAttributes, Note, NotePlacement, NoteValue, OrnamentKind, Part,
+    PartGroup, Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind,
+    StemDirection, Step, Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
     score::{is_dynamic_name, is_expression, is_sign_words},
 };
 
+use crate::bar_style;
 use crate::beam;
 use crate::harmony::SymbolRun;
 use crate::hit::{self, path_points};
@@ -1209,7 +1210,13 @@ struct Reading {
 
 impl Reading {
     fn position(&self, note: &Note) -> i32 {
-        staffpos::note_position(&self.clef, note) - 7 * i32::from(self.octaves)
+        // A note that states no place stands on the middle line, under an
+        // octave line too: it has no pitch for the line to move.
+        let octaves = match note.placement {
+            NotePlacement::Unpitched { display: None, .. } => 0,
+            _ => i32::from(self.octaves),
+        };
+        staffpos::note_position(&self.clef, note) - 7 * octaves
     }
     fn y(&self, note: &Note) -> f32 {
         self.staff_top + staffpos::offset(self.position(note))
@@ -1713,6 +1720,7 @@ pub fn engrave(
     text: &dyn TextMetrics,
     options: &EngraveOptions,
 ) -> Layout {
+    let score = &*bar_style::styled(score);
     // Sized words convert against the caller's staff space on every path,
     // fitted or not, so they shrink with the music instead of keeping their
     // size in millimetres.
@@ -7216,7 +7224,7 @@ fn rest_glyph(rest: &Rest, fills_measure: bool) -> &'static str {
 ///
 /// Such a voice reaches the barline whatever the bar turns out to be, so it
 /// cannot say where the bar ends; anything else in the measure can.
-fn fills_whole_measure(voice: &Voice) -> bool {
+pub(crate) fn fills_whole_measure(voice: &Voice) -> bool {
     matches!(voice.events.as_slice(), [Event::Rest(rest)] if rest.duration == Duration::Measure)
 }
 
@@ -8423,6 +8431,7 @@ pub fn spacing_report(
     text: &dyn TextMetrics,
     options: &EngraveOptions,
 ) -> SpacingReport {
+    let score = &*bar_style::styled(score);
     let layout = engrave(score, font, text, options);
     if layout.pages.is_empty() {
         return SpacingReport::default();

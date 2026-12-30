@@ -44,6 +44,7 @@
 //! one part. Ends are paired within a staff, so such a curve is drawn as two
 //! stubs pointing at nothing.
 
+mod bar_style;
 pub mod beam;
 pub mod field;
 mod harmony;

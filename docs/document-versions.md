@@ -273,6 +273,16 @@ chord makes its whole group level. The step from 23 does nothing.
 A build that knows only version 23 drops the field, with the warning a newer
 file gets, so the beam is drawn with its slope there.
 
+## Slash notation
+
+Version 25 adds `style` to a measure of a staff: `"Slashes"` prints a slash on
+each beat in place of the first voice, `"Rhythm"` prints that voice's rhythm
+with slash heads. The notes are stored as they are, and it is written only on a
+bar that has a style. The step from 24 does nothing.
+
+A build that knows only version 24 drops the field, with the warning a newer
+file gets, so it prints the notes there.
+
 ## Changing the format
 
 This applies to any change to the JSON a document is written as (`Document::to_json`; `Document::to_file` writes the same fields compact and compressed): a field or

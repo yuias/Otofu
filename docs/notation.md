@@ -42,6 +42,9 @@ What the engraver draws today.
   notehead. On a drum staff, where the lower voice rests with the upper one for
   another value, its rest also steps clear of the upper one's
 - Grace notes, single and beamed, with a stroke where the score has one
+- A bar of one staff in slashes, in place of its first voice, whose notes are
+  kept: a stemless slash on each beat (slash notation), or the voice's rhythm
+  with slash heads on the middle line (rhythmic notation)
 - Cue-sized notes at three quarters of full size
 
 ## Markings
