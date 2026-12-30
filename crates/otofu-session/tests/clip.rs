@@ -1850,3 +1850,29 @@ fn paste_takes_the_style_with_the_bars() {
     let styles = [2, 3].map(|at| bar(session.score(), 0, at).style);
     assert_eq!(styles, [Some(BarStyle::Slashes), None]);
 }
+
+#[test]
+fn a_moved_rest_keeps_its_place_only_under_the_clef_it_was_copied_in() {
+    assets_or_skip!();
+    let mut bars = numbered(2);
+    bars[0].voices[0].events = vec![Event::Rest(Rest {
+        position: Some((Step::D, 5)),
+        ..Rest::new(Duration::Measure)
+    })];
+    let mut low = numbered(2);
+    low[0].attributes.clef = Some(Clef::BASS);
+    let mut session = opened(score_of(vec![bars, low]));
+    let text = session.copy_bars(&range(0, 0, 0)).expect("bars are drawn");
+
+    pasted(&mut session, &range(0, 1, 1), &text);
+    pasted(&mut session, &range(1, 1, 1), &text);
+
+    let position = |part| {
+        let Event::Rest(rest) = events(bar(session.score(), part, 1))[0] else {
+            panic!("a rest")
+        };
+        rest.position
+    };
+    assert_eq!(position(0), Some((Step::D, 5)));
+    assert_eq!(position(1), None);
+}

@@ -2234,7 +2234,7 @@ fn clear_clef_changes(bar: &mut Measure, time: &TimeSignature, onset: Beats) {
 }
 
 /// The clef at `onset` of a bar that starts in `start` and holds `changes`.
-fn clef_from(start: Clef, changes: &[(Beats, Clef)], onset: Beats) -> Clef {
+pub(super) fn clef_from(start: Clef, changes: &[(Beats, Clef)], onset: Beats) -> Clef {
     changes
         .iter()
         .rev()

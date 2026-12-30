@@ -120,6 +120,10 @@ pub struct Playhead {
 /// Lines every staff is drawn with.
 const STAFF_LINES: usize = 5;
 
+/// How many steps from the middle line a rest can be moved, which keeps it from
+/// being sent off the page.
+const REST_REACH: i32 = 14;
+
 /// One measure of one staff as drawn on a page: what a hover or a click on a
 /// staff line names. Indices are the score's; `number` is the printed one.
 /// The box runs from the measure's left to its right edge and from the top
@@ -3330,6 +3334,163 @@ impl Session {
             });
         }
         Some(self.mended(commands))
+    }
+
+    /// What moving rests `steps` lines and spaces takes, upwards for a
+    /// positive number. Each starts from where it is drawn, so that the first
+    /// step from the engraver's own place does not jump, and states that place
+    /// from then on.
+    ///
+    /// Rests drawn as one move as one. A rest with no mark of its own, as in a
+    /// gathered rest, is left alone, and so is one a step would take out of
+    /// reach of the staff.
+    ///
+    /// `None` where nothing would change.
+    pub fn rest_moving(&self, rests: &[Id], steps: i32) -> Option<Vec<Command>> {
+        if steps == 0 {
+            return None;
+        }
+        let mut commands = Vec::new();
+        for (at, group) in self.rests_held(rests) {
+            // The one that carries the mark: in a bar of slashes, which leaves
+            // the first voice unprinted, not the first of the group.
+            let Some((rest, from)) = group
+                .iter()
+                .find_map(|rest| Some((rest, self.drawn_position(rest.id, at)?)))
+            else {
+                continue;
+            };
+            let to = from.saturating_add(steps);
+            let out = |position: i32| position.saturating_sub(staffpos::MIDDLE_POSITION).abs();
+            // A file may state a place further out, which can still come back.
+            if out(to) > REST_REACH && out(to) > out(from) {
+                continue;
+            }
+            let Some(mut clef) = self
+                .onset_of(at)
+                .and_then(|onset| self.clef_at(at.part, at.staff, at.measure, onset))
+            else {
+                continue;
+            };
+            // As the engraver reads a rest there, where there are no pitches.
+            if clef.shape == ClefShape::Percussion {
+                clef = Clef::TREBLE;
+            }
+            let diatonic = to + clef.bottom_line_position();
+            commands.push(Command::SetRestPosition {
+                rest: rest.id,
+                position: Some((
+                    Step::from_diatonic_index(diatonic),
+                    diatonic.div_euclid(7) as i8,
+                )),
+            });
+        }
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// What puts the held rests back where the engraver has them, with those
+    /// drawn as one with them: a place any of them states would hold the mark.
+    ///
+    /// `None` where none of these states a place.
+    pub fn rest_auto(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        let commands: Vec<Command> = self
+            .rests_held(ids)
+            .into_iter()
+            .flat_map(|(_, group)| group)
+            .filter(|rest| rest.position.is_some())
+            .map(|rest| Command::SetRestPosition {
+                rest: rest.id,
+                position: None,
+            })
+            .collect();
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// Each held rest, with where it stands and the rests drawn as one with it,
+    /// it among them and in voice order; every such group once.
+    ///
+    /// Rests are drawn as one, as the engraver tells it, where the visible ones
+    /// of a bar that start together are several and all as long.
+    fn rests_held(&self, ids: &[Id]) -> Vec<(EventAt, Vec<&Rest>)> {
+        let held = self.held(ids).rests;
+        if held.is_empty() {
+            return Vec::new();
+        }
+        let places = places(&self.score);
+        let mut seen = HashSet::new();
+        held.iter()
+            .filter_map(|id| {
+                let at = *places.get(id)?;
+                let Event::Rest(rest) = self.score.event(at)? else {
+                    return None;
+                };
+                let measure = &self.score.parts[at.part].staves[at.staff].measures[at.measure];
+                let mut group = vec![rest];
+                if rest.visible && measure.voices.len() > 1 {
+                    let time = self.in_force(at.part, at.staff, at.measure)?.time;
+                    let onset = self.onset_of(at)?;
+                    let together: Vec<&Rest> = measure
+                        .voices
+                        .iter()
+                        .filter_map(|voice| {
+                            let mut next = Beats::default();
+                            voice.events.iter().find_map(|event| {
+                                let start = next;
+                                next += event.whole_notes(&time);
+                                match event {
+                                    Event::Rest(other) if other.visible && start == onset => {
+                                        Some(other)
+                                    }
+                                    _ => None,
+                                }
+                            })
+                        })
+                        .collect();
+                    if together.len() > 1
+                        && together.iter().all(|other| other.duration == rest.duration)
+                    {
+                        group = together;
+                    }
+                }
+                seen.insert(group[0].id).then_some((at, group))
+            })
+            .collect()
+    }
+
+    /// The line or space the rest `rest`, at `at`, is drawn on, printed or
+    /// grey, counted from the staff's bottom line. `None` where it has no mark
+    /// of its own.
+    fn drawn_position(&self, rest: Id, at: EventAt) -> Option<i32> {
+        self.layout
+            .pages
+            .iter()
+            .enumerate()
+            .find_map(|(number, page)| {
+                page.systems
+                    .iter()
+                    .flat_map(|system| &system.staves)
+                    .filter(|staff| staff.part == at.part && staff.staff == at.staff)
+                    .find_map(|staff| {
+                        let drawn = staff
+                            .measures
+                            .iter()
+                            .find(|drawn| drawn.index == at.measure)?;
+                        let mut marks = drawn.marks.iter().chain(self.faint_marks(number));
+                        marks.find_map(|mark| match &mark.kind {
+                            // The count over a gathered rest has the same role
+                            // and names the first of its rests.
+                            MarkKind::Glyph(glyph)
+                                if glyph.role == MarkRole::Rest
+                                    && glyph.glyph.starts_with("rest")
+                                    && mark.source.is_some_and(|source| source.id == rest) =>
+                            {
+                                let below_top = ((glyph.position.y - staff.top) * 2.0).round();
+                                Some(staffpos::TOP_POSITION - below_top as i32)
+                            }
+                            _ => None,
+                        })
+                    })
+            })
     }
 
     /// What a selection resolves to, for a front end to gate its menus, its

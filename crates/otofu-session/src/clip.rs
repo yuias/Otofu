@@ -5,7 +5,7 @@
 //! their own.
 
 use super::bars::{places, separate};
-use super::change::needed;
+use super::change::{clef_from, needed};
 use super::keys::{notes_of, sign_context};
 use super::lines::Displacement;
 use super::switches::crosses;
@@ -432,6 +432,8 @@ impl Session {
                 _ => 0,
             };
             let mut clef = self.entering(part, row, at).ok_or(BarRefusal::Gone)?.clef;
+            // The clef the copy was read in, as it runs over its bars.
+            let mut copied_clef = Clef::TREBLE;
             for (nth, bar) in staff.measures.iter().enumerate() {
                 let old = old_bars[nth];
 
@@ -490,10 +492,42 @@ impl Session {
                     written.write_accidentals(key, &times[nth], &continued, form);
                     voices = written.voices;
                 }
+                // The first bar keeps the clef it states: the one the copy
+                // opened in is not carried. So does one where another
+                // instrument starts, whose clef it is. A later bar takes the
+                // copy's, or states none and reads as the bar before.
+                // Which bars are of drums stays as it is here.
+                let drum = lands_on_drums(there, at + nth);
+                let before = (at + nth).checked_sub(1);
+                let heads = before.is_some_and(|bar| lands_on_drums(there, bar) != drum);
+                let other = bar.attributes.clef.map(Clef::is_percussion) == Some(!drum);
+                let mut attributes = old.attributes.clone();
+                if nth > 0 && attributes.switch.is_none() && !heads && !other {
+                    attributes.clef = bar.attributes.clef;
+                }
+                let start = attributes.clef.unwrap_or(clef);
+                let changes = if turns {
+                    Vec::new()
+                } else {
+                    bar.clef_changes(&times[nth])
+                };
+                copied_clef = bar.attributes.clef.unwrap_or(copied_clef);
+                let copied_changes = bar.clef_changes(&times[nth]);
                 for voice in &mut voices {
                     let number = i16::from(voice.number) + shift;
                     voice.number = u8::try_from(number).unwrap_or(u8::MAX);
+                    let mut onset = Beats::from_integer(0);
                     for event in &mut voice.events {
+                        let length = event.whole_notes(&times[nth]);
+                        // A rest's place is a pitch, which another clef would
+                        // put somewhere else on the staff.
+                        if let Event::Rest(rest) = event
+                            && clef_from(copied_clef, &copied_changes, onset)
+                                != clef_from(start, &changes, onset)
+                        {
+                            rest.position = None;
+                        }
+                        onset += length;
                         for (was, now) in mint.renew(event) {
                             renamed.insert(was, (now, part));
                         }
@@ -514,33 +548,16 @@ impl Session {
                     });
                 }
 
-                // The first bar keeps the clef it states: the one the copy
-                // opened in is not carried. So does one where another
-                // instrument starts, whose clef it is. A later bar takes the
-                // copy's, or states none and reads as the bar before.
-                // Which bars are of drums stays as it is here.
-                let drum = lands_on_drums(there, at + nth);
-                let before = (at + nth).checked_sub(1);
-                let heads = before.is_some_and(|bar| lands_on_drums(there, bar) != drum);
-                let other = bar.attributes.clef.map(Clef::is_percussion) == Some(!drum);
-                let mut attributes = old.attributes.clone();
-                if nth > 0 && attributes.switch.is_none() && !heads && !other {
-                    attributes.clef = bar.attributes.clef;
-                }
                 if attributes != old.attributes {
                     commands.push(Command::SetAttributes {
                         measure: old.id,
-                        attributes: attributes.clone(),
+                        attributes,
                     });
                 }
-                if let Some(stated) = attributes.clef {
-                    clef = stated;
-                }
-                if let Some(&(_, change)) = bar.clef_changes(&times[nth]).last()
-                    && !turns
-                {
-                    clef = change;
-                }
+                clef = changes.last().map_or(start, |&(_, change)| change);
+                copied_clef = copied_changes
+                    .last()
+                    .map_or(copied_clef, |&(_, change)| change);
             }
 
             // The bar after the block read the clef the old bars left, which

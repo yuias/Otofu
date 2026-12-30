@@ -2187,7 +2187,7 @@ pub struct Rest {
     /// Whether the rest is drawn at cue size; see [`Chord::cue`].
     #[serde(default)]
     pub cue: bool,
-    /// Where the source put the rest, as a step and octave read through the
+    /// Where the source or the user put the rest, as a step and octave read through the
     /// staff's clef in force (on a percussion staff, as an unpitched note's
     /// display is read). `None`: the engraver's own position.
     #[serde(default)]

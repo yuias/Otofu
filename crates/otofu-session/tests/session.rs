@@ -12909,3 +12909,188 @@ fn a_note_beside_a_slash_is_picked_rather_than_its_bar() {
     let hit = session.hit(0, on, 0.5).expect("the click is on the note");
     assert_eq!((hit.role, hit.source.id), (MarkRole::Notehead, note));
 }
+
+/// One 4/4 bar of the voices given, on a staff in `clef`.
+fn voiced_bar(clef: Clef, voices: Vec<Vec<Event>>) -> Score {
+    let mut score = Score::blank(&Blank {
+        clefs: vec![clef],
+        measures: 1,
+        ..Blank::default()
+    });
+    score.parts[0].staves[0].measures[0].voices = (1..)
+        .zip(voices)
+        .map(|(number, events)| Voice { number, events })
+        .collect();
+    score.assign_ids();
+    score
+}
+
+/// A voice that opens on a quarter rest.
+fn resting_voice() -> Vec<Event> {
+    vec![
+        Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))),
+        quarter_at(Step::C),
+    ]
+}
+
+fn first_rest(session: &Session, voice: usize) -> &Rest {
+    let Event::Rest(rest) = &session.score().parts[0].staves[0].measures[0].voices[voice].events[0]
+    else {
+        panic!("a rest")
+    };
+    rest
+}
+
+fn drawn_top(session: &Session, id: Id) -> f32 {
+    session.drawn_at(id).expect("drawn").1.top
+}
+
+fn move_rest(session: &mut Session, rest: Id, steps: i32) {
+    let commands = session.rest_moving(&[rest], steps).expect("it moves");
+    session.apply(commands).expect("applies");
+}
+
+#[test]
+fn a_step_moves_a_rest_half_a_space_from_where_it_is_drawn() {
+    let upper = || vec![quarter_at(Step::G), quarter_at(Step::G)];
+    let whole = vec![Event::Rest(Rest::new(Duration::Measure))];
+    // The staff, its voices, which of them rests, and what the rest then states.
+    let cases = [
+        (
+            Clef::TREBLE,
+            vec![upper(), resting_voice()],
+            1,
+            (Step::A, 4),
+        ),
+        (Clef::BASS, vec![upper(), resting_voice()], 1, (Step::C, 3)),
+        (
+            Clef::PERCUSSION,
+            vec![upper(), resting_voice()],
+            1,
+            (Step::A, 4),
+        ),
+        (Clef::TREBLE, vec![whole], 0, (Step::E, 5)),
+    ];
+    for (clef, voices, voice, stated) in cases {
+        let font = font_or_skip!();
+        let mut session = opened(voiced_bar(clef, voices), font);
+        let id = first_rest(&session, voice).id;
+        let before = drawn_top(&session, id);
+
+        move_rest(&mut session, id, 1);
+
+        assert_eq!(
+            first_rest(&session, voice).position,
+            Some(stated),
+            "{clef:?}"
+        );
+        let rise = before - drawn_top(&session, id);
+        assert!((rise - 0.5).abs() < 1e-3, "{clef:?}: rose {rise}");
+    }
+}
+
+#[test]
+fn a_moved_rest_goes_back_to_the_place_of_its_voice() {
+    let font = font_or_skip!();
+    let voices = vec![vec![quarter_at(Step::G)], resting_voice()];
+    let mut session = opened(voiced_bar(Clef::TREBLE, voices), font);
+    let id = first_rest(&session, 1).id;
+    let before = drawn_top(&session, id);
+    move_rest(&mut session, id, 7);
+
+    let back = session.rest_auto(&[id]).expect("a place to clear");
+    session.apply(back).expect("applies");
+
+    assert_eq!(drawn_top(&session, id), before);
+    assert_eq!(session.rest_auto(&[id]), None);
+}
+
+#[test]
+fn rests_drawn_as_one_move_as_one() {
+    let font = font_or_skip!();
+    let voices = vec![resting_voice(), resting_voice()];
+    let mut session = opened(voiced_bar(Clef::TREBLE, voices), font);
+    let (first, second) = (first_rest(&session, 0).id, first_rest(&session, 1).id);
+    let before = drawn_top(&session, first);
+
+    // The second voice's rest, which has no mark of its own.
+    move_rest(&mut session, second, 1);
+
+    assert!((before - drawn_top(&session, first) - 0.5).abs() < 1e-3);
+}
+
+#[test]
+fn putting_back_rests_drawn_as_one_clears_the_place_of_each() {
+    let font = font_or_skip!();
+    let voices = vec![resting_voice(), resting_voice()];
+    let mut session = opened(voiced_bar(Clef::TREBLE, voices), font);
+    let (first, second) = (first_rest(&session, 0).id, first_rest(&session, 1).id);
+    // Only the other voice states a place, as a file may, and the mark follows.
+    session
+        .apply(vec![Command::SetRestPosition {
+            rest: second,
+            position: Some((Step::D, 5)),
+        }])
+        .expect("applies");
+
+    let back = session.rest_auto(&[first]).expect("a place to clear");
+    session.apply(back).expect("applies");
+
+    assert_eq!(first_rest(&session, 1).position, None);
+}
+
+#[test]
+fn a_rest_stops_fourteen_steps_from_the_middle_line() {
+    let font = font_or_skip!();
+    let mut session = opened(voiced_bar(Clef::TREBLE, vec![resting_voice()]), font);
+    let id = first_rest(&session, 0).id;
+    move_rest(&mut session, id, 14);
+
+    assert_eq!(session.rest_moving(&[id], 1), None);
+    assert!(session.rest_moving(&[id], -1).is_some());
+}
+
+#[test]
+fn a_gathered_rest_does_not_move() {
+    let font = font_or_skip!();
+    let silent = || vec![Event::Rest(Rest::new(Duration::Measure))];
+    let session = opened(scored(vec![silent(), silent(), silent()]), font);
+    let id = first_rest(&session, 0).id;
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    assert_eq!(staff.measures.len(), 1, "the bars are gathered");
+
+    assert_eq!(session.rest_moving(&[id], 1), None);
+}
+
+#[test]
+fn a_hidden_rest_moves_from_its_grey_mark() {
+    let font = font_or_skip!();
+    let hidden = Event::Rest(Rest {
+        spaced_when_hidden: true,
+        ..Rest::spacer(Duration::new(NoteValue::Quarter))
+    });
+    let voices = vec![vec![quarter_at(Step::G)], vec![hidden, quarter_at(Step::C)]];
+    let mut session = opened(voiced_bar(Clef::TREBLE, voices), font);
+    let id = first_rest(&session, 1).id;
+    let before = drawn_top(&session, id);
+
+    move_rest(&mut session, id, 1);
+
+    assert!((before - drawn_top(&session, id) - 0.5).abs() < 1e-3);
+}
+
+#[test]
+fn a_rest_under_slashes_moves_from_there() {
+    let font = font_or_skip!();
+    // The first voice's equal rest is not printed in such a bar, so the second
+    // voice's carries the mark.
+    let mut score = voiced_bar(Clef::TREBLE, vec![resting_voice(), resting_voice()]);
+    score.parts[0].staves[0].measures[0].style = Some(BarStyle::Slashes);
+    let mut session = opened(score, font);
+    let id = first_rest(&session, 1).id;
+    let before = drawn_top(&session, id);
+
+    move_rest(&mut session, id, 1);
+
+    assert!((before - drawn_top(&session, id) - 0.5).abs() < 1e-3);
+}
