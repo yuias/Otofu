@@ -137,6 +137,9 @@ pub(super) fn write(xml: &mut Xml, direction: &Direction, staff: usize, voice: u
                     },
                 ),
             ];
+            if matches!(kind, DirectionKind::BracketStart { dashed: true, .. }) {
+                attributes.push(("line-type", "dashed"));
+            }
             attributes.extend(position(true));
             xml.empty("bracket", &attributes);
         }

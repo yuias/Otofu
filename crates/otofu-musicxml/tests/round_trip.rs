@@ -15,9 +15,9 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, BarStyle, Barline, BeamAction, Beats, Break, BreathShape,
     CaesuraShape, Chord, Clef, Direction, DirectionKind, Duration, Enclosure, EndingStop, Event,
     Fermata, FermataShape, Fingering, Grace, Hairpin, Harmony, Id, Instrument, InstrumentSwitch,
-    Key, Lyric, LyricAlign, Measure, NameLanguage, Note, NotePlacement, NoteValue, Ornament,
-    OrnamentKind, Part, Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff,
-    Step, Syllabic, TimeSignature, Transpose, Tremolo, Voice,
+    Key, LineEnd, Lyric, LyricAlign, Measure, NameLanguage, Note, NotePlacement, NoteValue,
+    Ornament, OrnamentKind, Part, Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind,
+    Staff, Step, Syllabic, TimeSignature, Transpose, Tremolo, Voice,
 };
 use otofu_musicxml::{parse_score, parse_score_with_layout, write_score};
 use serde_json::Value;
@@ -1286,6 +1286,48 @@ fn spanner_slurs_meeting_on_one_chord_round_trip() {
     // The second must not take the number the first frees on that chord, or
     // its start could be paired with the first's stop.
     assert_eq!(start_numbers(&xml, "slur"), [1, 2, 2], "{xml}");
+}
+
+#[test]
+fn spanner_a_dashed_slur_and_bracket_round_trip() {
+    let quarters = (0..4)
+        .map(|_| note(Step::C, 5, NoteValue::Quarter))
+        .collect::<Vec<_>>();
+    let mut events: Vec<Event> = quarters.into_iter().map(Event::Chord).collect();
+    // A solid bracket and slur beside the dashed ones, which write no
+    // `line-type`.
+    for (event, number, dashed) in [(0, 1, true), (2, 2, false)] {
+        let end = LineEnd::Down;
+        let start = DirectionKind::BracketStart {
+            number,
+            end,
+            dashed,
+        };
+        let stop = DirectionKind::BracketStop { number, end };
+        for (event, kind) in [(event, start), (event + 1, stop)] {
+            events[event]
+                .directions_mut()
+                .push(direction_of(kind, Beats::from_integer(0), 0));
+        }
+    }
+    let mut score = score_of(vec![Staff::new(vec![measure_of(
+        1,
+        Some(Clef::TREBLE),
+        events,
+    )])]);
+    for (from, to, dashed) in [(0, 1, true), (2, 3, false)] {
+        let slur = Spanner::new(
+            SpannerKind::Slur,
+            event_id(&score, 0, 0, from),
+            event_id(&score, 0, 0, to),
+        );
+        score.parts[0].spanners.push(Spanner { dashed, ..slur });
+    }
+    score.assign_ids();
+
+    let xml = assert_round_trips("spanner_a_dashed_slur_and_bracket_round_trip", &score);
+    assert_eq!(xml.matches("line-type=\"dashed\"").count(), 2, "{xml}");
+    assert_eq!(xml.matches("line-type").count(), 2, "{xml}");
 }
 
 /// One staff of 4/4 bars, each holding voice 1 and voice 2.

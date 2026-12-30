@@ -43,6 +43,8 @@ pub(crate) struct SpannerEnd {
     /// opens the curve, because a source may put a placement on the closing
     /// mark that it did not put on the opening one.
     pub placement: Option<Placement>,
+    /// A slur drawn in dashes. Read, as the side is, from the opening end.
+    pub dashed: bool,
     pub at: Place,
     /// Where in its bar the source's cursor stood at this end, in whole notes.
     /// Ties are paired in the order they sound, which `at` alone does not
@@ -132,28 +134,31 @@ pub(crate) fn gather(score: &mut Score, curves: Vec<Curves>) {
         let ends = &curves.ends;
         let mut paired = pair(ends);
         paired.extend(pair_strays(part, ends, &paired));
-        let mut joined: Vec<(SpannerKind, Place, Place, Option<Placement>)> = paired
+        let mut joined: Vec<(SpannerKind, Place, Place, Option<Placement>, bool)> = paired
             .into_iter()
-            .map(|(from, to, placement)| (ends[from].kind, ends[from].at, ends[to].at, placement))
+            .map(|(from, to, placement)| {
+                let start = &ends[from];
+                (start.kind, start.at, ends[to].at, placement, start.dashed)
+            })
             .collect();
         joined.extend(curves.octave_lines.iter().map(|line| {
             let kind = SpannerKind::OctaveLine {
                 octaves: line.octaves,
             };
-            (kind, line.from, line.to, None)
+            (kind, line.from, line.to, None, false)
         }));
         // Spanners stand in the order their closing ends do.
-        joined.sort_by_key(|&(_, _, to, _)| to);
+        joined.sort_by_key(|&(_, _, to, ..)| to);
         part.spanners = joined
             .into_iter()
-            .filter_map(|(kind, from, to, placement)| {
+            .filter_map(|(kind, from, to, placement, dashed)| {
                 Some(Spanner {
                     id: Id::UNASSIGNED,
                     kind,
                     from: *places.get(&from)?,
                     to: *places.get(&to)?,
                     placement,
-                    dashed: false,
+                    dashed,
                 })
             })
             .collect();

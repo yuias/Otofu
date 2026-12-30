@@ -122,6 +122,9 @@ pub(crate) fn gather(
         if shape.flag("hidden") {
             continue;
         }
+        let dashed = shape
+            .text_of("shapeType")
+            .is_some_and(|kind| kind.starts_with("dashSlur"));
         let (Some(from), Some(to)) = (
             end_entry(shape, "startTermSeg").and_then(|number| entry_map.entries.get(&number)),
             end_entry(shape, "endTermSeg").and_then(|number| entry_map.entries.get(&number)),
@@ -140,10 +143,8 @@ pub(crate) fn gather(
             }
         };
         if let (Some(start), Some(end)) = (chord_id(from), chord_id(to)) {
-            slurs.push((
-                from.part,
-                Spanner::new(SpannerKind::Slur, start, end).with_placement(placement),
-            ));
+            let slur = Spanner::new(SpannerKind::Slur, start, end).with_placement(placement);
+            slurs.push((from.part, Spanner { dashed, ..slur }));
         }
     }
 

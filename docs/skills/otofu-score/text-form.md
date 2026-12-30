@@ -197,6 +197,7 @@ next syllable, through any `*` (above, `com-` has two notes). Where no syllable 
 **Not in the form**: glissando, trill line, a sign over an ornament, cue notes, two-note tremolo,
 special noteheads, nested tuplets. `show` names what a file has of them (`% P1 also has: ...`); it
 stays while its notes do.
+A dashed slur shows as `( )` and is named too; `edit` keeps its dashes while its ends stay.
 Nor are kept systems (bars held on the system of the bar before) or the breaks of a part's own
 view: `show` names them too (`% the bar also has: ...`), and `edit` leaves them as they are, except
 that `break=system` or `break=page` on a bar of a kept system ends it there.

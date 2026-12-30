@@ -3872,7 +3872,7 @@ fn read_directions(element: &Element, source_x: Option<f64>) -> Vec<(Direction, 
                         Some("start") => DirectionKind::BracketStart {
                             number,
                             end,
-                            dashed: false,
+                            dashed: is_dashed(item),
                         },
                         Some("stop") => DirectionKind::BracketStop { number, end },
                         _ => continue,
@@ -4610,6 +4610,12 @@ fn read_ornament(element: &Element) -> Option<Ornament> {
     None
 }
 
+/// Whether a line's `line-type` asks for dashes. A dotted line is drawn as a
+/// dashed one, which is nearer to it than a solid one.
+fn is_dashed(element: &Element) -> bool {
+    matches!(element.attribute("line-type"), Some("dashed" | "dotted"))
+}
+
 /// The slur ends attached to one note.
 ///
 /// `continue` carries no geometry of its own — the curve already spans the
@@ -4637,6 +4643,7 @@ fn read_slurs(element: &Element, at: Place) -> Vec<SpannerEnd> {
                     Some("below") => Some(Placement::Below),
                     _ => None,
                 },
+                dashed: is_dashed(slur),
                 at,
                 onset: Beats::from_integer(0),
             });
@@ -4682,6 +4689,7 @@ fn read_glissandi(element: &Element, at: Place) -> Vec<SpannerEnd> {
                         .unwrap_or(1),
                 ),
                 placement: None,
+                dashed: false,
                 at,
                 onset: Beats::from_integer(0),
             });
@@ -4731,6 +4739,7 @@ fn read_wavy_lines(element: &Element, at: Place) -> Vec<SpannerEnd> {
                             .unwrap_or(1),
                     ),
                     placement,
+                    dashed: false,
                     at,
                     onset: Beats::from_integer(0),
                 });
@@ -4760,6 +4769,7 @@ fn tie_end(element: &Element, note: &Note, at: Place) -> Option<SpannerEnd> {
         stops,
         key: EndKey::Note(note.placement),
         placement: tie_placement(element),
+        dashed: false,
         at,
         onset: Beats::from_integer(0),
     })

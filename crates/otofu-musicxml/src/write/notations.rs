@@ -23,6 +23,7 @@ pub(super) enum Mark {
     Slur {
         number: u8,
         placement: Option<Placement>,
+        dashed: bool,
     },
     Glissando {
         number: u8,
@@ -207,7 +208,7 @@ impl Spans {
                 from: _,
                 to: _,
                 placement,
-                dashed: _,
+                dashed,
             } = &part.spanners[index];
             let number = numbers[index];
             let mark = match kind {
@@ -217,6 +218,7 @@ impl Spans {
                 SpannerKind::Slur => Mark::Slur {
                     number,
                     placement: *placement,
+                    dashed: *dashed,
                 },
                 SpannerKind::OctaveLine { octaves } => Mark::OctaveLine {
                     number,
@@ -283,11 +285,18 @@ fn chord_marks(xml: &mut Xml, ends: &[End]) {
     for end in ends {
         let kind = if end.starts { "start" } else { "stop" };
         match end.mark {
-            Mark::Slur { number, placement } => {
+            Mark::Slur {
+                number,
+                placement,
+                dashed,
+            } => {
                 let number = number.to_string();
                 let mut attributes = vec![("type", kind), ("number", &number)];
                 if let Some(placement) = placement.filter(|_| end.starts) {
                     attributes.push(("placement", placement_name(placement)));
+                }
+                if dashed && end.starts {
+                    attributes.push(("line-type", "dashed"));
                 }
                 xml.empty("slur", &attributes);
             }

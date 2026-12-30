@@ -484,6 +484,10 @@ impl Analysis {
                     } else if from >= to {
                         self.name(names, part, from, "a slur on one note");
                     } else {
+                        // `( )` says the slur and not its dashes.
+                        if spanner.dashed {
+                            self.name(names, part, from, "a dashed slur");
+                        }
                         slurs
                             .entry((from.staff, from.voice))
                             .or_default()

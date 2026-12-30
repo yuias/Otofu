@@ -420,6 +420,31 @@ fn show_names_what_it_cannot_write() {
 }
 
 #[test]
+fn show_names_a_dashed_slur() {
+    let mut score = score(vec![vec![measure(vec![
+        quarter(Step::C),
+        quarter(Step::D),
+        quarter(Step::E),
+        quarter(Step::F),
+    ])]]);
+    let from = chord_at(&mut score, 0, 0).id;
+    let to = chord_at(&mut score, 0, 1).id;
+    let slur = Spanner::new(SpannerKind::Slur, from, to);
+    score.parts[0].spanners.push(Spanner {
+        dashed: true,
+        ..slur
+    });
+    assert_eq!(
+        bars(&score),
+        [
+            "bar 1 key=C time=4/4 line=regular",
+            "P1: C4/4( D4) E4 F4",
+            "% P1 also has: a dashed slur",
+        ]
+    );
+}
+
+#[test]
 fn show_repeated_numbers_by_position() {
     let mut score = score(vec![vec![
         measure(vec![note(Step::C, 4, NoteValue::Whole)]),

@@ -45,6 +45,7 @@ enum Line {
     Bracket {
         start: LineEnd,
         end: LineEnd,
+        dashed: bool,
     },
 }
 
@@ -118,11 +119,11 @@ fn place(mut spans: Vec<Span>, score: &mut Score) {
                 DirectionKind::DashesStart { number },
                 DirectionKind::DashesStop { number },
             ),
-            Line::Bracket { start, end } => (
+            Line::Bracket { start, end, dashed } => (
                 DirectionKind::BracketStart {
                     number,
                     end: start,
-                    dashed: false,
+                    dashed,
                 },
                 DirectionKind::BracketStop { number, end },
             ),
@@ -218,6 +219,7 @@ enum LineClass {
         words: Option<DirectionKind>,
         start: LineEnd,
         end: LineEnd,
+        dashed: bool,
     },
     /// Words alone: the style draws no line after them.
     Words(DirectionKind),
@@ -320,8 +322,23 @@ fn classify(enigma: &Enigma, style: &Element, scale: Option<f64>) -> Option<Line
         None => None,
     };
 
+    let caps = || {
+        (
+            cap_end(style, "lineCapStartType", "lineCapStartHookLength"),
+            cap_end(style, "lineCapEndType", "lineCapEndHookLength"),
+        )
+    };
     match style.text_of("lineStyle")? {
-        "dashed" if drawn("dashedParams") => Some(LineClass::Dashes { words }),
+        // Only a bracket has ends to turn, so a hook makes the line one.
+        "dashed" if drawn("dashedParams") => Some(match caps() {
+            (LineEnd::None, LineEnd::None) => LineClass::Dashes { words },
+            (start, end) => LineClass::Bracket {
+                words,
+                start,
+                end,
+                dashed: true,
+            },
+        }),
         "solid" if drawn("solidParams") => {
             let arrow = ["lineCapStartType", "lineCapEndType"].iter().any(|cap| {
                 matches!(
@@ -334,10 +351,12 @@ fn classify(enigma: &Enigma, style: &Element, scale: Option<f64>) -> Option<Line
             if words.is_none() && arrow {
                 return None;
             }
+            let (start, end) = caps();
             Some(LineClass::Bracket {
                 words,
-                start: cap_end(style, "lineCapStartType", "lineCapStartHookLength"),
-                end: cap_end(style, "lineCapEndType", "lineCapEndHookLength"),
+                start,
+                end,
+                dashed: false,
             })
         }
         "dashed" | "solid" => words.map(LineClass::Words),
@@ -482,7 +501,12 @@ pub(crate) fn lines(
                     });
                 continue;
             }
-            LineClass::Bracket { words, start, end } => (words, Line::Bracket { start, end }),
+            LineClass::Bracket {
+                words,
+                start,
+                end,
+                dashed,
+            } => (words, Line::Bracket { start, end, dashed }),
             LineClass::Pedal { line, release } => {
                 // A line shows where the pedal comes up, so it needs an end.
                 let ends = [(from, DirectionKind::PedalDown { line })]

@@ -4853,6 +4853,19 @@ fn line_brackets_are_read_as_directions() {
 }
 
 #[test]
+fn a_dotted_bracket_is_read_as_dashed() {
+    let solid = "line-type=\"solid\"";
+    let xml = include_str!("fixtures/line_brackets.musicxml");
+    assert!(xml.contains(solid));
+    let score = parse(&xml.replace(solid, "line-type=\"dotted\""));
+    let start = chord(&score.parts[0].staves[0].measures[0].voices[0].events[0]);
+    assert!(matches!(
+        start.directions[0].kind,
+        DirectionKind::BracketStart { dashed: true, .. }
+    ));
+}
+
+#[test]
 fn line_bracket_ends_keep_their_own_source_heights() {
     let score = parse(include_str!("fixtures/line_brackets_slanted.musicxml"));
     let events = &score.parts[0].staves[0].measures[0].voices[0].events;

@@ -181,6 +181,9 @@ whatever font the file names: where an older music text font used one of them
 for another sign, SMuFL's sign is printed, and one in U+E520 to U+E53D is read
 as a dynamic.
 
+A `<slur>` or a `<bracket>` whose start has a `line-type` of `dashed` or
+`dotted` is drawn in dashes. The `line-type` of a `<tied>` is not read.
+
 A file with no `<accidental>` anywhere has the signs written from its pitches
 and keys, as a MIDI import does: some programs write `<alter>` alone. A file
 that states even one is taken as it is, in every part, and so is a file whose
@@ -338,6 +341,8 @@ Writing follows what the reader reads, so that the round trip holds:
   `<cue/>`.
 - Slurs, octave lines, trill lines and glissandi each get the lowest `number`
   that is not open in their kind, so overlapping spans never share one.
+- A dashed slur or line bracket states `line-type="dashed"` on its start, and a
+  solid one states no `line-type`.
 - Title and subtitle are written as typed credits as well as identification
   fields, so a subtitle with no title survives.
 - A direction or chord name sits immediately before the event it belongs to,

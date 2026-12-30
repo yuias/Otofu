@@ -1573,11 +1573,19 @@ fn shapes_a_slur_joins_its_chords() {
     let imported = read("shapes");
     let slurs = slurs(&imported);
     // A slurAuto across the barline has no side; a shape with no type is a
-    // slur curving down, and a dashed slur is a plain one.
+    // slur curving down.
     assert!(slurs.contains(&((1, 1, 3), (2, 1, 0), None)));
     assert!(slurs.contains(&((1, 1, 0), (1, 1, 1), Some(Placement::Below))));
     assert!(slurs.contains(&((1, 1, 1), (1, 1, 2), Some(Placement::Above))));
     assert!(slurs.contains(&((2, 1, 0), (2, 1, 2), Some(Placement::Above))));
+    // Only the dashSlurUp shape is drawn in dashes.
+    let dashed: Vec<_> = imported.score.parts[0]
+        .spanners
+        .iter()
+        .filter(|spanner| spanner.dashed)
+        .map(|spanner| chord_place(&imported, spanner.from))
+        .collect();
+    assert_eq!(dashed, [(2, 1, 0)]);
     assert!(otofu_document::lint(&imported.score).is_empty());
 }
 
@@ -1814,17 +1822,25 @@ fn lines_space_line_reads_words_alone() {
 fn lines_text_drops_music_glyphs_and_a_dangling_parenthesis() {
     let imported = read("lines");
     // The text ends in a text-font " (" and a music-font run that holds the
-    // glyph and the closing parenthesis.
+    // glyph and the closing parenthesis. The dashed line has a hook at its end,
+    // so it is a bracket.
     assert_eq!(
         kinds(line_events(&imported, 0, 2, 1)),
         [
             &words("Natural Harmonic", false, false),
-            &DirectionKind::DashesStart { number: 1 }
+            &DirectionKind::BracketStart {
+                number: 1,
+                end: LineEnd::None,
+                dashed: true,
+            }
         ]
     );
     assert_eq!(
         kinds(line_events(&imported, 0, 3, 1)),
-        [&DirectionKind::DashesStop { number: 1 }]
+        [&DirectionKind::BracketStop {
+            number: 1,
+            end: LineEnd::Down
+        }]
     );
 }
 
@@ -1911,7 +1927,12 @@ fn lines_hidden_cross_staff_and_backwards_are_skipped() {
 
 #[test]
 fn lines_overlapping_dashes_take_two_numbers() {
-    let imported = read("lines");
+    // Without its hook the harmonic line is dashes like the one it overlaps.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lines.enigmaxml");
+    let hook = "<lineCapEndHookLength>-640</lineCapEndHookLength>";
+    let xml = fs::read_to_string(path).unwrap();
+    assert!(xml.contains(hook));
+    let imported = read_enigma(&xml.replace(hook, "")).unwrap();
     // The line of the harmonic words is still open when a second one starts.
     assert_eq!(
         kinds(line_events(&imported, 0, 3, 0)),

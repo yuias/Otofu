@@ -167,11 +167,12 @@ skipped, and the rest of the score is read.
   articulation glyphs, **rolled-chord arpeggios** written in the music font,
   and **fingering** (the digits 1 to 5).
 - **Glissandi** between two notes, plain or wavy.
-- **Slurs.** Slurs Finale draws dashed are read as plain slurs.
+- **Slurs**, solid or dashed.
 - **Custom lines** (Finale's smart lines with a style of their own). The
   style decides what a line reads as, never its number or its name:
-  - A dashed line with words (a harmonic line) reads as the words followed by
-    a line of dashes. The hooks at its ends are dropped.
+  - A dashed line with a hook at an end (a harmonic line) reads as a dashed
+    line bracket, after its words if it has any. One with no hook reads as a
+    line of dashes, likewise after its words.
   - A solid line with words (a guitar barré line, "CII ____|") reads as the
     words followed by a line bracket. A hook at an end turns the bracket's end
     down for a negative hook length and up for a positive one; an arrowhead or
@@ -303,10 +304,10 @@ These are not read yet, and are candidates for later work.
   repeats (D.S., D.C.), are not read either.
 - **Parts of custom lines.** A line with an arrowhead and no words, a line
   drawn with a character other than a space, the continuation and abbreviated
-  texts, a right-end text other than the pedal release, an arrowhead, a dashed
-  bracket, a line between two staves, and the plain `solidLine` shape are
-  skipped. A style with words that leave nothing once the music-font
-  characters are dropped is skipped too.
+  texts, a right-end text other than the pedal release, an arrowhead, a line
+  between two staves, and the plain `solidLine` shape are skipped. A style with
+  words that leave nothing once the music-font characters are dropped is
+  skipped too.
 - **Cross-staff notes and beams, tablature**, a staff with fewer than five
   lines, and a percussion map set by a staff style.
 - **Independent keys or metres per staff, staff styles other than slash and
@@ -396,7 +397,7 @@ source settled it.
 | Staves of a rehearsal or tempo mark that Finale assigns to the top or bottom staff | The first and the last staff of the score, not the top visible staff of each system. |
 | A metronome mark in the middle of a tempo text | It reads as a metronome mark and the words around it, and the engraver sets it after the words. No file was seen with one. Unverified. |
 | The shape of a frame character | A rectangle. Finale's own shape for it was not checked. Unverified. |
-| A dashed custom line with hooks | Dashes, the hooks dropped. Finale's own MusicXML export would write a dashed bracket, which the reader reads as a solid one; the model has no dashed bracket. |
+| A dashed custom line with hooks | A dashed line bracket, as Finale's own MusicXML export would write it. Without a hook it is a line of dashes. |
 | A custom line with an arrowhead and no words | Skipped. Without its head the line would read as something else. |
 | A `solidLine` shape | Not read. The samples hold short, nearly level lines at note height, not a line over the music. |
 | A custom line's text | The left text, or the centre text when there is none; continuation, abbreviated and right-end texts are not read, except the pedal release. The style's font family is not read, so the engraver's house style sets the words. |

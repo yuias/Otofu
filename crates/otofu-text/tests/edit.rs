@@ -250,6 +250,19 @@ fn a_changed_pitch_keeps_the_slur() {
 }
 
 #[test]
+fn a_dashed_slur_stays_dashed() {
+    font_or_skip!();
+    let mut before = built("part P1\nbar 1\nP1: C4/4( D4 E4) F4\n");
+    before.score.parts[0].spanners[0].dashed = true;
+
+    // The slur's first note changes and its ends stay.
+    let outcome = edited(&before, "bar 1\nP1: B3/4( D4 E4) F4\n");
+    let spanners = &outcome.document.score.parts[0].spanners;
+    assert_eq!(spanners.len(), 1);
+    assert!(spanners[0].dashed);
+}
+
+#[test]
 fn a_slur_from_the_bar_before_pairs_again() {
     font_or_skip!();
     let before =
