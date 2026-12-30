@@ -11,6 +11,9 @@
 //! value writes them ([`join`]), so that going back to a metre does not leave
 //! its notes in the pieces the other one made.
 //!
+//! Free time states no length, so going into it keeps every bar, with the
+//! beams the metre drew written out, and leaving it always divides.
+//!
 //! The division starts afresh with each stretch: at what has to stay on a
 //! barline, such as a repeat sign or a change of key or instrument. A pickup is
 //! left as it is. Within a stretch every moment keeps its distance from where it
@@ -19,6 +22,7 @@
 //! the score, or where none of the run has a note.
 
 use super::bars::stronger;
+use super::beaming::write_drawn_beams;
 use super::change::{needed, range_end, resign, restate};
 use super::insert::{
     chord_spelling, compound_beat, is_absorbable, parts_blocks, pieces, written_rests,
@@ -271,14 +275,12 @@ impl Session {
                 }
             })
             .collect();
-        let metres = || sources.iter().flat_map(|source| &source.times);
-        if metres().any(|metre| *metre == TimeSignature::Free) {
-            return Err(BarRefusal::FreeTime);
-        }
-
+        let mut metres = sources.iter().flat_map(|source| &source.times);
         let full = time.measure_length();
-        // Bars of the right length stay, and only say so.
-        let kept = metres().all(|metre| metre.measure_length() == full);
+        // Bars of the right length stay, and only say so, as all do in free
+        // time. A free bar is never of the right length, whatever it holds.
+        let kept = time == TimeSignature::Free
+            || metres.all(|metre| *metre != TimeSignature::Free && metre.measure_length() == full);
         let mut mint = Mint(self.score.unminted());
         let mut spanners: Vec<Vec<Spanner>> = self
             .score
@@ -292,8 +294,10 @@ impl Session {
                 .map(|source| {
                     let mut bars = source.old.to_vec();
                     for (bar, metre) in bars.iter_mut().zip(&source.times) {
+                        if time == TimeSignature::Free {
+                            write_drawn_beams(bar, metre);
                         // Another symbol beams nothing anew.
-                        if metre.clone().with_symbol(time.symbol()) != time {
+                        } else if metre.clone().with_symbol(time.symbol()) != time {
                             clear_beams(bar);
                         }
                     }
@@ -404,6 +408,16 @@ impl Session {
             });
         }
 
+        // How far the numbers of the bars after move: by the bars gained, and
+        // by one more where a first bar numbered as a pickup is one no longer.
+        let number = |bars: &[Measure]| bars.first().map_or(0, |bar| i64::from(bar.number));
+        let renumbered = divided
+            .first()
+            .zip(sources.first())
+            .map_or(0, |(staff, source)| {
+                number(&staff.bars) - number(source.old)
+            });
+        let by = count as i64 - (b - a) as i64 + renumbered;
         let removed = b - a + usize::from(next_changes);
         let added = count + usize::from(next_changes);
         let mut rows = divided.into_iter().map(|mut staff| {
@@ -446,7 +460,7 @@ impl Session {
         commands.push(replace);
 
         // The bars after count on, until the source starts counting again.
-        if count != b - a
+        if by != 0
             && b < len
             && let Some(&first) = staves.first()
         {
@@ -454,7 +468,6 @@ impl Session {
             let stop = (b.max(1)..len)
                 .find(|&at| numbers[at].number < numbers[at - 1].number)
                 .unwrap_or(len);
-            let by = count as i64 - (b - a) as i64;
             let fits = staves.iter().all(|&row| {
                 measures(row).measures[b..stop]
                     .iter()
@@ -520,8 +533,13 @@ impl Session {
         };
         let mut lengths = bar_lengths(sources, flowing);
         lengths.resize(old_bars, full);
-        let pickup =
-            a == 0 && flowing > 0 && lengths[0] < full && lengths[0] < longest_metre(sources, 0);
+        // A short bar in free time is only as long as its notes, which makes it
+        // no pickup.
+        let pickup = a == 0
+            && flowing > 0
+            && !is_free(sources, 0)
+            && lengths[0] < full
+            && lengths[0] < longest_metre(sources, 0);
         let kept = usize::from(pickup);
 
         let signs = self.boundaries(a, a + old_bars);
@@ -545,13 +563,15 @@ impl Session {
         // The score ends on a full bar, unless it ended on a short one, which
         // completes a pickup, or closes a repeat, which would play the silence.
         // Music followed by empty bars is filled out too, but not before a sign
-        // that leaves a bar short.
+        // that leaves a bar short. In free time a bar is short of nothing, so
+        // one that ends the score is filled out too.
         let fill = ends
             && flowing > kept
             && if flowing < old_bars {
                 !signs.contains(&flowing)
             } else {
-                lengths[old_bars - 1] >= longest_metre(sources, old_bars - 1)
+                (is_free(sources, old_bars - 1)
+                    || lengths[old_bars - 1] >= longest_metre(sources, old_bars - 1))
                     && sources
                         .iter()
                         .all(|source| source.old[old_bars - 1].right_barline != Barline::RepeatEnd)
@@ -788,6 +808,13 @@ fn bar_lengths(sources: &[Source], count: usize) -> Vec<Beats> {
         .collect()
 }
 
+/// Whether the old bar `bar` is in free time on some staff.
+fn is_free(sources: &[Source], bar: usize) -> bool {
+    sources
+        .iter()
+        .any(|source| source.times[bar] == TimeSignature::Free)
+}
+
 /// The bar length the metres of the old bar `bar` ask for.
 fn longest_metre(sources: &[Source], bar: usize) -> Beats {
     sources
@@ -934,6 +961,8 @@ fn lay(run: &[(&Measure, &TimeSignature)], grid: &Grid) -> (Vec<Line>, u8) {
         if measure.voices.iter().all(|voice| voice.events.is_empty()) {
             line(&mut lines, spare).push(silence(bar, start, length));
         }
+        // Where the voice that goes furthest stops, and its number.
+        let mut reached: Option<(Beats, u8)> = None;
         for voice in &measure.voices {
             let whole = is_whole_rest(voice.events.iter());
             let mut at = start;
@@ -951,11 +980,20 @@ fn lay(run: &[(&Measure, &TimeSignature)], grid: &Grid) -> (Vec<Line>, u8) {
                 });
                 at += length;
             }
+            if !voice.events.is_empty() && reached.is_none_or(|(far, _)| at > far) {
+                reached = Some((at, voice.number));
+            }
         }
-        // What fills a bar out to its barline.
-        let (end, next) = (start + length, grid.starts[bar + 1]);
+        // What fills a bar out to its barline. A bar in free time lasts as long
+        // as the longest of any staff, so a staff that stops sooner has rests
+        // from there.
+        let (end, number) = match reached {
+            Some(reached) if *time == TimeSignature::Free => reached,
+            _ => (start + length, spare),
+        };
+        let next = grid.starts[bar + 1];
         if next > end {
-            line(&mut lines, spare).push(silence(bar, end, next - end));
+            line(&mut lines, number).push(silence(bar, end, next - end));
         }
     }
     (lines, spare)
@@ -1614,11 +1652,17 @@ fn assemble(
             // Stems and rests are placed by the order of the voices, which so
             // far is the one they first came up in.
             held.sort_by_key(|voice| voice.number);
-            // Numbers count on, but for bars that stay one for one.
+            // Numbers count on, but for bars that stay one for one. A first bar
+            // that was a pickup before it was free is none now, and counts as 1.
+            let first = if source.times[0] == TimeSignature::Free {
+                old[0].number.max(1)
+            } else {
+                old[0].number
+            };
             let number = if silent {
                 old[bar].number
             } else {
-                old[0].number.saturating_add(bar as u32)
+                first.saturating_add(bar as u32)
             };
             let mut measure = Measure::new(number);
             measure.id = old.get(bar).map_or_else(|| mint.id(), |old| old.id);

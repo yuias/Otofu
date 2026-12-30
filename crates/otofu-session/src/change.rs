@@ -566,8 +566,8 @@ impl Session {
     /// so that the same beats can be grouped anew. No commands where the bars
     /// already have it.
     ///
-    /// Refused where the music cannot be divided by it, and in free time, both
-    /// as what the bars have and as `time`.
+    /// Free time as `time` divides nothing, and bars that leave it are always
+    /// divided. Refused where the music cannot be divided by the metre.
     pub fn change_metre(
         &self,
         range: &BarRange,
@@ -575,15 +575,13 @@ impl Session {
     ) -> Result<BarEdit, BarRefusal> {
         let span = self.span(range).ok_or(BarRefusal::Gone)?;
         let len = self.even_len().ok_or(BarRefusal::Uneven)?;
-        if *time == TimeSignature::Free {
-            return Err(BarRefusal::FreeTime);
-        }
         // What the front ends send is read by `read_groups`; other callers
         // could name a metre that no note values make.
         let beats: usize = time.groups().iter().map(|&group| usize::from(group)).sum();
-        if time.groups().contains(&0)
-            || !(1..=64).contains(&beats)
-            || !time.beat_type().is_power_of_two()
+        if *time != TimeSignature::Free
+            && (time.groups().contains(&0)
+                || !(1..=64).contains(&beats)
+                || !time.beat_type().is_power_of_two())
         {
             return Ok(BarEdit {
                 commands: Vec::new(),

@@ -755,7 +755,6 @@ impl Editor {
                     BarRefusal::Crosses { number } => {
                         return trf(Msg::StatusBarsCrossing, &[("number", &number.to_string())]);
                     }
-                    BarRefusal::FreeTime => Msg::StatusFreeTime,
                     BarRefusal::HasNotes => Msg::StatusHasNotes,
                     BarRefusal::NoRoom { number } => {
                         return trf(Msg::StatusBarsNoRoom, &[("number", &number.to_string())]);

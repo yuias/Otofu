@@ -980,8 +980,15 @@ bars, on every staff but for the clef, the slashes and the instrument:
   the score is filled with rests. A bar can come out short before a repeat, an
   ending, a double or final barline, a change of key or instrument, or the end of
   the selected bars. Where only empty bars are divided, they keep their number. It is
-  refused, with a message and no change, for music in free time and where a
-  tuplet or a length cannot be cut at a new barline.
+  refused, with a message and no change, where a tuplet or a length cannot be
+  cut at a new barline.
+  Free Time turns the other choices off and takes the metre away: no signature
+  is printed, the barlines, notes and rests stay, the beams the metre drew
+  become written beams, and a bar is as long as its notes, an empty one as four
+  quarters. The dialog opens with it ticked in free time. Choosing a metre there
+  divides the free bars as one stretch of music, so their barlines move; a short
+  first bar is not kept as a pickup, and a staff that stops before the others in
+  a bar gets rests. Undo brings the old barlines back.
 - Pickup shows with the first bar of the score selected, and makes that bar, on
   every staff, as short as an eighth, quarter, dotted quarter, half or dotted
   half, whichever of them are shorter than the bar. The bar is then numbered 0

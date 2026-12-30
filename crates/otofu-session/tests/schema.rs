@@ -829,7 +829,6 @@ fn a_bar_refusal_crosses_as_err() {
         (BarRefusal::Gone, "Gone"),
         (BarRefusal::NoFirstEnding, "NoFirstEnding"),
         (BarRefusal::EndingNumbers, "EndingNumbers"),
-        (BarRefusal::FreeTime, "FreeTime"),
         (BarRefusal::HasNotes, "HasNotes"),
     ] {
         let json = serde_json::to_string(&Err::<BarEdit, _>(refusal)).expect("writable");

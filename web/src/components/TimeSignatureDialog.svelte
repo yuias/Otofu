@@ -26,6 +26,8 @@
   let unit = $state('4');
   /// Kept while the metre is one that no sign stands for.
   let abbreviate = $state(false);
+  /// No metre at all, which leaves the other choices unused.
+  let free = $state(false);
 
   // The engine reads the beats, so that they are read here as everywhere. Only
   // asked while open, which is after the engine has loaded.
@@ -48,16 +50,21 @@
     beats = measured.groups.join('+');
     unit = `${measured.beat_type}`;
     abbreviate = measured.symbol !== 'Numeric';
+    free = time === 'Free';
   });
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
     // Taken before closing, after which nothing is read.
     const read = groups;
-    if (!read) return;
-    const symbol = abbreviate ? sign : 'Numeric';
+    let time: TimeSignature = 'Free';
+    if (!free) {
+      if (!read) return;
+      const symbol = abbreviate ? sign : 'Numeric';
+      time = { Measured: { groups: read, beat_type: Number(unit), symbol } };
+    }
     open = false;
-    onapply({ Measured: { groups: read, beat_type: Number(unit), symbol } });
+    onapply(time);
   }
 
   // The Enter that confirms an input method's candidate would submit too.
@@ -86,12 +93,13 @@
             type="text"
             aria-label={m.new_beats()}
             autocomplete="off"
+            disabled={free}
             bind:value={beats}
             onkeydown={guardComposing}
             onfocus={(event) => event.currentTarget.select()}
           />
           <span class="over">/</span>
-          <Select.Root type="single" bind:value={unit}>
+          <Select.Root type="single" bind:value={unit} disabled={free}>
             <Select.Trigger class="select" aria-label={m.new_unit()}>
               {unit}<Icon name="down" size={16} />
             </Select.Trigger>
@@ -107,13 +115,17 @@
               </Select.Content>
             </Select.Portal>
           </Select.Root>
-          <label class="abbreviate" class:off={sign === 'Numeric'}>
+          <label class="choice" class:off={free || sign === 'Numeric'}>
             <input
               type="checkbox"
-              disabled={sign === 'Numeric'}
+              disabled={free || sign === 'Numeric'}
               bind:checked={() => abbreviate && sign !== 'Numeric', (on) => (abbreviate = on)}
             />
             {m.time_abbreviate()}
+          </label>
+          <label class="choice">
+            <input type="checkbox" bind:checked={free} />
+            {m.time_free()}
           </label>
         </div>
 
@@ -121,7 +133,7 @@
           <Dialog.Close type="button" class="button quiet">{m.time_cancel()}</Dialog.Close>
           <!-- Off while the beats cannot be read, which also keeps Enter from
                submitting. -->
-          <button type="submit" class="button primary" disabled={!groups}>
+          <button type="submit" class="button primary" disabled={!free && !groups}>
             {m.time_ok()}
             <Keys keys={['↵']} />
           </button>
@@ -152,7 +164,7 @@
     background: var(--well);
   }
 
-  .abbreviate {
+  .choice {
     display: flex;
     grid-column: 1 / -1;
     align-items: center;
@@ -160,13 +172,19 @@
     cursor: pointer;
   }
 
-  .abbreviate.off {
+  .choice.off {
     color: var(--muted);
     cursor: default;
   }
 
   .over {
     color: var(--muted);
+  }
+
+  input[type='text']:disabled,
+  .section :global(.select:disabled) {
+    opacity: 0.45;
+    cursor: default;
   }
 
   .primary:disabled {

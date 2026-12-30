@@ -176,7 +176,6 @@ pub(super) fn carry(
                     BarRefusal::Crosses { number } => {
                         (span.start..count).find(|&at| place::number(&before, at) == Some(number))
                     }
-                    BarRefusal::FreeTime => free_bar(&before, span.start),
                     _ => None,
                 };
                 refusal(&before, line, at.unwrap_or(span.start), refusal_words(why))
@@ -259,22 +258,6 @@ fn left_at_an_end(before: &Score, after: &Score, id: Id) -> bool {
     staves()
         .filter_map(|staff| staff.measures.get(at))
         .all(|measure| held.get(&measure.id) == Some(&&measure.voices))
-}
-
-/// The first bar from `from` on that is in free time on some staff.
-fn free_bar(score: &Score, from: usize) -> Option<usize> {
-    score
-        .parts
-        .iter()
-        .flat_map(|part| &part.staves)
-        .filter_map(|staff| {
-            metres(staff)
-                .iter()
-                .skip(from)
-                .position(|time| *time == TimeSignature::Free)
-        })
-        .min()
-        .map(|at| from + at)
 }
 
 /// The first bar a copy of `span` cannot go into since it is not as long, with

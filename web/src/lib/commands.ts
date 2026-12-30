@@ -478,7 +478,6 @@ export type BarRefusal =
   | 'NoFirstEnding'
   | 'EndingNumbers'
   | { Crosses: { number: number } }
-  | 'FreeTime'
   | 'HasNotes'
   | { NoRoom: { number: number } };
 

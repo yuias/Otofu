@@ -1514,6 +1514,28 @@ fn time_signature_starts_from_the_metre_in_force() {
 }
 
 #[test]
+fn time_signature_sets_free_time() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    hold_bars(&mut harness, 0, 0);
+    open(&mut harness, Action::TimeSignature);
+    harness.get_by_label(tr(Msg::TimeFree)).click();
+    harness.run();
+    harness.get_by_label(tr(Msg::TimeOk)).click();
+    harness.run();
+    assert_eq!(stated(&harness)[0], Some(TimeSignature::Free));
+
+    // It opens ticked, and OK then changes nothing.
+    let before = score_json(&harness);
+    open(&mut harness, Action::TimeSignature);
+    assert!(is_on(&harness, Role::CheckBox, tr(Msg::TimeFree)));
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    assert_eq!(score_json(&harness), before);
+}
+
+#[test]
 fn time_signature_takes_beats_in_groups() {
     let Some(fonts) = fonts() else { return };
     let mut harness = harness(Theme::Light, &fonts);

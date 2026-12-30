@@ -747,30 +747,120 @@ fn divide_refuses_a_tuplet_across_a_barline() {
 }
 
 #[test]
-fn divide_refuses_free_time() {
-    let mut second = bar(2, vec![c(value(WHOLE))]);
-    second.attributes.time = Some(TimeSignature::Free);
-    let fixture = score(vec![vec![bar(1, vec![c(value(WHOLE))]), second]]);
+fn free_time_keeps_the_bars_and_writes_the_beams_drawn() {
+    let eighths = || (0..8).map(|_| c(value(EIGHTH))).collect();
+    let fixture = score(vec![vec![bar(1, eighths()), bar(2, vec![c(value(WHOLE))])]]);
+    let mut session = open(fixture, font_or_skip!());
+    let held = written(&bars(&session, 0)[0], 1);
+
+    change(&mut session, 0, 1, TimeSignature::Free);
+
+    let measures = bars(&session, 0);
+    assert_eq!(measures.len(), 2);
+    assert_eq!(measures[0].attributes.time, Some(TimeSignature::Free));
+    assert_eq!(written(&measures[0], 1), held);
+    let beams: Vec<_> = events(&measures[0], 1)
+        .iter()
+        .map(|event| match event {
+            Event::Chord(chord) => chord.beams.clone(),
+            Event::Rest(_) => Vec::new(),
+        })
+        .collect();
+    let pair = [BeamAction::Begin, BeamAction::End].map(|beam| vec![beam]);
+    assert_eq!(beams, vec![pair; 4].concat());
+}
+
+#[test]
+fn free_time_and_back_gives_the_same_bars() {
+    let fixture = score(vec![vec![
+        bar(1, vec![c(value(HALF)), c(value(HALF))]),
+        bar(2, vec![c(value(WHOLE))]),
+    ]]);
+    let mut session = open(fixture, font_or_skip!());
+    let voices = |session: &Session| -> Vec<Vec<Voice>> {
+        bars(session, 0)
+            .iter()
+            .map(|bar| bar.voices.clone())
+            .collect()
+    };
+    let before = voices(&session);
+
+    change(&mut session, 0, 0, TimeSignature::Free);
+    change(&mut session, 0, 0, metre(4, 4));
+
+    assert_eq!(voices(&session), before);
+}
+
+#[test]
+fn divide_free_bars_as_one_stretch() {
+    let quarters = |count| (0..count).map(|_| c(value(QUARTER))).collect();
+    let mut first = bar(1, quarters(5));
+    first.attributes.time = Some(TimeSignature::Free);
+    let fixture = score(vec![vec![first, bar(2, quarters(3))]]);
     let mut session = open(fixture, font_or_skip!());
 
+    change(&mut session, 0, 0, metre(4, 4));
+
+    let measures = bars(&session, 0);
+    let held: Vec<_> = measures.iter().map(|bar| written(bar, 1)).collect();
+    let four = vec![note(value(QUARTER)); 4];
+    assert_eq!(held, [four.clone(), four]);
+}
+
+#[test]
+fn divide_takes_no_free_bar_for_a_pickup() {
+    let three = || {
+        let mut first = bar(1, (0..3).map(|_| c(value(QUARTER))).collect());
+        first.number = 0;
+        first.attributes.time = Some(TimeSignature::Free);
+        score(vec![vec![first, bar(1, vec![c(value(WHOLE))])]])
+    };
+    let lengths = |time| {
+        let mut session = open(three(), font().expect("checked below"));
+        change(&mut session, 0, 0, time);
+        bars(&session, 0)
+            .iter()
+            .map(|bar| (bar.number, written(bar, 1).len()))
+            .collect::<Vec<_>>()
+    };
+    if font().is_none() {
+        return;
+    }
+
+    // The three quarters and the whole note run on across the barlines.
+    assert_eq!(lengths(metre(2, 4)), [(1, 2), (2, 2), (3, 1), (4, 2)]);
+    // A bar of four is longer than the first, which would make that a pickup.
+    assert_eq!(lengths(metre(4, 4)), [(1, 4), (2, 2)]);
+}
+
+#[test]
+fn divide_fills_a_shorter_staff_of_a_free_bar() {
+    let halves = |count| (0..count).map(|_| c(value(HALF))).collect();
+    let mut first = [bar(1, halves(2)), bar(1, halves(1))];
+    for bar in &mut first {
+        bar.attributes.time = Some(TimeSignature::Free);
+    }
+    let [upper, lower] = first;
+    let fixture = score(vec![vec![upper], vec![lower]]);
+    let mut session = open(fixture, font_or_skip!());
+
+    change(&mut session, 0, 0, metre(4, 4));
+
     assert_eq!(
-        session.change_metre(&range(1, 1), &metre(3, 4)),
-        Err(BarRefusal::FreeTime)
+        written(&bars(&session, 1)[0], 1),
+        [note(value(HALF)), silence(value(HALF))]
     );
-    assert_eq!(
-        session.change_metre(&range(0, 1), &metre(3, 4)),
-        Err(BarRefusal::FreeTime)
-    );
-    assert_eq!(
-        session.change_metre(&range(0, 0), &TimeSignature::Free),
-        Err(BarRefusal::FreeTime)
-    );
-    // The bars before it end where it begins.
-    change(&mut session, 0, 0, metre(2, 4));
-    assert_eq!(
-        bars(&session, 0)[2].attributes.time,
-        Some(TimeSignature::Free)
-    );
+}
+
+#[test]
+fn the_bar_after_free_time_states_its_old_metre() {
+    let whole = |number| bar(number, vec![c(value(WHOLE))]);
+    let fixture = score(vec![vec![whole(1), whole(2), whole(3)]]);
+    let mut session = open(fixture, font_or_skip!());
+
+    change(&mut session, 0, 1, TimeSignature::Free);
+
+    assert_eq!(bars(&session, 0)[2].attributes.time, Some(metre(4, 4)));
 }
 
 #[test]
@@ -2051,11 +2141,35 @@ fn check(name: &str, old: &Score, new: &Score, time: &TimeSignature) {
     }
 }
 
+/// Sets the first bar of one fixture free, then divides it into 3/4.
+fn freed(name: &str, session: &mut Session) -> String {
+    let case = format!("{name} free, then 3/4");
+    let (old, before) = (session.score().clone(), json(session));
+    let mut steps = 0;
+    for time in [TimeSignature::Free, metre(3, 4)] {
+        let edit = match session.change_metre(&range(0, 0), &time) {
+            Ok(edit) => edit,
+            Err(refusal) => return format!("{case}: refused, {refusal:?}"),
+        };
+        if !edit.commands.is_empty() {
+            session.apply(edit.commands).expect(&case);
+            assert_eq!(lint(session.score()), Vec::new(), "{case}");
+            steps += 1;
+        }
+    }
+    check(name, &old, session.score(), &metre(3, 4));
+    for _ in 0..steps {
+        session.undo().expect(&case);
+    }
+    assert_eq!(json(session), before, "{case}: undo");
+    format!("{case}: divided")
+}
+
 /// Divides one fixture into each of [`METRES`], answering what came of it.
 fn divided(name: &str, fixture: Score, font: SmuflFont) -> Vec<String> {
     let mut session = open(fixture, font);
     let before = json(&session);
-    METRES
+    let mut found: Vec<String> = METRES
         .iter()
         .map(|&(groups, unit)| {
             let time = TimeSignature::grouped(groups.to_vec(), unit);
@@ -2076,7 +2190,9 @@ fn divided(name: &str, fixture: Score, font: SmuflFont) -> Vec<String> {
             assert_eq!(json(&session), before, "{case}: undo");
             format!("{case}: divided")
         })
-        .collect()
+        .collect();
+    found.push(freed(name, &mut session));
+    found
 }
 
 #[test]
@@ -2127,7 +2243,7 @@ fn every_fixture_keeps_its_starts() {
         ended(": unchanged"),
         ended(": refused")
     );
-    assert_eq!(outcomes.len(), files.len() * METRES.len());
+    assert_eq!(outcomes.len(), files.len() * (METRES.len() + 1));
     for name in PLAIN {
         assert!(
             outcomes
@@ -2136,6 +2252,8 @@ fn every_fixture_keeps_its_starts() {
                     && outcome.ends_with(": divided")),
             "{name} is never divided"
         );
+        let freed = format!("{name} free, then 3/4: divided");
+        assert!(outcomes.contains(&freed), "{freed}");
     }
 }
 

@@ -2760,9 +2760,6 @@
       case 'EndingNumbers':
         status = m.status_ending_numbers();
         break;
-      case 'FreeTime':
-        status = m.status_free_time();
-        break;
       case 'HasNotes':
         status = m.status_has_notes();
         break;

@@ -163,7 +163,6 @@ pub(super) fn refusal_words(refusal: BarRefusal) -> String {
         BarRefusal::Metre => "a bar copied is not as long as the bar it would go in",
         BarRefusal::Drums => "notes do not go from bars of drums to others, or the reverse",
         BarRefusal::Gone => "these bars cannot be reached",
-        BarRefusal::FreeTime => "the bars are in free time, which has no barlines to move",
         BarRefusal::HasNotes => "the first bar has notes, so it cannot be made shorter",
         BarRefusal::Crosses { number } => {
             return format!(

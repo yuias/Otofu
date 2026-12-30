@@ -320,15 +320,12 @@ fn rebar_divides_the_music() {
         "{}",
         said(&findings)
     );
+}
 
+#[test]
+fn rebar_divides_bars_in_free_time() {
     let free = built("part P\nbar 1 time=free\nP: C4/4\n");
-    let findings = refused(&free, "rebar 1 3/4\n");
-    assert_eq!((findings[0].code, findings[0].bar), ("refused", Some(1)));
-    assert!(
-        findings[0].message.contains("free time"),
-        "{}",
-        said(&findings)
-    );
+    edited(&free, "rebar 1 3/4\n");
 }
 
 #[test]

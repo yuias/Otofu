@@ -9,7 +9,7 @@
 
 use super::{Located, Session, mended_beams};
 use otofu_engrave::beam;
-use otofu_model::{BeamAction, Chord, Command, Event, Id, Measure, Score, Voice};
+use otofu_model::{BeamAction, Chord, Command, Event, Id, Measure, Score, TimeSignature, Voice};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What the Beams menu ticks; `None` where the item does nothing.
@@ -404,6 +404,32 @@ impl Session {
             })
             .collect();
         (!commands.is_empty()).then_some(commands)
+    }
+}
+
+/// Writes on each voice of `bar` that has no written beam those it is drawn
+/// with under `time`, so that it keeps them where nothing beams by the beat.
+pub(super) fn write_drawn_beams(bar: &mut Measure, time: &TimeSignature) {
+    for voice in &mut bar.voices {
+        if voice
+            .events
+            .iter()
+            .any(|event| !written_on(event).is_empty())
+        {
+            continue;
+        }
+        for group in beam::groups(voice, time) {
+            let members: Vec<&Event> = group.events.iter().map(|&at| &voice.events[at]).collect();
+            let parted = vec![0; members.len()];
+            let beams: Vec<_> = (0..members.len())
+                .map(|at| levels_of(&members, &parted, at))
+                .collect();
+            for (&at, beams) in group.events.iter().zip(beams) {
+                if let Event::Chord(chord) = &mut voice.events[at] {
+                    chord.beams = beams;
+                }
+            }
+        }
     }
 }
 

@@ -44,8 +44,6 @@ pub enum BarRefusal {
     EndingNumbers,
     /// Something in the bar with this number cannot be cut at a new barline.
     Crosses { number: u32 },
-    /// The music is in free time.
-    FreeTime,
     /// The bar has notes, so it cannot be made shorter.
     HasNotes,
     /// Notes would come from a bar of drums to one that is not, or the
