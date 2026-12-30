@@ -1724,6 +1724,35 @@ fn the_line_leaves_the_notes_under_it_their_clicks_and_hover() {
 }
 
 #[test]
+fn no_note_is_previewed_while_the_music_plays() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.harness.state_mut().editor.perform(Action::Enter);
+    rig.harness.step();
+    // The empty bar of the cello, under the flute's notes.
+    let at = {
+        let app = rig.app();
+        let system = &app.editor.doc().session().layout().pages[0].systems[0];
+        let staff = &system.staves[1];
+        let x = staff.measures[0].content_start + 1.0;
+        app.page.sheet().unwrap().min + vec2(x, staff.top + 2.0) * app.editor.zoom()
+    };
+    rig.harness.event(Event::PointerMoved(at));
+    rig.harness.step();
+    rig.harness.step();
+    assert!(rig.app().page.painted_preview().is_some());
+    rig.space();
+    rig.harness.step();
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.app().page.painted_preview().is_none());
+    rig.space();
+    rig.harness.step();
+    assert_eq!(rig.playing(), Some(false));
+    assert!(rig.app().page.painted_preview().is_some());
+}
+
+#[test]
 fn the_page_is_not_asked_for_again_while_the_line_moves_and_idle_frames_sleep() {
     let Some(mut rig) = rig(duet(), true) else {
         return;

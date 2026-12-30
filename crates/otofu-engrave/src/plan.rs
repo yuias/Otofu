@@ -44,6 +44,9 @@ use crate::spacing::{Clearance, Spacing, SpacingRule};
 use crate::staffpos::{self, MIDDLE_POSITION, STAFF_LINES};
 use crate::tuplet;
 
+mod lone;
+pub use lone::Lone;
+
 /// Page margins, in millimetres.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Margins {
@@ -11526,6 +11529,8 @@ fn emit_measure(
         right,
         columns: Vec::new(),
         length: Beats::default(),
+        content_start: left,
+        music_right: right,
         marks: Vec::new(),
     };
 
@@ -11661,6 +11666,8 @@ fn emit_measure(
     // is past it, so notes, rests and the marks anchored to the barline behave
     // as they would without the clef.
     let music_right = right - plan.closing_clef - plan.end_clef;
+    layout.content_start = content_start;
+    layout.music_right = music_right;
     let columns_layout = ColumnLayout {
         columns: &plan.columns,
         offsets: &offsets,

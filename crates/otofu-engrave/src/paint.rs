@@ -10,7 +10,7 @@ use otofu_drawlist::{
 };
 use otofu_font::SmuflFont;
 
-use crate::layout::{Layout, MarkKind, PageLayout, Source};
+use crate::layout::{Layout, Mark, MarkKind, PageLayout, Source};
 
 /// The family a backend should use for lyrics, titles and instructions.
 ///
@@ -83,65 +83,68 @@ fn paint_page(
 ) -> Page {
     let mut output = Page::new(page.size, page.staff_space_mm);
     for mark in Layout::page_marks(page) {
-        let source = mark.source.map(named);
-        match &mark.kind {
-            MarkKind::Glyph(glyph) => {
-                let Some(codepoint) = font.codepoint(glyph.glyph) else {
-                    continue;
-                };
-                output.push_from(
-                    source,
-                    DrawItem::Glyph(Glyph {
-                        ink: Ink::Black,
-                        font: music,
-                        codepoint,
-                        origin: glyph.position,
-                        scale: glyph.scale,
-                        rotation: glyph.rotation,
-                    }),
-                );
-            }
-            MarkKind::Line(line) => output.push_from(
-                source,
-                DrawItem::Line(Line {
-                    ink: Ink::Black,
-                    from: line.from,
-                    to: line.to,
-                    thickness: line.thickness,
-                    cap: LineCap::Butt,
-                }),
-            ),
-            MarkKind::Path(shape) => output.push_from(
-                source,
-                DrawItem::Path {
-                    ink: Ink::Black,
-                    path: shape.path.clone(),
-                    paint: match shape.stroke {
-                        Some(width) => Paint::Stroke {
-                            width,
-                            cap: LineCap::Butt,
-                        },
-                        None => Paint::Fill,
-                    },
-                },
-            ),
-            MarkKind::Text(run) => output.push_from(
-                source,
-                DrawItem::Text(Text {
-                    ink: Ink::Black,
-                    font: fonts
-                        .iter()
-                        .find(|((family, style), _)| *family == run.family && *style == run.style)
-                        .map_or(FontId(0), |(_, id)| *id),
-                    content: run.content.clone(),
-                    origin: run.position,
-                    size: run.size,
-                    align: run.align,
-                }),
-            ),
+        if let Some(draw) = painted(&mark.kind, font, music, fonts) {
+            output.push_from(mark.source.map(named), draw);
         }
     }
     output
+}
+
+/// The drawing operations of marks that stand apart from any page, with the
+/// music font as [`to_drawlist`] numbers it. Text is set in the document's own
+/// face.
+pub fn to_items(marks: &[Mark], font: &SmuflFont) -> Vec<DrawItem> {
+    marks
+        .iter()
+        .filter_map(|mark| painted(&mark.kind, font, FontId(0), &[]))
+        .collect()
+}
+
+fn painted(
+    mark: &MarkKind,
+    font: &SmuflFont,
+    music: FontId,
+    fonts: &[(TextKey, FontId)],
+) -> Option<DrawItem> {
+    Some(match mark {
+        MarkKind::Glyph(glyph) => DrawItem::Glyph(Glyph {
+            ink: Ink::Black,
+            font: music,
+            codepoint: font.codepoint(glyph.glyph)?,
+            origin: glyph.position,
+            scale: glyph.scale,
+            rotation: glyph.rotation,
+        }),
+        MarkKind::Line(line) => DrawItem::Line(Line {
+            ink: Ink::Black,
+            from: line.from,
+            to: line.to,
+            thickness: line.thickness,
+            cap: LineCap::Butt,
+        }),
+        MarkKind::Path(shape) => DrawItem::Path {
+            ink: Ink::Black,
+            path: shape.path.clone(),
+            paint: match shape.stroke {
+                Some(width) => Paint::Stroke {
+                    width,
+                    cap: LineCap::Butt,
+                },
+                None => Paint::Fill,
+            },
+        },
+        MarkKind::Text(run) => DrawItem::Text(Text {
+            ink: Ink::Black,
+            font: fonts
+                .iter()
+                .find(|((family, style), _)| *family == run.family && *style == run.style)
+                .map_or(FontId(0), |(_, id)| *id),
+            content: run.content.clone(),
+            origin: run.position,
+            size: run.size,
+            align: run.align,
+        }),
+    })
 }
 
 /// The drawing list holds a number, and only the engraver knows it is the
@@ -158,7 +161,7 @@ mod tests {
     use otofu_drawlist::{PageSize, Point, TextAlign};
 
     use super::*;
-    use crate::layout::{Mark, MarkRole, SystemLayout, TextMark};
+    use crate::layout::{MarkRole, SystemLayout, TextMark};
 
     fn text(content: &str, style: FontStyle, family: Option<&str>) -> Mark {
         MarkKind::Text(TextMark {

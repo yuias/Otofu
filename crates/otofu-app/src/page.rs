@@ -4,8 +4,9 @@ use eframe::egui::{
     self, Color32, CornerRadius, Popup, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui,
     containers::menu::SubMenu, vec2,
 };
-use otofu_drawlist::{Point, Rect as PageRect};
+use otofu_drawlist::{DrawItem, Item, Page, Point, Rect as PageRect};
 use otofu_session::{BreakKind, CaretLine};
+use std::collections::HashSet;
 
 use crate::{
     MAC,
@@ -71,6 +72,9 @@ struct Built {
 
 /// Draws the page the editor shows. The scene is built again only when it
 /// would come out different: another page, another zoom or screen density, or
+/// How much of the ink's own colour the preview of an entry keeps.
+const PREVIEW_OPACITY: f32 = 0.4;
+
 /// an edit that changed the page. Hover and selection are not part of it.
 #[derive(Default)]
 pub struct PageView {
@@ -104,6 +108,18 @@ pub struct PageView {
     painted_stop: Option<([Pos2; 2], Stroke)>,
     /// The signs of breaks as last painted.
     painted_signs: Vec<(BreakKind, Rect)>,
+    /// The last preview of an entry, ready to draw.
+    preview: Option<Preview>,
+    /// Whether the last frame painted it.
+    painted_preview: bool,
+}
+
+/// What a click would enter, rasterised once for as long as it stays the same.
+struct Preview {
+    items: Vec<DrawItem>,
+    zoom: f32,
+    pixels_per_point: f32,
+    scene: Scene,
 }
 
 /// A system shown for the playhead, and what it was shown in. The page scrolls
@@ -115,6 +131,76 @@ struct Followed {
     top: f32,
     zoom: f32,
     window: egui::Vec2,
+}
+
+/// Draws `items`, ink of the page shown, faint over it. It is no part of
+/// the page's scene, which is what a click or a highlight answers to.
+fn paint_preview(
+    kept: &mut Option<Preview>,
+    painter: &egui::Painter,
+    items: Vec<DrawItem>,
+    editor: &Editor,
+    top_left: Pos2,
+    (zoom, pixels_per_point): (f32, f32),
+) -> bool {
+    if items.is_empty() {
+        return false;
+    }
+    let held = kept.as_ref().is_some_and(|held| {
+        held.items == items
+            && held.zoom.to_bits() == zoom.to_bits()
+            && held.pixels_per_point.to_bits() == pixels_per_point.to_bits()
+    });
+    if !held {
+        let Some(shown) = editor.page() else {
+            return false;
+        };
+        let session = editor.doc().session();
+        let fonts = PageFonts {
+            music: session.music_font(),
+            text: editor.doc().text_fonts(),
+            specs: session.fonts(),
+        };
+        let page = Page {
+            size: shown.size,
+            staff_space_mm: shown.staff_space_mm,
+            items: items
+                .iter()
+                .map(|draw| Item {
+                    source: None,
+                    draw: draw.clone(),
+                })
+                .collect(),
+        };
+        *kept = Some(Preview {
+            scene: Scene::build(painter.ctx(), &page, &fonts, zoom * pixels_per_point),
+            items,
+            zoom,
+            pixels_per_point,
+        });
+    }
+    let Some(preview) = kept else {
+        return false;
+    };
+    let mut faint = painter.clone();
+    faint.multiply_opacity(PREVIEW_OPACITY);
+    preview.scene.paint(
+        &faint,
+        top_left,
+        &Highlight {
+            selected: &HashSet::new(),
+            hovered: None,
+            muted: None,
+            lifted: &HashSet::new(),
+            lift: 0.0,
+        },
+        &PageColours {
+            paper: Color32::TRANSPARENT,
+            selected: Color32::TRANSPARENT,
+            hovered: Color32::TRANSPARENT,
+        },
+    );
+    true
 }
 
 impl PageView {
@@ -155,6 +241,13 @@ impl PageView {
         self.painted_stop
     }
 
+    /// What the last frame drew faint where a click would enter it.
+    pub fn painted_preview(&self) -> Option<&[DrawItem]> {
+        self.painted_preview
+            .then(|| self.preview.as_ref().map(|held| held.items.as_slice()))
+            .flatten()
+    }
+
     /// Where the signs of breaks were painted, in screen points.
     pub fn painted_signs(&self) -> &[(BreakKind, Rect)] {
         &self.painted_signs
@@ -180,6 +273,7 @@ impl PageView {
         self.painted = None;
         self.painted_caret = None;
         self.painted_stop = None;
+        self.painted_preview = false;
         self.painted_signs.clear();
         let room = ui.available_size();
         // The web measures the content box of `main`, inside its padding, and
@@ -344,6 +438,18 @@ impl PageView {
             if self.press.is_none() {
                 editor.hover(response.hovered().then(|| here.map(to_page)).flatten());
             }
+            // Where a click would enter something: not under a menu or while a
+            // button or a finger is down, nor under the line that plays.
+            let resting = response.hover_pos().filter(|_| {
+                self.press.is_none()
+                    && !primary
+                    && !menu_open
+                    && !line.is_some_and(|line| line.playing)
+                    && !ui.ctx().any_popup_open()
+                    && !ui.ctx().text_edit_focused()
+                    && !ui.input(|input| input.any_touches())
+            });
+            let faint = resting.map_or_else(Vec::new, |at| editor.preview(to_page(at), shift, alt));
             let resizing = match self.press {
                 Some(_) => self.grabbed && editor.holds_end(),
                 None => response.hovered() && !shift && editor.over_end(),
@@ -464,6 +570,14 @@ impl PageView {
                     lift: -(editor.drag_steps() as f32) * STEP * zoom,
                 },
                 &colours,
+            );
+            self.painted_preview = paint_preview(
+                &mut self.preview,
+                painter,
+                faint,
+                editor,
+                top_left,
+                (zoom, ppp),
             );
             // A bar's own segment of the staff lines, over the black ones the
             // scene drew across the whole system: hovered, then selected on top.

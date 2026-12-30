@@ -60,6 +60,7 @@ mod lengths;
 mod lines;
 mod marks;
 pub mod parts;
+mod preview;
 mod rebar;
 mod rewrite;
 mod switches;
@@ -81,6 +82,7 @@ pub use lines::{GripEnd, LineGrip, LineKind, LineMove, LineStop};
 pub use marks::{
     MarkChange, PlaceMarks, RehearsalStyle, RepeatSign, StaffText, TempoText, TextKind,
 };
+pub use preview::Aim;
 // What a caller that addresses bars sets before it opens a session.
 pub use otofu_engrave::{HideEmptyStaves, Parts};
 pub use parts::{PartEdit, PartRefusal, PartRow, PartsDone, SwitchRow, follow_parts};
@@ -635,6 +637,9 @@ pub struct Session {
     /// The application's choice, not the document's: see
     /// [`Session::set_quarter_form`].
     preferred_form: QuarterForm,
+    /// The last preview of an entry, which a pointer moving within one place
+    /// asks for again.
+    previewed: Option<preview::Previewed>,
 }
 
 impl Session {
@@ -687,6 +692,7 @@ impl Session {
             sound_changes: 0,
             keeping: None,
             preferred_form: QuarterForm::default(),
+            previewed: None,
         }
     }
 
@@ -5286,7 +5292,7 @@ impl Session {
     /// another instrument: the program chosen for it goes in the same step.
     fn apply_replacing(
         &mut self,
-        mut commands: Vec<Command>,
+        commands: Vec<Command>,
         replaced: Option<Id>,
         pitches: Pitches,
     ) -> Result<Changed, EditError> {
@@ -5295,7 +5301,6 @@ impl Session {
         // Taken before the batch changes anything, since it may remove the only
         // quarter-tone sign the score prints.
         let form = self.quarter_form();
-        let lacked = lacking_signs(&mut self.score, form);
         // Bars removed from the start make a later instrument the part's own,
         // for which a program chosen for the one before is not.
         let cuts = commands
@@ -5312,65 +5317,11 @@ impl Session {
                 _ => None,
             })
             .collect();
-        let mut before = switches::Before::of(&self.score);
         let (taken_back, keep_sound) = match pitches {
             Pitches::Kept { taken_back } => (taken_back, true),
             Pitches::Written => (0, false),
         };
-        let rest = commands.split_off(taken_back);
-        let mut first = self.score.apply_all(commands)?;
-        if let Some(before) = &mut before
-            && taken_back > 0
-        {
-            before.taken_back(&self.score);
-        }
-        let mut inverses = match self.score.apply_all(rest) {
-            Ok(inverses) => inverses,
-            Err(refused) => {
-                self.score
-                    .apply_all(first)
-                    .expect("what was just applied is taken back");
-                return Err(refused);
-            }
-        };
-        inverses.append(&mut first);
-        // Only an edit that moves notes can do that, and a script states where
-        // its notes stand.
-        if keep_sound
-            && before
-                .as_ref()
-                .is_some_and(|before| before.brought_across(&self.score))
-        {
-            self.score
-                .apply_all(inverses)
-                .expect("what was just applied is taken back");
-            return Err(EditError::AcrossDrums);
-        }
-        if let Some(before) = before {
-            let mut mended = before.mend(&mut self.score, keep_sound);
-            mended.append(&mut inverses);
-            inverses = mended;
-        }
-        let signs = lacking_signs(&mut self.score, form)
-            .into_iter()
-            // A note left as it was stays unsigned, also where the batch has
-            // changed which form of quarter-tone sign it would get.
-            .filter(|&(note, (placement, sign))| {
-                lacked
-                    .get(&note)
-                    .is_none_or(|&(was, old)| (was, old.quarters()) != (placement, sign.quarters()))
-            })
-            .map(|(note, (_, sign))| Command::SetAccidental {
-                note,
-                accidental: Some(sign),
-            })
-            .collect();
-        let mut undone = self
-            .score
-            .apply_all(signs)
-            .expect("a sign goes on a note just read");
-        undone.append(&mut inverses);
-        let inverses = undone;
+        let inverses = carried_out(&mut self.score, commands, taken_back, keep_sound, form)?;
         let added = self.brought_about(&inverses);
         let mut aside = Aside::default();
         if parts && let Some(filter) = parts::widened(&self.options.parts, &had, &self.score) {
@@ -5775,6 +5726,76 @@ fn spell(diatonic: i32, key: &Key) -> Pitch {
 /// A percussion staff has no pitch to spell, so the answer is the position
 /// itself, written the way an unpitched note is written: a step and an
 /// octave read against a treble clef.
+/// What applying a batch does to a score, the mending of changes of instrument
+/// and the signs it leaves notes needing included. Answers what undoes it; a
+/// refused batch leaves the score as it was.
+///
+/// The preview of an entry carries its batch out on a copy with this, so that
+/// it shows what the click would leave.
+fn carried_out(
+    score: &mut Score,
+    mut commands: Vec<Command>,
+    taken_back: usize,
+    keep_sound: bool,
+    form: QuarterForm,
+) -> Result<Vec<Command>, EditError> {
+    let lacked = lacking_signs(score, form);
+    let mut before = switches::Before::of(score);
+    let rest = commands.split_off(taken_back);
+    let mut first = score.apply_all(commands)?;
+    if let Some(before) = &mut before
+        && taken_back > 0
+    {
+        before.taken_back(score);
+    }
+    let mut inverses = match score.apply_all(rest) {
+        Ok(inverses) => inverses,
+        Err(refused) => {
+            score
+                .apply_all(first)
+                .expect("what was just applied is taken back");
+            return Err(refused);
+        }
+    };
+    inverses.append(&mut first);
+    // Only an edit that moves notes can do that, and a script states where
+    // its notes stand.
+    if keep_sound
+        && before
+            .as_ref()
+            .is_some_and(|before| before.brought_across(score))
+    {
+        score
+            .apply_all(inverses)
+            .expect("what was just applied is taken back");
+        return Err(EditError::AcrossDrums);
+    }
+    if let Some(before) = before {
+        let mut mended = before.mend(score, keep_sound);
+        mended.append(&mut inverses);
+        inverses = mended;
+    }
+    let signs = lacking_signs(score, form)
+        .into_iter()
+        // A note left as it was stays unsigned, also where the batch has
+        // changed which form of quarter-tone sign it would get.
+        .filter(|&(note, (placement, sign))| {
+            lacked
+                .get(&note)
+                .is_none_or(|&(was, old)| (was, old.quarters()) != (placement, sign.quarters()))
+        })
+        .map(|(note, (_, sign))| Command::SetAccidental {
+            note,
+            accidental: Some(sign),
+        })
+        .collect();
+    let mut undone = score
+        .apply_all(signs)
+        .expect("a sign goes on a note just read");
+    undone.append(&mut inverses);
+    Ok(undone)
+}
+
 fn placement_for(force: &InForce, position: i32) -> NotePlacement {
     if force.clef.shape == ClefShape::Percussion {
         let diatonic = position + Clef::TREBLE.bottom_line_position();

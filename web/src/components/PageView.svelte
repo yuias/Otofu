@@ -8,9 +8,13 @@
     musicPieces,
     pathData,
     SMUFL_EM,
+    type DrawItem,
     type FontSpec,
+    type Item,
     type Page,
+    type Rest,
   } from '../lib/drawlist';
+  import { untrack } from 'svelte';
 
   let {
     page,
@@ -32,6 +36,8 @@
     onpick,
     onsweep,
     onhover,
+    preview = [],
+    onrest,
     onopen,
     oncontext,
     ongrab,
@@ -76,6 +82,12 @@
     onpick?: (x: number, y: number, additive: boolean, alternate: boolean) => void;
     onsweep?: (box: Box, additive: boolean) => void;
     onhover?: (x: number, y: number) => void;
+    /// What a click would enter where the mouse rests, drawn faint.
+    preview?: DrawItem[];
+    /// Where a mouse or pen rests over the page with no button down, and the
+    /// modifiers held, told again when a scroll or a zoom moves the page under
+    /// it; null once it rests nowhere.
+    onrest?: (rest: Rest | null) => void;
     /// A double-click, which is what opens a piece of text for typing.
     onopen?: (x: number, y: number) => void;
     /// A right-click, fired before the context menu's own items are worked
@@ -156,7 +168,43 @@
     };
   }
 
+  // Where on the screen a mouse rests over the page, and what was held then.
+  let resting: { clientX: number; clientY: number; shift: boolean; alt: boolean } | null = null;
+
+  function rest(event: PointerEvent) {
+    const { clientX, clientY, shiftKey: shift, altKey: alt } = event;
+    resting =
+      event.pointerType === 'touch' || event.buttons ? null : { clientX, clientY, shift, alt };
+    tellRest();
+  }
+
+  function tellRest() {
+    if (!resting) {
+      onrest?.(null);
+      return;
+    }
+    const { shift, alt } = resting;
+    onrest?.({ ...at(resting), shift, alt });
+  }
+
+  // A modifier changes what a click would enter with the mouse where it is.
+  function modified(event: KeyboardEvent) {
+    if (!resting || (resting.shift === event.shiftKey && resting.alt === event.altKey)) return;
+    resting = { ...resting, shift: event.shiftKey, alt: event.altKey };
+    tellRest();
+  }
+
+  // Once the sheet has its new size.
+  $effect(() => {
+    void zoom;
+    void width;
+    void height;
+    untrack(tellRest);
+  });
+
   function down(event: PointerEvent) {
+    resting = null;
+    tellRest();
     if (event.button !== 0) return;
     (event.currentTarget as SVGSVGElement).setPointerCapture(event.pointerId);
     from = at(event);
@@ -175,6 +223,7 @@
 
   function moved(event: PointerEvent) {
     const point = at(event);
+    rest(event);
     if (!from) {
       onhover?.(point.x, point.y);
       return;
@@ -201,6 +250,7 @@
   // A scroll under a drag moves the page and the pointer sends nothing, so
   // what a drop would do is shown again for where the pointer still is.
   function scrolled() {
+    tellRest();
     if (!dragging) return;
     const point = at(last);
     ondrag?.(steps(point), point.x, point.y);
@@ -222,12 +272,15 @@
     box = null;
     grabbed = false;
     dragging = false;
+    rest(event);
   }
 
   // A cancel always clears the local gesture state, so a stray marquee box
   // does not linger with no more events left to close it; only a drag has
   // anything for App to unwind, since a marquee sends nothing until `up`.
   function cancelled() {
+    resting = null;
+    tellRest();
     if (dragging) onabort?.();
     from = null;
     swept = false;
@@ -237,6 +290,8 @@
   }
 
   function left() {
+    resting = null;
+    tellRest();
     if (!from) {
       onhover?.(-1, -1);
       return;
@@ -260,7 +315,11 @@
   }
 </script>
 
-<svelte:window onscrollcapture={scrolled} />
+<svelte:window
+  onscrollcapture={scrolled}
+  onkeydowncapture={modified}
+  onkeyupcapture={modified}
+/>
 
 <svg
   bind:this={svg}
@@ -280,94 +339,17 @@
 >
   <rect class="paper" width={width} height={height} />
   {#each page.items as item (item)}
-    {@const source = key(item.source)}
-    <!-- A drag never touches the engine, so the lifted notehead and
-         accidental are a transform laid over ink that is otherwise unchanged;
-         the chord's stem, ledger lines and beam keep their own source and do
-         not move with it. -->
-    {@const lift =
-      item.source !== null && dragged.has(item.source.id)
-        ? `translate(0 ${-dragSteps * 0.5})`
-        : undefined}
-    {#if 'Line' in item.draw}
-      <!-- Straight strokes are not antialiased: a staff line under one device
-           pixel wide greys out instead of staying a line. -->
-      <line
-        data-source={source}
-        class:picked={picked(source)}
-        class:under={source !== undefined && source === hovered}
-        x1={item.draw.Line.from.x}
-        y1={item.draw.Line.from.y}
-        x2={item.draw.Line.to.x}
-        y2={item.draw.Line.to.y}
-        color={colour(item.draw.Line.ink)}
-        stroke="currentColor"
-        stroke-width={item.draw.Line.thickness}
-        stroke-linecap={cap(item.draw.Line.cap)}
-        shape-rendering="crispEdges"
-        transform={lift}
-      />
-    {:else if 'Glyph' in item.draw}
-      <!-- A turn is counter-clockwise on the page, which SVG's y-down rotate
-           spells as a negative angle about the glyph's own origin. -->
-      {@const turn = item.draw.Glyph.rotation % 4
-        ? `rotate(${-90 * (item.draw.Glyph.rotation % 4)} ${item.draw.Glyph.origin.x} ${item.draw.Glyph.origin.y})`
-        : undefined}
-      <text
-        data-source={source}
-        class:picked={picked(source)}
-        class:under={source !== undefined && source === hovered}
-        x={item.draw.Glyph.origin.x}
-        y={item.draw.Glyph.origin.y}
-        color={colour(item.draw.Glyph.ink)}
-        fill="currentColor"
-        font-family={face(item.draw.Glyph.font)}
-        font-size={SMUFL_EM * item.draw.Glyph.scale}
-        transform={[lift, turn].filter(Boolean).join(' ') || undefined}
-      >{item.draw.Glyph.codepoint}</text>
-    {:else if 'Text' in item.draw}
-      {@const pieces = musicPieces(item.draw.Text.content)}
-      {@const em = item.draw.Text.size / capHeight}
-      <text
-        data-source={source}
-        class:picked={picked(source)}
-        class:under={source !== undefined && source === hovered}
-        class:muted={source !== undefined && source === muted}
-        x={item.draw.Text.origin.x}
-        y={item.draw.Text.origin.y}
-        color={colour(item.draw.Text.ink)}
-        fill="currentColor"
-        font-family={face(item.draw.Text.font)}
-        font-size={em}
-        font-style={fonts[item.draw.Text.font]?.style.italic ? 'italic' : 'normal'}
-        font-weight={fonts[item.draw.Text.font]?.style.bold ? 'bold' : 'normal'}
-        text-anchor={anchor[item.draw.Text.align]}
-        xml:space="preserve"
-        transform={lift}
-      >{#if pieces}{#each pieces as piece, at (at)}<tspan
-            dy={((pieces[at - 1]?.raise ?? 0) - piece.raise) * em}
-            font-style={piece.music ? 'normal' : undefined}
-            font-weight={piece.music ? 'normal' : undefined}>{piece.text}</tspan
-          >{/each}{:else}{item.draw.Text.content}{/if}</text>
-    {:else if 'Path' in item.draw}
-      <path
-        data-source={source}
-        class:picked={picked(source)}
-        class:under={source !== undefined && source === hovered}
-        d={pathData(item.draw.Path.path.commands)}
-        color={colour(item.draw.Path.ink)}
-        fill={item.draw.Path.paint === 'Fill' ? 'currentColor' : 'none'}
-        stroke={item.draw.Path.paint === 'Fill' ? 'none' : 'currentColor'}
-        stroke-width={item.draw.Path.paint === 'Fill'
-          ? undefined
-          : item.draw.Path.paint.Stroke.width}
-        transform={lift}
-        stroke-linecap={item.draw.Path.paint === 'Fill'
-          ? undefined
-          : cap(item.draw.Path.paint.Stroke.cap)}
-      />
-    {/if}
+    {@render ink(item)}
   {/each}
+  {#if preview.length > 0}
+    <!-- Over the page and no part of it: nothing picks it, and a screen reader
+         is not told of it. -->
+    <g class="preview" aria-hidden="true">
+      {#each preview as draw, n (n)}
+        {@render ink({ source: null, draw })}
+      {/each}
+    </g>
+  {/if}
   {#if hoveredBar}
     {@render barLines(hoveredBar, 'under')}
   {/if}
@@ -432,6 +414,96 @@
     />
   {/if}
 </svg>
+
+{#snippet ink(item: Item)}
+  {@const source = key(item.source)}
+  <!-- A drag never touches the engine, so the lifted notehead and
+       accidental are a transform laid over ink that is otherwise unchanged;
+       the chord's stem, ledger lines and beam keep their own source and do
+       not move with it. -->
+  {@const lift =
+    item.source !== null && dragged.has(item.source.id)
+      ? `translate(0 ${-dragSteps * 0.5})`
+      : undefined}
+  {#if 'Line' in item.draw}
+    <!-- Straight strokes are not antialiased: a staff line under one device
+         pixel wide greys out instead of staying a line. -->
+    <line
+      data-source={source}
+      class:picked={picked(source)}
+      class:under={source !== undefined && source === hovered}
+      x1={item.draw.Line.from.x}
+      y1={item.draw.Line.from.y}
+      x2={item.draw.Line.to.x}
+      y2={item.draw.Line.to.y}
+      color={colour(item.draw.Line.ink)}
+      stroke="currentColor"
+      stroke-width={item.draw.Line.thickness}
+      stroke-linecap={cap(item.draw.Line.cap)}
+      shape-rendering="crispEdges"
+      transform={lift}
+    />
+  {:else if 'Glyph' in item.draw}
+    <!-- A turn is counter-clockwise on the page, which SVG's y-down rotate
+         spells as a negative angle about the glyph's own origin. -->
+    {@const turn = item.draw.Glyph.rotation % 4
+      ? `rotate(${-90 * (item.draw.Glyph.rotation % 4)} ${item.draw.Glyph.origin.x} ${item.draw.Glyph.origin.y})`
+      : undefined}
+    <text
+      data-source={source}
+      class:picked={picked(source)}
+      class:under={source !== undefined && source === hovered}
+      x={item.draw.Glyph.origin.x}
+      y={item.draw.Glyph.origin.y}
+      color={colour(item.draw.Glyph.ink)}
+      fill="currentColor"
+      font-family={face(item.draw.Glyph.font)}
+      font-size={SMUFL_EM * item.draw.Glyph.scale}
+      transform={[lift, turn].filter(Boolean).join(' ') || undefined}
+    >{item.draw.Glyph.codepoint}</text>
+  {:else if 'Text' in item.draw}
+    {@const pieces = musicPieces(item.draw.Text.content)}
+    {@const em = item.draw.Text.size / capHeight}
+    <text
+      data-source={source}
+      class:picked={picked(source)}
+      class:under={source !== undefined && source === hovered}
+      class:muted={source !== undefined && source === muted}
+      x={item.draw.Text.origin.x}
+      y={item.draw.Text.origin.y}
+      color={colour(item.draw.Text.ink)}
+      fill="currentColor"
+      font-family={face(item.draw.Text.font)}
+      font-size={em}
+      font-style={fonts[item.draw.Text.font]?.style.italic ? 'italic' : 'normal'}
+      font-weight={fonts[item.draw.Text.font]?.style.bold ? 'bold' : 'normal'}
+      text-anchor={anchor[item.draw.Text.align]}
+      xml:space="preserve"
+      transform={lift}
+    >{#if pieces}{#each pieces as piece, at (at)}<tspan
+          dy={((pieces[at - 1]?.raise ?? 0) - piece.raise) * em}
+          font-style={piece.music ? 'normal' : undefined}
+          font-weight={piece.music ? 'normal' : undefined}>{piece.text}</tspan
+        >{/each}{:else}{item.draw.Text.content}{/if}</text>
+  {:else if 'Path' in item.draw}
+    <path
+      data-source={source}
+      class:picked={picked(source)}
+      class:under={source !== undefined && source === hovered}
+      d={pathData(item.draw.Path.path.commands)}
+      color={colour(item.draw.Path.ink)}
+      fill={item.draw.Path.paint === 'Fill' ? 'currentColor' : 'none'}
+      stroke={item.draw.Path.paint === 'Fill' ? 'none' : 'currentColor'}
+      stroke-width={item.draw.Path.paint === 'Fill'
+        ? undefined
+        : item.draw.Path.paint.Stroke.width}
+      transform={lift}
+      stroke-linecap={item.draw.Path.paint === 'Fill'
+        ? undefined
+        : cap(item.draw.Path.paint.Stroke.cap)}
+    />
+  {/if}
+{/snippet}
 
 {#snippet barLines(bar: BarBox, kind: string)}
   {#each [0, 1, 2, 3, 4] as line (line)}
@@ -498,9 +570,21 @@
     color: oklch(0.56 0.12 190);
   }
 
+  .preview {
+    opacity: 0.4;
+    pointer-events: none;
+  }
+
+  /* Under a menu or a dialog, or while a field is typed in, a click does not
+     enter anything. */
+  :global(body:has([role='dialog'], [role='alertdialog'], [role='menu'], input[type='text']:focus, input:not([type]):focus, textarea:focus)) .preview {
+    display: none;
+  }
+
   /* The signs are for the editor, not for the sheet. */
   @media print {
-    .signs {
+    .signs,
+    .preview {
       display: none;
     }
   }

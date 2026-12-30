@@ -66,11 +66,11 @@ pub use layout::{
     Attached, Layout, Mark, MarkKind, MarkRole, Marks, MeasureLayout, PageLayout, PathMark, Source,
     StaffLayout, SystemLayout,
 };
-pub use paint::to_drawlist;
+pub use paint::{to_drawlist, to_items};
 pub use place::{Spot, spot};
 pub use plan::{
     BrokenWordHyphen, CueStyle, EndingStyle, EngraveOptions, FloorSource, GapFloors, GraceStyle,
-    HeadingStyle, HideEmptyStaves, LeftOpenEnding, LineStyle, LyricStyle, Margins,
+    HeadingStyle, HideEmptyStaves, LeftOpenEnding, LineStyle, Lone, LyricStyle, Margins,
     MeasureNumberStyle, MeasureNumbers, MeasureReport, MeasureWidthMode, Overflow, PageStyle,
     PartNameStyle, PartNames, Parts, RestStyle, SpacingReport, StaffStyle, StepReport,
     SystemBreaks, SystemReport, SystemStyle, SystemsPerPage, cap_height_to_points, engrave,

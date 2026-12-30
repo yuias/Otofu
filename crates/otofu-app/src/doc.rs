@@ -9,13 +9,13 @@ use std::{
 };
 
 use otofu_document::{Document, DocumentError, Origin, Sound};
-use otofu_drawlist::Point;
+use otofu_drawlist::{DrawItem, Point};
 use otofu_engrave::EngraveOptions;
 use otofu_font::FontLibrary;
 use otofu_model::{Command, EditError, Id, NameLanguage, QuarterForm};
 use otofu_session::{
-    Changed, Entry, EntryMode, Graced, History, KeyEntry, KeyEvent, LengthKey, LengthStep, Lengths,
-    NewDocument, PartEdit, PartRefusal, PartRow, PartsDone, Pressed, Session, View, With,
+    Aim, Changed, Entry, EntryMode, Graced, History, KeyEntry, KeyEvent, LengthKey, LengthStep,
+    Lengths, NewDocument, PartEdit, PartRefusal, PartRow, PartsDone, Pressed, Session, View, With,
 };
 
 use crate::{
@@ -388,6 +388,17 @@ impl Doc {
         rest: bool,
     ) -> Option<Entry> {
         keys.placing(&mut self.session, page, point, with, rest)
+    }
+
+    /// The ink of what a click would enter. Asking edits nothing.
+    pub fn preview(
+        &mut self,
+        keys: &KeyEntry,
+        page: usize,
+        point: Point,
+        aim: Aim,
+    ) -> Vec<DrawItem> {
+        keys.preview(&mut self.session, page, point, aim)
     }
 
     /// Shows the score or one part. Not an edit, so the unsaved flag stays as

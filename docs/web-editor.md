@@ -1032,6 +1032,24 @@ A click belongs to a staff as far as the notes that take five ledger lines, abov
 or below, and where two staves reach that far, to the nearer one. Farther out it
 enters nothing, and neither does a click on the letters of a title or a credit.
 
+A mouse or a pen resting over the page shows, faint, what a click there would
+enter: a note of the chosen value on its line or space, with its stem, its flag,
+any sign it would print and its ledger lines, a rest, or a small grace note. It
+stands on the column where the note goes, not under the pointer. With Shift it
+is the head that would join the chord or the grace note. It follows the value,
+the voice, the mode and the modifiers as they change. A note that would be
+beamed is shown with the flag it would have alone.
+
+There is no preview where a click would enter nothing, while a button is down,
+on touch, while text is typed, or under a menu or a dialog. Nor is there one
+where the page does not draw the place yet: in a bar the entry would append, or
+on another page. In insert mode the preview looks only a few bars past the one
+clicked, so it can show a note where the click then says that it cannot go, as
+when the push would leave a tuplet across a barline much later. The preview is
+drawn over the page and is no part of it: it is not printed or exported, and a
+screen reader is not told of it. The desktop app shows the same, and none while
+playing.
+
 The note takes the pitch the key signature gives its line or space. It prints a
 sign where an earlier one in the bar would make it read otherwise, and so does
 any later note whose reading the entry changes.

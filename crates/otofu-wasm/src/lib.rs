@@ -40,9 +40,9 @@ use otofu_model::{
     NoteValue, NoteheadShape, QuarterForm, TupletRatio, instrument,
 };
 use otofu_session::{
-    BarChange, BarRange, ChordMark, EntryMode, KeyEntry, KeyEvent, LengthKey, LengthStep, Lengths,
-    LineGrip, LineKind, LineStop, MarkChange, NewDocument, PartEdit, Pressed, Session, TypePlace,
-    View, With, read_ending_numbers,
+    Aim, BarChange, BarRange, ChordMark, EntryMode, KeyEntry, KeyEvent, LengthKey, LengthStep,
+    Lengths, LineGrip, LineKind, LineStop, MarkChange, NewDocument, PartEdit, Pressed, Session,
+    TypePlace, View, With, read_ending_numbers,
 };
 use serde::{
     Serialize,
@@ -1392,6 +1392,40 @@ impl Otofu {
             .as_ref()
             .map(written)
             .transpose()
+    }
+
+    /// The ink of what a click in entry mode would enter at a point, as a JSON
+    /// array of drawing items with the fonts numbered as `fonts` gives them:
+    /// empty where it would enter nothing. `gracing` and `additive`, Shift,
+    /// choose as a click does among [`Otofu::placing`], [`Otofu::chording`]
+    /// and [`Otofu::gracing`], and the rest is what those take.
+    #[allow(clippy::too_many_arguments)]
+    pub fn preview(
+        &mut self,
+        page: usize,
+        x: f32,
+        y: f32,
+        value: &str,
+        voice: Option<u8>,
+        mode: &str,
+        rest: bool,
+        gracing: bool,
+        additive: bool,
+    ) -> Result<String, JsError> {
+        let aim = Aim {
+            with: With {
+                value: read_name(value)?,
+                voice,
+                mode: read_name(mode)?,
+            },
+            rest,
+            gracing,
+            additive,
+        };
+        written(
+            self.keys
+                .preview(&mut self.session, page, Point::new(x, y), aim),
+        )
     }
 
     /// Entry mode was switched on with this selection, `page` shown. `ids` is

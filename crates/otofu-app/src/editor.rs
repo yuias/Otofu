@@ -18,11 +18,11 @@ use otofu_model::{
 };
 use otofu_playback::Moment;
 use otofu_session::{
-    Bar, BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, BreakSign, CaretLine, Changed,
-    EntryMode, GraceRefusal, Graced, HeldBars, KeyEntry, KeyEvent, Leave as TypeLeave, LengthKey,
-    LengthRefusal, LengthStep, Lengths, LineGrip, LineKind, LineStop, MarkChange, Marked, PartEdit,
-    PartRefusal, PartsDone, PlaceMarks, Pressed, Reading, RhythmRefusal, StaffText, TempoText,
-    TextKind, Toward, TypeLine, TypePlace, TypeSpot, With,
+    Aim, Bar, BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, BreakSign, CaretLine,
+    Changed, EntryMode, GraceRefusal, Graced, HeldBars, KeyEntry, KeyEvent, Leave as TypeLeave,
+    LengthKey, LengthRefusal, LengthStep, Lengths, LineGrip, LineKind, LineStop, MarkChange,
+    Marked, PartEdit, PartRefusal, PartsDone, PlaceMarks, Pressed, Reading, RhythmRefusal,
+    StaffText, TempoText, TextKind, Toward, TypeLine, TypePlace, TypeSpot, With,
 };
 
 use crate::{
@@ -1707,11 +1707,7 @@ impl Editor {
             return;
         }
         if self.entering {
-            let mode = match (self.mode, alternate) {
-                (EntryMode::Insert, false) | (EntryMode::Overwrite, true) => EntryMode::Insert,
-                _ => EntryMode::Overwrite,
-            };
-            self.place(point, mode);
+            self.place(point, self.click_mode(alternate));
             return;
         }
         let target = self
@@ -1764,6 +1760,34 @@ impl Editor {
             self.picks.push(found);
         }
         self.describe();
+    }
+
+    /// The mode one click enters in: the chosen one, or with `alternate` the
+    /// other.
+    fn click_mode(&self, alternate: bool) -> EntryMode {
+        match (self.mode, alternate) {
+            (EntryMode::Insert, false) | (EntryMode::Overwrite, true) => EntryMode::Insert,
+            _ => EntryMode::Overwrite,
+        }
+    }
+
+    /// The ink of what a click at `point` on the page shown would enter, with
+    /// `additive` and `alternate` as [`Editor::click`] takes them: none outside
+    /// entry, or while text is being typed, which a click would end first.
+    pub fn preview(&mut self, point: Point, additive: bool, alternate: bool) -> Vec<DrawItem> {
+        if !self.entering || self.typing().is_some() || self.along().is_some() {
+            return Vec::new();
+        }
+        let aim = Aim {
+            with: With {
+                mode: self.click_mode(alternate),
+                ..self.with()
+            },
+            rest: self.rests,
+            gracing: self.gracing,
+            additive,
+        };
+        self.doc.preview(&self.keys, self.index, point, aim)
     }
 
     /// A marquee over `area` on the page shown, in staff spaces. Everything

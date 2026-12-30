@@ -345,6 +345,11 @@ pub struct MeasureLayout {
     /// How long the measure is under the metre in force, which is where the
     /// last column's moment ends.
     pub length: Beats,
+    /// Where the music begins, past the clef and signatures the measure
+    /// states, and where it ends, short of a clef for the next one. A rest
+    /// standing for the whole measure is centred between them.
+    pub content_start: f32,
+    pub music_right: f32,
     pub marks: Vec<Mark>,
 }
 

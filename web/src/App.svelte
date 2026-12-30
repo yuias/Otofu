@@ -66,7 +66,15 @@
     type Enterable,
   } from './lib/shortcuts';
   import { KEYS } from './lib/keys';
-  import { key, type FontSpec, type Hit, type Page, type Source } from './lib/drawlist';
+  import {
+    key,
+    type DrawItem,
+    type FontSpec,
+    type Hit,
+    type Page,
+    type Rest,
+    type Source,
+  } from './lib/drawlist';
   import {
     after,
     fraction,
@@ -2311,6 +2319,40 @@
     status = m.describe_pick({ role, what });
   }
 
+  /// The mode one click enters in: the chosen one, or with `alternate` the
+  /// other.
+  function clickMode(alternate: boolean): EntryMode {
+    const other: EntryMode = entryMode === 'Insert' ? 'Overwrite' : 'Insert';
+    return alternate ? other : entryMode;
+  }
+
+  /// Where the mouse rests over the page, and how many edits there have been,
+  /// either of which changes what a click there would enter.
+  let resting: Rest | null = $state.raw(null);
+  let edits = $state(0);
+
+  /// The ink of what a click where the mouse rests would enter, drawn faint.
+  const preview = $derived.by((): DrawItem[] => {
+    if (!engine || !entering || !resting || along || typing) return [];
+    // The engine is asked again after anything that may have changed its
+    // answer: an edit, another page or view, and a note that starts or stops
+    // waiting to be a grace note, which the status line tells.
+    void [page, edits, status];
+    return JSON.parse(
+      engine.preview(
+        index,
+        resting.x,
+        resting.y,
+        shownValue,
+        voice ?? undefined,
+        clickMode(resting.alt),
+        rests,
+        gracing,
+        resting.shift,
+      ),
+    );
+  });
+
   /// Puts a note or rest where the click fell.
   ///
   /// Nothing is picked: in this mode the click is about where the point is
@@ -2323,8 +2365,7 @@
     // Where it lands and what putting it there takes are the engine's, not
     // this end's: entering into silence rewrites the rests around the note,
     // which is several commands and one thing the user did.
-    const other: EntryMode = entryMode === 'Insert' ? 'Overwrite' : 'Insert';
-    const used = alternate ? other : entryMode;
+    const used = clickMode(alternate);
     const going = engine.placing(index, x, y, value, voice ?? undefined, used, rests);
     if (!going) {
       status = engine.spot(index, x, y) ? m.status_refused() : m.status_nothing();
@@ -2422,6 +2463,7 @@
   }
 
   function settle(changed: Changed, select?: BarRange | null) {
+    edits += 1;
     // An edit under a drag can change which ink the grip names.
     if (endDrag?.moved) endDrag = null;
     // A re-engraving can reorder the text fonts, and a part can be renamed
@@ -4049,6 +4091,8 @@
                   onpick={clickedAt}
                   onsweep={swept}
                   onhover={hoverAt}
+                  {preview}
+                  onrest={(rest) => (resting = rest)}
                   onopen={doubleAt}
                   oncontext={contextAt}
                   {ongrab}

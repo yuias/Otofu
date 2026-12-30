@@ -53,6 +53,9 @@ export type Source = { id: number; nth: number };
 
 export type Item = { source: Source | null; draw: DrawItem };
 
+/// Where a mouse rests over a page, in its units, and the modifiers held.
+export type Rest = Point & { shift: boolean; alt: boolean };
+
 export type Page = {
   size: { width_mm: number; height_mm: number };
   staff_space_mm: number;
