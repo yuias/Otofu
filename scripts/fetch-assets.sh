@@ -55,8 +55,11 @@ fetch "$grotesk/fonts/otf/OverusedGrotesk-Roman.otf" "$fonts/OverusedGrotesk-Rom
 fetch "$grotesk/fonts/otf/OverusedGrotesk-Italic.otf" "$fonts/OverusedGrotesk-Italic.otf"
 fetch "$grotesk/LICENSE.txt"                         "$fonts/OverusedGrotesk-LICENSE.txt"
 
+# Git for Windows brings no unzip, but the tar of Windows itself reads zip files.
+windows_tar="${SYSTEMROOT:-}/System32/tar.exe"
+
 # Source Han covers the Japanese the Latin faces do not. Adobe ships nothing
-# smaller than an archive, so these steps need unzip and are skipped without it.
+# smaller than an archive, so these steps are skipped where nothing can unpack it.
 fetch_han() {
   local release="$1" archive_name="$2" otf="$3" licence="$4"
   local dest="$fonts/$(basename "$otf")"
@@ -64,17 +67,26 @@ fetch_han() {
     echo "skip  $(basename "$dest") (already present)"
     return
   fi
+  local unzip=true
   if ! command -v unzip >/dev/null 2>&1; then
-    echo "skip  $(basename "$dest") (needs unzip; Japanese text will not set)"
-    return
+    unzip=false
+    if [ ! -x "$windows_tar" ]; then
+      echo "skip  $(basename "$dest") (needs unzip; Japanese text will not set)"
+      return
+    fi
   fi
   echo "fetch $(basename "$dest")"
   local tmp
-  tmp="$(mktemp)"
-  curl -fsSL "$release/$archive_name" -o "$tmp"
-  unzip -j -o "$tmp" "$otf" -d "$fonts" >/dev/null
-  unzip -p "$tmp" "LICENSE.txt" > "$fonts/$licence"
-  rm -f "$tmp"
+  tmp="$(mktemp -d)"
+  curl -fsSL "$release/$archive_name" -o "$tmp/font.zip"
+  if $unzip; then
+    unzip -q "$tmp/font.zip" "$otf" LICENSE.txt -d "$tmp"
+  else
+    "$windows_tar" -xf "$tmp/font.zip" -C "$tmp" "$otf" LICENSE.txt
+  fi
+  mv "$tmp/LICENSE.txt" "$fonts/$licence"
+  mv "$tmp/$otf" "$dest"
+  rm -rf "$tmp"
 }
 
 han_serif="https://github.com/adobe-fonts/source-han-serif/releases/download/2.003R"
