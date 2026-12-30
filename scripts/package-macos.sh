@@ -2,8 +2,8 @@
 # Builds a release of the desktop app for Apple silicon and lays it out as
 # target/package/Otofu.app, with the command line, the fonts and all licence
 # texts inside, so that it runs with no repository around it. Beside it goes a
-# disk image of the bundle, named after the version. The bundle is signed ad hoc
-# only, and not notarised.
+# disk image of the bundle and the documentation, named after the version. The
+# bundle is signed ad hoc only, and not notarised.
 # Run ./scripts/fetch-assets.sh first.
 #
 # Works on macOS, and elsewhere with cargo-zigbuild, zig, rcodesign and xorriso
@@ -59,7 +59,7 @@ fi
 image="$root/target/package/image"
 rm -rf "$image"
 mkdir "$image"
-cp -R "$app" "$image/"
+cp -R "$app" "$root/README.md" "$root/docs" "$root/LICENSE" "$image/"
 ln -s /Applications "$image/Applications"
 if [ "$(uname -s)" = Darwin ]; then
   hdiutil create -volname Otofu -srcfolder "$image" -format UDZO "$archive"

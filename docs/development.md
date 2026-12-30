@@ -96,8 +96,8 @@ pnpm run deploy                            # wasm, Vite build, wrangler deploy
 cargo run -p otofu-app
 ```
 
-To build a standalone package with the command line, the fonts and all licence
-texts inside:
+To build a standalone package with the command line, the fonts, the documentation
+and all licence texts inside:
 
 | Platform | Command | Output in `target/package/` |
 | --- | --- | --- |
