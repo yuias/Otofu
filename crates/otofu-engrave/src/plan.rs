@@ -17986,9 +17986,10 @@ fn keep_dynamics_off_barline(
 /// The box may go left of its measure's music start (`floor`), since words
 /// that already start there still need to move, but not further than
 /// [`COLUMN_GAP`] after the barline or the signature that opens the measure.
-/// Where it cannot fit, it ends past `limit` by the remainder. A metronome that
-/// follows its words (`followed`) moves by its words' amount, measured on the
-/// joined line, so the two stay side by side.
+/// Where it cannot fit, it ends past `limit` by the remainder. A mark that
+/// follows another (`followed`: a metronome its words, an expression its
+/// dynamic) moves by that one's amount, measured on the joined line, so the two
+/// stay side by side.
 ///
 /// A remainder that still ends by `furthest`, in the page's right margin, stays
 /// there. Beyond it the box would near the paper's edge or leave the paper, so
@@ -18106,7 +18107,8 @@ const MARGIN_SHARE: f32 = 0.5;
 /// A metronome that follows its words (`followed`, from [`follow_words`]) is
 /// not tiered on its own: its words' box grows to cover it, so that the whole
 /// line clusters, ranks and clears as one, and the metronome then takes the
-/// lift of its words.
+/// lift of its words. An expression that stands beside its dynamic is paired
+/// with it the same way (see [`join_expressions`]).
 ///
 /// A line of dashes or a line bracket drawn on the row belongs to the words it
 /// extends: those words stand beyond whatever is written under the line, from
@@ -36103,6 +36105,11 @@ mod tests {
         assert!(ink.left < bar.left, "no barline runs below: ink={ink:?}");
     }
 
+    /// One bar that opens a system with `text` on its first note.
+    fn system_opens_with(text: &str) -> Score {
+        bars_of_quarters(vec![vec![vec![below(text)], vec![], vec![], vec![]]])
+    }
+
     #[test]
     fn a_wide_dynamic_at_a_system_start_stays_out_from_under_the_signatures() {
         let Some(font) = spacing_test_font() else {
@@ -36110,16 +36117,25 @@ mod tests {
             return;
         };
         let metrics = Metrics::new(&font, &otofu_font::NominalText);
-        let first =
-            |text: &str| bars_of_quarters(vec![vec![vec![below(text)], vec![], vec![], vec![]]]);
-        let (ink, _, bar) = dynamic_on_first_note(&first("sffz"), &metrics, &font, 0, 0);
+        let score = system_opens_with("sffz");
+        let (ink, _, bar) = dynamic_on_first_note(&score, &metrics, &font, 0, 0);
         let signatures = bar.content_start - PREFIX_END_GAP;
         assert!(
             (ink.left - (signatures + DYNAMIC_BARLINE_GAP)).abs() < 1e-3,
             "ink={ink:?} signatures end at {signatures}"
         );
-        // "ff" reaches back into the room after them only, and stays.
-        let (ink, head, _) = dynamic_on_first_note(&first("ff"), &metrics, &font, 0, 0);
+    }
+
+    #[test]
+    fn a_dynamic_clear_of_the_signatures_stays_on_its_head() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        // It reaches back into the room after them only.
+        let score = system_opens_with("ff");
+        let (ink, head, _) = dynamic_on_first_note(&score, &metrics, &font, 0, 0);
         assert!(
             ((ink.left + ink.right) * 0.5 - head).abs() < 0.5,
             "ink={ink:?}"
@@ -36267,31 +36283,49 @@ mod tests {
         }
     }
 
+    const LONG_EXPRESSION: &str = "dolce ma con molta espressione e calore";
+
+    fn p_with_long_expression() -> Vec<Direction> {
+        vec![
+            below("p"),
+            direction(italic(LONG_EXPRESSION), Placement::Below),
+        ]
+    }
+
     #[test]
-    fn expression_words_with_no_room_keep_their_own_line() {
+    fn expression_words_keep_their_line_before_the_next_dynamic() {
         let Some(font) = spacing_test_font() else {
             eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
             return;
         };
-        let long = "dolce ma con molta espressione e calore";
-        let pair = || vec![below("p"), direction(italic(long), Placement::Below)];
-        let stacked = |found: (Rect, f32, Rect, f32)| found.1 > found.3 + 0.5;
-        // The next note's dynamic stands in the way.
-        let next = words_and_dynamic(&font, [pair(), vec![below("f")], vec![], vec![]], long);
-        assert!(stacked(next), "{next:?}");
-        // A hairpin that opens on the note does.
-        let mut hairpin = pair();
-        hairpin.push(hairpin_start(1, Hairpin::Crescendo, Placement::Below));
+        let bar = [p_with_long_expression(), vec![below("f")], vec![], vec![]];
+        let found = words_and_dynamic(&font, bar, LONG_EXPRESSION);
+        assert!(found.1 > found.3 + 0.5, "{found:?}");
+    }
+
+    #[test]
+    fn expression_words_keep_their_line_before_a_hairpin() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let mut start = p_with_long_expression();
+        start.push(hairpin_start(1, Hairpin::Crescendo, Placement::Below));
         let stop = vec![hairpin_stop(1, Placement::Below)];
-        let wedge = words_and_dynamic(&font, [hairpin, vec![], stop, vec![]], long);
-        assert!(stacked(wedge), "{wedge:?}");
-        // And the end of the system.
+        let found = words_and_dynamic(&font, [start, vec![], stop, vec![]], LONG_EXPRESSION);
+        assert!(found.1 > found.3 + 0.5, "{found:?}");
+    }
+
+    #[test]
+    fn expression_words_keep_their_line_at_the_end_of_the_system() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
         let metrics = Metrics::new(&font, &otofu_font::NominalText);
-        let layout = engrave_bars(
-            &font,
-            vec![quarter_bar(1, [vec![], vec![], vec![], pair()])],
-        );
-        let drawn = direction_box_of(&layout, &metrics, long);
+        let last = [vec![], vec![], vec![], p_with_long_expression()];
+        let layout = engrave_bars(&font, vec![quarter_bar(1, last)]);
+        let drawn = direction_box_of(&layout, &metrics, LONG_EXPRESSION);
         let dynamic = dynamic_spans(&layout, &metrics)[0];
         assert!(
             drawn.left < dynamic.0,
@@ -36300,7 +36334,7 @@ mod tests {
     }
 
     #[test]
-    fn expression_words_on_the_other_side_or_placed_aside_stay() {
+    fn expression_words_on_the_other_side_stay() {
         let Some(font) = spacing_test_font() else {
             eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
             return;
@@ -36308,28 +36342,30 @@ mod tests {
         let above = vec![below("p"), direction(italic("dolce"), Placement::Above)];
         let found = words_and_dynamic(&font, [above, vec![], vec![], vec![]], "dolce");
         assert!(found.1 < found.3 - 4.0, "{found:?}");
-        // The source put the words well before the dynamic, or well after it.
+    }
+
+    #[test]
+    fn expression_words_the_source_placed_aside_stay() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let left = |first: Vec<Direction>| {
+            let bars = vec![
+                quarter_bar(1, [vec![], first, vec![], vec![]]),
+                quarter_bar(2, [vec![], vec![], vec![], vec![]]),
+            ];
+            direction_box_of(&engrave_bars(&font, bars), &metrics, "dolce").left
+        };
+        // Well before the dynamic, and well after it.
         for shift in [-60, 60] {
             let moved = Direction {
                 shift,
                 ..direction(italic("dolce"), Placement::Below)
             };
-            let left = |first: Vec<Direction>| {
-                let bar = [vec![], first, vec![], vec![]];
-                words_and_dynamic(&font, bar, "dolce").0.left
-            };
-            let alone = {
-                let metrics = Metrics::new(&font, &otofu_font::NominalText);
-                let layout = engrave_bars(
-                    &font,
-                    vec![
-                        quarter_bar(1, [vec![], vec![moved.clone()], vec![], vec![]]),
-                        quarter_bar(2, [vec![], vec![], vec![], vec![]]),
-                    ],
-                );
-                direction_box_of(&layout, &metrics, "dolce").left
-            };
             let beside = left(vec![below("p"), moved.clone()]);
+            let alone = left(vec![moved]);
             assert!(
                 (beside - alone).abs() < 1e-3,
                 "shift {shift}: {beside} {alone}"
@@ -36354,55 +36390,19 @@ mod tests {
         assert!(other.1 > other.3 + 0.5, "{other:?}");
     }
 
-    #[test]
-    fn a_segno_stands_outside_technique_words() {
-        let Some(font) = spacing_test_font() else {
-            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
-            return;
-        };
-        let metrics = Metrics::new(&font, &otofu_font::NominalText);
-        for sign in [DirectionKind::Segno, DirectionKind::Coda] {
-            let layout = engrave_bars(
-                &font,
-                vec![quarter_bar(
-                    1,
-                    [
-                        vec![
-                            direction(sign, Placement::Above),
-                            direction(words("pizz."), Placement::Above),
-                        ],
-                        vec![],
-                        vec![],
-                        vec![],
-                    ],
-                )],
-            );
-            let (_, marks) = first_staff_marks(&layout);
-            let sign = marks
-                .iter()
-                .filter(|mark| mark.role() == MarkRole::Direction)
-                .find(|mark| matches!(mark.kind, MarkKind::Glyph(_)))
-                .map(|mark| hit::bounds(mark, &metrics))
-                .expect("the sign is drawn");
-            let text = direction_box_of(&layout, &metrics, "pizz.");
-            assert!(sign.bottom <= text.top, "sign={sign:?} text={text:?}");
-        }
-        // The words of a jump stay outside the sign, however they are set.
-        let layout = engrave_bars(
-            &font,
-            vec![quarter_bar(
-                1,
-                [
-                    vec![
-                        direction(DirectionKind::Coda, Placement::Above),
-                        direction(words("D.S. al Coda"), Placement::Above),
-                    ],
-                    vec![],
-                    vec![],
-                    vec![],
-                ],
-            )],
-        );
+    /// The boxes of `sign` and of the upright words `text`, both written above
+    /// one note.
+    fn sign_and_words(
+        font: &otofu_font::SmuflFont,
+        sign: DirectionKind,
+        text: &str,
+    ) -> (Rect, Rect) {
+        let metrics = Metrics::new(font, &otofu_font::NominalText);
+        let both = vec![
+            direction(sign, Placement::Above),
+            direction(words(text), Placement::Above),
+        ];
+        let layout = engrave_bars(font, vec![quarter_bar(1, [both, vec![], vec![], vec![]])]);
         let (_, marks) = first_staff_marks(&layout);
         let sign = marks
             .iter()
@@ -36410,7 +36410,28 @@ mod tests {
             .find(|mark| matches!(mark.kind, MarkKind::Glyph(_)))
             .map(|mark| hit::bounds(mark, &metrics))
             .expect("the sign is drawn");
-        let text = direction_box_of(&layout, &metrics, "D.S. al Coda");
+        (sign, direction_box_of(&layout, &metrics, text))
+    }
+
+    #[test]
+    fn a_segno_or_coda_stands_outside_technique_words() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        for kind in [DirectionKind::Segno, DirectionKind::Coda] {
+            let (sign, text) = sign_and_words(&font, kind, "pizz.");
+            assert!(sign.bottom <= text.top, "sign={sign:?} text={text:?}");
+        }
+    }
+
+    #[test]
+    fn the_words_of_a_jump_stay_outside_the_sign() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let (sign, text) = sign_and_words(&font, DirectionKind::Coda, "D.S. al Coda");
         assert!(text.bottom <= sign.top, "sign={sign:?} text={text:?}");
     }
 
@@ -36451,21 +36472,35 @@ mod tests {
         [rests[0], rests[1]]
     }
 
+    /// Unlike values the two voices rest for at one onset.
+    fn unlike_rests() -> [(Duration, Duration); 2] {
+        [
+            (NoteValue::Quarter, NoteValue::Half),
+            (NoteValue::Sixteenth, NoteValue::Quarter),
+        ]
+        .map(|(upper, lower)| (Duration::new(upper), Duration::new(lower)))
+    }
+
     #[test]
     fn a_drum_staffs_lower_rest_steps_clear_of_the_upper_one() {
         let Some(font) = spacing_test_font() else {
             eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
             return;
         };
-        let value = Duration::new;
-        let pairs = [
-            (value(NoteValue::Quarter), value(NoteValue::Half)),
-            (value(NoteValue::Sixteenth), value(NoteValue::Quarter)),
-        ];
-        for (upper, lower) in pairs {
+        for (upper, lower) in unlike_rests() {
             let [high, low] = two_voice_rests(&font, Clef::PERCUSSION, upper, lower);
             assert!(low.top >= high.bottom, "{high:?} {low:?}");
-            // The upper one, and a pitched staff's both, stay where they were.
+        }
+    }
+
+    #[test]
+    fn only_the_lower_rest_of_a_drum_staff_moves() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        for (upper, lower) in unlike_rests() {
+            let [high, low] = two_voice_rests(&font, Clef::PERCUSSION, upper, lower);
             let [pitched_high, pitched_low] = two_voice_rests(&font, Clef::TREBLE, upper, lower);
             assert!((high.top - pitched_high.top).abs() < 1e-3);
             assert!(low.top - pitched_low.top > 0.5);

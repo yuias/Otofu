@@ -753,11 +753,14 @@ fn layer_two_stems(flags: &str, entry: &str) -> [Vec<StemDirection>; 2] {
 #[test]
 fn voices_a_layer_that_always_freezes_its_stems_gives_them_their_direction() {
     use StemDirection::{Automatic, Down, Up};
-    let free = vec![Automatic; 4];
     let [first, second] = layer_two_stems("<freezeLayer/><freezeLayUp/>", "");
-    assert_eq!((first, second), (free.clone(), vec![Up; 2]));
+    assert_eq!((first, second), (vec![Automatic; 4], vec![Up; 2]));
     assert_eq!(layer_two_stems("<freezeLayer/>", "")[1], [Down; 2]);
-    // The entry's own freeze comes first.
+}
+
+#[test]
+fn voices_an_entrys_own_freeze_comes_before_its_layers() {
+    use StemDirection::{Down, Up};
     let own = layer_two_stems("<freezeLayer/><freezeLayUp/>", "<freezeStem/>");
     assert_eq!(own[1], [Down, Up]);
 }
