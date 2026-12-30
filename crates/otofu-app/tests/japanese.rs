@@ -962,7 +962,6 @@ fn japanese_notices() {
     let Some(fonts) = fonts() else { return };
     let dir = Scratch::new("japanese-notices");
     let newer = dir.write("future.otofu", saved_as_version(VERSION + 1).as_bytes());
-    let older = dir.write("past.otofu", saved_as_version(VERSION - 1).as_bytes());
     // A copy left by an Otofu that did not close. Each harness below holds its
     // lock only while it lives, so every theme is offered it.
     let copies = newer.parent().unwrap().join("recovery");
@@ -980,16 +979,6 @@ fn japanese_notices() {
             &mut harness,
             &mut results,
             &format!("japanese_notice_newer_{name}"),
-        );
-
-        // Saving over a file of an older version.
-        let mut harness = harness_older(theme, &fonts, &older);
-        harness.get_by_label(tr(Msg::VersionOlderTitle));
-        settle(&mut harness);
-        snapshot(
-            &mut harness,
-            &mut results,
-            &format!("japanese_notice_older_{name}"),
         );
 
         // Closing with edits that have not been saved.
@@ -1047,10 +1036,25 @@ fn japanese_notices() {
     }
 }
 
-fn harness_older(theme: Theme, fonts: &Fonts, path: &Path) -> Harness<'static, App> {
-    let mut harness = window(theme, NOTICE, fonts, |app| app.open_path(path).unwrap());
-    perform(&mut harness, Action::Save);
-    harness
+#[test]
+#[ignore = "no format version comes before 1; remove this when VERSION is raised to 2"]
+fn japanese_notice_older() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let dir = Scratch::new("japanese-notice-older");
+    let older = dir.write("past.otofu", saved_as_version(VERSION - 1).as_bytes());
+    let mut results = SnapshotResults::new();
+    for (theme, name) in THEMES {
+        let mut harness = window(theme, NOTICE, &fonts, |app| app.open_path(&older).unwrap());
+        perform(&mut harness, Action::Save);
+        harness.get_by_label(tr(Msg::VersionOlderTitle));
+        settle(&mut harness);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_notice_older_{name}"),
+        );
+    }
 }
 
 /// Things that were said in English before the language changed are said in

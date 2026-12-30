@@ -2033,8 +2033,8 @@ pub fn numerator_groups(text: &str) -> Option<Vec<u8>> {
 
 /// The text of a `.otofu` file's bytes, for the [`Otofu`] constructor.
 ///
-/// A file saved by this build is compressed and one from an older build is
-/// plain JSON; this tells them apart so the front end does not have to.
+/// A saved file is compressed, but plain JSON opens too; this tells them apart
+/// so the front end does not have to.
 #[wasm_bindgen(js_name = documentText)]
 pub fn document_text(bytes: &[u8]) -> Result<String, JsError> {
     Document::file_text(bytes).map_err(refused)

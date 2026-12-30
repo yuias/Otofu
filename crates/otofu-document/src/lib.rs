@@ -69,41 +69,14 @@ pub use source::{apply_source_layout, source_layout_of};
 ///
 /// A file of an older version is migrated step by step when it is read, and one
 /// of a newer version is read as far as this build can.
-pub const VERSION: u32 = 27;
+pub const VERSION: u32 = 1;
 
 /// `STEPS[n - 1]` rewrites a version-`n` document into version `n + 1`'s shape.
 ///
 /// The length is tied to [`VERSION`], so a bump that forgets its step does not
 /// compile. A step works on the JSON because the shape it reads is one the
 /// current types no longer describe.
-const STEPS: [fn(&mut serde_json::Value); (VERSION - 1) as usize] = [
-    move_chord_name_offsets,
-    unchanged,
-    unchanged,
-    unchanged,
-    unchanged,
-    unchanged,
-    unchanged,
-    rehearsal_boxed_to_enclosure,
-    name_parts_by_id,
-    unchanged,
-    unchanged,
-    unchanged,
-    list_verse_baselines,
-    unchanged,
-    unchanged,
-    unchanged,
-    make_breaks_the_scores_own,
-    unchanged,
-    unchanged,
-    unchanged,
-    unchanged,
-    unchanged,
-    unchanged,
-    unchanged,
-    unchanged,
-    unchanged,
-];
+const STEPS: [fn(&mut serde_json::Value); (VERSION - 1) as usize] = [];
 
 /// Which version of the format a document was read from, against this build's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -335,7 +308,7 @@ impl Document {
     }
 
     /// The JSON text of a `.otofu` file, decompressed if [`to_file`](Self::to_file)
-    /// wrote it, as is if it is a plain JSON file from an older build.
+    /// wrote it, as is if it is plain JSON.
     pub fn file_text(bytes: &[u8]) -> Result<String, DocumentError> {
         // zstd's frame magic, 0xFD2FB528 little-endian. JSON cannot start with
         // it, so a plain file is never mistaken for a compressed one.
@@ -425,182 +398,6 @@ impl Document {
         Self::open(json).map(|opened| opened.document)
     }
 }
-
-/// The step from version 1 to 2: moves a chord name's offset from inside the
-/// chord name to its direction.
-///
-/// Documents saved before the offset became a field of every direction kept it
-/// in the chord name, and the current model would ignore it there, snapping
-/// an off-beat chord name onto its event. A direction that already has an
-/// offset of its own keeps it.
-fn move_chord_name_offsets(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(direction) => {
-            let old = direction
-                .get_mut("kind")
-                .and_then(|kind| kind.get_mut("Harmony"))
-                .and_then(serde_json::Value::as_object_mut)
-                .and_then(|harmony| harmony.remove("offset"));
-            if let Some(old) = old {
-                direction.entry("offset").or_insert(old);
-            }
-            direction.values_mut().for_each(move_chord_name_offsets);
-        }
-        serde_json::Value::Array(items) => items.iter_mut().for_each(move_chord_name_offsets),
-        _ => {}
-    }
-}
-
-/// Version 8 stored a rehearsal mark's `boxed` flag, where 9 stores the shape of
-/// its enclosure. A box was the only shape drawn, so `true` becomes a rectangle.
-fn rehearsal_boxed_to_enclosure(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(object) => {
-            if let Some(mark) = object
-                .get_mut("Rehearsal")
-                .and_then(serde_json::Value::as_object_mut)
-                && let Some(boxed) = mark.remove("boxed")
-            {
-                let shape = if boxed == serde_json::Value::Bool(false) {
-                    "None"
-                } else {
-                    "Rectangle"
-                };
-                mark.insert("enclosure".to_owned(), shape.into());
-            }
-            object.values_mut().for_each(rehearsal_boxed_to_enclosure);
-        }
-        serde_json::Value::Array(items) => items.iter_mut().for_each(rehearsal_boxed_to_enclosure),
-        _ => {}
-    }
-}
-
-/// Version 9 named the parts an engraving covers by position, 10 by id. An
-/// index past the last part is dropped.
-fn name_parts_by_id(value: &mut serde_json::Value) {
-    let ids: Vec<serde_json::Value> = value
-        .pointer("/score/parts")
-        .and_then(serde_json::Value::as_array)
-        .map(|parts| parts.iter().map(|part| part["id"].clone()).collect())
-        .unwrap_or_default();
-    if let Some(only) = value
-        .pointer_mut("/options/parts/Only")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        *only = only
-            .iter()
-            .filter_map(|index| ids.get(usize::try_from(index.as_u64()?).ok()?).cloned())
-            .collect();
-    }
-}
-
-/// Version 13 fixed the first verse's baseline and stepped the later verses
-/// from it by `verse_gap`; 14 lists a baseline per verse and steps only those
-/// past the list. A one-entry list places every verse where 13 did.
-fn list_verse_baselines(value: &mut serde_json::Value) {
-    let lyrics = |options: &mut serde_json::Value| {
-        let Some(lyrics) = options
-            .get_mut("lyrics")
-            .and_then(serde_json::Value::as_object_mut)
-        else {
-            return;
-        };
-        let list = match lyrics.remove("first_baseline") {
-            Some(depth @ serde_json::Value::Number(_)) => vec![depth],
-            _ => Vec::new(),
-        };
-        lyrics.insert("verse_baselines".to_owned(), list.into());
-    };
-    if let Some(options) = value.get_mut("options") {
-        lyrics(options);
-    }
-    if let Some(layouts) = value
-        .get_mut("part_layouts")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        layouts.iter_mut().for_each(lyrics);
-    }
-}
-
-/// Version 17 kept one break to a measure, the source's (`source_break`), which
-/// options followed (`AsSource`) or ignored (`Own`, also what no setting meant).
-/// 18 calls it `system_break` and follows it (`Written`), so where it was
-/// ignored it is taken off, with the page staff sizes that went unread too. A
-/// part's layout follows the part's own breaks (`Part`), of which there are
-/// none yet.
-fn make_breaks_the_scores_own(value: &mut serde_json::Value) {
-    use serde_json::Value;
-
-    if let Some(layouts) = value.get_mut("part_layouts").and_then(Value::as_array_mut) {
-        for layout in layouts.iter_mut().filter_map(Value::as_object_mut) {
-            let system = layout
-                .entry("system")
-                .or_insert_with(|| Value::Object(Default::default()));
-            if let Some(system) = system.as_object_mut() {
-                system.insert("breaks".to_owned(), "Part".into());
-            }
-        }
-    }
-
-    let followed = match value.pointer("/options/system/breaks") {
-        Some(breaks) if breaks == "AsSource" => true,
-        Some(breaks) if breaks == "Own" => false,
-        None => false,
-        // Not a version 17 value: left for reading to refuse.
-        Some(_) => return,
-    };
-    if let Some(breaks) = value.pointer_mut("/options/system/breaks") {
-        *breaks = "Written".into();
-    }
-
-    // The pages the source set the score on, counted as the engraver starts
-    // them: at a page break or a usable staff size on any staff.
-    let mut page_starts = std::collections::BTreeSet::new();
-    let parts = value
-        .pointer_mut("/score/parts")
-        .and_then(Value::as_array_mut);
-    for part in parts.into_iter().flatten() {
-        let staves = part.get_mut("staves").and_then(Value::as_array_mut);
-        for staff in staves.into_iter().flatten() {
-            let measures = staff.get_mut("measures").and_then(Value::as_array_mut);
-            for (index, measure) in measures.into_iter().flatten().enumerate() {
-                let Some(measure) = measure.as_object_mut() else {
-                    continue;
-                };
-                let mark = measure.remove("source_break");
-                if !followed {
-                    measure.remove("staff_size");
-                    continue;
-                }
-                let sized = measure
-                    .get("staff_size")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|size| (1000..=40000).contains(&size));
-                if index > 0 && (sized || mark.as_ref().is_some_and(|mark| mark == "Page")) {
-                    page_starts.insert(index);
-                }
-                if let Some(mark) = mark {
-                    measure.insert("system_break".to_owned(), mark);
-                }
-            }
-        }
-    }
-
-    // A `page` object made here would lack fields the reader requires.
-    if !page_starts.is_empty()
-        && let Some(page) = value
-            .pointer_mut("/options/page")
-            .and_then(Value::as_object_mut)
-    {
-        page.insert("source_pages".to_owned(), (page_starts.len() + 1).into());
-    }
-}
-
-/// A step for a purely additive change: a field, variant or marking whose
-/// absence in an older file means what it always meant. The bump still matters,
-/// because it is what makes an older build read the newer file best-effort and
-/// warn, instead of refusing it or dropping the new data on its next save.
-fn unchanged(_: &mut serde_json::Value) {}
 
 /// Deserialises a document of a newer version, leaving out what this build
 /// cannot read.

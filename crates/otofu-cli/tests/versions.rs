@@ -83,13 +83,25 @@ fn export_warns_about_a_newer_document() {
 }
 
 #[test]
+#[ignore = "no format version comes before 1; remove this when VERSION is raised to 2"]
 fn fix_warns_when_it_writes_a_migrated_document() {
     let input = scratch("older");
     let output = scratch("older-fixed");
-    let mut value: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string("../otofu-document/tests/fixtures/v1.otofu").unwrap(),
-    )
-    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_otofu"))
+        .args([
+            "save",
+            "../otofu-musicxml/tests/fixtures/single_voice.musicxml",
+        ])
+        .arg("-o")
+        .arg(&input)
+        .output()
+        .expect("the binary must run");
+    assert!(out.status.success(), "save refused the fixture");
+
+    let mut value: serde_json::Value =
+        serde_json::from_str(&Document::file_text(&std::fs::read(&input).unwrap()).unwrap())
+            .unwrap();
+    value["version"] = (VERSION - 1).into();
     // Without its id the score has something for `fix` to put right, which is
     // what makes it write the file at all.
     value["score"]["info"].as_object_mut().unwrap().remove("id");

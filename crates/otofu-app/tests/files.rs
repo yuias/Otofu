@@ -208,6 +208,7 @@ fn harness_for(fonts: &Fonts, open: impl FnOnce(&mut App)) -> Harness<'static, A
 }
 
 #[test]
+#[ignore = "no format version comes before 1; remove this when VERSION is raised to 2"]
 fn saving_an_older_document_asks_first() {
     let Some(fonts) = fonts() else { return };
     let dir = Scratch::new("older");
@@ -713,6 +714,7 @@ fn closing_on_a_changed_file_asks_both_questions() {
 }
 
 #[test]
+#[ignore = "no format version comes before 1; remove this when VERSION is raised to 2"]
 fn an_older_file_that_changed_asks_about_both() {
     let Some(fonts) = fonts() else { return };
     let dir = Scratch::new("older-changed");

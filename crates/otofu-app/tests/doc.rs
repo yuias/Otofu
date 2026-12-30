@@ -255,6 +255,7 @@ fn sounds_mark_it_unsaved_only_when_they_change_and_are_saved_with_it() {
 }
 
 #[test]
+#[ignore = "no format version comes before 1; remove this when VERSION is raised to 2"]
 fn an_older_file_asks_before_its_first_save() {
     let Some(fonts) = fonts() else { return };
     let dir = Scratch::new("older");

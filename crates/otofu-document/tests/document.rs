@@ -291,12 +291,10 @@ fn what_a_repair_did_says_where_it_did_it() {
 }
 
 #[test]
-fn a_file_written_before_a_staff_a_group_and_the_title_were_named_is_repairable() {
-    // Exactly what an older document looks like now: the three ids the
-    // engraver needs to name a staff line, a brace and the title block were
-    // added after it was written, so it carries none of them. An id is
-    // content, so the file is refused — and `fix` is the way out, which is the
-    // path this change leaves behind rather than a silent reading.
+fn a_file_with_no_ids_on_a_staff_a_group_and_the_title_is_repairable() {
+    // The engraver names a staff line, a brace and the title block by these
+    // ids. An id is content, so the file is refused rather than given new ones
+    // silently, and `fix` is the way out.
     let mut score = imported();
     score.groups.push(PartGroup {
         first: 0,
@@ -1111,10 +1109,6 @@ fn a_words_size_survives_save_and_open() {
 fn words_without_a_size_key_open_as_none() {
     let mut value: serde_json::Value =
         serde_json::from_str(&saved(with_words_size(Some(975)))).expect("what was just written");
-    assert!(
-        value["version"].as_u64() >= Some(12),
-        "the shape under test is version 12's or later"
-    );
     let words = value
         .pointer_mut("/score/parts/0/staves/0/measures/0/voices/0/events/0/Chord/directions")
         .and_then(serde_json::Value::as_array_mut)
@@ -1442,7 +1436,7 @@ fn switch_of_the_first_staff_is_every_staffs() {
 }
 
 #[test]
-fn flat_beams_open_and_older_files_are_as_they_were() {
+fn flat_beams_are_kept() {
     let mut score = imported();
     let chord = score.parts[0].staves[0].measures[0].voices[0]
         .events
@@ -1458,28 +1452,4 @@ fn flat_beams_open_and_older_files_are_as_they_were() {
         Document::from_json(&flat).expect("the document").score,
         score
     );
-
-    // A file of the version before says nothing of it.
-    let mut value: serde_json::Value = serde_json::from_str(&saved(imported())).expect("saved");
-    value["version"] = 23.into();
-    for measure in value
-        .pointer_mut("/score/parts/0/staves/0/measures")
-        .and_then(serde_json::Value::as_array_mut)
-        .expect("measures")
-    {
-        for event in measure["voices"]
-            .as_array_mut()
-            .into_iter()
-            .flatten()
-            .flat_map(|voice| voice["events"].as_array_mut())
-            .flatten()
-        {
-            if let Some(chord) = event["Chord"].as_object_mut() {
-                assert!(chord.remove("flat_beam").is_some());
-            }
-        }
-    }
-    let read = Document::open(&value.to_string()).expect("an older file");
-    assert_eq!(read.origin, otofu_document::Origin::Older { version: 23 });
-    assert_eq!(read.document.score, imported());
 }
