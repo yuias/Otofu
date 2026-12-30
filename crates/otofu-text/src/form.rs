@@ -9,7 +9,7 @@ use otofu_model::score::{SIGN_WORDS, is_dynamic_name};
 use otofu_model::{
     Accidental, Articulation, Barline, Beats, Break, BreathShape, CaesuraShape, Clef, ClefShape,
     Family, GroupSymbol, Instrument, NameLanguage, NoteValue, OrnamentKind, Pitch, QuarterForm,
-    SlideLength, Step, TimeSignature, TimeSymbol, Transpose, TupletRatio,
+    SlideLength, Step, TimeSignature, TimeSymbol, Transpose, TupletRatio, read_groups,
 };
 
 use crate::drums;
@@ -98,8 +98,7 @@ pub enum Verb {
     /// The metre from the bars on, their music divided again.
     Rebar {
         bars: Bars,
-        beats: u8,
-        unit: u8,
+        time: TimeSignature,
     },
     Transpose(Transposition),
 }
@@ -928,7 +927,7 @@ impl fmt::Display for Verb {
                     None => Ok(()),
                 }
             }
-            Self::Rebar { bars, beats, unit } => write!(out, " {bars} {beats}/{unit}"),
+            Self::Rebar { bars, time } => write!(out, " {bars} {}", metre(time)),
             Self::Transpose(said) => {
                 match said.bars {
                     Some(bars) => write!(out, " {bars}")?,
@@ -1919,12 +1918,7 @@ fn metre_of(text: &str) -> Option<TimeSignature> {
         .parse()
         .ok()
         .filter(|unit: &u8| unit.is_power_of_two())?;
-    let groups: Vec<u8> = groups
-        .split('+')
-        .map(|group| group.parse().ok().filter(|&group| group > 0))
-        .collect::<Option<_>>()?;
-    let beats: u32 = groups.iter().map(|&group| u32::from(group)).sum();
-    (beats <= 64).then(|| TimeSignature::grouped(groups, beat_type))
+    Some(TimeSignature::grouped(read_groups(groups)?, beat_type))
 }
 
 fn clef_of(text: &str) -> Option<Clef> {
@@ -2336,15 +2330,9 @@ impl Reader {
             ),
             "rebar" => (
                 match words[..] {
-                    [bars, metre] => bars_of(bars).zip(metre.split_once('/')).and_then(
-                        |(bars, (beats, unit))| {
-                            let beats = beats.parse().ok().filter(|beats| (1..=64).contains(beats));
-                            let unit = unit.parse().ok().filter(|unit: &u8| unit.is_power_of_two());
-                            beats
-                                .zip(unit)
-                                .map(|(beats, unit)| Verb::Rebar { bars, beats, unit })
-                        },
-                    ),
+                    [bars, metre] => bars_of(bars)
+                        .zip(metre_of(metre))
+                        .map(|(bars, time)| Verb::Rebar { bars, time }),
                     _ => None,
                 },
                 "rebar 5-8 3/4",

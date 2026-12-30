@@ -142,8 +142,10 @@ pub(super) fn compound_beat(time: &TimeSignature) -> Option<Beats> {
 /// where it fills the bar and has one, and otherwise the longest values that
 /// leave the beats in sight. Unlike rests they may be dotted: a compound metre
 /// is read in dotted beats, and elsewhere a dotted value stands where the value
-/// twice its undotted one could. `None` where that takes a length no written
-/// value expresses, since a note cannot be written as one.
+/// twice its undotted one could. In an additive metre what does not fill the
+/// bar is cut at each group, and each piece is spelled as in a bar of that group
+/// alone. `None` where that takes a length no written value expresses, since a
+/// note cannot be written as one.
 pub(super) fn chord_spelling(
     position: Beats,
     length: Beats,
@@ -156,6 +158,25 @@ pub(super) fn chord_spelling(
         return Some(vec![value]);
     }
     let zero = Beats::default();
+    if let [_, _, ..] = time.groups() {
+        let (mut spelled, mut start) = (Vec::new(), zero);
+        for (index, &beats) in time.groups().iter().enumerate() {
+            let end = start + Beats::new(beats.into(), time.beat_type().max(1).into());
+            let from = position.max(start);
+            // The last group takes what an overfull bar holds past it.
+            let to = if index + 1 < time.groups().len() {
+                (position + length).min(end)
+            } else {
+                position + length
+            };
+            if from < to {
+                let group = TimeSignature::new(beats, time.beat_type());
+                spelled.extend(chord_spelling(from - start, to - from, &group)?);
+            }
+            start = end;
+        }
+        return Some(spelled);
+    }
     let compound = compound_beat(time);
     let two = Beats::from_integer(2);
     // A bar of three beats has no middle to show, so two of them are one value

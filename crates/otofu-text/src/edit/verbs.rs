@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use otofu_model::{Id, Score, TimeSignature, Voice};
-use otofu_session::{BarChange, BarRefusal};
+use otofu_session::BarRefusal;
 
 use super::lost::{Lost, cut};
 use super::metre::Metred;
@@ -18,7 +18,7 @@ use super::session::{Work, refusal_words};
 use super::transpose;
 use crate::check::bar_lengths;
 use crate::finding::Finding;
-use crate::form::{BarRef, Bars, StaffRef, Verb};
+use crate::form::{BarRef, Bars, StaffRef, Verb, metre};
 use crate::place;
 
 /// A refusal of the verb on `line`, at the bar at `bar`.
@@ -165,21 +165,12 @@ pub(super) fn carry(
             cut(&before, work.score(), lost);
             metred.remade(&before, work.score());
         }
-        Verb::Rebar {
-            bars: said,
-            beats,
-            unit,
-        } => {
+        Verb::Rebar { bars: said, time } => {
             let span = bars(&before, said, line)?;
             let fail = |why: String| refusal(&before, line, span.start, why);
             let staff = work.first_staff().map_err(fail)?;
             let range = work.range(staff, staff, span.clone(), true).map_err(fail)?;
-            let change = BarChange::Time {
-                beats: *beats,
-                unit: *unit,
-                symbol: None,
-            };
-            let edit = work.session().change_bars(&range, change).map_err(|why| {
+            let edit = work.session().change_metre(&range, time).map_err(|why| {
                 // The bar at fault where the refusal tells, not the first named.
                 let at = match why {
                     BarRefusal::Crosses { number } => {
@@ -195,9 +186,10 @@ pub(super) fn carry(
             if let Some((bar, wrong)) = made_wrong(&before, work.score()) {
                 return Err(fail(format!(
                     "rebar would leave bar {} of the wrong length ({wrong}). Where the music \
-                     of bars {said} is not a whole number of {beats}/{unit} bars, take more bars \
+                     of bars {said} is not a whole number of {} bars, take more bars \
                      in, as far as the last one, which is filled out with rests",
-                    place::bar_refs(work.score())[bar]
+                    place::bar_refs(work.score())[bar],
+                    metre(time)
                 )));
             }
             metred.remade(&before, work.score());

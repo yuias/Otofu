@@ -11,8 +11,8 @@ use otofu_model::{
     Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, TimeSignature, Transpose, Voice,
 };
 use otofu_session::{
-    BarAt, BarChange, BarRange, Caret, EntryMode, Graced, KeyEntry, KeyEvent, LengthKey, Lengths,
-    LineKind, PartEdit, Pressed, Session, With,
+    BarAt, BarRange, Caret, EntryMode, Graced, KeyEntry, KeyEvent, LengthKey, Lengths, LineKind,
+    PartEdit, Pressed, Session, With,
 };
 use std::collections::BTreeMap;
 
@@ -370,14 +370,7 @@ fn sound_is_kept_by_a_new_metre() {
 
     kept(&mut session, |session| {
         let edit = session
-            .change_bars(
-                &all,
-                BarChange::Time {
-                    beats: 3,
-                    unit: 4,
-                    symbol: None,
-                },
-            )
+            .change_metre(&all, &TimeSignature::new(3, 4))
             .expect("the bars divide");
         session.apply(edit.commands).expect("the batch applies");
     });

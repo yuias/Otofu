@@ -247,7 +247,7 @@ Verbs, titles, `part` and `group` lines take no `bar` line.
 | `delete 9`, `delete 9-10` | takes bars out |
 | `copy 1-4 to 9` | writes bars 1-4 over bars 9-12 on every staff, adding bars at the end |
 | `copy 1-4 P1.1 to 9`, `copy 1-8 P1.1 to 1 P2` | one staff, over itself or another, keeping the sound |
-| `rebar 5-8 3/4` | a new metre, the music divided again; `rebar 5 3/4` goes on to the next change |
+| `rebar 5-8 3/4` | a new metre, any `time=` takes but `free`, the music divided again; `rebar 5 3/4` goes on to the next change |
 | `transpose all -M2 with-key` | the whole piece a tone down, key signatures too |
 | `transpose 5-8 P1 +M3` | notes and chord names of those bars and staves (none named: all); the key stays |
 | `title "New"`, `composer none` | sets a title line, or takes it off |

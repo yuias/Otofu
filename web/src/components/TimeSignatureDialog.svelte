@@ -1,7 +1,8 @@
 <script lang="ts">
   import { Dialog, Select } from 'bits-ui';
   import { m } from '../paraglide/messages.js';
-  import type { BarChange, TimeSignature, TimeSymbol } from '../lib/commands';
+  import type { TimeSignature, TimeSymbol } from '../lib/commands';
+  import { readGroups } from '../lib/engine';
   import { focusPage } from '../lib/focus';
   import Icon from './Icon.svelte';
   import Keys from './Keys.svelte';
@@ -14,22 +15,28 @@
     open?: boolean;
     /// The metre in force where the change begins.
     time: TimeSignature | null;
-    onapply: (change: BarChange) => void;
+    onapply: (time: TimeSignature) => void;
   } = $props();
 
   /// A beat is a note value, so no other number can be chosen.
   const UNITS = [1, 2, 4, 8, 16, 32, 64];
 
-  let beats = $state(4);
+  /// As typed: one number or groups such as `3+2`.
+  let beats = $state('4');
   let unit = $state('4');
   /// Kept while the metre is one that no sign stands for.
   let abbreviate = $state(false);
 
-  const count = $derived(
-    Number.isFinite(beats) ? Math.min(32, Math.max(1, Math.round(beats))) : 1,
-  );
+  // The engine reads the beats, so that they are read here as everywhere. Only
+  // asked while open, which is after the engine has loaded.
+  const groups = $derived.by(() => {
+    const read = open ? readGroups(beats) : undefined;
+    return read && Array.from(read);
+  });
+  // Neither sign stands for beats in groups.
+  const only = $derived(groups?.length === 1 ? groups[0] : null);
   const sign: TimeSymbol = $derived(
-    count === 4 && unit === '4' ? 'Common' : count === 2 && unit === '2' ? 'Cut' : 'Numeric',
+    only === 4 && unit === '4' ? 'Common' : only === 2 && unit === '2' ? 'Cut' : 'Numeric',
   );
 
   // Read again every time the dialog opens, so an edit cancelled once never
@@ -38,37 +45,49 @@
     if (!open || !time) return;
     // Free time has no numbers to start from.
     const measured = time === 'Free' ? { groups: [4], beat_type: 4, symbol: 'Numeric' } : time.Measured;
-    beats = measured.groups.reduce((sum, group) => sum + group, 0);
+    beats = measured.groups.join('+');
     unit = `${measured.beat_type}`;
     abbreviate = measured.symbol !== 'Numeric';
   });
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
+    // Taken before closing, after which nothing is read.
+    const read = groups;
+    if (!read) return;
+    const symbol = abbreviate ? sign : 'Numeric';
     open = false;
-    onapply({
-      Time: { beats: count, unit: Number(unit), symbol: abbreviate ? sign : 'Numeric' },
-    });
+    onapply({ Measured: { groups: read, beat_type: Number(unit), symbol } });
+  }
+
+  // The Enter that confirms an input method's candidate would submit too.
+  function guardComposing(event: KeyboardEvent) {
+    if (event.key === 'Enter' && (event.isComposing || event.keyCode === 229)) event.preventDefault();
   }
 </script>
 
 <Dialog.Root bind:open>
   <Dialog.Portal>
     <Dialog.Overlay class="scrim" />
-    <Dialog.Content class="sheet-dialog" onCloseAutoFocus={focusPage}>
-      <!-- Without `novalidate` the browser keeps a number out of range from
-           being submitted, where it is to be clamped. -->
-      <form onsubmit={submit} novalidate>
+    <!-- The Escape that gives up an input method's candidate keeps the dialog. -->
+    <Dialog.Content
+      class="sheet-dialog"
+      onCloseAutoFocus={focusPage}
+      onEscapeKeydown={(event) => {
+        if (event.isComposing) event.preventDefault();
+      }}
+    >
+      <form onsubmit={submit}>
         <Dialog.Title class="title">{m.time_title()}</Dialog.Title>
 
         <div class="section">
           <!-- Selected, so that a number typed on opening replaces it. -->
           <input
-            type="number"
-            min="1"
-            max="32"
+            type="text"
             aria-label={m.new_beats()}
+            autocomplete="off"
             bind:value={beats}
+            onkeydown={guardComposing}
             onfocus={(event) => event.currentTarget.select()}
           />
           <span class="over">/</span>
@@ -100,7 +119,9 @@
 
         <div class="actions">
           <Dialog.Close type="button" class="button quiet">{m.time_cancel()}</Dialog.Close>
-          <button type="submit" class="button primary">
+          <!-- Off while the beats cannot be read, which also keeps Enter from
+               submitting. -->
+          <button type="submit" class="button primary" disabled={!groups}>
             {m.time_ok()}
             <Keys keys={['↵']} />
           </button>
@@ -148,7 +169,12 @@
     color: var(--muted);
   }
 
-  input[type='number'] {
+  .primary:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  input[type='text'] {
     width: 100%;
     min-width: 0;
     height: 32px;

@@ -23,7 +23,7 @@ use super::{
 use otofu_model::{
     Accidental, BarStaff, BarStyle, Barline, Beats, Break, Clef, ClefShape, Command, Duration,
     EndingStop, Event, Id, Instrument, Key, Measure, MeasureAttributes, NoteValue, QuarterForm,
-    Rest, Staff, TimeSignature, TimeSymbol, Transpose, Voice, write_bar_accidentals,
+    Rest, Staff, TimeSignature, Transpose, Voice, write_bar_accidentals,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -49,14 +49,6 @@ pub enum BarChange {
     /// The key from the first selected bar, as fifths written on the top
     /// selected staff.
     Key(i8),
-    /// The metre from the first selected bar, on every staff. The music is
-    /// divided into bars of its length. Without a `symbol` a metre that is
-    /// there already keeps the one it is drawn with.
-    Time {
-        beats: u8,
-        unit: u8,
-        symbol: Option<TimeSymbol>,
-    },
     /// Makes the first bar as short as this value with its dots, on every
     /// staff, or with `None` a full bar again.
     Pickup(Option<(NoteValue, u8)>),
@@ -197,9 +189,8 @@ impl Session {
     /// percussion staves do not take, and breaks, which in a part view are
     /// that part's alone. No commands where the bars already are
     /// that way or cannot take it. A later ending with none before it
-    /// is refused, and so are a metre the music cannot be divided by, a pickup
-    /// shorter than the notes of the first bar and bars that do not fit on the
-    /// system they are to share.
+    /// is refused, and so are a pickup shorter than the notes of the first bar
+    /// and bars that do not fit on the system they are to share.
     pub fn change_bars(&self, range: &BarRange, change: BarChange) -> Result<BarEdit, BarRefusal> {
         let span = self.span(range).ok_or(BarRefusal::Gone)?;
         let len = self.even_len().ok_or(BarRefusal::Uneven)?;
@@ -415,17 +406,6 @@ impl Session {
                 self.write_key(range, &span, len, fifths, &mut commands, &mut cuts);
             }
             BarChange::Key(_) => {}
-            BarChange::Time {
-                beats,
-                unit,
-                symbol,
-            } if beats > 0 && unit.is_power_of_two() => {
-                let time = TimeSignature::new(beats, unit);
-                let mut edit = self.change_time(range, &span, len, time, symbol)?;
-                edit.commands = self.bars_with_lines(edit.commands, &HashMap::new());
-                return Ok(edit);
-            }
-            BarChange::Time { .. } => {}
             BarChange::Pickup(pickup) => {
                 if marks.takes_pickup {
                     let written = self.write_pickup(pickup)?;
@@ -578,6 +558,41 @@ impl Session {
             commands,
             select: Some(*range),
         })
+    }
+
+    /// Holds `time` over the bars of `range`, or from its one bar up to the
+    /// next change of metre, on every staff, and divides their music into bars
+    /// of its length. The metre is set as given, groups and symbol included,
+    /// so that the same beats can be grouped anew. No commands where the bars
+    /// already have it.
+    ///
+    /// Refused where the music cannot be divided by it, and in free time, both
+    /// as what the bars have and as `time`.
+    pub fn change_metre(
+        &self,
+        range: &BarRange,
+        time: &TimeSignature,
+    ) -> Result<BarEdit, BarRefusal> {
+        let span = self.span(range).ok_or(BarRefusal::Gone)?;
+        let len = self.even_len().ok_or(BarRefusal::Uneven)?;
+        if *time == TimeSignature::Free {
+            return Err(BarRefusal::FreeTime);
+        }
+        // What the front ends send is read by `read_groups`; other callers
+        // could name a metre that no note values make.
+        let beats: usize = time.groups().iter().map(|&group| usize::from(group)).sum();
+        if time.groups().contains(&0)
+            || !(1..=64).contains(&beats)
+            || !time.beat_type().is_power_of_two()
+        {
+            return Ok(BarEdit {
+                commands: Vec::new(),
+                select: Some(*range),
+            });
+        }
+        let mut edit = self.change_time(range, &span, len, time.clone())?;
+        edit.commands = self.bars_with_lines(edit.commands, &HashMap::new());
+        Ok(edit)
     }
 
     /// Gives the ending all the bars of `range` lie under `numbers`, and

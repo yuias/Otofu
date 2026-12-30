@@ -217,14 +217,7 @@ fn a_new_metre_that_joins_bars_reads_the_crossed_note_after_the_lower_staff() {
     );
     let mut session = opened(score, font);
     let commands = session
-        .change_bars(
-            &bar(0),
-            BarChange::Time {
-                beats: 4,
-                unit: 4,
-                symbol: None,
-            },
-        )
+        .change_metre(&bar(0), &TimeSignature::new(4, 4))
         .expect("a metre")
         .commands;
     apply(&mut session, commands);

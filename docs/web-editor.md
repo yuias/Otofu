@@ -969,8 +969,12 @@ bars, on every staff but for the clef, the slashes and the instrument:
 - Change Instrument… gives the bars of one part to another instrument; see
   [Changing the instrument inside a piece](#changing-the-instrument-inside-a-piece).
 - Time Signature… asks for the beats in a bar and the beat unit, starting from
-  the metre in force at the first selected bar. Abbreviate to C or ¢ draws 4/4
-  as C and 2/2 as ¢; it is off for any other metre. The metre holds over one bar
+  the metre in force at the first selected bar. The beats are one number or
+  groups such as `3+2`, 64 in all at most, and OK is off while they cannot be
+  read. Groups are printed as typed, the bars are beamed by them, and a rest or
+  a note that does not fill its bar stops at the start of each. Abbreviate to C
+  or ¢ draws 4/4 as C and 2/2 as ¢; it is off for any other metre and for beats
+  in groups. The metre holds over one bar
   or several as Clef and Key do, and the music is divided into bars of the new
   length: a note across a new barline becomes tied notes, and the last bar of
   the score is filled with rests. A bar can come out short before a repeat, an

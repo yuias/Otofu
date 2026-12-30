@@ -877,14 +877,6 @@ fn a_bar_change_crosses() {
         ),
         (BarChange::Key(-3), r#"{"Key":-3}"#),
         (
-            BarChange::Time {
-                beats: 2,
-                unit: 2,
-                symbol: Some(TimeSymbol::Cut),
-            },
-            r#"{"Time":{"beats":2,"unit":2,"symbol":"Cut"}}"#,
-        ),
-        (
             BarChange::Pickup(Some((NoteValue::Quarter, 1))),
             r#"{"Pickup":["Quarter",1]}"#,
         ),

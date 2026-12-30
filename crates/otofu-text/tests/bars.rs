@@ -228,6 +228,14 @@ fn time_changed_and_changed_back_in_one_script() {
 }
 
 #[test]
+fn rebar_takes_beats_in_groups() {
+    font_or_skip!();
+    let before = built("part P\nbar 1 time=5/8\nP: C4/8 D4/8 E4/8 F4/8 G4/8\n");
+    let after = edited(&before, "rebar 1 3+2/8\n").document;
+    assert_eq!(head(&after, 0), "bar 1 key=C time=3+2/8 line=final");
+}
+
+#[test]
 fn rebar_divides_the_music() {
     font_or_skip!();
     let before = built(

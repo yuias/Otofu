@@ -12621,14 +12621,7 @@ fn slid_and_cut() -> Vec<(&'static str, Vec<Articulation>, Vec<Articulation>)> {
     };
     let metre: Cut = |session, _| {
         let edit = session
-            .change_bars(
-                &BarRange::one(bar_at(0, 0)),
-                BarChange::Time {
-                    beats: 3,
-                    unit: 4,
-                    symbol: None,
-                },
-            )
+            .change_metre(&BarRange::one(bar_at(0, 0)), &TimeSignature::new(3, 4))
             .expect("the bar can be divided");
         session.apply(edit.commands).expect("the edit applies");
     };
@@ -12689,14 +12682,7 @@ fn slide_in_stays_on_the_first() {
 fn slide_out_comes_back_when_the_pieces_are_joined() {
     let metre = |session: &mut Session, beats| {
         let edit = session
-            .change_bars(
-                &BarRange::one(bar_at(0, 0)),
-                BarChange::Time {
-                    beats,
-                    unit: 4,
-                    symbol: None,
-                },
-            )
+            .change_metre(&BarRange::one(bar_at(0, 0)), &TimeSignature::new(beats, 4))
             .expect("the bar can be divided");
         session.apply(edit.commands).expect("the edit applies");
     };

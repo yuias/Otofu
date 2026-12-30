@@ -37,7 +37,7 @@ use otofu_engrave::layout::{MarkRole, Source};
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{
     Accidental, Articulation, Clef, Command, Ensemble, Hairpin, Id, Instrument, NameLanguage,
-    NoteValue, NoteheadShape, QuarterForm, TupletRatio, instrument,
+    NoteValue, NoteheadShape, QuarterForm, TimeSignature, TupletRatio, instrument, read_groups,
 };
 use otofu_session::{
     Aim, BarChange, BarRange, ChordMark, EntryMode, KeyEntry, KeyEvent, LengthKey, LengthStep,
@@ -431,6 +431,15 @@ impl Otofu {
         let range: BarRange = serde_json::from_str(range).map_err(refused)?;
         let change: BarChange = serde_json::from_str(change).map_err(refused)?;
         written(self.session.change_bars(&range, change))
+    }
+
+    /// Divides the music of the bars of `range` by `time`, a `TimeSignature`,
+    /// on every staff. Answers as [`Otofu::insert_bars`] does.
+    #[wasm_bindgen(js_name = changeMetre)]
+    pub fn change_metre(&self, range: &str, time: &str) -> Result<String, JsError> {
+        let range: BarRange = serde_json::from_str(range).map_err(refused)?;
+        let time: TimeSignature = serde_json::from_str(time).map_err(refused)?;
+        written(self.session.change_metre(&range, &time))
     }
 
     /// Gives the ending the bars of `range` lie under `numbers`, with the
@@ -1912,6 +1921,13 @@ pub fn placed(held: &str, new: &str) -> Result<Option<usize>, JsError> {
 #[wasm_bindgen(js_name = endingNumbers)]
 pub fn ending_numbers(text: &str) -> Option<Vec<u8>> {
     read_ending_numbers(text)
+}
+
+/// The groups of a numerator typed into the Time Signature dialog, such as
+/// `3+2`; nothing where it cannot be read.
+#[wasm_bindgen(js_name = readGroups)]
+pub fn numerator_groups(text: &str) -> Option<Vec<u8>> {
+    read_groups(text)
 }
 
 /// The text of a `.otofu` file's bytes, for the [`Otofu`] constructor.

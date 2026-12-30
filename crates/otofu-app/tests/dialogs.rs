@@ -1457,11 +1457,11 @@ fn time_signature_starts_from_the_metre_in_force() {
         harness.run();
     }
 
-    // An additive metre is shown as its sum and common time as numbers, and OK
-    // on either leaves it as it is written.
+    // An additive metre is shown in its groups and common time as numbers, and
+    // OK on either leaves it as it is written.
     let common = TimeSignature::new(4, 4).with_symbol(TimeSymbol::Common);
     for (time, want) in [
-        (TimeSignature::grouped(vec![3, 2], 8), ("5", "8")),
+        (TimeSignature::grouped(vec![3, 2], 8), ("3+2", "8")),
         (common, ("4", "4")),
     ] {
         open_with_metre(&mut harness, time.clone());
@@ -1511,6 +1511,32 @@ fn time_signature_starts_from_the_metre_in_force() {
     hold_bars(&mut harness, 0, 0);
     open(&mut harness, Action::TimeSignature);
     assert_eq!(metre_shown(&harness), ("4".to_owned(), "4".to_owned()));
+}
+
+#[test]
+fn time_signature_takes_beats_in_groups() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    open_with_metre(&mut harness, TimeSignature::grouped(vec![3, 2], 8));
+    hold_bars(&mut harness, 0, 0);
+    open(&mut harness, Action::TimeSignature);
+    assert_eq!(metre_shown(&harness).0, "3+2");
+    type_into(&mut harness, tr(Msg::NewBeats), "2+3");
+    harness.get_by_label(tr(Msg::TimeOk)).click();
+    harness.run();
+    assert_eq!(
+        stated(&harness)[0],
+        Some(TimeSignature::grouped(vec![2, 3], 8))
+    );
+
+    // While the beats cannot be read, neither OK nor Enter closes the dialog.
+    open(&mut harness, Action::TimeSignature);
+    type_into(&mut harness, tr(Msg::NewBeats), "3+");
+    let ok = harness.get_by_label(tr(Msg::TimeOk));
+    assert!(ok.accesskit_node().is_disabled());
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(harness.state().dialog_open());
 }
 
 #[test]

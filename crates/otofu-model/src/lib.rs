@@ -35,5 +35,5 @@ pub use score::{
     LyricAlign, Measure, MeasureAttributes, Note, NotePlacement, Ornament, OrnamentKind, Part,
     PartGroup, Placement, Rest, RollDirection, Score, ScoreInfo, SlideLength, Spanner, SpannerKind,
     Staff, StemDirection, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose,
-    Tremolo, TupletBracket, TupletNumber, TupletStyle, Voice,
+    Tremolo, TupletBracket, TupletNumber, TupletStyle, Voice, read_groups,
 };

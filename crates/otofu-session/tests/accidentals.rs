@@ -563,12 +563,8 @@ fn inserting_and_removing_bars_and_changing_the_metre_leave_no_sign_missing() {
         &|session| session.insert_bars(&range(0), true).unwrap().commands,
         &|session| session.remove_bars(&range(1)).unwrap().commands,
         &|session| {
-            let change = BarChange::Time {
-                beats: 2,
-                unit: 4,
-                symbol: None,
-            };
-            session.change_bars(&range(0), change).unwrap().commands
+            let time = TimeSignature::new(2, 4);
+            session.change_metre(&range(0), &time).unwrap().commands
         },
         &|session| {
             let change = BarChange::Key(1);

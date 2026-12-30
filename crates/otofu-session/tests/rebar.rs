@@ -12,7 +12,7 @@ use otofu_model::{
     TimeSignature, TimeSymbol, Transpose, TupletRatio, Voice,
 };
 use otofu_playback::{PPQ, bar_lengths, perform, played_order};
-use otofu_session::{BarAt, BarChange, BarEdit, BarRange, BarRefusal, Session, View};
+use otofu_session::{BarAt, BarEdit, BarRange, BarRefusal, Session, View};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -145,12 +145,8 @@ fn range(first: usize, last: usize) -> BarRange {
     }
 }
 
-fn metre(beats: u8, unit: u8) -> BarChange {
-    BarChange::Time {
-        beats,
-        unit,
-        symbol: None,
-    }
+fn metre(beats: u8, unit: u8) -> TimeSignature {
+    TimeSignature::new(beats, unit)
 }
 
 fn json(session: &Session) -> String {
@@ -160,10 +156,10 @@ fn json(session: &Session) -> String {
 /// Changes the metre of bars `first..=last` and checks what every change has
 /// to keep: one undo restores the score, a redo brings the change back, ids
 /// are all named ahead and every bar keeps a place in the score's rules.
-fn change(session: &mut Session, first: usize, last: usize, time: BarChange) -> BarEdit {
+fn change(session: &mut Session, first: usize, last: usize, time: TimeSignature) -> BarEdit {
     let before = json(session);
     let edit = session
-        .change_bars(&range(first, last), time)
+        .change_metre(&range(first, last), &time)
         .expect("the bars can be divided");
     if edit.commands.is_empty() {
         return edit;
@@ -739,7 +735,7 @@ fn divide_refuses_a_tuplet_across_a_barline() {
 
     // From beat 5 to beat 7, which the barline of 6/4 would cut.
     assert_eq!(
-        session.change_bars(&range(0, 0), metre(6, 4)),
+        session.change_metre(&range(0, 0), &metre(6, 4)),
         Err(BarRefusal::Crosses { number: 8 })
     );
     assert_eq!(json(&session), before);
@@ -758,11 +754,15 @@ fn divide_refuses_free_time() {
     let mut session = open(fixture, font_or_skip!());
 
     assert_eq!(
-        session.change_bars(&range(1, 1), metre(3, 4)),
+        session.change_metre(&range(1, 1), &metre(3, 4)),
         Err(BarRefusal::FreeTime)
     );
     assert_eq!(
-        session.change_bars(&range(0, 1), metre(3, 4)),
+        session.change_metre(&range(0, 1), &metre(3, 4)),
+        Err(BarRefusal::FreeTime)
+    );
+    assert_eq!(
+        session.change_metre(&range(0, 0), &TimeSignature::Free),
         Err(BarRefusal::FreeTime)
     );
     // The bars before it end where it begins.
@@ -771,6 +771,38 @@ fn divide_refuses_free_time() {
         bars(&session, 0)[2].attributes.time,
         Some(TimeSignature::Free)
     );
+}
+
+#[test]
+fn divide_ties_a_note_over_a_group_start() {
+    let fixture = score(vec![vec![bar(1, vec![c(value(WHOLE))])]]);
+    let mut session = open(fixture, font_or_skip!());
+    let five = TimeSignature::grouped(vec![3, 2], 8);
+
+    change(&mut session, 0, 0, five);
+    let bars = bars(&session, 0);
+    assert_eq!(
+        written(&bars[0], 1),
+        [note(dotted(QUARTER)), note(value(QUARTER))]
+    );
+    assert_eq!(
+        written(&bars[1], 1),
+        [note(dotted(QUARTER)), silence(value(QUARTER))]
+    );
+    assert_eq!(curves(&session).len(), 2);
+}
+
+#[test]
+fn a_metre_loses_its_groups_where_set_without_them() {
+    let eighths = (0..5).map(|_| c(value(EIGHTH))).collect();
+    let mut first = bar(1, eighths);
+    first.attributes.time = Some(TimeSignature::grouped(vec![3, 2], 8));
+    let mut session = open(score(vec![vec![first]]), font_or_skip!());
+    let voices = bars(&session, 0)[0].voices.clone();
+
+    change(&mut session, 0, 0, metre(5, 8));
+    assert_eq!(bars(&session, 0)[0].attributes.time, Some(metre(5, 8)));
+    assert_eq!(bars(&session, 0)[0].voices, voices);
 }
 
 #[test]
@@ -898,7 +930,9 @@ fn divide_selects_the_first_new_bar() {
     };
     let one = BarRange::one(lower(1));
 
-    let edit = session.change_bars(&one, metre(2, 4)).expect("plain bars");
+    let edit = session
+        .change_metre(&one, &metre(2, 4))
+        .expect("plain bars");
     assert_eq!(edit.select, Some(one));
 
     // Selected from the right, the corners stay the way round they were.
@@ -907,7 +941,9 @@ fn divide_selects_the_first_new_bar() {
         to: lower(0),
         stack: true,
     };
-    let edit = session.change_bars(&back, metre(2, 4)).expect("plain bars");
+    let edit = session
+        .change_metre(&back, &metre(2, 4))
+        .expect("plain bars");
     assert_eq!(
         edit.select,
         Some(BarRange {
@@ -1127,7 +1163,7 @@ fn divide_leaves_common_time_as_it_is_drawn() {
     // The metre in force changes nothing, on the first bar or a later one.
     for at in [0, 2] {
         let edit = session
-            .change_bars(&range(at, at), metre(4, 4))
+            .change_metre(&range(at, at), &common)
             .expect("the bars should take it");
         assert!(edit.commands.is_empty(), "{:?}", edit.commands);
     }
@@ -1135,7 +1171,7 @@ fn divide_leaves_common_time_as_it_is_drawn() {
     // And it takes off a change, back to the symbol.
     change(&mut session, 1, 1, metre(2, 4));
     assert_ne!(json(&session), before);
-    change(&mut session, 1, 1, metre(4, 4));
+    change(&mut session, 1, 1, common.clone());
     assert!(
         bars(&session, 0)[1..]
             .iter()
@@ -1148,11 +1184,7 @@ fn divide_leaves_common_time_as_it_is_drawn() {
 fn a_metre_is_drawn_as_asked_without_beaming_anew() {
     let font = font_or_skip!();
     let common = TimeSignature::new(4, 4).with_symbol(TimeSymbol::Common);
-    let drawn = |symbol| BarChange::Time {
-        beats: 4,
-        unit: 4,
-        symbol: Some(symbol),
-    };
+    let drawn = |symbol| TimeSignature::new(4, 4).with_symbol(symbol);
     let mut beamed = c(value(EIGHTH));
     chord_of(&mut beamed).beams = vec![BeamAction::Begin];
     let mut ended = c(value(EIGHTH));
@@ -1182,7 +1214,7 @@ fn divide_needs_a_unit_a_note_can_have() {
     let session = open(score(vec![vec![bar(1, vec![c(value(WHOLE))])]]), font);
     for unit in [0, 3] {
         let edit = session
-            .change_bars(&range(0, 0), metre(4, unit))
+            .change_metre(&range(0, 0), &metre(4, unit))
             .expect("nothing is asked for");
         assert!(edit.commands.is_empty());
     }
@@ -1840,7 +1872,7 @@ fn join_leaves_lengths_no_note_has() {
 }
 
 /// The metres each fixture is divided into.
-const METRES: [(u8, u8); 4] = [(3, 4), (2, 4), (6, 8), (5, 8)];
+const METRES: [(&[u8], u8); 5] = [(&[3], 4), (&[2], 4), (&[6], 8), (&[5], 8), (&[3, 2], 8)];
 
 /// Fixtures of plain music, of which at least one metre has to work, so that a
 /// refusal cannot hide a failure.
@@ -2025,10 +2057,12 @@ fn divided(name: &str, fixture: Score, font: SmuflFont) -> Vec<String> {
     let before = json(&session);
     METRES
         .iter()
-        .map(|&(beats, unit)| {
-            let case = format!("{name} {beats}/{unit}");
+        .map(|&(groups, unit)| {
+            let time = TimeSignature::grouped(groups.to_vec(), unit);
+            let beats: Vec<String> = groups.iter().map(u8::to_string).collect();
+            let case = format!("{name} {}/{unit}", beats.join("+"));
             let old = session.score().clone();
-            let edit = match session.change_bars(&range(0, 0), metre(beats, unit)) {
+            let edit = match session.change_metre(&range(0, 0), &time) {
                 Ok(edit) => edit,
                 Err(refusal) => return format!("{case}: refused, {refusal:?}"),
             };
@@ -2037,12 +2071,7 @@ fn divided(name: &str, fixture: Score, font: SmuflFont) -> Vec<String> {
             }
             session.apply(edit.commands).expect(&case);
             assert_eq!(lint(session.score()), Vec::new(), "{case}");
-            check(
-                name,
-                &old,
-                session.score(),
-                &TimeSignature::new(beats, unit),
-            );
+            check(name, &old, session.score(), &time);
             session.undo().expect(&case);
             assert_eq!(json(&session), before, "{case}: undo");
             format!("{case}: divided")

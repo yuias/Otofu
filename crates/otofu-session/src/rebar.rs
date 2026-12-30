@@ -30,7 +30,7 @@ use super::{
 };
 use otofu_model::{
     Barline, Beats, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Key, Measure,
-    MeasureAttributes, Rest, Spanner, SpannerKind, TimeSignature, TimeSymbol, Voice,
+    MeasureAttributes, Rest, Spanner, SpannerKind, TimeSignature, Voice,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
@@ -210,15 +210,13 @@ struct Divided {
 
 impl Session {
     /// Writes what makes `time` hold over the bars of `span`, or from its one
-    /// bar up to the next change of metre, and divides their music by it. It is
-    /// drawn as `symbol` says, or without one as the same metre there is.
+    /// bar up to the next change of metre, and divides their music by it.
     pub(super) fn change_time(
         &self,
         range: &BarRange,
         span: &Range<usize>,
         len: usize,
         time: TimeSignature,
-        symbol: Option<TimeSymbol>,
     ) -> Result<BarEdit, BarRefusal> {
         let a = span.start;
         let staves: Vec<(usize, usize)> = self
@@ -278,18 +276,6 @@ impl Session {
             return Err(BarRefusal::FreeTime);
         }
 
-        // The choice does not say how the beats are grouped, so a metre that is
-        // there already keeps its groups.
-        let time = sources
-            .iter()
-            .flat_map(|source| [&source.times[0], &source.entering.time])
-            .find(|held| held.beats() == time.beats() && held.beat_type() == time.beat_type())
-            .cloned()
-            .unwrap_or(time);
-        let time = match symbol {
-            Some(symbol) => time.with_symbol(symbol),
-            None => time,
-        };
         let full = time.measure_length();
         // Bars of the right length stay, and only say so.
         let kept = metres().all(|metre| metre.measure_length() == full);

@@ -255,6 +255,27 @@ impl TimeSymbol {
     }
 }
 
+/// The groups of a numerator as typed, such as `3+2` or `5`: each from 1, 64
+/// beats in all. A Japanese keyboard may leave the digits and the plus sign
+/// full-width. `None` where the text is not such a numerator.
+pub fn read_groups(text: &str) -> Option<Vec<u8>> {
+    let plain: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| match c {
+            // The full-width forms stand this far above the ASCII ones.
+            '０'..='９' | '＋' => char::from_u32(u32::from(c) - 0xfee0).unwrap_or(c),
+            _ => c,
+        })
+        .collect();
+    let groups: Vec<u8> = plain
+        .split('+')
+        .map(|group| group.parse().ok().filter(|&group| group > 0))
+        .collect::<Option<_>>()?;
+    let beats: usize = groups.iter().map(|&group| usize::from(group)).sum();
+    (beats <= 64).then_some(groups)
+}
+
 /// A metre.
 ///
 /// The numerator is kept as the groups it is written in, so `3+2/8` says what
@@ -330,8 +351,11 @@ impl TimeSignature {
     /// is written as a quarter and then a half rather than as a dotted half.
     /// That one rule produces the conventional answer for every simple metre.
     ///
-    /// Approximate in a compound metre, where a reader expects the groups the
-    /// metre states rather than the binary grid; and a length no run of values
+    /// In an additive metre no rest runs over the start of a group, and each
+    /// group is written from its own start as a bar would be.
+    ///
+    /// Approximate in a compound metre, where a reader expects its dotted beats
+    /// rather than the binary grid; and a length no run of values
     /// expresses — the remainder of a tuplet — is answered as one
     /// [`Duration::Exact`], which is what it is.
     pub fn rests(&self, from: Beats, length: Beats) -> Vec<Duration> {
@@ -352,25 +376,43 @@ impl TimeSignature {
         }
 
         let mut written = Vec::new();
-        let (mut at, mut left) = (from, length);
-        while left > Beats::from_integer(0) {
+        let (mut at, end) = (from, from + length);
+        while at < end {
+            let (start, next) = self.group_around(at);
+            let stop = next.map_or(end, |next| next.min(end));
             let fits = NoteValue::ALL.into_iter().find(|value| {
                 let span = value.whole_notes();
-                span <= left && span <= measure && (at / span).is_integer()
+                span <= stop - at && span <= measure && ((at - start) / span).is_integer()
             });
             match fits {
                 Some(value) => {
                     written.push(Duration::new(value));
                     at += value.whole_notes();
-                    left -= value.whole_notes();
                 }
                 None => {
-                    written.push(Duration::Exact(left));
+                    written.push(Duration::Exact(end - at));
                     break;
                 }
             }
         }
         written
+    }
+
+    /// Where the group of an additive metre that `at` falls in starts, and
+    /// where it ends; past the last one there is no end. A metre of one group
+    /// has the barline for its start and no end.
+    fn group_around(&self, at: Beats) -> (Beats, Option<Beats>) {
+        let mut start = Beats::default();
+        if let [_, _, ..] = self.groups() {
+            for &group in self.groups() {
+                let end = start + Beats::new(group.into(), self.beat_type().max(1).into());
+                if at < end {
+                    return (start, Some(end));
+                }
+                start = end;
+            }
+        }
+        (start, None)
     }
 
     /// The numerator, in the groups it is written as; empty where there is no
@@ -4662,6 +4704,40 @@ mod tests {
         assert!(
             four.rests(Beats::from_integer(0), Beats::from_integer(0))
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_numerator_is_read_in_its_groups() {
+        for (text, groups) in [
+            ("5", Some(vec![5])),
+            ("3+2", Some(vec![3, 2])),
+            ("３＋２", Some(vec![3, 2])),
+            ("3+", None),
+            ("0", None),
+            ("65", None),
+        ] {
+            assert_eq!(read_groups(text), groups, "{text}");
+        }
+    }
+
+    #[test]
+    fn rests_of_an_additive_metre_stop_at_each_group() {
+        let five = TimeSignature::grouped(vec![3, 2], 8);
+        let value = |value| Duration::new(value);
+        // From the second eighth: two of the first group, then the second whole.
+        assert_eq!(
+            five.rests(Beats::new(1, 8), Beats::new(1, 2)),
+            vec![
+                value(NoteValue::Eighth),
+                value(NoteValue::Eighth),
+                value(NoteValue::Quarter)
+            ]
+        );
+        // From the fourth, which starts a group.
+        assert_eq!(
+            five.rests(Beats::new(3, 8), Beats::new(1, 4)),
+            vec![value(NoteValue::Quarter)]
         );
     }
 

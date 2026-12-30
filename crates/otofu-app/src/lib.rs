@@ -1184,8 +1184,11 @@ impl eframe::App for App {
             Some(Form::TimeSignature(wanted)) => match time_signature::show(&ctx, wanted) {
                 None => false,
                 Some(time_signature::Outcome::Cancel) => true,
-                Some(time_signature::Outcome::Apply(change)) => {
-                    self.perform(&ctx, Action::Bars(change));
+                Some(time_signature::Outcome::Apply(time)) => {
+                    self.editor.change_metre(&time);
+                    if self.editor.take_redraw() {
+                        self.page.invalidate();
+                    }
                     true
                 }
             },

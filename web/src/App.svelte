@@ -2684,10 +2684,10 @@
   }
 
   /// What the Time Signature dialog sends on OK.
-  function applyTime(change: BarChange) {
+  function applyTime(time: TimeSignature) {
     // A file that finished loading behind the dialog holds other bars, or none.
-    if (JSON.stringify(heldBars?.range) !== timeAsked?.range) return;
-    changeBars(change);
+    if (!engine || entering || !timeAsked || JSON.stringify(heldBars?.range) !== timeAsked.range) return;
+    barsDone(JSON.parse(engine.changeMetre(timeAsked.range, JSON.stringify(time))));
   }
 
   /// Opens the Ending Numbers dialog for the held bars.

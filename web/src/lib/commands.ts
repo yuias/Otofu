@@ -373,8 +373,6 @@ export type BarChange =
   /// By how many sharps, flats counting negative, as the top held staff
   /// writes it.
   | { Key: number }
-  /// The music is divided into bars of this metre; `unit` is a power of two.
-  | { Time: { beats: number; unit: number; symbol: TimeSymbol } }
   /// Makes the first bar as short as this value with its dots, or with null a
   /// full bar again.
   | { Pickup: [NoteValue, number] | null }

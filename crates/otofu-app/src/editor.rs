@@ -14,7 +14,8 @@ use otofu_engrave::{
 use otofu_font::TextMetrics;
 use otofu_model::{
     Accidental, Clef, Command, Duration, EditError, Event, EventAt, Hairpin, Id, Instrument,
-    Located, NameLanguage, NoteValue, NoteheadShape, QuarterForm, Score, ScoreInfo, TupletRatio,
+    Located, NameLanguage, NoteValue, NoteheadShape, QuarterForm, Score, ScoreInfo, TimeSignature,
+    TupletRatio,
 };
 use otofu_playback::Moment;
 use otofu_session::{
@@ -1591,6 +1592,18 @@ impl Editor {
     /// Gives the ending the Ending Numbers dialog was opened on `numbers`.
     pub fn number_ending(&mut self, range: &BarRange, numbers: &[u8]) {
         let edit = self.doc.session().number_ending(range, numbers);
+        if let Some(changed) = self.apply_bars(edit) {
+            self.redraw |= self.settle(&changed);
+        }
+    }
+
+    /// Divides the music of the held bars by `time`, as the Time Signature
+    /// dialog asks.
+    pub fn change_metre(&mut self, time: &TimeSignature) {
+        let Some(range) = self.bars().map(|bars| bars.range) else {
+            return;
+        };
+        let edit = self.doc.session().change_metre(&range, time);
         if let Some(changed) = self.apply_bars(edit) {
             self.redraw |= self.settle(&changed);
         }

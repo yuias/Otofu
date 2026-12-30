@@ -9,7 +9,7 @@ use otofu_engrave::{EngraveOptions, HideEmptyStaves, Parts};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Barline, Break, Chord, Command, Duration, Event, Id, Instrument, Key, Measure, NameLanguage,
-    NoteValue, Part, Pitch, Rest, Score, Staff, Step, Voice,
+    NoteValue, Part, Pitch, Rest, Score, Staff, Step, TimeSignature, Voice,
 };
 use otofu_session::{
     BarAt, BarChange, BarMarks, BarRange, BarRefusal, BreakKind, PartEdit, Session, View,
@@ -782,16 +782,12 @@ fn dividing_bars_anew_drops_never_and_carries_the_breaks() {
         // The bar after is not divided, and keeps its own.
         (&[(7, Never)], &[(4, Never)]),
     ];
-    let metre = BarChange::Time {
-        beats: 8,
-        unit: 4,
-        symbol: None,
-    };
+    let metre = TimeSignature::new(8, 4);
     for setting in FIELDS {
         for (marks, left) in cases {
             let mut session = marked(setting, font_or_skip!(), marks);
             let chosen = range(setting.part(), 1, 6);
-            let edit = session.change_bars(&chosen, metre).expect("it divides");
+            let edit = session.change_metre(&chosen, &metre).expect("it divides");
             applied(&mut session, edit.commands);
             assert_breaks(&session, setting, BARS - 3, left);
         }
