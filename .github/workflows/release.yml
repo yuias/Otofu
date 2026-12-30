@@ -14,6 +14,7 @@ permissions:
 jobs:
   package:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - name: Windows
@@ -66,7 +67,7 @@ jobs:
           echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >> ~/.ssh/known_hosts
           cargo fetch --locked
 
-      # fetch-assets.sh leaves the Japanese fonts out when unzip is missing.
+      # fetch-assets.sh leaves the Japanese fonts out where it cannot unpack them.
       - name: Fetch the fonts
         run: |
           ./scripts/fetch-assets.sh
