@@ -88,6 +88,7 @@
     type Duration,
     type BarlineStyle,
     type BarMarks,
+    type BarStyle,
     type BreakSign,
     type Clef,
     type BarRange,
@@ -770,6 +771,10 @@
   const keyChoices: [number, string][] = $derived(KEYS.map(([fifths, name]) => [fifths, name()]));
   /// The key the page menu ticks: nothing for one with accidentals of its own.
   const currentKey = $derived(barMarks?.key && 'Fifths' in barMarks.key ? barMarks.key.Fifths : null);
+  const slashChoices: [BarStyle, string][] = $derived([
+    ['Slashes', m.ctx_slash_beats()],
+    ['Rhythm', m.ctx_slash_rhythm()],
+  ]);
   const barlineChoices: [BarlineStyle, string][] = $derived([
     ['Regular', m.barline_single()],
     ['Double', m.barline_double()],
@@ -4140,6 +4145,9 @@
                           changeBars({ Key: fifths }),
                         )}
                       {/if}
+                      {@render menuChoices(m.ctx_slashes(), slashChoices, barMarks.style, (style) =>
+                        changeBars({ Slashes: style }),
+                      )}
                       {#if barMarks.takes_instrument}
                         {@render menuItem(m.ctx_instrument(), openInstrument)}
                       {/if}

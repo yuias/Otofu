@@ -357,6 +357,10 @@ export type BarRange = { from: BarAt; to: BarAt; stack: boolean };
 /// A barline the page menu can put at the right of a bar.
 export type BarlineStyle = 'Regular' | 'Double' | 'Final';
 
+/// What a bar of a staff prints in place of its notes: a slash on each beat,
+/// or their rhythm with slash heads.
+export type BarStyle = 'Slashes' | 'Rhythm';
+
 /// A change of what stands on the held bars, as `Otofu.change_bars` takes it.
 export type BarChange =
   | { Barline: BarlineStyle }
@@ -390,7 +394,10 @@ export type BarChange =
   | 'OneSystem'
   /// Holds every so many bars from the first held one on a system of their
   /// own.
-  | { PerSystem: number };
+  | { PerSystem: number }
+  /// Prints the held bars of the held staves in this style, or takes it off
+  /// where all of them have it.
+  | { Slashes: BarStyle };
 
 /// A metre as the engine holds it: `groups` has one entry for each addend of
 /// an additive one.
@@ -444,6 +451,8 @@ export type BarMarks = {
   instrument: Instrument | null;
   /// Whether that part takes a change of instrument: not one of drums.
   takes_instrument: boolean;
+  /// The style all the held bars of the held staves have.
+  style: BarStyle | null;
 };
 
 /// A sign of a break, as `Otofu.breaks_on` answers them: at the right end of a

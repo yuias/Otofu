@@ -641,6 +641,54 @@ fn pickup_is_ticked_and_refused_with_notes() {
     assert_eq!(pickups(&editor), Some(ticking(Msg::PickupQuarter)));
 }
 
+#[test]
+fn slash_styles_are_ticked_and_taken_off_by_choosing_again() {
+    let Some(mut editor) = editor() else { return };
+    // A click on a staff line selects that bar.
+    let staff = &editor.doc().session().layout().pages[0].systems[0].staves[0];
+    let at = Point::new(staff.measures[1].right - 2.5, staff.top + 3.0);
+    editor.click(at, false, false);
+    assert!(editor.holds_bars());
+
+    let styles = |editor: &Editor| {
+        let menu = context(editor)
+            .into_iter()
+            .find_map(|entry| match entry {
+                Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxSlashes)) => {
+                    Some(menu)
+                }
+                _ => None,
+            })
+            .expect("bars are selected");
+        menu.entries
+            .iter()
+            .map(|entry| match entry {
+                Entry::Item(item) => (item.action, item.text, item.checked == Some(true)),
+                _ => panic!("the slashes submenu holds items only"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let ticked = |editor: &Editor| {
+        styles(editor)
+            .into_iter()
+            .map(|(_, text, ticked)| (text, ticked))
+            .collect::<Vec<_>>()
+    };
+    let ticking = |chosen: Option<Msg>| {
+        [Msg::CtxSlashBeats, Msg::CtxSlashRhythm]
+            .map(|text| (text, Some(text) == chosen))
+            .to_vec()
+    };
+
+    assert_eq!(ticked(&editor), ticking(None));
+    for (action, text, _) in styles(&editor) {
+        editor.perform(action);
+        assert_eq!(ticked(&editor), ticking(Some(text)));
+        editor.perform(action);
+        assert_eq!(ticked(&editor), ticking(None));
+    }
+}
+
 /// Enters a quarter note on the middle line, `across` of the way along the
 /// first bar, and leaves it held.
 fn held_note(editor: &mut Editor, across: f32) -> Id {

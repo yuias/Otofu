@@ -215,6 +215,9 @@ error output, and no note tries the device again for five seconds.
   - A tempo mark on the note does not change its grace notes, which are before
     it.
 - Hidden notes. Cue notes are silent unless the source says that they sound.
+- Bars in slash or rhythmic notation as their notes are written, printed or
+  not: an empty bar under slashes is silent. Mute the part for silence where it
+  has notes.
 - Metronome marks, read by the first number in their text. Without one the
   tempo is 120 quarter notes a minute, which includes every imported MIDI file:
   the import does not keep the file's tempo.

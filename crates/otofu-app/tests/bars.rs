@@ -1235,7 +1235,7 @@ fn switch_from_the_page_menu() {
     let start = json(&harness);
     select(&mut harness, 1, 2);
 
-    // In the group of the signs, after Key and before Time Signature.
+    // In the group of the signs, after Key and Slashes and before Time Signature.
     let entries = context(&harness.state().editor);
     let key = entries
         .iter()
@@ -1245,10 +1245,14 @@ fn switch_from_the_page_menu() {
         .expect("bars offer a key");
     assert!(matches!(
         &entries[key + 1],
-        Entry::Item(item) if item.action == Action::ChangeInstrument
+        Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxSlashes))
     ));
     assert!(matches!(
         &entries[key + 2],
+        Entry::Item(item) if item.action == Action::ChangeInstrument
+    ));
+    assert!(matches!(
+        &entries[key + 3],
         Entry::Item(item) if item.action == Action::TimeSignature
     ));
 

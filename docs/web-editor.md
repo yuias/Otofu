@@ -945,7 +945,7 @@ cannot change to or from drums". Empty bars paste either way, and the bars they
 go over stay of drums, or pitched, as they were.
 
 A third group of the page menu, menu only, sets what stands on the selected
-bars, on every staff but for the clef and the instrument:
+bars, on every staff but for the clef, the slashes and the instrument:
 
 - Clef sets the clef of the selected staves, and Key the key signature of every
   staff but the percussion ones. A bar of drums among the selected bars keeps its
@@ -957,6 +957,15 @@ bars, on every staff but for the clef and the instrument:
   each side of a change of instrument, gets the key that sounds the same. The
   new written key that a change of instrument brings does not count as a change
   of key.
+- Slashes has Slash Notation, a stemless slash on each beat on the middle line
+  in place of the notes, and Rhythmic Notation, the notes' rhythm, stems, beams,
+  ties and rests with slash heads on the middle line. Either applies to the
+  first voice of the selected bars of the selected staves; other voices print as
+  written. The notes are kept: choosing the ticked style again takes it off.
+  Under Slash Notation chord names, dynamics and words still print, note entry
+  changes the notes underneath without showing them, and a click on a slash
+  selects its bar. Copied bars keep their style and a paste replaces that of the
+  bars it goes over. A bar inserted between two bars of one style gets it.
 - Change Instrument… gives the bars of one part to another instrument; see
   [Changing the instrument inside a piece](#changing-the-instrument-inside-a-piece).
 - Time Signature… asks for the beats in a bar and the beat unit, starting from

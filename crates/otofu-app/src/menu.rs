@@ -11,8 +11,8 @@ use std::borrow::Cow;
 use otofu_engrave::layout::MarkRole;
 use otofu_formats::Format;
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, Clef, Duration, Key, NoteValue, NoteheadShape,
-    OrnamentKind, RollDirection, SlideLength,
+    Accidental, Arpeggio, Articulation, BarStyle, Barline, Clef, Duration, Key, NoteValue,
+    NoteheadShape, OrnamentKind, RollDirection, SlideLength,
 };
 use otofu_session::{
     BarChange, BarMarks, ChordMark, LineKind, RehearsalStyle, RepeatSign, TypeLine,
@@ -474,6 +474,19 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                     .collect(),
             }));
         }
+        let styles = [
+            (BarStyle::Slashes, Msg::CtxSlashBeats),
+            (BarStyle::Rhythm, Msg::CtxSlashRhythm),
+        ];
+        signs.push(Entry::Submenu(Menu {
+            kind: Kind::Plain(Msg::CtxSlashes),
+            entries: styles
+                .into_iter()
+                .map(|(style, text)| {
+                    choice(BarChange::Slashes(style), text, marks.style == Some(style))
+                })
+                .collect(),
+        }));
         if marks.takes_instrument {
             signs.push(plain(Action::ChangeInstrument, Msg::CtxInstrument));
         }
