@@ -403,7 +403,8 @@ impl Session {
             // to choose.
             BarChange::Clef(_) => {}
             BarChange::Key(fifths @ -7..=7) => {
-                self.write_key(range, &span, len, fifths, &mut commands, &mut cuts);
+                let key = Key::Fifths(fifths);
+                self.write_key(range, &span, len, &key, &mut commands, &mut cuts);
             }
             BarChange::Key(_) => {}
             BarChange::Pickup(pickup) => {
@@ -591,6 +592,34 @@ impl Session {
         let mut edit = self.change_time(range, &span, len, time.clone())?;
         edit.commands = self.bars_with_lines(edit.commands, &HashMap::new());
         Ok(edit)
+    }
+
+    /// Holds `key` over the bars of `range` as [`BarChange::Key`] does a usual
+    /// one, `key` being what the staff it is chosen for is to write. A custom
+    /// signature the bars already have, in any order, stays as it is. No
+    /// commands where the bars already have the key.
+    pub fn change_key(&self, range: &BarRange, key: &Key) -> Result<BarEdit, BarRefusal> {
+        let span = self.span(range).ok_or(BarRefusal::Gone)?;
+        let len = self.even_len().ok_or(BarRefusal::Uneven)?;
+        let held = self
+            .key_staff(range, span.start)
+            .and_then(|(part, staff)| Some(self.in_force(part, staff, span.start)?.key));
+        // A file may draw as its own signs what typed reads as a usual key,
+        // which is not to take the signature off bars that have these signs.
+        let key = match &held {
+            Some(held @ Key::Custom(_)) if held.same_alterations(key) => held,
+            _ => key,
+        };
+        let mut commands = Vec::new();
+        let mut cuts = Vec::new();
+        if key.fifths().is_none_or(|fifths| (-7..=7).contains(&fifths)) {
+            self.write_key(range, &span, len, key, &mut commands, &mut cuts);
+        }
+        commands.extend(self.split_rests(&cuts));
+        Ok(BarEdit {
+            commands,
+            select: Some(*range),
+        })
     }
 
     /// Gives the ending all the bars of `range` lie under `numbers`, and
@@ -1434,7 +1463,7 @@ impl Session {
         (clef.shape != ClefShape::Percussion).then_some((at, onset, clef))
     }
 
-    /// Writes what makes the key of `fifths`, as the staff it is chosen for
+    /// Writes what makes the key `chosen`, as the staff it is chosen for
     /// writes it in the first bar of `span`, hold over those bars, or from its
     /// one bar up to the next key change. What sounds there is one concert key,
     /// which each bar states as its instrument writes it. Every pitch stays, so
@@ -1445,7 +1474,7 @@ impl Session {
         range: &BarRange,
         span: &Range<usize>,
         len: usize,
-        fifths: i8,
+        chosen: &Key,
         commands: &mut Vec<Command>,
         cuts: &mut Vec<usize>,
     ) {
@@ -1483,8 +1512,7 @@ impl Session {
             .collect();
         // Only the distance within the octave moves a key.
         let class = |part: usize, at: usize| transposes[part][at].chromatic.rem_euclid(12);
-        let chosen = Key::Fifths(fifths);
-        let concert = transposes[reference][a].concert_key(&chosen);
+        let concert = transposes[reference][a].concert_key(chosen);
         // As for a clef: what each staff has in force after the first bar.
         let running: Vec<_> = rows
             .iter()
@@ -1499,7 +1527,7 @@ impl Session {
                     let stated = bar.attributes.key.as_ref().filter(|_| !drums[at]);
                     stated.is_some_and(|stated| {
                         if class(part, at) == class(part, first) {
-                            return stated != force;
+                            return !stated.same_as(force);
                         }
                         // Another instrument writes the same key otherwise,
                         // which is no change of it.
@@ -1507,7 +1535,7 @@ impl Session {
                         let was = transposes[part][first].concert_key(force);
                         match (now.fifths(), was.fifths()) {
                             (Some(now), Some(was)) => (now - was).rem_euclid(12) != 0,
-                            _ => now != was,
+                            _ => !now.same_as(&was),
                         }
                     })
                 })
@@ -1548,6 +1576,18 @@ impl Session {
                     }
                 })
                 .collect();
+            // A custom signature that a bar has already keeps the order its
+            // signs are drawn in.
+            let mut running = before.key.clone();
+            let old = &self.score.parts[part].staves[staff].measures[a..];
+            for (wanted, bar) in wanted.iter_mut().zip(old) {
+                if let Some(key) = &bar.attributes.key {
+                    running = key.clone();
+                }
+                if running.same_as(wanted) {
+                    *wanted = running.clone();
+                }
+            }
             // The bar after the range keeps the key it had.
             if end < len {
                 let Some(had) = self.in_force(part, staff, end) else {

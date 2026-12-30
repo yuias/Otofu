@@ -385,6 +385,8 @@ pub enum Effect {
     Tuplet,
     /// Show the Ending Numbers dialog for the bars held.
     EndingNumbers,
+    /// Show the Custom Key dialog for the bars held.
+    CustomKey,
     /// Show the Text dialog for what is held, on the kind given where the
     /// request settles it.
     Text(Option<TextKind>),
@@ -1591,6 +1593,22 @@ impl Editor {
     /// Gives the ending the Ending Numbers dialog was opened on `numbers`.
     pub fn number_ending(&mut self, range: &BarRange, numbers: &[u8]) {
         let edit = self.doc.session().number_ending(range, numbers);
+        if let Some(changed) = self.apply_bars(edit) {
+            self.redraw |= self.settle(&changed);
+        }
+    }
+
+    /// What the Custom Key dialog is to act on, the bars held and the signs of
+    /// their key, none where it cannot be typed; `None` where the menu does not
+    /// offer it.
+    pub fn key_asked(&self) -> Option<(BarRange, String)> {
+        let key = self.bar_marks()?.key?;
+        Some((self.bars()?.range, key.signs().unwrap_or_default()))
+    }
+
+    /// Puts `key` on the bars the Custom Key dialog was opened on.
+    pub fn change_key(&mut self, range: &BarRange, key: &otofu_model::Key) {
+        let edit = self.doc.session().change_key(range, key);
         if let Some(changed) = self.apply_bars(edit) {
             self.redraw |= self.settle(&changed);
         }
@@ -3306,6 +3324,7 @@ impl Editor {
             Action::EndingNumbers if self.ending_asked().is_some() => {
                 return Effect::EndingNumbers;
             }
+            Action::CustomKey if self.key_asked().is_some() => return Effect::CustomKey,
             Action::ChangeInstrument if self.instrument_asked().is_some() => {
                 return Effect::ChangeInstrument;
             }

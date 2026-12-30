@@ -464,6 +464,10 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
             }));
         }
         if let Some(key) = &marks.key {
+            let custom = Entry::Item(Item {
+                checked: Some(matches!(key, Key::Custom(_))),
+                ..item(Action::CustomKey, Msg::CtxCustomKey)
+            });
             signs.push(Entry::Submenu(Menu {
                 kind: Kind::Plain(Msg::CtxKey),
                 entries: KEYS
@@ -471,6 +475,7 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                     .map(|(fifths, text)| {
                         choice(BarChange::Key(fifths), text, *key == Key::Fifths(fifths))
                     })
+                    .chain([custom])
                     .collect(),
             }));
         }

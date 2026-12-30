@@ -2439,6 +2439,57 @@ fn key_over_two_bars_comes_back_after() {
 }
 
 #[test]
+fn a_custom_key_is_written_as_each_instrument_reads_it() {
+    let mut drums = numbered(3);
+    drums[0].attributes.clef = Some(Clef::PERCUSSION);
+    let mut score = piece([numbered(3), numbered(3)]);
+    score.parts[1].transpose = Some(B_FLAT);
+    score.parts.push(Part {
+        source_id: "P3".into(),
+        staves: vec![Staff::new(drums)],
+        ..Part::default()
+    });
+    score.assign_ids();
+    let mut session = open(score, font_or_skip!());
+    let before = json(&session);
+
+    let concert = Key::read("Bb F#").expect("typed signs");
+    let edit = session
+        .change_key(&range(1, 1), &concert)
+        .expect("the bars take it");
+    session.apply(edit.commands).expect("applies");
+
+    let stated = |part| {
+        let keys = keys(&session, part).into_iter();
+        keys.filter(|(at, _)| *at > 0).collect::<Vec<_>>()
+    };
+    let written = Key::read("F# G#").expect("typed signs");
+    // From one bar, up to the next change of key, which there is none of.
+    assert_eq!(stated(0), [(1, concert)]);
+    assert_eq!(stated(1), [(1, written)]);
+    assert_eq!(stated(2), []);
+    assert!(signs_are_as_needed(&session));
+    undone(&mut session, 1, &before);
+}
+
+#[test]
+fn a_custom_key_the_bars_have_changes_nothing() {
+    let own = Key::Custom(vec![(Step::F, Accidental::Sharp)]);
+    let mut measures = numbered(3);
+    measures[0].attributes.key = Some(own.clone());
+    let mut score = piece([measures, numbered(3)]);
+    score.parts[1].staves[0].measures[0].attributes.key = Some(own.clone());
+    let session = open(score, font_or_skip!());
+    // Typed, these signs read as G major, which is not what stands there.
+    for key in [Key::read("F#").expect("typed signs"), own] {
+        let edit = session
+            .change_key(&range(1, 1), &key)
+            .expect("the bars take it");
+        assert_eq!(edit.commands, [], "{key:?}");
+    }
+}
+
+#[test]
 fn key_as_before_takes_the_change_off() {
     let written = || {
         let mut measures: Vec<Measure> = (1..=6)

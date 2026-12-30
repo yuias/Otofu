@@ -7,6 +7,7 @@ pub mod dialogs {
     pub mod ending;
     pub mod file_info;
     pub mod instrument;
+    pub mod key;
     pub mod layout;
     #[cfg(feature = "midi")]
     pub mod midi_import;
@@ -52,7 +53,7 @@ pub mod ui_font;
 use actions::Action;
 use assets::Fonts;
 use dialogs::{
-    ending, file_info, instrument, layout, new_score,
+    ending, file_info, instrument, key, layout, new_score,
     notice::{self, Answer, Notice},
     pdf_export, preferences, tempo, text, time_signature, tuplet,
 };
@@ -116,6 +117,8 @@ enum Form {
     Tuplet(tuplet::Wanted),
     /// The page menu's Ending Numbers…, for the bars held when it opened.
     Ending(ending::Wanted),
+    /// The page menu's Key › Custom…, for the bars held when it opened.
+    Key(key::Wanted),
     /// The page menu's Text… or Dynamic › Other…, or a double-click on a
     /// dynamic, for what was selected when it opened.
     Text(text::Wanted),
@@ -850,6 +853,12 @@ impl App {
                     ctx.request_repaint();
                 }
             }
+            Effect::CustomKey => {
+                if let Some((range, signs)) = self.editor.key_asked() {
+                    self.form = Some(Form::Key(key::Wanted::new(range, signs)));
+                    ctx.request_repaint();
+                }
+            }
             Effect::Tuplet => {
                 if let Some((ids, entering)) = self.editor.tuplet_asked() {
                     self.form = Some(Form::Tuplet(tuplet::Wanted::new(ids, entering)));
@@ -1223,6 +1232,17 @@ impl eframe::App for App {
                 Some(ending::Outcome::Cancel) => true,
                 Some(ending::Outcome::Apply(numbers)) => {
                     self.editor.number_ending(&wanted.range, &numbers);
+                    if self.editor.take_redraw() {
+                        self.page.invalidate();
+                    }
+                    true
+                }
+            },
+            Some(Form::Key(wanted)) => match key::show(&ctx, wanted) {
+                None => false,
+                Some(key::Outcome::Cancel) => true,
+                Some(key::Outcome::Apply(key)) => {
+                    self.editor.change_key(&wanted.range, &key);
                     if self.editor.take_redraw() {
                         self.page.invalidate();
                     }

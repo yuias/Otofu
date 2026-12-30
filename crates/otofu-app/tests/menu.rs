@@ -13,7 +13,9 @@ use otofu_app::{
 use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_formats::{Format, FormatError, Imported};
-use otofu_model::{Accidental, Articulation, Command, DirectionKind, Id, NoteValue, QuarterForm};
+use otofu_model::{
+    Accidental, Articulation, Command, DirectionKind, Id, Key as Signature, NoteValue, QuarterForm,
+};
 use otofu_session::{BarChange, EntryMode, NewDocument, Reading};
 
 fn editor() -> Option<Editor> {
@@ -687,6 +689,48 @@ fn slash_styles_are_ticked_and_taken_off_by_choosing_again() {
         editor.perform(action);
         assert_eq!(ticked(&editor), ticking(None));
     }
+}
+
+#[test]
+fn custom_key_is_ticked_under_the_usual_keys() {
+    let Some(mut editor) = editor() else { return };
+    // A click on a staff line selects that bar.
+    let staff = &editor.doc().session().layout().pages[0].systems[0].staves[0];
+    let at = Point::new(staff.measures[1].right - 2.5, staff.top + 3.0);
+    editor.click(at, false, false);
+
+    let ticked = |editor: &Editor| {
+        let menu = context(editor)
+            .into_iter()
+            .find_map(|entry| match entry {
+                Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxKey)) => Some(menu),
+                _ => None,
+            })
+            .expect("bars are selected");
+        let items: Vec<_> = menu
+            .entries
+            .iter()
+            .map(|entry| match entry {
+                Entry::Item(item) => (item.text, item.checked == Some(true)),
+                _ => panic!("the key submenu holds items only"),
+            })
+            .collect();
+        assert_eq!(items.last().map(|item| item.0), Some(Msg::CtxCustomKey));
+        let ticked = items.into_iter().filter(|item| item.1);
+        ticked.map(|item| item.0).collect::<Vec<_>>()
+    };
+
+    assert_eq!(ticked(&editor), [Msg::KeyNone]);
+    assert_eq!(
+        editor.perform(Action::CustomKey),
+        Effect::CustomKey,
+        "the dialog is asked for"
+    );
+    let (range, _) = editor.key_asked().expect("bars are selected");
+    editor.change_key(&range, &Signature::read("Bb F#").expect("typed signs"));
+    assert_eq!(ticked(&editor), [Msg::CtxCustomKey]);
+    editor.perform(Action::Bars(BarChange::Key(0)));
+    assert_eq!(ticked(&editor), [Msg::KeyNone]);
 }
 
 /// Enters a quarter note on the middle line, `across` of the way along the

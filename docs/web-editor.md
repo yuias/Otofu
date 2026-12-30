@@ -957,6 +957,13 @@ bars, on every staff but for the clef, the slashes and the instrument:
   each side of a change of instrument, gets the key that sounds the same. The
   new written key that a change of instrument brings does not count as a change
   of key.
+  Custom…, under the usual keys and ticked in a signature of your own, asks for
+  its signs, such as `Bb F#`: each a letter and a sharp or flat, printed in the
+  order typed. Signs that make up a usual key give that key. The dialog opens
+  with the signs in force where they can be typed, and OK is off while the text
+  cannot be read or names a letter twice. A transposing part gets the signs
+  moved by its interval, the flats first; where one would pass a double sharp or
+  flat, it gets them as they are.
 - Slashes has Slash Notation, a stemless slash on each beat on the middle line
   in place of the notes, and Rhythmic Notation, the notes' rhythm, stems, beams,
   ties and rests with slash heads on the middle line. Either applies to the

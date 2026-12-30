@@ -189,20 +189,11 @@ impl Key {
             // Sharps are added in fifths upwards from F and flats downwards
             // from B, which is the order a signature is written in.
             Self::Fifths(fifths) => {
-                const SHARPS: [Step; 7] = [
-                    Step::F,
-                    Step::C,
-                    Step::G,
-                    Step::D,
-                    Step::A,
-                    Step::E,
-                    Step::B,
-                ];
                 let count = fifths.unsigned_abs().min(7) as usize;
                 let written = if *fifths >= 0 {
-                    &SHARPS[..count]
+                    &SHARP_ORDER[..count]
                 } else {
-                    &SHARPS[7 - count..]
+                    &SHARP_ORDER[7 - count..]
                 };
                 if !written.contains(&step) {
                     0
@@ -219,6 +210,103 @@ impl Key {
         }
     }
 
+    /// Whether two keys alter every step alike, in whatever order their signs
+    /// are drawn.
+    pub fn same_alterations(&self, other: &Self) -> bool {
+        FLAT_ORDER
+            .iter()
+            .all(|&step| self.alteration_quarters(step) == other.alteration_quarters(step))
+    }
+
+    /// Whether this is the key `other`. Signatures of their own are one where
+    /// they alter every step alike.
+    pub fn same_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Custom(_), Self::Custom(_)) => self.same_alterations(other),
+            _ => self == other,
+        }
+    }
+
+    /// The key typed as its signs, such as `Bb F#`: each a letter and a sharp
+    /// or flat, in either case, with or without spaces and commas. A Japanese
+    /// keyboard may leave them full-width. Signs that make up a usual key give
+    /// that key, and others are drawn in the order typed. `None` where the text
+    /// is no such list, or names a letter twice.
+    pub fn read(text: &str) -> Option<Self> {
+        let mut plain = text
+            .chars()
+            .map(|c| match c {
+                // The full-width forms stand this far above the ASCII ones.
+                '！'..='～' => char::from_u32(u32::from(c) - 0xfee0).unwrap_or(c),
+                _ => c,
+            })
+            .filter(|&c| !c.is_whitespace() && c != ',' && c != '、');
+        let mut signs: Vec<(Step, Accidental)> = Vec::new();
+        while let Some(letter) = plain.next() {
+            let step = match letter.to_ascii_uppercase() {
+                'C' => Step::C,
+                'D' => Step::D,
+                'E' => Step::E,
+                'F' => Step::F,
+                'G' => Step::G,
+                'A' => Step::A,
+                'B' => Step::B,
+                _ => return None,
+            };
+            let sign = match plain.next()? {
+                '#' | '♯' => Accidental::Sharp,
+                'b' | 'B' | '♭' => Accidental::Flat,
+                _ => return None,
+            };
+            if signs.iter().any(|&(written, _)| written == step) {
+                return None;
+            }
+            signs.push((step, sign));
+        }
+        if signs.is_empty() {
+            return None;
+        }
+        let typed = Self::Custom(signs);
+        Some(typed.usual().unwrap_or(typed))
+    }
+
+    /// The key as [`Key::read`] takes it, nothing for an open one. `None` where
+    /// a sign of it cannot be typed.
+    pub fn signs(&self) -> Option<String> {
+        let signs: Vec<(Step, i8)> = match self {
+            Self::Fifths(fifths @ -7..=7) => {
+                let order = if *fifths < 0 { FLAT_ORDER } else { SHARP_ORDER };
+                order
+                    .into_iter()
+                    .map(|step| (step, self.alteration_quarters(step)))
+                    .filter(|&(_, quarters)| quarters != 0)
+                    .collect()
+            }
+            Self::Fifths(_) => return None,
+            Self::Custom(signs) => signs
+                .iter()
+                .map(|&(step, sign)| (step, sign.quarters()))
+                .collect(),
+        };
+        let typed: Option<Vec<String>> = signs
+            .into_iter()
+            .map(|(step, quarters)| match quarters {
+                2 => Some(format!("{}#", step.as_str())),
+                -2 => Some(format!("{}b", step.as_str())),
+                _ => None,
+            })
+            .collect();
+        Some(typed?.join(" "))
+    }
+
+    /// The key on the circle of fifths that alters every step as this one
+    /// does.
+    fn usual(&self) -> Option<Self> {
+        (-7..=7)
+            .map(Self::Fifths)
+            .find(|usual| usual.same_alterations(self))
+    }
+
     pub fn is_open(&self) -> bool {
         match self {
             Self::Fifths(fifths) => *fifths == 0,
@@ -226,6 +314,26 @@ impl Key {
         }
     }
 }
+
+/// The order in which the signs of a usual key are written.
+const SHARP_ORDER: [Step; 7] = [
+    Step::F,
+    Step::C,
+    Step::G,
+    Step::D,
+    Step::A,
+    Step::E,
+    Step::B,
+];
+const FLAT_ORDER: [Step; 7] = [
+    Step::B,
+    Step::E,
+    Step::A,
+    Step::D,
+    Step::G,
+    Step::C,
+    Step::F,
+];
 
 impl Default for Key {
     fn default() -> Self {
@@ -2630,9 +2738,9 @@ impl Transpose {
         (by != Self::default()).then_some(by)
     }
 
-    /// The key a part transposing so writes where it sounds in `concert`. A
-    /// custom signature has no place on the circle of fifths to move from, so
-    /// it comes back as it is.
+    /// The key a part transposing so writes where it sounds in `concert`. The
+    /// signs of a custom signature move with the notes they alter; where one
+    /// would pass a double sharp or flat, the signature comes back as it is.
     pub fn written_key(self, concert: &Key) -> Key {
         self.moved_key(concert, -1)
     }
@@ -2645,8 +2753,9 @@ impl Transpose {
     }
 
     fn moved_key(self, key: &Key, direction: i32) -> Key {
-        let Key::Fifths(fifths) = key else {
-            return key.clone();
+        let fifths = match key {
+            Key::Fifths(fifths) => fifths,
+            Key::Custom(signs) => return self.moved_signs(key, signs, direction),
         };
         // A semitone is seven steps round the circle of fifths. Folded to
         // -5..=6, so that a sharp key wins over its flat mirror.
@@ -2663,6 +2772,53 @@ impl Transpose {
             moved
         };
         Key::Fifths(wrapped as i8)
+    }
+
+    /// The custom signature `key`, drawn as `signs`, after each of its seven
+    /// notes has moved by the interval: the flats first, then the sharps.
+    fn moved_signs(self, key: &Key, signs: &[(Step, Accidental)], direction: i32) -> Key {
+        let steps = direction * i32::from(self.diatonic);
+        let semitones = direction * i32::from(self.chromatic);
+        // Octaves leave the signature as it was, order and all.
+        if steps % 7 == 0 && semitones % 12 == 0 {
+            return key.clone();
+        }
+        let mut moved: [Option<Accidental>; 7] = [None; 7];
+        for from in FLAT_ORDER {
+            let position = from.diatonic_index() + steps;
+            let to = Step::from_diatonic_index(position);
+            let octave = position.div_euclid(7).clamp(i8::MIN.into(), i8::MAX.into()) as i8;
+            let held = key.alteration_quarters(from);
+            let quarters = Pitch::new(from, 0, 0).quarters() + i32::from(held) + 2 * semitones
+                - Pitch::new(to, 0, octave).quarters();
+            if quarters == 0 {
+                continue;
+            }
+            let own = signs.iter().find(|&&(step, _)| step == from);
+            let form = match own {
+                Some((_, sign)) if sign.is_arrowed() => QuarterForm::Arrows,
+                _ => QuarterForm::Stein,
+            };
+            // A sign that alters its note as much as before keeps its shape.
+            let sign = own
+                .map(|&(_, sign)| sign)
+                .filter(|sign| i32::from(sign.quarters()) == quarters)
+                .or_else(|| Accidental::of_quarters(i8::try_from(quarters).ok()?, form));
+            let Some(sign) = sign else {
+                return key.clone();
+            };
+            moved[to.diatonic_index() as usize] = Some(sign);
+        }
+        let at = |step: Step| moved[step.diatonic_index() as usize].map(|sign| (step, sign));
+        let flats = FLAT_ORDER.into_iter().filter_map(at);
+        let sharps = SHARP_ORDER.into_iter().filter_map(at);
+        let written = Key::Custom(
+            flats
+                .filter(|(_, sign)| sign.quarters() < 0)
+                .chain(sharps.filter(|(_, sign)| sign.quarters() > 0))
+                .collect(),
+        );
+        written.usual().unwrap_or(written)
     }
 }
 
@@ -3123,6 +3279,25 @@ eq_ignoring_id!(Score, |a, b| a.info == b.info
     && a.groups == b.groups);
 
 #[cfg(test)]
+mod typed_key_tests {
+    use super::*;
+
+    #[test]
+    fn signs_are_read_in_the_order_typed() {
+        let typed = Key::Custom(vec![
+            (Step::B, Accidental::Flat),
+            (Step::F, Accidental::Sharp),
+        ]);
+        assert_eq!(Key::read("Bb F#"), Some(typed.clone()));
+        assert_eq!(Key::read("bbf#"), Some(typed.clone()));
+        assert_eq!(typed.signs().as_deref(), Some("Bb F#"));
+        assert_eq!(Key::read("F#"), Some(Key::Fifths(1)));
+        assert_eq!(Key::read("F# Fb"), None);
+        assert_eq!(Key::read("H#"), None);
+    }
+}
+
+#[cfg(test)]
 mod transposed_key_tests {
     use super::*;
 
@@ -3141,9 +3316,15 @@ mod transposed_key_tests {
             assert_eq!(CLARINET.written_key(&concert), written);
             assert_eq!(CLARINET.concert_key(&written), concert);
         }
-        let custom = Key::Custom(vec![(Step::F, Accidental::Sharp)]);
-        assert_eq!(CLARINET.written_key(&custom), custom);
-        assert_eq!(CLARINET.concert_key(&custom), custom);
+    }
+
+    #[test]
+    fn a_clarinet_reads_the_signs_of_a_custom_key_a_tone_up() {
+        let custom = |signs: [(Step, Accidental); 2]| Key::Custom(signs.to_vec());
+        let concert = custom([(Step::B, Accidental::Flat), (Step::F, Accidental::Sharp)]);
+        let written = custom([(Step::F, Accidental::Sharp), (Step::G, Accidental::Sharp)]);
+        assert_eq!(CLARINET.written_key(&concert), written);
+        assert_eq!(CLARINET.concert_key(&written), concert);
     }
 
     #[test]

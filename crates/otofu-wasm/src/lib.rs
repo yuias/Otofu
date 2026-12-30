@@ -36,7 +36,7 @@ use otofu_engrave::EngraveOptions;
 use otofu_engrave::layout::{MarkRole, Source};
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{
-    Accidental, Articulation, Clef, Command, Ensemble, Hairpin, Id, Instrument, NameLanguage,
+    Accidental, Articulation, Clef, Command, Ensemble, Hairpin, Id, Instrument, Key, NameLanguage,
     NoteValue, NoteheadShape, QuarterForm, TimeSignature, TupletRatio, instrument, read_groups,
 };
 use otofu_session::{
@@ -440,6 +440,15 @@ impl Otofu {
         let range: BarRange = serde_json::from_str(range).map_err(refused)?;
         let time: TimeSignature = serde_json::from_str(time).map_err(refused)?;
         written(self.session.change_metre(&range, &time))
+    }
+
+    /// Puts `key`, a `Key` as JSON, on the bars of `range`
+    /// (`Session::change_key`), answering as [`Otofu::change_bars`].
+    #[wasm_bindgen(js_name = changeKey)]
+    pub fn change_key(&self, range: &str, key: &str) -> Result<String, JsError> {
+        let range: BarRange = serde_json::from_str(range).map_err(refused)?;
+        let key: Key = serde_json::from_str(key).map_err(refused)?;
+        written(self.session.change_key(&range, &key))
     }
 
     /// Gives the ending the bars of `range` lie under `numbers`, with the
@@ -1925,6 +1934,19 @@ pub fn ending_numbers(text: &str) -> Option<Vec<u8>> {
 
 /// The groups of a numerator typed into the Time Signature dialog, such as
 /// `3+2`; nothing where it cannot be read.
+/// [`Key::read`], for the Custom Key dialog: the `Key` as JSON.
+#[wasm_bindgen(js_name = readKey)]
+pub fn typed_key(text: &str) -> Result<Option<String>, JsError> {
+    Key::read(text).map(written).transpose()
+}
+
+/// [`Key::signs`] of a `Key` as JSON.
+#[wasm_bindgen(js_name = keySigns)]
+pub fn key_signs(key: &str) -> Result<Option<String>, JsError> {
+    let key: Key = serde_json::from_str(key).map_err(refused)?;
+    Ok(key.signs())
+}
+
 #[wasm_bindgen(js_name = readGroups)]
 pub fn numerator_groups(text: &str) -> Option<Vec<u8>> {
     read_groups(text)

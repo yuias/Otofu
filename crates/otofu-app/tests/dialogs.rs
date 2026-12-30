@@ -32,8 +32,8 @@ use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_model::{
     Beats, Chord, Command, Direction, DirectionAlign, DirectionKind, Duration, Ensemble,
-    Event as Music, Instrument, MeasureAttributes, NameLanguage, NoteValue, Pitch, Placement, Step,
-    TimeSignature, TimeSymbol, TupletRatio,
+    Event as Music, Instrument, Key as Signature, MeasureAttributes, NameLanguage, NoteValue,
+    Pitch, Placement, Step, TimeSignature, TimeSymbol, TupletRatio,
 };
 use otofu_session::{KeyEvent, NewDocument};
 use reference::HarnessExt;
@@ -1511,6 +1511,35 @@ fn time_signature_starts_from_the_metre_in_force() {
     hold_bars(&mut harness, 0, 0);
     open(&mut harness, Action::TimeSignature);
     assert_eq!(metre_shown(&harness), ("4".to_owned(), "4".to_owned()));
+}
+
+#[test]
+fn custom_key_dialog_sets_the_signs_typed() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    hold_bars(&mut harness, 0, 0);
+    let name = tr(Msg::CustomKeyTitle);
+    open(&mut harness, Action::CustomKey);
+    assert_eq!(field(&harness, name).value().unwrap(), "");
+
+    // Enter does not submit what cannot be read.
+    type_into(&mut harness, name, "H#");
+    press(&mut harness, Key::Enter);
+    assert!(harness.state().dialog_open());
+    type_into(&mut harness, name, "Bb F#");
+    press(&mut harness, Key::Enter);
+    assert!(!harness.state().dialog_open());
+    let score = harness.state().editor.doc().session().score();
+    let key = score.parts[0].staves[0].measures[0].attributes.key.clone();
+    assert_eq!(key, Signature::read("Bb F#"));
+
+    // It opens with the signs, and OK then changes nothing.
+    let before = score_json(&harness);
+    open(&mut harness, Action::CustomKey);
+    assert_eq!(field(&harness, name).value().unwrap(), "Bb F#");
+    press(&mut harness, Key::Enter);
+    assert!(!harness.state().dialog_open());
+    assert_eq!(score_json(&harness), before);
 }
 
 #[test]

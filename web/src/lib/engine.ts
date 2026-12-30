@@ -14,6 +14,8 @@ import init, {
   chordNamePaste,
   endingNumbers,
   readGroups,
+  readKey,
+  keySigns,
   midiSummary as midiSummaryBinding,
   quantisationDefaults as quantisationDefaultsBinding,
   instrumentTable as instrumentTableBinding,
@@ -41,7 +43,7 @@ import type {
   StaffMapping,
 } from './commands';
 
-export { Otofu, lyricPaste, chordNamePaste, endingNumbers, readGroups };
+export { Otofu, lyricPaste, chordNamePaste, endingNumbers, readGroups, readKey, keySigns };
 
 // The same pairing the command line falls back to, in the order it puts them:
 // a serif, upright regular first, then the Japanese face designed alongside it

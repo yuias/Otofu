@@ -6,6 +6,7 @@
   import EndingDialog from './components/EndingDialog.svelte';
   import FileInfoDialog from './components/FileInfoDialog.svelte';
   import InstrumentDialog from './components/InstrumentDialog.svelte';
+  import KeyDialog from './components/KeyDialog.svelte';
   import InstrumentPanel from './components/InstrumentPanel.svelte';
   import LayoutDialog from './components/LayoutDialog.svelte';
   import MidiImportDialog from './components/MidiImportDialog.svelte';
@@ -41,6 +42,7 @@
     importMidi,
     chordNamePaste,
     instrumentName,
+    keySigns,
     lyricPaste,
     midiSummary,
     open,
@@ -583,6 +585,9 @@
   /// What `EndingDialog` was opened on: the held range, and the numbers of its
   /// ending.
   let endingAsked: { range: string; numbers: number[] } | null = $state(null);
+  let keyOpen = $state(false);
+  /// What `KeyDialog` was opened on: the held range, and the signs of its key.
+  let keyAsked: { range: string; signs: string } | null = $state(null);
   let tupletOpen = $state(false);
   /// What `TupletDialog` was opened on: the selection, and the entry mode in
   /// force, which says how room is made.
@@ -769,7 +774,7 @@
     ['bass_8vb', m.map_clef_bass_8vb()],
   ]);
   const keyChoices: [number, string][] = $derived(KEYS.map(([fifths, name]) => [fifths, name()]));
-  /// The key the page menu ticks: nothing for one with accidentals of its own.
+  /// The usual key the page menu ticks; none in a custom key, which ticks Custom… instead.
   const currentKey = $derived(barMarks?.key && 'Fifths' in barMarks.key ? barMarks.key.Fifths : null);
   const slashChoices: [BarStyle, string][] = $derived([
     ['Slashes', m.ctx_slash_beats()],
@@ -2704,6 +2709,21 @@
     barsDone(JSON.parse(engine.numberEnding(endingAsked.range, numbers)));
   }
 
+  /// Opens the Custom Key dialog for the held bars.
+  function openKey() {
+    if (!heldBars || !barMarks?.key || entering) return;
+    const signs = keySigns(JSON.stringify(barMarks.key)) ?? '';
+    keyAsked = { range: JSON.stringify(heldBars.range), signs };
+    keyOpen = true;
+  }
+
+  /// What the Custom Key dialog sends on OK.
+  function applyKey(key: string) {
+    // A file that finished loading behind the dialog holds other bars, or none.
+    if (!engine || entering || !keyAsked || JSON.stringify(heldBars?.range) !== keyAsked.range) return;
+    barsDone(JSON.parse(engine.changeKey(keyAsked.range, key)));
+  }
+
   /// Opens the Change Instrument dialog for the held bars.
   function openInstrument() {
     if (!heldBars || !barMarks?.takes_instrument) return;
@@ -3263,7 +3283,7 @@
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || timeOpen || instrumentOpen || endingOpen || tupletOpen || textOpen || tempoOpen || typing || along) return false;
+    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || timeOpen || instrumentOpen || endingOpen || keyOpen || tupletOpen || textOpen || tempoOpen || typing || along) return false;
     if (!engine) return false;
     // The window hears every key, including the ones meant for the controls:
     // a field and an open menu take all of them. A selection can make a text
@@ -3971,6 +3991,7 @@
   choices: [Value, string][],
   current: Value | string | null,
   run: (value: Value) => void,
+  other?: { label: string; run: () => void },
 )}
   <ContextMenu.Sub>
     <ContextMenu.SubTrigger class="menu-item">
@@ -3992,6 +4013,15 @@
             {/snippet}
           </ContextMenu.RadioItem>
         {/each}
+        <!-- Ticked where `current` is 'other'; asks for a value of the user's own. -->
+        {#if other}
+          <ContextMenu.RadioItem value="other" class="menu-item" onSelect={() => setTimeout(other.run)}>
+            {#snippet children({ checked })}
+              <span>{other.label}</span>
+              {#if checked}<Icon name="check" size={14} />{/if}
+            {/snippet}
+          </ContextMenu.RadioItem>
+        {/if}
       </ContextMenu.RadioGroup>
     </ContextMenu.SubContent>
   </ContextMenu.Sub>
@@ -4138,8 +4168,12 @@
                         )}
                       {/if}
                       {#if barMarks.key}
-                        {@render menuChoices(m.ctx_key(), keyChoices, currentKey, (fifths) =>
-                          changeBars({ Key: fifths }),
+                        {@render menuChoices(
+                          m.ctx_key(),
+                          keyChoices,
+                          'Custom' in barMarks.key ? 'other' : currentKey,
+                          (fifths) => changeBars({ Key: fifths }),
+                          { label: m.ctx_custom_key(), run: openKey },
                         )}
                       {/if}
                       {@render menuChoices(m.ctx_slashes(), slashChoices, barMarks.style, (style) =>
@@ -4622,6 +4656,7 @@
     onchoose={applyInstrument}
   />
   <EndingDialog bind:open={endingOpen} held={endingAsked?.numbers ?? null} onapply={applyEnding} />
+  <KeyDialog bind:open={keyOpen} signs={keyAsked?.signs ?? ''} onapply={applyKey} />
   <TupletDialog bind:open={tupletOpen} onapply={applyTuplet} />
   <TextDialog bind:open={textOpen} held={textAsked?.held ?? null} onapply={applyText} />
   <TempoDialog bind:open={tempoOpen} held={tempoAsked?.held ?? null} onapply={applyTempo} />

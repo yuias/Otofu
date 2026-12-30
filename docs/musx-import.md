@@ -294,6 +294,8 @@ Each of these is skipped, and the rest of the score reads normally.
 
 These are not read yet, and are candidates for later work.
 
+- **Custom key signatures.** A key with accidentals of its own reads as C
+  major.
 - **A second voice inside a layer.** Finale lets a layer hold two voices. The
   entries of the second are skipped, so the first never overfills its layer.
 - **Trill lines and other wavy lines, arpeggio arrows, two-chord tremolos, and

@@ -2440,7 +2440,7 @@ fn sounds_as_written(part: &Part) -> bool {
 fn same_sound(one: &Key, other: &Key) -> bool {
     match (one.fifths(), other.fifths()) {
         (Some(one), Some(other)) => (one - other).rem_euclid(12) == 0,
-        _ => one == other,
+        _ => one.same_as(other),
     }
 }
 

@@ -121,6 +121,8 @@ pub enum Action {
     /// Asks for the numbers of the ending over the bars held: the page menu's
     /// Ending Numbers….
     EndingNumbers,
+    /// The Key submenu's Custom….
+    CustomKey,
     /// The page menu's Change Instrument…, which asks what is to play the
     /// selected bars.
     ChangeInstrument,
