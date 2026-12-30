@@ -6,9 +6,9 @@ use std::ops::Range;
 
 use otofu_model::score::{is_dynamic_name, is_for_the_score, is_position, is_tempo_words};
 use otofu_model::{
-    Arpeggio, Barline, Beats, Break, Chord, Clef, ClefShape, Direction, DirectionKind, Duration,
-    Event, Family, FermataShape, GroupSymbol, Id, Instrument, Key, Measure, Note, NoteValue,
-    NoteheadShape, Part, Placement, QuarterForm, Score, SpannerKind, Staff, Syllabic,
+    Arpeggio, BarStyle, Barline, Beats, Break, Chord, Clef, ClefShape, Direction, DirectionKind,
+    Duration, Event, Family, FermataShape, GroupSymbol, Id, Instrument, Key, Measure, Note,
+    NoteValue, NoteheadShape, Part, Placement, QuarterForm, Score, SpannerKind, Staff, Syllabic,
     TimeSignature, Transpose, TupletNumber, TupletRatio, Voice,
 };
 pub(crate) use otofu_session::parts::first_clef;
@@ -1321,6 +1321,13 @@ impl Writer<'_> {
                 let metre = &self.analyses[part].metres[staff][index];
                 if *metre != now.time {
                     self.names.add(index, part, staff, 1, "a metre of its own");
+                }
+                if let Some(style) = measure.style {
+                    let what = match style {
+                        BarStyle::Slashes => "slash notation",
+                        BarStyle::Rhythm => "rhythmic notation",
+                    };
+                    self.names.add(index, part, staff, 1, what);
                 }
                 page |= measure.system_break == Some(Break::Page) || measure.page_size().is_some();
                 system |= measure.system_break == Some(Break::System);

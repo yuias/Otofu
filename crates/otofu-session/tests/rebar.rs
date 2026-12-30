@@ -5,8 +5,8 @@ use otofu_document::{Document, lint};
 use otofu_engrave::EngraveOptions;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Articulation, Barline, BeamAction, Beats, Break, BreathShape, Chord, Clef,
-    ClefShape, Command, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
+    Accidental, Articulation, BarStyle, Barline, BeamAction, Beats, Break, BreathShape, Chord,
+    Clef, ClefShape, Command, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
     FermataShape, Fingering, Grace, Hairpin, Id, InstrumentSwitch, Key, Lyric, LyricAlign, Measure,
     Note, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, Syllabic,
     TimeSignature, TimeSymbol, Transpose, TupletRatio, Voice,
@@ -2285,4 +2285,21 @@ fn divide_keeps_a_switch_on_bars_without_a_note() {
         let lengths = bar_lengths(session.score());
         assert_eq!(lengths[1] < lengths[0], short, "{at}");
     }
+}
+
+#[test]
+fn divide_keeps_a_style_only_where_every_old_bar_had_it() {
+    let font = font_or_skip!();
+    let mut held = wholes(3);
+    for bar in &mut held[..2] {
+        bar.style = Some(BarStyle::Slashes);
+    }
+    let mut session = open(score(vec![held]), font);
+
+    change(&mut session, 0, 0, metre(3, 4));
+
+    // The third new bar lies over a styled old bar and a plain one.
+    let styles: Vec<_> = bars(&session, 0).iter().map(|bar| bar.style).collect();
+    let slashes = Some(BarStyle::Slashes);
+    assert_eq!(styles, [slashes, slashes, None, None]);
 }

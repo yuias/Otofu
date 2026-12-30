@@ -32,13 +32,13 @@ use otofu_engrave::staffpos;
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, RestStyle, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, BeamAction, Beats, Blank, BreathShape, CaesuraShape, Chord,
-    Clef, ClefShape, Command, Direction, DirectionKind, Duration, EditError, Event, EventAt,
-    Fermata, Fingering, Grace, Id, Instrument, InstrumentSwitch, Key, Located, Measure,
-    MeasureAttributes, NameLanguage, Note, NotePlacement, NoteValue, NoteheadShape, Ornament,
-    OrnamentKind, Part, PartLabel, Pitch, QuarterForm, Rest, RollDirection, Score, ScoreInfo,
-    SlideLength, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol,
-    Tremolo, TupletRatio, VoiceRef, read_bar_through,
+    Accidental, Arpeggio, Articulation, BarStyle, BeamAction, Beats, Blank, BreathShape,
+    CaesuraShape, Chord, Clef, ClefShape, Command, Direction, DirectionKind, Duration, EditError,
+    Event, EventAt, Fermata, Fingering, Grace, Id, Instrument, InstrumentSwitch, Key, Located,
+    Measure, MeasureAttributes, NameLanguage, Note, NotePlacement, NoteValue, NoteheadShape,
+    Ornament, OrnamentKind, Part, PartLabel, Pitch, QuarterForm, Rest, RollDirection, Score,
+    ScoreInfo, SlideLength, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature,
+    TimeSymbol, Tremolo, TupletRatio, VoiceRef, read_bar_through,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -541,6 +541,14 @@ impl ChordMark {
 fn same_menu_item(held: Articulation, mark: Articulation) -> bool {
     held == mark
         || (mark.is_slide() && std::mem::discriminant(&held) == std::mem::discriminant(&mark))
+}
+
+/// The staff of the bar `target` is a slash of, given [`Session::slashed_bars`].
+/// The bar's other marks under the same id, such as its clef, are not slashes.
+fn slash_of(slashed: &HashMap<Id, Id>, target: &Target) -> Option<Id> {
+    matches!(target.role, MarkRole::Notehead | MarkRole::AugmentationDot)
+        .then(|| slashed.get(&target.source.id).copied())
+        .flatten()
 }
 
 fn is_caesura(mark: &Articulation) -> bool {
@@ -1196,6 +1204,9 @@ impl Session {
     /// spaces. It belongs to the caller because how far a click may miss by
     /// depends on the zoom the page is shown at: a stem is an eighth of a staff
     /// space wide and no mouse reaches one unaided.
+    ///
+    /// A click on a slash means its bar, so it is answered as one on the staff's
+    /// lines is.
     pub fn hit(&self, page: usize, point: Point, slack: f32) -> Option<Target> {
         let page = self.layout.pages.get(page)?;
         let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.engraved.lines);
@@ -1206,7 +1217,42 @@ impl Session {
             target.rect.right += slack;
             target.rect.bottom += slack;
         }
-        hit::at(&targets, point).copied()
+        let slashed = self.slashed_bars();
+        let first = *hit::at(&targets, point)?;
+        let Some(staff) = slash_of(&slashed, &first) else {
+            return Some(first);
+        };
+        // A note or rest of another voice beside the slash is what was meant:
+        // the slash is drawn first and would take every click near both.
+        let beside = targets.iter().find(|target| {
+            matches!(
+                target.role,
+                MarkRole::Notehead
+                    | MarkRole::Rest
+                    | MarkRole::Accidental
+                    | MarkRole::AugmentationDot
+            ) && slash_of(&slashed, target).is_none()
+                && target.rect.contains(point)
+        });
+        Some(beside.copied().unwrap_or(Target {
+            source: Source::new(staff),
+            role: MarkRole::StaffLine,
+            ..first
+        }))
+    }
+
+    /// Each bar printed with a slash on each beat, with its staff. The slashes
+    /// carry the bar's id as if it were a note's, which no caller may take it
+    /// for.
+    fn slashed_bars(&self) -> HashMap<Id, Id> {
+        let staves = self.score.parts.iter().flat_map(|part| &part.staves);
+        staves
+            .flat_map(|staff| {
+                let bars = staff.measures.iter();
+                bars.filter(|bar| bar.style == Some(BarStyle::Slashes))
+                    .map(|bar| (bar.id, staff.id))
+            })
+            .collect()
     }
 
     /// Everything on a page drawn wholly inside a box, which is what a marquee
@@ -1222,10 +1268,12 @@ impl Session {
             return Vec::new();
         };
         let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.engraved.lines);
+        let slashed = self.slashed_bars();
         hit::targets(page, &metrics)
             .into_iter()
             .filter(|target| {
-                target.rect.left >= box_.left
+                slash_of(&slashed, target).is_none()
+                    && target.rect.left >= box_.left
                     && target.rect.right <= box_.right
                     && target.rect.top >= box_.top
                     && target.rect.bottom <= box_.bottom

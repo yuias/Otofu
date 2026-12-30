@@ -6,7 +6,7 @@ use otofu_engrave::layout::{MarkKind, MarkRole};
 use otofu_engrave::{EngraveOptions, SystemBreaks};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Barline, Break, Chord, Clef, Duration, EndingStop, Event, Id, Instrument,
+    Accidental, BarStyle, Barline, Break, Chord, Clef, Duration, EndingStop, Event, Id, Instrument,
     InstrumentSwitch, Key, Measure, Note, NoteValue, Part, Pitch, Score, Spanner, SpannerKind,
     Staff, Step, TimeSignature, Transpose, Voice,
 };
@@ -1693,4 +1693,27 @@ fn insert_beside_a_switch_states_no_second_one() {
         assert_eq!(session.score().parts[0].transpose_at(new), by, "{case}");
         assert_eq!(sounding_keys(&session), vec![vec![0; 9]; 3], "{case}");
     }
+}
+
+#[test]
+fn a_bar_inserted_between_two_in_one_style_has_it() {
+    let font = font_or_skip!();
+    let mut measures = numbered(3);
+    for bar in &mut measures[..2] {
+        bar.style = Some(BarStyle::Rhythm);
+    }
+    let mut session = opened(score_of(vec![measures]), font);
+
+    // First beside the plain bar, then between the two styled ones.
+    for after in [1, 0] {
+        let edit = session
+            .insert_bars(&range(0, after, after), true)
+            .expect("one bar is selected");
+        applied(&mut session, &edit);
+    }
+
+    let held = &session.score().parts[0].staves[0].measures;
+    let styles: Vec<_> = held.iter().map(|bar| bar.style).collect();
+    let rhythm = Some(BarStyle::Rhythm);
+    assert_eq!(styles, [rhythm, rhythm, rhythm, None, None]);
 }

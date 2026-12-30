@@ -11,9 +11,9 @@ use otofu_engrave::layout::Source;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, Beats, Chord, Clef, Command, Duration, Event, Id,
-    Instrument, Key, Measure, NotePlacement, NoteValue, OrnamentKind, Part, Pitch, RollDirection,
-    Score, Staff, Step, TimeSignature, TimeSymbol, Voice,
+    Accidental, Arpeggio, Articulation, BarStyle, Barline, Beats, Chord, Clef, Command, Duration,
+    Event, Id, Instrument, Key, Measure, NotePlacement, NoteValue, OrnamentKind, Part, Pitch,
+    RollDirection, Score, Staff, Step, TimeSignature, TimeSymbol, Voice,
 };
 use otofu_session::{
     BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, BreakKind, BreakSign, CaretLine,
@@ -896,6 +896,14 @@ fn a_bar_change_crosses() {
         (BarChange::Next, r#""Next""#),
         (BarChange::OneSystem, r#""OneSystem""#),
         (BarChange::PerSystem(4), r#"{"PerSystem":4}"#),
+        (
+            BarChange::Slashes(BarStyle::Slashes),
+            r#"{"Slashes":"Slashes"}"#,
+        ),
+        (
+            BarChange::Slashes(BarStyle::Rhythm),
+            r#"{"Slashes":"Rhythm"}"#,
+        ),
     ] {
         assert_eq!(serde_json::to_string(&change).expect("writable"), written);
         assert_eq!(
@@ -930,6 +938,7 @@ fn bar_marks_cross() {
         one_system: true,
         instrument: Some(Instrument::Flute),
         takes_instrument: true,
+        style: Some(BarStyle::Rhythm),
     };
     let json = serde_json::to_string(&marks).expect("writable");
     assert_eq!(
@@ -944,7 +953,7 @@ fn bar_marks_cross() {
             r#""system_break":true,"page_break":false,"#,
             r#""takes_break":true,"clears_breaks":true,"#,
             r#""takes_previous":true,"takes_next":false,"one_system":true,"#,
-            r#""instrument":"Flute","takes_instrument":true}"#
+            r#""instrument":"Flute","takes_instrument":true,"style":"Rhythm"}"#
         )
     );
     assert_eq!(
@@ -974,6 +983,7 @@ fn bar_marks_cross() {
         one_system: false,
         instrument: None,
         takes_instrument: false,
+        style: None,
     };
     assert_eq!(
         serde_json::to_string(&plain).expect("writable"),
@@ -986,7 +996,7 @@ fn bar_marks_cross() {
             r#""system_break":false,"page_break":false,"#,
             r#""takes_break":false,"clears_breaks":false,"#,
             r#""takes_previous":false,"takes_next":false,"one_system":false,"#,
-            r#""instrument":null,"takes_instrument":false}"#
+            r#""instrument":null,"takes_instrument":false,"style":null}"#
         )
     );
 }

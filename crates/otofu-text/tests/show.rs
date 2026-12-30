@@ -1,10 +1,11 @@
 //! What `show` writes for a score.
 
 use otofu_model::{
-    Articulation, Barline, Beats, BreathShape, Chord, ChordKind, Clef, Direction, DirectionKind,
-    Duration, Event, Grace, Hairpin, Harmony, HarmonyNote, Instrument, InstrumentSwitch, Key,
-    Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue, Part, Pitch, Rest, Score, Spanner,
-    SpannerKind, Staff, Step, Syllabic, TimeSignature, Transpose, TupletRatio, Voice,
+    Articulation, BarStyle, Barline, Beats, BreathShape, Chord, ChordKind, Clef, Direction,
+    DirectionKind, Duration, Event, Grace, Hairpin, Harmony, HarmonyNote, Instrument,
+    InstrumentSwitch, Key, Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue, Part, Pitch,
+    Rest, Score, Spanner, SpannerKind, Staff, Step, Syllabic, TimeSignature, Transpose,
+    TupletRatio, Voice,
 };
 use otofu_session::parts::played;
 use otofu_text::form::{PartItem, instruments};
@@ -832,6 +833,29 @@ fn playing_marks_are_shown_in_the_order_the_document_holds() {
             "bar 1 key=C time=4/4 line=regular",
             "P1: C5/2!triple-tongue!staccato!harmonic!half-muted D5!open",
             "% P1 also has: a breath mark of another shape, cue notes",
+        ]
+    );
+}
+
+#[test]
+fn show_names_the_slash_styles() {
+    let styled = |style| Measure {
+        style: Some(style),
+        ..measure(vec![note(Step::C, 4, NoteValue::Whole)])
+    };
+    let score = score(vec![vec![
+        styled(BarStyle::Slashes),
+        styled(BarStyle::Rhythm),
+    ]]);
+    assert_eq!(
+        bars(&score),
+        [
+            "bar 1 key=C time=4/4",
+            "P1: C4/1",
+            "% P1 also has: slash notation",
+            "bar 2 line=regular",
+            "P1: C4/1",
+            "% P1 also has: rhythmic notation",
         ]
     );
 }

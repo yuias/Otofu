@@ -500,6 +500,11 @@ impl Session {
                                 number: number.unwrap_or(1),
                                 events: vec![whole],
                             });
+                            // Put between two bars in one style, it has that.
+                            let after = staff.measures.get(at);
+                            if at > 0 && after.is_some_and(|after| after.style == beside.style) {
+                                measure.style = beside.style;
+                            }
                             // Put between two bars of a kept system, it stays
                             // on that system.
                             if let Some(follower) = staff.measures.get(at).filter(|_| at > 0) {

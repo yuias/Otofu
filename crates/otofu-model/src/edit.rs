@@ -19,10 +19,10 @@ use crate::duration::{Duration, NoteValue, NoteheadShape};
 use crate::instrument::Instrument;
 use crate::pitch::{Accidental, Step};
 use crate::score::{
-    Arpeggio, Articulation, Barline, BeamAction, Break, Chord, Clef, Direction, EndingStop, Event,
-    Fermata, Fingering, Grace, Id, Lyric, Measure, MeasureAttributes, Note, NotePlacement,
-    Ornament, Part, PartGroup, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind,
-    StemDirection, Transpose, Tremolo, Voice,
+    Arpeggio, Articulation, BarStyle, Barline, BeamAction, Break, Chord, Clef, Direction,
+    EndingStop, Event, Fermata, Fingering, Grace, Id, Lyric, Measure, MeasureAttributes, Note,
+    NotePlacement, Ornament, Part, PartGroup, Placement, Rest, Score, ScoreInfo, Spanner,
+    SpannerKind, StemDirection, Transpose, Tremolo, Voice,
 };
 
 /// Where an event sits: which part, which of its staves, which measure of that
@@ -562,6 +562,12 @@ pub enum Command {
         measure: Id,
         count: Option<u32>,
     },
+    /// Prints a bar of one staff in slashes, or with `None` as written. The
+    /// notes stay as they are either way.
+    SetBarStyle {
+        measure: Id,
+        style: Option<BarStyle>,
+    },
     SetSpannerPlacement {
         spanner: Id,
         placement: Option<Placement>,
@@ -889,6 +895,10 @@ impl Score {
             Command::SetMultipleRest { measure, count } => Ok(Command::SetMultipleRest {
                 measure,
                 count: mem::replace(&mut self.measure_mut(measure)?.multiple_rest, count),
+            }),
+            Command::SetBarStyle { measure, style } => Ok(Command::SetBarStyle {
+                measure,
+                style: mem::replace(&mut self.measure_mut(measure)?.style, style),
             }),
             Command::SetSpannerPlacement { spanner, placement } => {
                 Ok(Command::SetSpannerPlacement {
@@ -2143,6 +2153,13 @@ mod tests {
                 Command::SetMultipleRest {
                     measure: at.measure,
                     count: Some(4),
+                },
+            ),
+            (
+                "SetBarStyle",
+                Command::SetBarStyle {
+                    measure: at.measure,
+                    style: Some(BarStyle::Slashes),
                 },
             ),
             (

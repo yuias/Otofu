@@ -200,6 +200,8 @@ stays while its notes do.
 Nor are kept systems (bars held on the system of the bar before) or the breaks of a part's own
 view: `show` names them too (`% the bar also has: ...`), and `edit` leaves them as they are, except
 that `break=system` or `break=page` on a bar of a kept system ends it there.
+Nor is slash or rhythmic notation: `show` names it on its staff (`% P1 also has: slash notation`)
+and `edit` leaves it, so notes written into a bar in slash notation do not print.
 
 ## 3. Change a score
 

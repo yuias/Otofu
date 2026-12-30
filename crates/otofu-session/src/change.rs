@@ -2,7 +2,7 @@
 //! repeat signs, endings, clefs, keys, metres, a pickup and system and page
 //! breaks. Barlines, repeats, endings, metres and a pickup reach every staff of
 //! the score, as the other commands on bars do; a key every staff but a
-//! percussion one; a clef the selected staves alone; a break every staff in the
+//! percussion one; a clef or a slash style the selected staves alone; a break every staff in the
 //! score view, and in a part view the part's own breaks on its staves; moving
 //! bars between systems or holding them on one writes those breaks too, as
 //! planned in `breaks`. The range stays selected, but for a metre that divides
@@ -21,9 +21,9 @@ use super::{
     BarEdit, BarRange, BarRefusal, EventAt, InForce, Located, Session, View, filled_value, rehomed,
 };
 use otofu_model::{
-    Accidental, BarStaff, Barline, Beats, Break, Clef, ClefShape, Command, Duration, EndingStop,
-    Event, Id, Instrument, Key, Measure, MeasureAttributes, NoteValue, QuarterForm, Rest, Staff,
-    TimeSignature, TimeSymbol, Transpose, Voice, write_bar_accidentals,
+    Accidental, BarStaff, BarStyle, Barline, Beats, Break, Clef, ClefShape, Command, Duration,
+    EndingStop, Event, Id, Instrument, Key, Measure, MeasureAttributes, NoteValue, QuarterForm,
+    Rest, Staff, TimeSignature, TimeSymbol, Transpose, Voice, write_bar_accidentals,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -77,6 +77,9 @@ pub enum BarChange {
     /// Holds every so many bars from the first selected one on a system of
     /// their own.
     PerSystem(u8),
+    /// Prints the selected bars of the selected staves in this style, or takes
+    /// it off where all of them have it.
+    Slashes(BarStyle),
 }
 
 /// What the page menu ticks for selected bars.
@@ -126,6 +129,8 @@ pub struct BarMarks {
     pub instrument: Option<Instrument>,
     /// Whether that part takes a change of instrument: not one of drums.
     pub takes_instrument: bool,
+    /// The style all the selected bars of the selected staves have.
+    pub style: Option<BarStyle>,
 }
 
 /// Reads "1, 2" or "1-3": 1 to 99, sorted, each once; full-width digits too.
@@ -188,7 +193,7 @@ struct Ending<'a> {
 
 impl Session {
     /// Makes `change` to the bars `range` covers: on every staff of the score,
-    /// but for a clef, which goes on the selected staves, a key, which
+    /// but for a clef and a slash style, which go on the selected staves, a key, which
     /// percussion staves do not take, and breaks, which in a part view are
     /// that part's alone. No commands where the bars already are
     /// that way or cannot take it. A later ending with none before it
@@ -479,6 +484,21 @@ impl Session {
                     select: Some(*range),
                 });
             }
+            BarChange::Slashes(style) => {
+                let style = (marks.style != Some(style)).then_some(style);
+                for (part, staff) in self.rows(range) {
+                    for bar in &self.score.parts[part].staves[staff].measures[a..b] {
+                        if bar.style != style {
+                            commands.push(Command::SetBarStyle {
+                                measure: bar.id,
+                                style,
+                            });
+                        }
+                    }
+                }
+                // A gathered rest would otherwise run into or out of the bars.
+                cuts.extend([a, b]);
+            }
         }
         // An ending left following one that goes would never be played.
         for next in 1..endings.len() {
@@ -757,7 +777,16 @@ impl Session {
         let first_line = starts.iter().rposition(|&at| at <= span.start);
         let last_line = starts.iter().rposition(|&at| at < span.end);
         let top = self.rows(range).first().map(|&(part, _)| part);
+        let mut styles = self.rows(range).into_iter().flat_map(|(part, staff)| {
+            let bars = &self.score.parts[part].staves[staff].measures[span.clone()];
+            bars.iter().map(|bar| bar.style)
+        });
+        let style = styles
+            .next()
+            .flatten()
+            .filter(|&first| styles.all(|style| style == Some(first)));
         BarMarks {
+            style,
             ending: ending_over(&endings, span).map(|nth| endings[nth].numbers.to_vec()),
             instrument: top.and_then(|part| playing(&self.score, part, span.start)),
             takes_instrument: top.is_some(),

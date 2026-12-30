@@ -4,10 +4,10 @@ use otofu_document::{Document, lint};
 use otofu_engrave::EngraveOptions;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Barline, Beats, Chord, ChordKind, Clef, Direction, DirectionKind, Duration,
-    Enclosure, Event, Grace, Hairpin, Harmony, HarmonyNote, Id, Instrument, InstrumentSwitch, Key,
-    Measure, Note, NotePlacement, NoteValue, Part, Pitch, Placement, Rest, Score, Spanner,
-    SpannerKind, Staff, Step, TimeSignature, Transpose, Voice,
+    Accidental, BarStyle, Barline, Beats, Chord, ChordKind, Clef, Direction, DirectionKind,
+    Duration, Enclosure, Event, Grace, Hairpin, Harmony, HarmonyNote, Id, Instrument,
+    InstrumentSwitch, Key, Measure, Note, NotePlacement, NoteValue, Part, Pitch, Placement, Rest,
+    Score, Spanner, SpannerKind, Staff, Step, TimeSignature, Transpose, Voice,
 };
 use otofu_session::{BarAt, BarEdit, BarRange, BarRefusal, Session, View};
 use std::collections::{BTreeSet, HashSet};
@@ -1833,4 +1833,20 @@ fn paste_of_empty_pitched_bars_leaves_drum_bars_drums() {
     assert_eq!(lint(session.score()), Vec::new());
     session.undo().expect("one step undoes it");
     assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn paste_takes_the_style_with_the_bars() {
+    assets_or_skip!();
+    let mut bars = numbered(4);
+    bars[0].style = Some(BarStyle::Slashes);
+    bars[3].style = Some(BarStyle::Rhythm);
+    let mut session = opened(score_of(vec![bars]));
+    // A styled bar and a plain one, over a plain bar and a styled one.
+    let text = session.copy_bars(&range(0, 0, 1)).expect("bars are drawn");
+
+    pasted(&mut session, &range(0, 2, 2), &text);
+
+    let styles = [2, 3].map(|at| bar(session.score(), 0, at).style);
+    assert_eq!(styles, [Some(BarStyle::Slashes), None]);
 }

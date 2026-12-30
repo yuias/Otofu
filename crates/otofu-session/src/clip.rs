@@ -506,6 +506,13 @@ impl Session {
                     measure: old.id,
                     voices,
                 });
+                // How the bar prints goes with its notes.
+                if bar.style != old.style {
+                    commands.push(Command::SetBarStyle {
+                        measure: old.id,
+                        style: bar.style,
+                    });
+                }
 
                 // The first bar keeps the clef it states: the one the copy
                 // opened in is not carried. So does one where another

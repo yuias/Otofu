@@ -1651,7 +1651,13 @@ fn assemble(
                 measure.attributes.time_hidden = old[bar].attributes.time_hidden;
             }
             let under = grid.old_at(from)..grid.starts[..old.len()].partition_point(|&at| at < to);
-            measure.hidden_in_source = old[under].iter().all(|old| old.hidden_in_source);
+            measure.hidden_in_source = old[under.clone()].iter().all(|old| old.hidden_in_source);
+            // Where they differ the new bar has none, which shows the notes.
+            measure.style = old[under]
+                .iter()
+                .map(|old| old.style)
+                .reduce(|one, other| one.filter(|_| one == other))
+                .flatten();
             measure
         })
         .collect();

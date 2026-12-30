@@ -5,9 +5,9 @@ use otofu_document::Document;
 use otofu_engrave::EngraveOptions;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Barline, Beats, Chord, Clef, ClefShape, Duration, EndingStop, Event, Grace, Id,
-    InstrumentSwitch, Key, Measure, Note, NotePlacement, NoteValue, Part, Pitch, Rest, Score,
-    Spanner, SpannerKind, Staff, Step, TimeSignature, Transpose, Voice,
+    Accidental, BarStyle, Barline, Beats, Chord, Clef, ClefShape, Duration, EndingStop, Event,
+    Grace, Id, InstrumentSwitch, Key, Measure, Note, NotePlacement, NoteValue, Part, Pitch, Rest,
+    Score, Spanner, SpannerKind, Staff, Step, TimeSignature, Transpose, Voice,
 };
 use otofu_playback::{perform, played_order};
 use otofu_session::{
@@ -168,6 +168,7 @@ fn repeat_marks_every_staff_and_undoes() {
         one_system: false,
         instrument: None,
         takes_instrument: true,
+        style: None,
     };
     assert_eq!(session.bar_marks(&range(1, 2)), Some(off));
 
@@ -199,6 +200,7 @@ fn repeat_marks_every_staff_and_undoes() {
         one_system: false,
         instrument: None,
         takes_instrument: true,
+        style: None,
     };
     assert_eq!(session.bar_marks(&range(1, 2)), Some(on));
 
@@ -2722,4 +2724,21 @@ fn key_over_a_switch_keeps_the_sound() {
             }
         }
     }
+}
+
+#[test]
+fn a_slash_style_goes_on_the_selected_staff_and_comes_off_again() {
+    let mut session = opened([numbered(2), numbered(2)], font_or_skip!());
+    let styles = |session: &Session| [0, 1].map(|part| bars(session, part)[0].style);
+    let slashes = BarChange::Slashes(BarStyle::Slashes);
+
+    change(&mut session, 0, 0, slashes);
+    assert_eq!(styles(&session), [Some(BarStyle::Slashes), None]);
+    let marks = session.bar_marks(&range(0, 0)).expect("the bar is drawn");
+    assert_eq!(marks.style, Some(BarStyle::Slashes));
+    let set = json(&session);
+
+    change(&mut session, 0, 0, slashes);
+    assert_eq!(styles(&session), [None, None]);
+    undone(&mut session, 1, &set);
 }

@@ -8,14 +8,14 @@ use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{Clearance, EngraveOptions, HideEmptyStaves, Layout, Parts, SystemBreaks};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, Break, BreathShape,
-    CaesuraShape, Chord, ChordKind, Clef, Command, Direction, DirectionKind, Duration, Enclosure,
-    Ensemble, Event, Fermata, FermataShape, Fingering, Grace, GroupSymbol, Hairpin, Harmony,
-    HarmonyNote, Id, Instrument, InstrumentSwitch, Key, Located, Lyric, LyricAlign, Measure,
-    NameLanguage, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part,
-    PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, SlideLength, Spanner, SpannerKind, Staff,
-    StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
-    VoiceRef,
+    Accidental, Arpeggio, Articulation, BarStyle, Barline, BeamAction, Beats, Blank, Break,
+    BreathShape, CaesuraShape, Chord, ChordKind, Clef, Command, Direction, DirectionKind, Duration,
+    Enclosure, Ensemble, Event, Fermata, FermataShape, Fingering, Grace, GroupSymbol, Hairpin,
+    Harmony, HarmonyNote, Id, Instrument, InstrumentSwitch, Key, Located, Lyric, LyricAlign,
+    Measure, NameLanguage, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind,
+    Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, SlideLength, Spanner, SpannerKind,
+    Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio,
+    Voice, VoiceRef,
 };
 use otofu_session::parts::rules;
 use otofu_session::{
@@ -12837,4 +12837,89 @@ fn chord_of_note(event: &Event) -> Option<&Chord> {
         Event::Chord(chord) => Some(chord),
         Event::Rest(_) => None,
     }
+}
+
+/// The first bar of the top staff put in slashes, as the page menu does it.
+fn slashed(score: Score, font: SmuflFont) -> Session {
+    let mut session = opened(score, font);
+    let bar = BarAt {
+        part: 0,
+        staff: 0,
+        measure: 0,
+    };
+    let range = BarRange {
+        from: bar,
+        to: bar,
+        stack: false,
+    };
+    let edit = session
+        .change_bars(&range, BarChange::Slashes(BarStyle::Slashes))
+        .expect("the bar is drawn");
+    session.apply(edit.commands).expect("the batch applies");
+    session
+}
+
+/// Where the first notehead drawn under `id` starts, on its middle.
+fn first_head(session: &Session, id: Id) -> Point {
+    Layout::page_marks(&session.layout().pages[0])
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Glyph(head) if head.role == MarkRole::Notehead => mark
+                .source
+                .is_some_and(|source| source.id == id)
+                .then_some(head.position),
+            _ => None,
+        })
+        .expect("the head is drawn")
+}
+
+#[test]
+fn a_click_on_a_slash_picks_the_staff_under_it() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![quarter_at(Step::C); 4]]);
+    let staff = score.parts[0].staves[0].id;
+    let bar = score.parts[0].staves[0].measures[0].id;
+    let session = slashed(score, font);
+
+    let slash = first_head(&session, bar);
+    let hit = session
+        .hit(0, Point::new(slash.x + 0.3, slash.y), 0.0)
+        .expect("the click is on a slash");
+    assert_eq!(
+        (hit.role, hit.source),
+        (MarkRole::StaffLine, Source::new(staff))
+    );
+    let everything = Rect::new(-1e4, -1e4, 1e4, 1e4);
+    let gathered = session.within(0, everything);
+    assert!(
+        gathered
+            .iter()
+            .all(|target| target.role != MarkRole::Notehead)
+    );
+}
+
+#[test]
+fn a_note_beside_a_slash_is_picked_rather_than_its_bar() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![quarter_at(Step::C); 4]]);
+    // A second voice just under the slashes, as the kick of a drum chart is.
+    score.parts[0].staves[0].measures[0].voices.push(Voice {
+        number: 2,
+        events: vec![quarter_at(Step::F); 4],
+    });
+    score.assign_ids();
+    let measure = &score.parts[0].staves[0].measures[0];
+    let bar = measure.id;
+    let Event::Chord(kick) = &measure.voices[1].events[0] else {
+        panic!("a chord");
+    };
+    let note = kick.notes[0].id;
+    let session = slashed(score, font);
+
+    // The upper part of its head, which the slack gives to the slash too.
+    let head = first_head(&session, note);
+    let on = Point::new(head.x + 0.5, head.y - 0.4);
+    let slash = first_head(&session, bar);
+    assert!((slash.x - head.x).abs() < 0.5 && on.y - slash.y < 1.5);
+    let hit = session.hit(0, on, 0.5).expect("the click is on the note");
+    assert_eq!((hit.role, hit.source.id), (MarkRole::Notehead, note));
 }
