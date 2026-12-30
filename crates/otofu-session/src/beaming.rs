@@ -267,9 +267,9 @@ impl Session {
     }
 
     /// What makes written beams agree with the values again after `commands`:
-    /// a value changed to one that takes no beam leaves its group, and the inner levels of a
-    /// group the batch changed are written anew. A secondary break between
-    /// notes that stay under one beam stays.
+    /// a value changed to one that takes no beam leaves its group, and the
+    /// inner levels of a group the batch changed are written anew. A secondary
+    /// break between notes that stay under one beam stays.
     pub(super) fn evened_beams(&self, commands: &[Command]) -> Vec<Command> {
         let mut events = HashSet::new();
         let mut voices = HashSet::new();
@@ -456,6 +456,10 @@ fn evened(was: &Voice, now: &Voice) -> Vec<Command> {
         }
     }
 
+    // What the mending above rewrote needs its deeper levels as well.
+    let remade: Vec<bool> = (0..count)
+        .map(|at| beams[at] != written_on(&events[at]))
+        .collect();
     let mut voice = now.clone();
     for (event, beams) in voice.events.iter_mut().zip(&beams) {
         if let Event::Chord(chord) = event {
@@ -474,10 +478,10 @@ fn evened(was: &Voice, now: &Voice) -> Vec<Command> {
         // A group that states the outer level alone, and holds no changed
         // value, says nothing to disagree with its values; a beam the source
         // wrote over a value with no flag is left as it says.
-        if !members.iter().any(|&at| disturbed(at))
-            || members
-                .iter()
-                .all(|&at| beams[at].len() < 2 && !revalued(at))
+        if !members.iter().any(|&at| disturbed(at) || remade[at])
+            || members.iter().all(|&at| {
+                beams[at].len() < 2 && written_on(&events[at]).len() < 2 && !revalued(at)
+            })
             || members.iter().any(|&at| beam::levels(&bare[at]) == 0)
         {
             continue;

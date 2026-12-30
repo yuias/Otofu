@@ -3329,6 +3329,27 @@ mod written_beams {
     }
 
     #[test]
+    fn written_beam_levels_stay_paired_when_a_note_leaves_the_beam() {
+        // The last note or the one before it becomes a quarter, with a break
+        // before the third note or without.
+        for (broken, gone, left) in [
+            (true, 3, "bb ce ek -"),
+            (false, 3, "bb cc ee -"),
+            (false, 2, "bb ee -"),
+        ] {
+            let mut session = opened(short_notes(NoteValue::Sixteenth, 4), font_or_skip!());
+            // Break and join again, so that the beams are written.
+            secondary(&mut session, &[2]);
+            if !broken {
+                secondary(&mut session, &[2]);
+            }
+            revalue(&mut session, gone, NoteValue::Quarter);
+            let after = levels(&session);
+            assert!(after.starts_with(left), "{broken} {gone}: {after}");
+        }
+    }
+
+    #[test]
     fn written_beam_levels_stay_paired_after_a_delete_beside_a_break() {
         for (gone, left) in [(1, "bf cb ee bb cc cc ee"), (2, "bb ce ek bb cc cc ee")] {
             let mut session = opened(short_notes(NoteValue::Sixteenth, 4), font_or_skip!());
