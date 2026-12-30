@@ -19479,3 +19479,155 @@ fn secondary_breaks_engrave_as_expected() {
     // at two levels and one in two places.
     assert_eq!(broken_beams.len(), whole_beams.len() + 8);
 }
+
+/// A quarter and a beamed eighth triplet on G4, the middle note of the triplet
+/// given `mark`, with a slur from the quarter ending on it where `slur` says so.
+fn marked_triplet_score(mark: impl Fn(&mut Chord), slur: bool) -> Score {
+    let ratio = TupletRatio::new(3, 2);
+    let mut events = vec![note(Step::B, 4, NoteValue::Quarter)];
+    for index in 0..3 {
+        let mut chord = Chord::single(
+            Pitch::new(Step::G, 0, 4),
+            Duration::new(NoteValue::Eighth).with_tuplet(ratio),
+        );
+        chord.beams = vec![match index {
+            0 => BeamAction::Begin,
+            1 => BeamAction::Continue,
+            _ => BeamAction::End,
+        }];
+        chord.tuplet_start = index == 0;
+        chord.tuplet_stop = index == 2;
+        if index == 1 {
+            mark(&mut chord);
+        }
+        events.push(Event::Chord(chord));
+    }
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![treble_measure(TimeSignature::new(2, 4), events)])],
+        ..Score::default()
+    };
+    if slur {
+        span(&mut score, SpannerKind::Slur, (0, 0, 0, 0), (0, 0, 0, 2));
+    }
+    score.assign_ids();
+    score
+}
+
+/// The ink of the tuplet that starts on `first`.
+fn tuplet_ink(staff: &StaffLayout, metrics: &Metrics, first: Id) -> Rect {
+    marks_of(staff, MarkRole::Tuplet, first)
+        .into_iter()
+        .map(|mark| bounds(mark, metrics))
+        .reduce(|a, b| {
+            Rect::new(
+                a.left.min(b.left),
+                a.top.min(b.top),
+                a.right.max(b.right),
+                a.bottom.max(b.bottom),
+            )
+        })
+        .expect("the tuplet draws nothing")
+}
+
+#[test]
+fn a_tuplet_number_stands_outside_the_signs_over_its_notes() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    type Mark = fn(&mut Chord);
+    let signs: [(MarkRole, Mark); 3] = [
+        (MarkRole::Fermata, |chord| {
+            chord.fermata = Some(Fermata::default())
+        }),
+        (MarkRole::Ornament, |chord| {
+            chord.ornament = Some(Ornament::new(OrnamentKind::Trill))
+        }),
+        (MarkRole::Articulation, |chord| {
+            chord.articulations = vec![Articulation::UpBow]
+        }),
+    ];
+    for (role, mark) in signs {
+        // A slur ending on the note pushes a fermata or a trill out, which
+        // must not leave it beyond the number.
+        for slur in [false, true] {
+            let score = marked_triplet_score(mark, slur);
+            let layout = engrave(&score, &font, &NominalText, &options());
+            let staff = &layout.pages[0].systems[0].staves[0];
+            let number = tuplet_ink(staff, &metrics, chord_at(&score, 0, 0, 0, 1).id);
+            let sign = mark_of(staff, role, chord_at(&score, 0, 0, 0, 2).id);
+            let sign = bounds(sign, &metrics);
+            assert!(
+                number.bottom <= sign.top,
+                "{role:?}, slur {slur}: the number {number:?} is not outside {sign:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tuplet_number_stands_outside_a_trill_line() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    for slur in [false, true] {
+        let mut score = marked_triplet_score(
+            |chord| chord.ornament = Some(Ornament::new(OrnamentKind::Trill)),
+            slur,
+        );
+        span(
+            &mut score,
+            SpannerKind::TrillLine,
+            (0, 0, 0, 2),
+            (0, 0, 0, 3),
+        );
+        let layout = engrave(&score, &font, &NominalText, &options());
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let number = tuplet_ink(staff, &metrics, chord_at(&score, 0, 0, 0, 1).id);
+        let middle = chord_at(&score, 0, 0, 0, 2).id;
+        let line = score.parts[0].spanners.last().expect("the line").id;
+        let under = std::iter::once(mark_of(staff, MarkRole::Ornament, middle))
+            .chain(trill_marks(&layout, line));
+        for mark in under {
+            let ink = bounds(mark, &metrics);
+            assert!(
+                number.bottom <= ink.top || number.right <= ink.left || number.left >= ink.right,
+                "slur {slur}: the number {number:?} is not outside {ink:?}"
+            );
+        }
+    }
+}
+
+/// A bracket under the staff goes the other way past the signs under it.
+#[test]
+fn a_tuplet_bracket_under_the_staff_stands_outside_the_signs_under_it() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    for slur in [false, true] {
+        let mut score = tuplet_score();
+        let events = &mut score.parts[0].staves[0].measures[0].voices[0].events;
+        for (index, event) in events.iter_mut().enumerate().skip(3) {
+            let Event::Chord(chord) = event else {
+                continue;
+            };
+            chord.tuplet_style.placement = Some(Placement::Below);
+            if index == 4 {
+                chord.fermata = Some(Fermata {
+                    placement: Some(Placement::Below),
+                    ..Fermata::default()
+                });
+            }
+        }
+        if slur {
+            span(&mut score, SpannerKind::Slur, (0, 0, 0, 3), (0, 0, 0, 4));
+        }
+        score.assign_ids();
+        let layout = engrave(&score, &font, &NominalText, &options());
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let bracket = tuplet_ink(staff, &metrics, chord_at(&score, 0, 0, 0, 3).id);
+        let fermata = mark_of(staff, MarkRole::Fermata, chord_at(&score, 0, 0, 0, 4).id);
+        let fermata = bounds(fermata, &metrics);
+        assert!(
+            bracket.top >= fermata.bottom,
+            "slur {slur}: the bracket {bracket:?} is not outside {fermata:?}"
+        );
+    }
+}

@@ -9185,7 +9185,6 @@ fn emit_system(
     let mut cross_staff_tuplets: FxHashSet<Id> = FxHashSet::default();
     let mut grace_slurs: FxHashSet<Id> = FxHashSet::default();
     let mut tuplet_sides: Vec<Vec<(Id, bool)>> = Vec::new();
-    let mut marked: FxHashSet<Id> = FxHashSet::default();
     // Held until every staff's shifted marks have moved, so the lyrics' own
     // measure of the staff's ink is taken after a shifted chord has left (or
     // arrived), not before.
@@ -9350,7 +9349,6 @@ fn emit_system(
         cross_staff_tuplets.extend(std::mem::take(&mut spans.cross_staff_tuplets));
         grace_slurs.extend(std::mem::take(&mut spans.grace_slurs));
         tuplet_sides.push(std::mem::take(&mut spans.tuplet_sides));
-        marked.extend(std::mem::take(&mut spans.marked));
         octaves_by_staff.push(std::mem::take(&mut spans.octaves));
         trills_by_staff.push(std::mem::take(&mut spans.trills));
         ornament_sites.append(&mut spans.ornaments);
@@ -9469,14 +9467,17 @@ fn emit_system(
         tuplets: cross_staff_tuplets,
     };
     // Now, so that the lyrics, the octave lines and the rows below all measure
-    // these marks where they end up.
+    // these marks where they end up. The tuplets go first against the signs as
+    // the chords have them, which is how they stand without a curve, and again
+    // once the curves have moved the signs, to stay outside them.
+    let mut outside_of: FxHashSet<(Id, Source)> = FxHashSet::default();
     clear_tuplets(
         &mut system,
         metrics,
         &early_curves,
         &tuplet_sides,
         &cross,
-        &marked,
+        &mut outside_of,
     );
     clear_ornaments_of_curves(
         &mut system,
@@ -9484,9 +9485,17 @@ fn emit_system(
         &early_curves,
         &ornament_sites,
         &trill_runs,
-        &cross.curves,
+        &cross,
     );
     clear_fermatas_of_curves(&mut system, metrics, &early_curves);
+    clear_tuplets(
+        &mut system,
+        metrics,
+        &early_curves,
+        &tuplet_sides,
+        &cross,
+        &mut outside_of,
+    );
     for (index, (staff, pending)) in system.staves.iter_mut().zip(lyrics_by_staff).enumerate() {
         if pending.anchors.is_empty() && pending.carried.is_empty() {
             continue;
@@ -13064,10 +13073,6 @@ fn emit_chord(
         .articulations
         .iter()
         .any(|&mark| curves_make_way_for(mark));
-    if makes_way {
-        curves.spans.marked.push(chord.id);
-    }
-
     for (spanner, octaves, starts) in curves.ends.touching_octave(chord.id) {
         curves.spans.octaves.push(OctaveAnchor {
             spanner,
@@ -15633,9 +15638,6 @@ struct Spans {
     grace_slurs: Vec<Id>,
     /// The first event of every drawn tuplet, and whether it went above.
     tuplet_sides: Vec<(Id, bool)>,
-    /// Every chord with a mark that a tuplet makes way for (see
-    /// [`curves_make_way_for`]).
-    marked: Vec<Id>,
     octaves: Vec<OctaveAnchor>,
     trills: Vec<TrillAnchor>,
     ornaments: Vec<OrnamentSite>,
@@ -21092,7 +21094,7 @@ fn clear_ornaments_of_curves(
     curves: &[Vec<Mark>],
     sites: &[OrnamentSite],
     trills: &[TrillRun],
-    cross_staff: &FxHashSet<Id>,
+    cross: &CrossStaff,
 ) {
     // (staff, above, what has to clear the curves, chord whose fermata is
     // stacked on it)
@@ -21139,7 +21141,7 @@ fn clear_ornaments_of_curves(
                         && (control1.y < from.y) == above
                         && !mark
                             .source
-                            .is_some_and(|source| cross_staff.contains(&source.id)) =>
+                            .is_some_and(|source| cross.curves.contains(&source.id)) =>
                     {
                         Some((from.x + SLUR_END_REACH, to.x - SLUR_END_REACH))
                     }
@@ -21165,11 +21167,18 @@ fn clear_ornaments_of_curves(
             .filter(|mark| moving(mark))
             .map(|mark| hit::bounds(mark, metrics))
             .collect();
+        // Only those against a cross-staff beam: `clear_tuplets` moves every
+        // other one out past the ornament, not the ornament past it.
         let tuplets: Vec<Rect> = system.staves[staff]
             .measures
             .iter()
             .flat_map(|measure| &measure.marks)
-            .filter(|mark| mark.role() == MarkRole::Tuplet)
+            .filter(|mark| {
+                mark.role() == MarkRole::Tuplet
+                    && mark
+                        .source
+                        .is_some_and(|source| cross.tuplets.contains(&source.id))
+            })
             .map(|mark| hit::bounds(mark, metrics))
             .collect();
 
@@ -21246,8 +21255,12 @@ const SLUR_END_REACH: f32 = 1.0;
 /// the tuplet's own side, as Finale does. The curve keeps the shape it took
 /// against the notes; a curve passing clear of a tuplet, over or under it,
 /// leaves it where it is. A finger number is passed the same way, since it
-/// belongs by its note, and so are the signs over the chords of `marked` (see
-/// [`curves_make_way_for`]).
+/// belongs by its note, and so are fermatas, ornaments, trill lines, bowings
+/// and the other signs by the chords.
+///
+/// The signs the tuplet ends up outside of are put in `outside_of`. A later
+/// call keeps it outside those even where they no longer touch it, so that a
+/// sign a curve has since pushed out does not end up beyond the tuplet.
 ///
 /// A tuplet set against a cross-staff beam is left alone: where it lies
 /// depends on the gap, and the curves are drawn against this staff only.
@@ -21257,7 +21270,7 @@ fn clear_tuplets(
     curves: &[Vec<Mark>],
     sides: &[Vec<(Id, bool)>],
     cross: &CrossStaff,
-    marked: &FxHashSet<Id>,
+    outside_of: &mut FxHashSet<(Id, Source)>,
 ) {
     for ((staff, curves), sides) in system.staves.iter_mut().zip(curves).zip(sides) {
         // The small slurs of graces stand among the measures' marks, as the
@@ -21293,27 +21306,32 @@ fn clear_tuplets(
             .filter(|mark| mark.role() == MarkRole::Fingering)
             .map(|mark| hit::bounds(mark, metrics))
             .collect();
-        // Everything stacked by a note, and whether its chord is in
-        // `marked`: passing one sign can carry a tuplet into the next, a
-        // neighbour's bowing or the trill over it.
-        let signs: Vec<(Rect, bool)> = staff
+        // Everything stacked by a note: passing one sign can carry a tuplet
+        // into the next, a neighbour's bowing or the trill over it. A trill's
+        // wavy line stands among the staff's own marks.
+        let signs: Vec<(Rect, Source)> = staff
             .measures
             .iter()
             .flat_map(|measure| &measure.marks)
             .filter(|mark| {
                 matches!(
                     mark.role(),
-                    MarkRole::Articulation | MarkRole::Ornament | MarkRole::Fermata
+                    MarkRole::Articulation
+                        | MarkRole::Ornament
+                        | MarkRole::Fermata
+                        | MarkRole::Slide
+                        | MarkRole::BreathMark
                 )
             })
-            .map(|mark| {
-                let new = mark
-                    .source
-                    .is_some_and(|source| marked.contains(&source.id));
-                (hit::bounds(mark, metrics), new)
-            })
+            .chain(
+                staff
+                    .marks
+                    .iter()
+                    .filter(|mark| mark.role() == MarkRole::TrillLine),
+            )
+            .filter_map(|mark| Some((hit::bounds(mark, metrics), mark.source?)))
             .collect();
-        if paths.is_empty() && fingerings.is_empty() && !signs.iter().any(|&(_, new)| new) {
+        if paths.is_empty() && fingerings.is_empty() && signs.is_empty() {
             continue;
         }
         for &(id, above) in sides {
@@ -21346,16 +21364,24 @@ fn clear_tuplets(
                     .iter()
                     .filter(|digit| across(digit))
                     .map(|digit| (digit.top, digit.bottom));
-                // Only a tuplet over a chord of `marked` passes the signs.
-                let passes_signs = signs.iter().any(|(sign, new)| *new && across(sign));
+                let in_the_way = curves
+                    .chain(digits)
+                    .filter(|&(top, bottom)| top < rect.bottom && bottom > rect.top);
                 let over_notes = signs
                     .iter()
-                    .filter(|(sign, _)| passes_signs && across(sign))
+                    .filter(|(sign, from)| {
+                        // Reaching past the tuplet's near side, and for a sign
+                        // it was not outside of, not yet past its far side.
+                        let past_near = if above {
+                            sign.top < rect.bottom
+                        } else {
+                            sign.bottom > rect.top
+                        };
+                        let touches = sign.top < rect.bottom && sign.bottom > rect.top;
+                        across(sign) && past_near && (touches || outside_of.contains(&(id, *from)))
+                    })
                     .map(|(sign, _)| (sign.top, sign.bottom));
-                for (top, bottom) in curves.chain(digits).chain(over_notes) {
-                    if top >= rect.bottom || bottom <= rect.top {
-                        continue;
-                    }
+                for (top, bottom) in in_the_way.chain(over_notes) {
                     shift = if above {
                         shift.min(top - TUPLET_CURVE_GAP - rect.bottom)
                     } else {
@@ -21376,6 +21402,22 @@ fn clear_tuplets(
                         MarkKind::Path(_) | MarkKind::Text(_) => {}
                     }
                 }
+            }
+            if let Some(rect) = tuplet
+                .iter()
+                .map(|mark| hit::bounds(mark, metrics))
+                .reduce(rect_union)
+            {
+                let inside = signs.iter().filter(|(sign, _)| {
+                    sign.left < rect.right
+                        && sign.right > rect.left
+                        && if above {
+                            sign.top >= rect.bottom
+                        } else {
+                            sign.bottom <= rect.top
+                        }
+                });
+                outside_of.extend(inside.map(|&(_, from)| (id, from)));
             }
         }
     }
@@ -38760,7 +38802,7 @@ mod tests {
             &[vec![slur]],
             &[vec![(id, above)]],
             &cross,
-            &FxHashSet::default(),
+            &mut FxHashSet::default(),
         );
         let MarkKind::Glyph(moved) = &system.staves[0].measures[0].marks[0].kind else {
             unreachable!("the digit stays a glyph");
@@ -38806,6 +38848,160 @@ mod tests {
         assert_eq!(
             tuplet_moved_by_slur(true, through, true).map(|(dy, _)| dy),
             Some(0.0)
+        );
+    }
+
+    /// Runs [`clear_tuplets`] over a number with a sign at `before` below its
+    /// ink, then moves the sign to `after` and runs it again. Returns the
+    /// number's ink and the sign's.
+    fn tuplet_after_a_sign_moved(before: f32, after: f32) -> Option<(Rect, Rect)> {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return None;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let id = Id::UNASSIGNED;
+        let glyph = |role, glyph, y| Mark {
+            source: Some(Source::new(id)),
+            kind: MarkKind::Glyph(GlyphMark {
+                role,
+                glyph,
+                position: Point::new(10.0, y),
+                scale: 1.0,
+                rotation: 0,
+            }),
+        };
+        let digit = glyph(MarkRole::Tuplet, tuplet_digit_glyph(3), 5.0);
+        let inside = hit::bounds(&digit, &metrics).bottom + before;
+        // The sign's origin is at its foot.
+        let height = -metrics.vertical_extent("fermataAbove").0;
+        let sign = glyph(MarkRole::Fermata, "fermataAbove", inside + height);
+        let mut system = SystemLayout {
+            staves: vec![StaffLayout {
+                measures: vec![MeasureLayout {
+                    marks: vec![digit, sign],
+                    ..MeasureLayout::default()
+                }],
+                ..StaffLayout::default()
+            }],
+            ..SystemLayout::default()
+        };
+        let mut outside_of = FxHashSet::default();
+        let mut clear = |system: &mut SystemLayout| {
+            clear_tuplets(
+                system,
+                &metrics,
+                &[Vec::new()],
+                &[vec![(id, true)]],
+                &CrossStaff::default(),
+                &mut outside_of,
+            );
+        };
+        clear(&mut system);
+        let MarkKind::Glyph(sign) = &mut system.staves[0].measures[0].marks[1].kind else {
+            unreachable!("the sign stays a glyph");
+        };
+        sign.position.y += after - before;
+        clear(&mut system);
+        let marks = &system.staves[0].measures[0].marks;
+        Some((
+            hit::bounds(&marks[0], &metrics),
+            hit::bounds(&marks[1], &metrics),
+        ))
+    }
+
+    #[test]
+    fn a_tuplet_stays_outside_a_sign_that_has_moved_past_it() {
+        // Inside the number at first, then clear beyond it: no longer touching.
+        let Some((number, sign)) = tuplet_after_a_sign_moved(0.5, -6.0) else {
+            return;
+        };
+        assert!(
+            number.bottom <= sign.top - TUPLET_CURVE_GAP + 0.001,
+            "the number {number:?} is inside the sign {sign:?}"
+        );
+    }
+
+    #[test]
+    fn a_tuplet_is_not_drawn_out_to_a_sign_already_beyond_it() {
+        // A fermata far over the staff was never inside the number, so moving
+        // it further leaves the number by its beam.
+        let Some((number, sign)) = tuplet_after_a_sign_moved(-6.0, -8.0) else {
+            return;
+        };
+        assert!(
+            number.top > sign.bottom + 1.0,
+            "the number {number:?} followed the sign {sign:?}"
+        );
+    }
+
+    /// Nothing else moves a number set against a cross-staff beam, so an
+    /// ornament a curve has moved still steps over it.
+    #[test]
+    fn an_ornament_moved_by_a_slur_steps_over_a_cross_staff_tuplet() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let id = Id::UNASSIGNED;
+        let glyph = |role, source, glyph, y| Mark {
+            source: Some(source),
+            kind: MarkKind::Glyph(GlyphMark {
+                role,
+                glyph,
+                position: Point::new(10.0, y),
+                scale: 1.0,
+                rotation: 0,
+            }),
+        };
+        let ornament = Source::attached(id, Attached::Ornament, 0);
+        let mut system = SystemLayout {
+            staves: vec![StaffLayout {
+                measures: vec![MeasureLayout {
+                    marks: vec![
+                        glyph(MarkRole::Ornament, ornament, "ornamentTrill", 10.0),
+                        glyph(
+                            MarkRole::Tuplet,
+                            Source::new(id),
+                            tuplet_digit_glyph(3),
+                            8.0,
+                        ),
+                    ],
+                    ..MeasureLayout::default()
+                }],
+                ..StaffLayout::default()
+            }],
+            ..SystemLayout::default()
+        };
+        let mut path = Path::new();
+        path.move_to(5.0, 9.5);
+        path.line_to(15.0, 9.5);
+        let slur = Mark {
+            source: None,
+            kind: MarkKind::Path(PathMark {
+                role: MarkRole::Slur,
+                path,
+                stroke: None,
+            }),
+        };
+        let mut cross = CrossStaff::default();
+        cross.tuplets.insert(id);
+        let site = OrnamentSite {
+            chord: id,
+            staff: 0,
+            above: true,
+            delayed: false,
+        };
+        clear_ornaments_of_curves(&mut system, &metrics, &[vec![slur]], &[site], &[], &cross);
+        let marks = &system.staves[0].measures[0].marks;
+        let (ornament, number) = (
+            hit::bounds(&marks[0], &metrics),
+            hit::bounds(&marks[1], &metrics),
+        );
+        assert!(
+            ornament.bottom <= number.top,
+            "the trill {ornament:?} is on the number {number:?}"
         );
     }
 

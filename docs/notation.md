@@ -33,7 +33,9 @@ What the engraver draws today.
   beam moves out to clear it, unless that would lengthen the stems by more than
   an octave, when the rest moves towards the notes, staying in the staff. Beams
   reconstructed from the time signature end at a rest
-- Ties, slurs, tuplets
+- Ties, slurs, tuplets. A tuplet's number and bracket stand outside the
+  fermatas, ornaments, trill lines, bowings and other signs over its notes, and
+  move out past a slur or tie that runs through them
 - Seconds within a chord set either side of the stem
 - Two voices on one staff: rests moved apart; on a second or a unison of unlike
   heads the down-stem chord steps aside, and a unison of like heads shares one
