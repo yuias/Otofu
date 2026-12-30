@@ -56,6 +56,7 @@ mod crossing;
 mod curves;
 mod grace;
 mod hairpins;
+mod hidden;
 mod insert;
 mod keys;
 mod lengths;
@@ -213,8 +214,9 @@ pub struct HeldBars {
 
 /// What an edit did to the pages.
 ///
-/// A page is named when its geometry differs, which is not the same as the
-/// edit having happened there: a note added early on pushes everything after it
+/// A page is named when its geometry differs, or what [`Session::draw`] shows
+/// of the hidden notes on it, which is not the same as the edit having happened
+/// there: a note added early on pushes everything after it
 /// along. Where the edit changed how many pages there are, every page from the
 /// first difference onwards is named, since page three is no longer the page
 /// that was page three.
@@ -457,6 +459,9 @@ pub struct Marked {
     pub fermata: bool,
     /// Some chord or rest is held and every one is a cue.
     pub cue: bool,
+    /// Some chord or rest is held that [`Session::hide_toggle`] acts on, and
+    /// every such one is hidden.
+    pub hidden: bool,
     /// Some chord with a written value is held and every one has two dots;
     /// with no chord held, the same of the rests.
     pub double_dot: bool,
@@ -636,6 +641,8 @@ pub struct Session {
     text: Box<dyn TextMetrics>,
     layout: Layout,
     drawing: DrawList,
+    /// The pages that have something hidden to show on a screen.
+    faint: BTreeMap<usize, hidden::Faint>,
     /// What a change of breaks was last tried with, which applying the same
     /// commands need not engrave again. Only while nothing has changed since:
     /// every change goes through [`Session::redraw`], which drops it.
@@ -669,6 +676,7 @@ impl Session {
         session.drawn = true;
         session.layout = session.engrave(&session.score);
         session.drawing = to_drawlist(&session.layout, &session.font);
+        session.faint = session.faint_pages();
         session
     }
 
@@ -705,6 +713,7 @@ impl Session {
             text,
             layout: Layout::default(),
             drawing: DrawList::new(),
+            faint: BTreeMap::new(),
             tried: Cell::new(None),
             drawn: false,
             undo: Vec::new(),
@@ -893,14 +902,19 @@ impl Session {
         self.layout.pages.len()
     }
 
-    /// The drawing operations for one page.
+    /// The drawing operations for one page, as a screen shows it: with what is
+    /// hidden drawn in light grey. [`Session::drawing`] is the page as it is
+    /// printed.
     ///
     /// One page at a time on request: a fifteen-page score does not serialise
     /// fifteen pages to draw the one being looked at. The fonts the items refer
     /// to are registered across the whole document, so [`Session::fonts`] is
     /// asked for once rather than page by page.
     pub fn draw(&self, page: usize) -> Option<&Page> {
-        self.drawing.pages.get(page)
+        match self.faint.get(&page) {
+            Some(faint) => Some(&faint.page),
+            None => self.drawing.pages.get(page),
+        }
     }
 
     /// Every page at once, with the fonts its items name, for a backend that
@@ -1209,9 +1223,10 @@ impl Session {
     /// A click on a slash means its bar, so it is answered as one on the staff's
     /// lines is.
     pub fn hit(&self, page: usize, point: Point, slack: f32) -> Option<Target> {
+        let faint = self.faint_marks(page);
         let page = self.layout.pages.get(page)?;
         let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.engraved.lines);
-        let mut targets = hit::targets(page, &metrics);
+        let mut targets = hit::targets_with(page, faint, &metrics);
         for target in &mut targets {
             target.rect.left -= slack;
             target.rect.top -= slack;
@@ -1265,12 +1280,13 @@ impl Session {
     /// dragged out and seen while it is dragged, so what it covers is not
     /// something the user can miss by.
     pub fn within(&self, page: usize, box_: Rect) -> Vec<Target> {
+        let faint = self.faint_marks(page);
         let Some(page) = self.layout.pages.get(page) else {
             return Vec::new();
         };
         let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.engraved.lines);
         let slashed = self.slashed_bars();
-        hit::targets(page, &metrics)
+        hit::targets_with(page, faint, &metrics)
             .into_iter()
             .filter(|target| {
                 slash_of(&slashed, target).is_none()
@@ -4492,6 +4508,52 @@ impl Session {
         (!commands.is_empty()).then_some(commands)
     }
 
+    /// The held chords and rests that can be hidden or shown: a held note
+    /// means its chord. A hidden rest that keeps no room only fills a gap in a
+    /// voice, and is not for showing.
+    fn hideable(&self, ids: &[Id]) -> Vec<&Event> {
+        let mut events = self.held_events(ids);
+        events.retain(
+            |event| !matches!(event, Event::Rest(rest) if !rest.visible && !rest.spaced_when_hidden),
+        );
+        events
+    }
+
+    /// Hides the held chords and rests, or shows them where every one is
+    /// hidden. A hidden one keeps its time and its room, and is left off the
+    /// printed page. A chord goes whole; grace notes held alone are left as
+    /// they are.
+    ///
+    /// `None` where nothing would change.
+    pub fn hide_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        let events = self.hideable(ids);
+        let visible = events.iter().all(|event| unprinted(event));
+        let mut commands = Vec::new();
+        for event in events {
+            match event {
+                Event::Chord(chord) => commands.extend(
+                    chord
+                        .notes
+                        .iter()
+                        .filter(|note| note.visible != visible)
+                        .map(|note| Command::SetNoteVisible {
+                            note: note.id,
+                            visible,
+                        }),
+                ),
+                Event::Rest(rest) if rest.visible != visible => {
+                    commands.push(Command::SetRestVisible {
+                        rest: rest.id,
+                        visible,
+                        spaced: !visible,
+                    });
+                }
+                Event::Rest(_) => {}
+            }
+        }
+        (!commands.is_empty()).then_some(commands)
+    }
+
     /// What the page menu ticks for `ids`.
     pub fn marked(&self, ids: &[Id]) -> Marked {
         let events = self.held_events(ids);
@@ -4540,6 +4602,10 @@ impl Session {
                     Event::Chord(chord) => chord.cue,
                     Event::Rest(rest) => rest.cue,
                 }),
+            hidden: {
+                let held = self.hideable(ids);
+                !held.is_empty() && held.iter().all(|event| unprinted(event))
+            },
             double_dot: {
                 let written = dottable(&events);
                 !written.is_empty() && written.iter().all(|&(_, _, dots, _)| dots == 2)
@@ -4843,11 +4909,18 @@ impl Session {
     pub fn drawn_at(&self, id: Id) -> Option<(usize, Rect)> {
         // Finding the page from the marks first spares building every other
         // page's hit boxes, which on a long score is most of the layout.
-        let (index, page) = self.layout.pages.iter().enumerate().find(|(_, page)| {
-            Layout::page_marks(page).any(|mark| mark.source.is_some_and(|source| source.id == id))
-        })?;
+        let (index, page) = self
+            .layout
+            .pages
+            .iter()
+            .enumerate()
+            .find(|&(index, page)| {
+                Layout::page_marks(page)
+                    .chain(self.faint_marks(index))
+                    .any(|mark| mark.source.is_some_and(|source| source.id == id))
+            })?;
         let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.engraved.lines);
-        hit::targets(page, &metrics)
+        hit::targets_with(page, self.faint_marks(index), &metrics)
             .into_iter()
             .filter(|target| target.source.id == id)
             .map(|target| target.rect)
@@ -5803,10 +5876,19 @@ impl Session {
             _ => self.engrave(&self.score),
         };
         self.drawing = to_drawlist(&self.layout, &self.font);
+        let faint = self.faint_pages();
+        let shown = std::mem::replace(&mut self.faint, faint);
         Changed {
             pages: self.layout.pages.len(),
             redraw: (0..self.layout.pages.len().max(before.pages.len()))
-                .filter(|page| before.pages.get(*page) != self.layout.pages.get(*page))
+                .filter(|page| {
+                    let marks = |held: &BTreeMap<usize, hidden::Faint>| {
+                        held.get(page).map(|faint| &faint.marks)
+                            != self.faint.get(page).map(|faint| &faint.marks)
+                    };
+                    // A hidden note can change with nothing printed changing.
+                    before.pages.get(*page) != self.layout.pages.get(*page) || marks(&shown)
+                })
                 .filter(|page| *page < self.layout.pages.len())
                 .collect(),
             // Re-engraving mints nothing; the caller that applied a batch
@@ -5880,6 +5962,14 @@ fn is_dynamic(direction: &Direction) -> bool {
 /// [`Session::step`] passes over rather than stopping on.
 fn is_spacer(event: &Event) -> bool {
     matches!(event, Event::Rest(rest) if !rest.visible)
+}
+
+/// Whether nothing of a chord's notes, or of a rest, is printed.
+fn unprinted(event: &Event) -> bool {
+    match event {
+        Event::Chord(chord) => chord.is_hidden(),
+        Event::Rest(rest) => !rest.visible,
+    }
 }
 
 /// The event of another voice of `measure` that starts at `onset` and holds

@@ -249,28 +249,7 @@ impl Session {
         let measure = &staff.measures[at.measure];
         let force = self.in_force(at.part, at.staff, at.measure)?;
         let displacement = Displacement::of(&self.score, at.part, at.staff);
-        let changes = measure.clef_changes(&force.time);
-        let readings: Vec<Vec<(Clef, i8)>> = measure
-            .voices
-            .iter()
-            .map(|voice| {
-                let mut onset = Beats::default();
-                voice
-                    .events
-                    .iter()
-                    .map(|event| {
-                        let clef = changes
-                            .iter()
-                            .rev()
-                            .find(|(from, _)| *from <= onset)
-                            .map_or(force.clef, |&(_, clef)| clef);
-                        let reading = (clef, displacement.at((at.measure, onset)));
-                        onset += event.whole_notes(&force.time);
-                        reading
-                    })
-                    .collect()
-            })
-            .collect();
+        let readings = readings_of(measure, at.measure, &force, &displacement);
 
         let onset = self.onset_of(at)?;
         let (on_page, system, x) = self.drawn_moment(at.measure, onset)?;
@@ -315,6 +294,7 @@ impl Session {
             drawn,
             staff_top: drawn_staff.top,
             x: column_of(drawn, x, onset),
+            own_place: false,
         };
         let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.engraved.lines)
             .with_grace_size(self.engraved.graces.size)
@@ -375,10 +355,43 @@ impl Session {
     }
 }
 
+/// For each event of each voice of `measure`, the `index`th of its staff, the
+/// clef it is read in and how many octaves an octave line displaces it, as
+/// [`Lone`] takes them.
+pub(super) fn readings_of(
+    measure: &Measure,
+    index: usize,
+    force: &InForce,
+    displacement: &Displacement,
+) -> Vec<Vec<(Clef, i8)>> {
+    let changes = measure.clef_changes(&force.time);
+    measure
+        .voices
+        .iter()
+        .map(|voice| {
+            let mut onset = Beats::default();
+            voice
+                .events
+                .iter()
+                .map(|event| {
+                    let clef = changes
+                        .iter()
+                        .rev()
+                        .find(|(from, _)| *from <= onset)
+                        .map_or(force.clef, |&(_, clef)| clef);
+                    let reading = (clef, displacement.at((index, onset)));
+                    onset += event.whole_notes(&force.time);
+                    reading
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// `x`, where the moment is drawn, or where `drawn` has no column to tell it
 /// by, a place that runs evenly with time across the empty bar, past the clef
 /// and signatures.
-fn column_of(drawn: &MeasureLayout, x: f32, onset: Beats) -> f32 {
+pub(super) fn column_of(drawn: &MeasureLayout, x: f32, onset: Beats) -> f32 {
     if drawn
         .columns
         .iter()

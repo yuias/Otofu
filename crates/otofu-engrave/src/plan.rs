@@ -12674,24 +12674,46 @@ fn rest_placement<'a>(
                 peers: Vec::new(),
             })
         }
-        None => {
-            let (rank, voice_count) = voice_slot(measure, voice_index);
-            let peers = placed_rests_at(
-                metrics,
-                measure,
-                time,
-                readings,
-                voice_index,
-                onset,
-                staff_top,
-                rest,
-            );
-            Some(RestPlacement {
-                rest: Cow::Borrowed(rest),
-                voice_shift: rest_shift(rank, voice_count),
-                peers,
-            })
-        }
+        None => Some(voice_rest_placement(
+            metrics,
+            measure,
+            time,
+            readings,
+            voice_index,
+            onset,
+            rest,
+            staff_top,
+        )),
+    }
+}
+
+/// [`rest_placement`] as though no other voice's rest could stand for this one.
+#[allow(clippy::too_many_arguments)]
+fn voice_rest_placement<'a>(
+    metrics: &Metrics,
+    measure: &Measure,
+    time: &TimeSignature,
+    readings: &[Vec<Reading>],
+    voice_index: usize,
+    onset: Beats,
+    rest: &'a Rest,
+    staff_top: f32,
+) -> RestPlacement<'a> {
+    let (rank, voice_count) = voice_slot(measure, voice_index);
+    let peers = placed_rests_at(
+        metrics,
+        measure,
+        time,
+        readings,
+        voice_index,
+        onset,
+        staff_top,
+        rest,
+    );
+    RestPlacement {
+        rest: Cow::Borrowed(rest),
+        voice_shift: rest_shift(rank, voice_count),
+        peers,
     }
 }
 

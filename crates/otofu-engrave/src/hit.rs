@@ -33,7 +33,14 @@ pub struct Target {
 /// drawn because a system has more than one staff, and there is nothing for
 /// selecting it to mean.
 pub fn targets(page: &PageLayout, metrics: &Metrics) -> Vec<Target> {
+    targets_with(page, &[], metrics)
+}
+
+/// [`targets`] with `faint` marks, which a screen shows over the page, picked
+/// like the page's own: by the same order, after the printed ones of a rank.
+pub fn targets_with(page: &PageLayout, faint: &[Mark], metrics: &Metrics) -> Vec<Target> {
     let mut targets: Vec<Target> = Layout::page_marks(page)
+        .chain(faint)
         .filter_map(|mark| {
             Some(Target {
                 rect: bounds(mark, metrics),
@@ -322,6 +329,47 @@ mod tests {
         };
         score.assign_ids();
         score
+    }
+
+    #[test]
+    fn a_faint_rest_is_picked_before_the_staff_line_behind_it() {
+        let Some(font) = bravura() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = engrave(
+            &hidden_staff_score(),
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let page = &layout.pages[0];
+        let line = *targets(page, &metrics)
+            .iter()
+            .find(|target| target.role == MarkRole::StaffLine)
+            .expect("a staff has lines");
+        let point = Point::new(
+            (line.rect.left + line.rect.right) * 0.5,
+            (line.rect.top + line.rect.bottom) * 0.5,
+        );
+        let mut rest: Mark = MarkKind::Glyph(GlyphMark {
+            role: MarkRole::Rest,
+            glyph: "restQuarter",
+            // The glyph starts at its origin, a hair to the right of it.
+            position: Point::new(point.x - 0.5, point.y),
+            scale: 1.0,
+            rotation: 0,
+        })
+        .into();
+        rest.source = Some(line.source);
+
+        let targets = targets_with(page, &[rest], &metrics);
+
+        assert_eq!(
+            at(&targets, point).map(|hit| hit.role),
+            Some(MarkRole::Rest)
+        );
     }
 
     #[test]

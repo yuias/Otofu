@@ -1,5 +1,6 @@
 //! One event, or one head of it, composed over a measure that is already on
-//! the page: what a preview of an entry draws.
+//! the page: what a preview of an entry draws, and what a screen shows of a
+//! hidden note or rest.
 //!
 //! The marks come from the same functions that engraving a measure calls, so
 //! that they cannot be drawn differently. Nothing around them is laid out
@@ -25,6 +26,9 @@ pub struct Lone<'a> {
     /// The column the event stands in, before any step aside for another
     /// voice.
     pub x: f32,
+    /// Draws a rest where its own voice has it, also where another voice's
+    /// equal rest would stand for both.
+    pub own_place: bool,
 }
 
 impl Lone<'_> {
@@ -59,7 +63,16 @@ impl Lone<'_> {
             Event::Rest(rest) => {
                 let mut marks = Vec::new();
                 let readings = self.readings();
-                if let Some(placed) = rest_placement(
+                let placement = if self.own_place {
+                    |metrics, measure, time, readings, voice, onset, rest, staff_top| {
+                        Some(voice_rest_placement(
+                            metrics, measure, time, readings, voice, onset, rest, staff_top,
+                        ))
+                    }
+                } else {
+                    rest_placement
+                };
+                if let Some(placed) = placement(
                     metrics,
                     self.measure,
                     self.time,

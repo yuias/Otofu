@@ -204,6 +204,7 @@ fn what_the_menu_ticks_crosses_whole() {
     let marked = Marked {
         articulations: vec![Articulation::Staccato],
         fermata: true,
+        hidden: true,
         double_dot: true,
         tuplet: true,
         dynamic: Some("mf".into()),
@@ -214,6 +215,7 @@ fn what_the_menu_ticks_crosses_whole() {
         json.contains(r#""articulations":["Staccato"],"fermata":true"#),
         "{json}"
     );
+    assert!(json.contains(r#""hidden":true"#), "{json}");
     assert!(json.contains(r#""double_dot":true"#), "{json}");
     assert!(json.contains(r#""tuplet":true"#), "{json}");
     assert!(json.contains(r#""dynamic":"mf""#), "{json}");
