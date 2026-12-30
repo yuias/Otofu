@@ -375,6 +375,7 @@ fn join(score: &mut Score, part_index: usize, splits: &[Split]) {
                     from: open.remove(at).id,
                     to: to.id,
                     placement: None,
+                    dashed: false,
                 });
             }
         }

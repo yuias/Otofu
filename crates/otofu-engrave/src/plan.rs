@@ -2624,6 +2624,7 @@ fn engrave_pass(
             page.translate_x((even_left - options.page.margins.left) / page.staff_space_mm);
         }
     }
+    dash_slurs(&mut layout, score, &metrics);
     Pass {
         layout,
         floors: needs_by_system,
@@ -4389,10 +4390,11 @@ fn line_spans(
                             source: Source::attached(id, Attached::Direction, index),
                             start: opens.then(|| {
                                 let carried = match direction.kind {
-                                    DirectionKind::BracketStart { number, .. } => {
+                                    DirectionKind::BracketStart { number, dashed, .. } => {
                                         DirectionKind::BracketStart {
                                             number,
                                             end: LineEnd::None,
+                                            dashed,
                                         }
                                     }
                                     _ => direction.kind.clone(),
@@ -19461,7 +19463,7 @@ fn emit_dashes(
 
 /// Joins the bracket ends of one staff's rows into line brackets.
 ///
-/// A bracket is a solid line on its row's baseline from its start to the right
+/// A bracket is a line, solid or in dashes, on its row's baseline from its start to the right
 /// edge of the head its stop is written on, or to `right` where the stop is on
 /// another system. Each end turns up or down as its source wrote it, and the
 /// end of a line that goes on across a system break has nothing to turn.
@@ -19525,12 +19527,24 @@ fn emit_brackets(
             continue;
         }
         let mut marks = marks.on(start.source);
-        marks.push(LineMark {
-            role: MarkRole::Direction,
-            from: Point::new(from, from_y),
-            to: Point::new(to, to_y),
-            thickness: metrics.line_bracket,
-        });
+        let dashed = matches!(start.kind, DirectionKind::BracketStart { dashed: true, .. });
+        let mut line = |from: Point, to: Point| {
+            marks.push(LineMark {
+                role: MarkRole::Direction,
+                from,
+                to,
+                thickness: metrics.line_bracket,
+            });
+        };
+        if dashed {
+            let at =
+                |part: f32| Point::new(from + (to - from) * part, from_y + (to_y - from_y) * part);
+            for (begin, end) in dash_spans((to - from).hypot(to_y - from_y)) {
+                line(at(begin), at(end));
+            }
+        } else {
+            line(Point::new(from, from_y), Point::new(to, to_y));
+        }
         let ends = [
             (from, from_y, hook_of(&start.kind)),
             (
@@ -21316,6 +21330,163 @@ fn attach_curves(system: &mut SystemLayout, curves: Vec<Vec<Mark>>) {
         staff.marks.extend(drawn);
     }
 }
+
+/// Cuts the curve of every dashed slur into dashes.
+///
+/// Once the pages are laid out and not before: what keeps out of a curve's way
+/// reads it as one path, so a dashed slur is given the room a plain one is,
+/// with nothing moving into its gaps.
+fn dash_slurs(layout: &mut Layout, score: &Score, metrics: &Metrics) {
+    let dashed: FxHashSet<Id> = score
+        .parts
+        .iter()
+        .flat_map(|part| &part.spanners)
+        .filter(|spanner| spanner.dashed && spanner.kind == SpannerKind::Slur)
+        .map(|spanner| spanner.id)
+        .collect();
+    if dashed.is_empty() {
+        return;
+    }
+    let staves = layout
+        .pages
+        .iter_mut()
+        .flat_map(|page| &mut page.systems)
+        .flat_map(|system| &mut system.staves);
+    for staff in staves {
+        for mark in std::mem::take(&mut staff.marks) {
+            match (&mark.kind, mark.source) {
+                (MarkKind::Path(shape), source @ Some(slur))
+                    if shape.role == MarkRole::Slur && dashed.contains(&slur.id) =>
+                {
+                    staff
+                        .marks
+                        .extend(dashed_slur(&shape.path, metrics).map(|dash| Mark {
+                            source,
+                            kind: MarkKind::Path(dash),
+                        }));
+                }
+                _ => staff.marks.push(mark),
+            }
+        }
+    }
+}
+
+/// Where the dashes of a dashed line of `length` lie, as parts of it from 0 to
+/// 1.
+///
+/// Dash and gap are alike, near [`OCTAVE_DASH`], and stretched so that the line
+/// starts and ends on a whole dash: a hook turned at an end then stands on
+/// one. Two dashes at least, so that a short line does not read as solid.
+fn dash_spans(length: f32) -> Vec<(f32, f32)> {
+    let dashes = (((length + OCTAVE_DASH) / (OCTAVE_DASH * 2.0)).round() as usize).max(2);
+    let step = 1.0 / (dashes * 2 - 1) as f32;
+    (0..dashes)
+        .map(|dash| {
+            let start = (dash * 2) as f32 * step;
+            (start, start + step)
+        })
+        .collect()
+}
+
+/// The dashes of a slur drawn as `crescent`, the closed path of [`push_curve`]:
+/// stroked pieces of the line down its middle, from the left.
+fn dashed_slur(crescent: &Path, metrics: &Metrics) -> impl Iterator<Item = PathMark> {
+    let [
+        PathCommand::MoveTo(from),
+        PathCommand::CubicTo {
+            control1: outer1,
+            control2: outer2,
+            to,
+        },
+        PathCommand::CubicTo {
+            control1: inner2,
+            control2: inner1,
+            ..
+        },
+        ..,
+    ] = crescent.commands[..]
+    else {
+        unreachable!("a slur is drawn as a crescent");
+    };
+    let between = |a: Point, b: Point| Point::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+    let curve = [from, between(outer1, inner1), between(outer2, inner2), to];
+    let at = move |t: f32| {
+        let u = 1.0 - t;
+        let weights = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+        let (x, y) = curve
+            .iter()
+            .zip(weights)
+            .fold((0.0, 0.0), |(x, y), (point, weight)| {
+                (x + point.x * weight, y + point.y * weight)
+            });
+        Point::new(x, y)
+    };
+    // The derivative, which the controls of a piece of the curve lie along.
+    let heading = move |t: f32| {
+        let u = 1.0 - t;
+        let weights = [3.0 * u * u, 6.0 * u * t, 3.0 * t * t];
+        let (x, y) = curve
+            .windows(2)
+            .zip(weights)
+            .fold((0.0, 0.0), |(x, y), (pair, weight)| {
+                (
+                    x + (pair[1].x - pair[0].x) * weight,
+                    y + (pair[1].y - pair[0].y) * weight,
+                )
+            });
+        Point::new(x, y)
+    };
+
+    // The length run to each sample, since equal steps of `t` are not equal
+    // steps along the curve.
+    let mut run = [0.0f32; SLUR_DASH_SAMPLES + 1];
+    let mut last = from;
+    for sample in 1..=SLUR_DASH_SAMPLES {
+        let point = at(sample as f32 / SLUR_DASH_SAMPLES as f32);
+        run[sample] = run[sample - 1] + (point.x - last.x).hypot(point.y - last.y);
+        last = point;
+    }
+    let length = run[SLUR_DASH_SAMPLES];
+    let t_at = move |part: f32| {
+        let along = part * length;
+        let next = run
+            .partition_point(|&reached| reached < along)
+            .clamp(1, SLUR_DASH_SAMPLES);
+        let step = run[next] - run[next - 1];
+        let within = if step > 0.0 {
+            ((along - run[next - 1]) / step).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        ((next - 1) as f32 + within) / SLUR_DASH_SAMPLES as f32
+    };
+
+    let thickness = metrics.dashes_line;
+    dash_spans(length).into_iter().map(move |(start, end)| {
+        let (t0, t1) = (t_at(start), t_at(end));
+        let third = (t1 - t0) / 3.0;
+        let (first, second) = (at(t0), at(t1));
+        let (out, back) = (heading(t0), heading(t1));
+        let mut path = Path::new();
+        path.move_to(first.x, first.y);
+        path.cubic_to(
+            first.x + out.x * third,
+            first.y + out.y * third,
+            second.x - back.x * third,
+            second.y - back.y * third,
+            second.x,
+            second.y,
+        );
+        PathMark {
+            role: MarkRole::Slur,
+            path,
+            stroke: Some(thickness),
+        }
+    })
+}
+
+/// Points a slur's length is measured at before it is cut into dashes.
+const SLUR_DASH_SAMPLES: usize = 64;
 
 /// Moves each fermata that a slur or tie runs into out past the curve, on the
 /// fermata's own side: a fermata stands outside a slur, as it does over a
@@ -34511,6 +34682,7 @@ mod tests {
             DirectionKind::BracketStart {
                 number: 1,
                 end: LineEnd::Down,
+                dashed: false,
             },
             Placement::Above,
         )
@@ -34580,6 +34752,142 @@ mod tests {
             "the line should start at its moment, from={} head={first_head}",
             line.from.x
         );
+    }
+
+    /// A bracket's start drawn in dashes.
+    fn dashed_bracket_start() -> Direction {
+        Direction {
+            kind: DirectionKind::BracketStart {
+                number: 1,
+                end: LineEnd::Down,
+                dashed: true,
+            },
+            ..bracket_start()
+        }
+    }
+
+    /// The level pieces and the hooks of the line bracket drawn on the first
+    /// staff of `system`.
+    fn bracket_lines(system: &SystemLayout) -> (Vec<&LineMark>, Vec<&LineMark>) {
+        system.staves[0]
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(&system.staves[0].marks)
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::Direction => Some(line),
+                _ => None,
+            })
+            .partition(|line| line.from.y == line.to.y)
+    }
+
+    #[test]
+    fn a_dashed_slur_is_dashes_from_end_to_end_of_the_plain_one() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let drawn = |dashed: bool| {
+            let mut score = two_quarters_with(Vec::new(), Vec::new());
+            score.assign_ids();
+            let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+            let slur = Spanner::new(SpannerKind::Slur, events[0].id(), events[1].id());
+            score.parts[0].spanners.push(Spanner { dashed, ..slur });
+            score.assign_ids();
+            let id = score.parts[0].spanners[0].id;
+            let layout = engrave(
+                &score,
+                &font,
+                &otofu_font::NominalText,
+                &EngraveOptions::default(),
+            );
+            let pieces: Vec<(Point, Point, Option<f32>)> = layout.pages[0].systems[0]
+                .marks()
+                .filter(|mark| mark.role() == MarkRole::Slur)
+                .map(|mark| {
+                    assert_eq!(mark.source, Some(Source::new(id)));
+                    let MarkKind::Path(shape) = &mark.kind else {
+                        panic!("a slur is a path");
+                    };
+                    let [
+                        PathCommand::MoveTo(from),
+                        PathCommand::CubicTo { to, .. },
+                        ..,
+                    ] = shape.path.commands[..]
+                    else {
+                        panic!("a slur starts with a curve");
+                    };
+                    (from, to, shape.stroke)
+                })
+                .collect();
+            pieces
+        };
+        let plain = drawn(false);
+        let dashes = drawn(true);
+        assert_eq!(plain.len(), 1);
+        assert!(dashes.len() > 1, "{dashes:?}");
+        assert!(dashes.iter().all(|&(.., stroke)| stroke.is_some()));
+        let near = |a: Point, b: Point| (a.x - b.x).hypot(a.y - b.y) < 1e-3;
+        assert!(near(dashes[0].0, plain[0].0), "{dashes:?} {plain:?}");
+        assert!(
+            near(dashes[dashes.len() - 1].1, plain[0].1),
+            "{dashes:?} {plain:?}"
+        );
+        for pair in dashes.windows(2) {
+            assert!(pair[0].1.x < pair[1].0.x, "a gap between dashes: {pair:?}");
+        }
+    }
+
+    #[test]
+    fn a_dashed_bracket_is_dashes_between_solid_hooks() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let layout = bracket_layout(&font, vec![dashed_bracket_start()]);
+        let (dashes, hooks) = bracket_lines(&layout.pages[0].systems[0]);
+        assert!(dashes.len() > 1, "{dashes:?}");
+        for pair in dashes.windows(2) {
+            assert!(pair[0].to.x < pair[1].from.x, "a gap between dashes");
+        }
+        assert_eq!(hooks.len(), 2, "each end turns once");
+        for (hook, x) in hooks
+            .iter()
+            .zip([dashes[0].from.x, dashes[dashes.len() - 1].to.x])
+        {
+            assert!((hook.from.x - x).abs() < 1e-3, "a hook stands on a dash");
+            assert!((hook.to.y - hook.from.y - BRACKET_HOOK).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_dashed_bracket_over_a_system_break_has_hooks_at_its_true_ends_only() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let mut second = quarter_bar(2, [vec![], vec![], vec![], vec![bracket_stop(1)]]);
+        second.system_break = Some(Break::System);
+        let layout = engrave_bars(
+            &font,
+            vec![
+                quarter_bar(1, [vec![dashed_bracket_start()], vec![], vec![], vec![]]),
+                second,
+            ],
+        );
+        let systems = &layout.pages[0].systems;
+        assert_eq!(systems.len(), 2, "premise: two systems");
+        for (index, system) in systems.iter().enumerate() {
+            let (dashes, hooks) = bracket_lines(system);
+            assert!(dashes.len() > 1, "system {index}: {dashes:?}");
+            let end = if index == 0 {
+                dashes[0].from.x
+            } else {
+                dashes[dashes.len() - 1].to.x
+            };
+            assert_eq!(hooks.len(), 1, "system {index}: {hooks:?}");
+            assert!((hooks[0].from.x - end).abs() < 1e-3, "system {index}");
+        }
     }
 
     #[test]
@@ -42294,7 +42602,14 @@ mod tests {
     }
 
     fn listed_bracket_start(number: u8, end: LineEnd, index: usize) -> DirectionAnchor {
-        listed_anchor(DirectionKind::BracketStart { number, end }, index)
+        listed_anchor(
+            DirectionKind::BracketStart {
+                number,
+                end,
+                dashed: false,
+            },
+            index,
+        )
     }
 
     fn listed_bracket_stop(number: u8, end: LineEnd, index: usize, x: f32) -> DirectionAnchor {
@@ -42863,6 +43178,7 @@ mod tests {
             DirectionKind::BracketStart {
                 number: 2,
                 end: LineEnd::Down,
+                dashed: false,
             },
             Placement::Above,
         );

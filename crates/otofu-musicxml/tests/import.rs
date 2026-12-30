@@ -4812,7 +4812,8 @@ fn line_brackets_are_read_as_directions() {
         vec![(
             DirectionKind::BracketStart {
                 number: 1,
-                end: LineEnd::Down
+                end: LineEnd::Down,
+                dashed: false,
             },
             Some(Placement::Above)
         )]
@@ -4822,7 +4823,8 @@ fn line_brackets_are_read_as_directions() {
         vec![(
             DirectionKind::BracketStart {
                 number: 2,
-                end: LineEnd::Up
+                end: LineEnd::Up,
+                dashed: false,
             },
             Some(Placement::Below)
         )]

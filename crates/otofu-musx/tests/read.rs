@@ -1938,7 +1938,8 @@ fn lines_solid_text_reads_words_then_bracket() {
             &words("CII", false, false),
             &DirectionKind::BracketStart {
                 number: 1,
-                end: LineEnd::None
+                end: LineEnd::None,
+                dashed: false,
             }
         ]
     );
@@ -1969,7 +1970,8 @@ fn lines_hook_sign_gives_the_turn() {
             &words("IV", false, false),
             &DirectionKind::BracketStart {
                 number: 1,
-                end: LineEnd::None
+                end: LineEnd::None,
+                dashed: false,
             }
         ]
     );
@@ -1992,7 +1994,8 @@ fn lines_arrowhead_reads_as_a_plain_end() {
             &words("4", false, false),
             &DirectionKind::BracketStart {
                 number: 1,
-                end: LineEnd::None
+                end: LineEnd::None,
+                dashed: false,
             }
         ]
     );
@@ -2012,7 +2015,8 @@ fn lines_textless_solid_line_reads_a_bare_bracket() {
         kinds(line_events(&imported, 1, 1, 1)),
         [&DirectionKind::BracketStart {
             number: 1,
-            end: LineEnd::None
+            end: LineEnd::None,
+            dashed: false,
         }]
     );
     assert_eq!(

@@ -153,6 +153,7 @@ pub(crate) fn gather(score: &mut Score, curves: Vec<Curves>) {
                     from: *places.get(&from)?,
                     to: *places.get(&to)?,
                     placement,
+                    dashed: false,
                 })
             })
             .collect();

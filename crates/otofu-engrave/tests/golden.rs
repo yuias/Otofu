@@ -678,6 +678,7 @@ fn words_bracket_score() -> Score {
                         DirectionKind::BracketStart {
                             number: 1,
                             end: LineEnd::None,
+                            dashed: false,
                         },
                         Some(Placement::Above),
                     ),
@@ -686,6 +687,7 @@ fn words_bracket_score() -> Score {
                     DirectionKind::BracketStart {
                         number: 2,
                         end: LineEnd::None,
+                        dashed: false,
                     },
                     Some(Placement::Below),
                 )],
@@ -15628,6 +15630,7 @@ fn line_brackets_score() -> Score {
                     DirectionKind::BracketStart {
                         number: 1,
                         end: LineEnd::Down,
+                        dashed: false,
                     },
                     Placement::Above,
                 )),
@@ -15636,6 +15639,7 @@ fn line_brackets_score() -> Score {
                     DirectionKind::BracketStart {
                         number: 2,
                         end: LineEnd::Up,
+                        dashed: false,
                     },
                     Placement::Below,
                 )),

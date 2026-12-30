@@ -283,6 +283,15 @@ bar that has a style. The step from 24 does nothing.
 A build that knows only version 24 drops the field, with the warning a newer
 file gets, so it prints the notes there.
 
+## Dashed slurs and brackets
+
+Version 26 adds `dashed` to a spanner, which draws a slur in dashes, and to the
+start of a line bracket, which draws the whole bracket in dashes. It is written
+only where it is true. The step from 25 does nothing.
+
+A build that knows only version 25 drops the field, with the warning a newer
+file gets, so both are drawn solid there.
+
 ## Changing the format
 
 This applies to any change to the JSON a document is written as (`Document::to_json`; `Document::to_file` writes the same fields compact and compressed): a field or

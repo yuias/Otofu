@@ -33,7 +33,7 @@ What the engraver draws today.
   beam moves out to clear it, unless that would lengthen the stems by more than
   an octave, when the rest moves towards the notes, staying in the staff. Beams
   reconstructed from the time signature end at a rest
-- Ties, slurs, tuplets. A tuplet's number and bracket stand outside the
+- Ties, slurs, solid or dashed, and tuplets. A tuplet's number and bracket stand outside the
   fermatas, ornaments, trill lines, bowings and other signs over its notes, and
   move out past a slur or tie that runs through them
 - Seconds within a chord set either side of the stem
@@ -81,7 +81,8 @@ What the engraver draws today.
 - Scoops and plops into a note, and doits and falls out of it in three lengths
 - Glissandos and slides, straight, wavy, dashed or dotted, also between two staves
   of a part and over a system break
-- Segno and coda signs, metronome marks, boxed and circled rehearsal marks, line brackets
+- Segno and coda signs, metronome marks, boxed and circled rehearsal marks
+- Line brackets, solid or dashed, with solid hooks
 - Chord names, with the suffix set smaller than the root
 
 ## Text

@@ -110,6 +110,7 @@ impl Spans {
                 from,
                 to,
                 placement: _,
+                dashed: _,
             } = spanner;
             let (Some(&(mut from)), Some(&(mut to))) = (places.get(from), places.get(to)) else {
                 continue;
@@ -206,6 +207,7 @@ impl Spans {
                 from: _,
                 to: _,
                 placement,
+                dashed: _,
             } = &part.spanners[index];
             let number = numbers[index];
             let mark = match kind {

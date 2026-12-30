@@ -3869,7 +3869,11 @@ fn read_directions(element: &Element, source_x: Option<f64>) -> Vec<(Direction, 
                     // `continue` marks a line carrying on across a system
                     // break, which the engraver works out for itself.
                     let kind = match item.attribute("type") {
-                        Some("start") => DirectionKind::BracketStart { number, end },
+                        Some("start") => DirectionKind::BracketStart {
+                            number,
+                            end,
+                            dashed: false,
+                        },
                         Some("stop") => DirectionKind::BracketStop { number, end },
                         _ => continue,
                     };

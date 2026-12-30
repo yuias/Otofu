@@ -901,6 +901,10 @@ pub struct Spanner {
     /// the side away from the stems.
     #[serde(default)]
     pub placement: Option<Placement>,
+    /// Drawn in dashes. Only a slur reads it: a flag and not part of
+    /// [`SpannerKind::Slur`], so that a dashed slur compares as a slur.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dashed: bool,
 }
 
 impl Spanner {
@@ -912,6 +916,7 @@ impl Spanner {
             from,
             to,
             placement: None,
+            dashed: false,
         }
     }
 
@@ -1063,7 +1068,14 @@ pub enum DirectionKind {
     Rehearsal { text: String, enclosure: Enclosure },
     /// Where a line bracket opens. The `number` tells overlapping brackets
     /// apart, as a hairpin's does; `end` is how the opening end turns.
-    BracketStart { number: u8, end: LineEnd },
+    /// `dashed` is how the whole line is drawn: the start decides, and the
+    /// end has nothing to say.
+    BracketStart {
+        number: u8,
+        end: LineEnd,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dashed: bool,
+    },
     /// Where the line bracket of that number closes, and how its end turns.
     BracketStop { number: u8, end: LineEnd },
 }
@@ -4576,6 +4588,7 @@ mod tests {
             DirectionKind::BracketStart {
                 number: 1,
                 end: LineEnd::Down,
+                dashed: false,
             },
         ] {
             assert!(!before(&tempo, &mark(line.clone())));
@@ -5704,6 +5717,7 @@ mod tests {
                 DirectionKind::BracketStart {
                     number: 1,
                     end: LineEnd::Down,
+                    dashed: false,
                 },
                 r#"{"BracketStart":{"number":1,"end":"Down"}}"#,
             ),
@@ -5730,11 +5744,13 @@ mod tests {
         assert_ne!(
             DirectionKind::BracketStart {
                 number: 1,
-                end: LineEnd::Up
+                end: LineEnd::Up,
+                dashed: false,
             },
             DirectionKind::BracketStart {
                 number: 1,
-                end: LineEnd::Down
+                end: LineEnd::Down,
+                dashed: false,
             }
         );
     }

@@ -1211,6 +1211,7 @@ mod tests {
                 DirectionKind::BracketStart {
                     number,
                     end: LineEnd::None,
+                    dashed: false,
                 }
             } else {
                 DirectionKind::BracketStop {

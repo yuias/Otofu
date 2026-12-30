@@ -121,7 +121,7 @@ pub(super) fn write(xml: &mut Xml, direction: &Direction, staff: usize, voice: u
             attributes.extend(position(false));
             xml.empty("dashes", &attributes);
         }
-        DirectionKind::BracketStart { number, end }
+        DirectionKind::BracketStart { number, end, .. }
         | DirectionKind::BracketStop { number, end } => {
             let starts = matches!(kind, DirectionKind::BracketStart { .. });
             let number = number.to_string();

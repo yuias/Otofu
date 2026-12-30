@@ -119,7 +119,11 @@ fn place(mut spans: Vec<Span>, score: &mut Score) {
                 DirectionKind::DashesStop { number },
             ),
             Line::Bracket { start, end } => (
-                DirectionKind::BracketStart { number, end: start },
+                DirectionKind::BracketStart {
+                    number,
+                    end: start,
+                    dashed: false,
+                },
                 DirectionKind::BracketStop { number, end },
             ),
         };
