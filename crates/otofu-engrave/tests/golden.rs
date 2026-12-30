@@ -14247,6 +14247,31 @@ fn an_unspaced_hidden_chord_spaces_like_an_invisible_rest() {
     );
 }
 
+/// A rest hidden by hand keeps a column at the start of a bar, as a hidden
+/// chord does, so the note after it does not slide to the barline; nothing is
+/// drawn there.
+#[test]
+fn a_spaced_hidden_rest_keeps_its_column_and_draws_nothing() {
+    let font = font_or_skip!();
+    let engraved = |first: Event| {
+        let mut score = three_event_score(note(Step::D, 4, NoteValue::Quarter));
+        score.parts[0].staves[0].measures[0].voices[0].events[0] = first;
+        engrave(&score, &font, &NominalText, &options())
+    };
+    let mut rest = Rest::spacer(Duration::new(NoteValue::Quarter));
+    rest.spaced_when_hidden = true;
+
+    let spaced = engraved(Event::Rest(rest));
+    let chord = engraved(Event::Chord(probe_chord(false, true, None)));
+    let gap = engraved(Event::Rest(Rest::spacer(Duration::new(NoteValue::Quarter))));
+
+    assert_eq!(columns_of(&spaced), columns_of(&chord));
+    // The second note's column, which is the first one where a gap has none.
+    assert!(columns_of(&spaced)[1].x > columns_of(&gap)[0].x);
+    let marks = &spaced.pages[0].systems[0].staves[0].measures[0].marks;
+    assert!(marks.iter().all(|mark| mark.role() != MarkRole::Rest));
+}
+
 /// A single hidden chord, high enough to need ledger lines, with a dot, an
 /// accidental and an articulation — everything `emit_chord` draws through
 /// `marks` rather than `curves` — sitting in an otherwise plain bar.

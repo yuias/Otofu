@@ -2203,6 +2203,7 @@ impl<'a> PartReader<'a> {
                         duration
                     },
                     visible: element.attribute("print-object") != Some("no"),
+                    spaced_when_hidden: false,
                     tuplet_start,
                     tuplet_stop,
                     tuplet_style,

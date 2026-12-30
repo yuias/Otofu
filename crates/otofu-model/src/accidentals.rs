@@ -160,7 +160,8 @@ pub fn read_bar_signs(
                 unsaid.insert(position);
             }
             None
-        } else if !unsaid.remove(&position) && as_the_bar_says {
+        // A hidden note shows no sign, so the line is still unsaid after it.
+        } else if !(note.visible && unsaid.remove(&position)) && as_the_bar_says {
             None
         } else {
             match note.accidental {
@@ -195,7 +196,9 @@ pub fn write_bar_accidentals(
 /// staves is read where it is drawn, since that is where the eye finds it; one
 /// moved to a staff that is not among those given is read at home. The pitch a
 /// note has when `visit` returns is what holds from there on; a note a tie
-/// leads to prints no sign, so nothing holds from it.
+/// leads to prints no sign, so nothing holds from it. Nor does anything hold
+/// from a hidden note, or from a grace of a hidden chord: the reader sees no
+/// sign there.
 pub fn read_bar_through(
     bar: &mut [BarStaff<'_>],
     tied_continuations: &HashSet<Id>,
@@ -239,6 +242,7 @@ pub fn read_bar_through(
             unreachable!("only chord events were gathered above");
         };
         let chord_slot = moved(slot, chord.staff_shift);
+        let chord_hidden = chord.is_hidden();
         let graces = chord.graces.iter_mut().filter(|_| !of_chord);
         let graces = graces.flat_map(|grace| {
             let drawn = moved(chord_slot, grace.staff_shift);
@@ -256,7 +260,15 @@ pub fn read_bar_through(
                 .copied()
                 .unwrap_or_else(|| key.alteration_quarters(pitch.step));
             visit(note, staff, in_force);
-            if let Some(pitch) = note.pitch()
+            // Graces are not hidden one by one: they are printed with their
+            // chord or not at all.
+            let printed = if of_chord {
+                note.visible
+            } else {
+                !chord_hidden
+            };
+            if printed
+                && let Some(pitch) = note.pitch()
                 && !tied_continuations.contains(&note.id)
             {
                 forced.insert(position, pitch.alter_quarters);
@@ -272,7 +284,8 @@ impl Staff {
     /// Within a measure, the alteration in force for a step and octave starts
     /// from the key signature; a note whose alteration differs from what is
     /// in force gets an accidental, which then holds for that step and octave
-    /// until the barline. `tied_continuations` names notes that continue a
+    /// until the barline; a hidden note's holds for none, as
+    /// [`read_bar_through`] says. `tied_continuations` names notes that continue a
     /// tie from the note before them: such a note never prints an accidental
     /// of its own — even where the key signature would otherwise call for one
     /// at the start of its measure. Where it sounds other than its own measure
@@ -672,6 +685,62 @@ mod tests {
 
     fn c(quarters: i8) -> Pitch {
         Pitch::altered(Step::C, quarters, 4)
+    }
+
+    fn chord_at(score: &mut Score, bar: usize, event: usize) -> &mut Chord {
+        match &mut score.parts[0].staves[0].measures[bar].voices[0].events[event] {
+            Event::Chord(chord) => chord,
+            Event::Rest(_) => unreachable!("expected a chord"),
+        }
+    }
+
+    #[test]
+    fn an_f_sharp_after_a_hidden_one_needs_its_sign() {
+        let fis = (Pitch::new(Step::F, 1, 4), None);
+        let mut score = printed(Key::C_MAJOR, &[&[fis, fis]]);
+        chord_at(&mut score, 0, 0).notes[0].visible = false;
+        let sharp = Some(Accidental::Sharp);
+        assert_eq!(
+            signs_read(&mut score, QuarterForm::default()),
+            [sharp, sharp]
+        );
+    }
+
+    #[test]
+    fn a_grace_of_a_hidden_chord_leaves_the_next_note_its_sign() {
+        let fis = Pitch::new(Step::F, 1, 4);
+        let mut score = printed(Key::C_MAJOR, &[&[(c(0), None), (fis, None)]]);
+        let chord = chord_at(&mut score, 0, 0);
+        chord.notes[0].visible = false;
+        chord.graces.push(Grace {
+            id: Id::UNASSIGNED,
+            notes: vec![Note::new(fis)],
+            value: NoteValue::Eighth,
+            slash: false,
+            staff_shift: 0,
+        });
+        score.assign_ids();
+        assert_eq!(
+            signs_read(&mut score, QuarterForm::default())[2],
+            Some(Accidental::Sharp)
+        );
+    }
+
+    #[test]
+    fn a_hidden_note_does_not_cancel_a_sign_tied_over_the_barline() {
+        let fis = (Pitch::new(Step::F, 1, 4), None);
+        let f = (Pitch::new(Step::F, 0, 4), None);
+        let mut score = printed(Key::C_MAJOR, &[&[fis], &[fis, f, f]]);
+        let from = chord_at(&mut score, 0, 0).notes[0].id;
+        let to = chord_at(&mut score, 1, 0).notes[0].id;
+        score.parts[0]
+            .spanners
+            .push(Spanner::new(SpannerKind::Tie, from, to));
+        chord_at(&mut score, 1, 1).notes[0].visible = false;
+        assert_eq!(
+            signs_read(&mut score, QuarterForm::default())[3],
+            Some(Accidental::Natural)
+        );
     }
 
     #[test]

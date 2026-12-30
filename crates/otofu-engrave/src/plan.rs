@@ -5543,13 +5543,14 @@ fn plan_measure(
             for (event_index, event) in voice.events.iter().enumerate() {
                 // A rest that is not printed needs no column: nothing is drawn
                 // there, and giving it one would push the notes on either side
-                // apart to make room for nothing. A hidden chord whose source
-                // asked for no column (`!spaced_when_hidden`) follows the same
-                // path. One that carries a clef change still needs a column
+                // apart to make room for nothing. One hidden by hand is the
+                // exception (`spaced_when_hidden`): it keeps its column,
+                // as a hidden chord does. A hidden chord whose source asked for no
+                // column (`!spaced_when_hidden`) is skipped like a rest. One that carries a clef change still needs a column
                 // for the change itself, even though `event_extent` gives it
                 // no ink of its own.
                 let unseen = match event {
-                    Event::Rest(rest) => !rest.visible,
+                    Event::Rest(rest) => !rest.visible && !rest.spaced_when_hidden,
                     Event::Chord(chord) => chord.is_hidden() && !chord.spaced_when_hidden,
                 };
                 if unseen && event.clef_change().is_none() {

@@ -292,6 +292,14 @@ only where it is true. The step from 25 does nothing.
 A build that knows only version 25 drops the field, with the warning a newer
 file gets, so both are drawn solid there.
 
+## Hidden rests that keep their room
+
+Version 27 adds `spaced_when_hidden` to a rest: a hidden rest that has it keeps
+its column, as a hidden chord does. It is written only where it is true. The step from 26 does nothing.
+
+A build that knows only version 26 drops the field, with the warning a newer
+file gets, so the notes close up over the rest there.
+
 ## Changing the format
 
 This applies to any change to the JSON a document is written as (`Document::to_json`; `Document::to_file` writes the same fields compact and compressed): a field or

@@ -394,6 +394,8 @@ pub(super) fn rest(xml: &mut Xml, at: &Slot, rest: &Rest) {
         id: _,
         duration,
         visible,
+        // The room of a hidden rest is not carried: it reads back as a gap.
+        spaced_when_hidden: _,
         tuplet_start: _,
         tuplet_stop: _,
         tuplet_style: _,

@@ -2161,6 +2161,12 @@ pub struct Rest {
     /// whose source hid a rest outright — keeps its later notes in place.
     #[serde(default = "shown")]
     pub visible: bool,
+    /// Whether an unprinted rest still keeps a column of its own, so the notes
+    /// around it are spaced as though it were there. Set on a rest hidden by
+    /// hand, which also tells it from the hidden rests that fill a gap in a
+    /// voice. Ignored while the rest is printed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spaced_when_hidden: bool,
     /// See [`Chord::tuplet_start`].
     #[serde(default)]
     pub tuplet_start: bool,
@@ -2194,6 +2200,7 @@ impl Rest {
             id: Id::UNASSIGNED,
             duration,
             visible: true,
+            spaced_when_hidden: false,
             tuplet_start: false,
             tuplet_stop: false,
             tuplet_style: TupletStyle::default(),
@@ -3289,6 +3296,7 @@ eq_ignoring_id!(Grace, |a, b| a.notes == b.notes
 
 eq_ignoring_id!(Rest, |a, b| a.duration == b.duration
     && a.visible == b.visible
+    && a.spaced_when_hidden == b.spaced_when_hidden
     && a.tuplet_start == b.tuplet_start
     && a.tuplet_stop == b.tuplet_stop
     && a.tuplet_style == b.tuplet_style

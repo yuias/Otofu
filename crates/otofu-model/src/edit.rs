@@ -492,9 +492,17 @@ pub enum Command {
         cue: bool,
         sounds: bool,
     },
+    /// Whether a note of a chord or a grace is printed.
+    SetNoteVisible {
+        note: Id,
+        visible: bool,
+    },
+    /// Whether a rest is printed, and whether it keeps its column when it is
+    /// not: `spaced` is `Rest::spaced_when_hidden`.
     SetRestVisible {
         rest: Id,
         visible: bool,
+        spaced: bool,
     },
     /// Where the source put a rest; `None` leaves it to the engraver.
     SetRestPosition {
@@ -831,10 +839,22 @@ impl Score {
                     sounds: was_sounds,
                 })
             }
-            Command::SetRestVisible { rest, visible } => Ok(Command::SetRestVisible {
-                rest,
-                visible: mem::replace(&mut self.rest_mut(rest)?.visible, visible),
+            Command::SetNoteVisible { note, visible } => Ok(Command::SetNoteVisible {
+                note,
+                visible: mem::replace(&mut self.note_mut(note)?.visible, visible),
             }),
+            Command::SetRestVisible {
+                rest,
+                visible,
+                spaced,
+            } => {
+                let target = self.rest_mut(rest)?;
+                Ok(Command::SetRestVisible {
+                    rest,
+                    visible: mem::replace(&mut target.visible, visible),
+                    spaced: mem::replace(&mut target.spaced_when_hidden, spaced),
+                })
+            }
             Command::SetRestPosition { rest, position } => Ok(Command::SetRestPosition {
                 rest,
                 position: mem::replace(&mut self.rest_mut(rest)?.position, position),
@@ -2062,10 +2082,18 @@ mod tests {
                 },
             ),
             (
+                "SetNoteVisible",
+                Command::SetNoteVisible {
+                    note: at.note,
+                    visible: false,
+                },
+            ),
+            (
                 "SetRestVisible",
                 Command::SetRestVisible {
                     rest: at.rest,
                     visible: false,
+                    spaced: true,
                 },
             ),
             (
