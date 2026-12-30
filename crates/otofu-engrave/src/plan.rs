@@ -11051,10 +11051,13 @@ fn plan_furniture(
     // group of one level shares a column: a score lines its family brackets up
     // with one another and puts the sub-groups inside them, rather than letting
     // each bracket sit wherever the one below it happened to end.
+    let alone = unfiltered.iter().all(|key| key.part == unfiltered[0].part);
     let drawn: Vec<(&PartGroup, usize, usize)> = score
         .groups
         .iter()
         .filter(|group| group.symbol != GroupSymbol::None)
+        // A part shown alone has nothing to be joined to.
+        .filter(|group| group.end - group.first < 2 || !alone)
         .filter_map(|group| {
             let first = staves.iter().position(|key| group.contains(key.part))?;
             let last = staves.iter().rposition(|key| group.contains(key.part))?;
@@ -26272,6 +26275,40 @@ mod tests {
             announced(&layout.pages[0].systems[0], 0),
             ["accidentalSharp", "accidentalSharp", "accidentalSharp"]
         );
+    }
+
+    #[test]
+    fn a_part_on_its_own_leaves_the_bracket_of_its_group() {
+        let bar = || vec![quarter_bar(1, Default::default())];
+        let mut score = score_of(vec![
+            part_of("P1", vec![bar()]),
+            part_of("P2", vec![bar(), bar()]),
+        ]);
+        score.groups = vec![PartGroup {
+            first: 0,
+            end: 2,
+            symbol: GroupSymbol::Bracket,
+            ..PartGroup::default()
+        }];
+        let signs = |parts: Parts| {
+            let options = EngraveOptions {
+                parts,
+                ..EngraveOptions::default()
+            };
+            let layout = engrave_signatures(&score, &options)?;
+            let marks = layout.pages[0].systems[0].marks();
+            let roles: Vec<MarkRole> = marks.map(|mark| mark.role()).collect();
+            Some((
+                roles.contains(&MarkRole::Bracket),
+                roles.contains(&MarkRole::Brace),
+            ))
+        };
+        let Some(whole) = signs(Parts::All) else {
+            return;
+        };
+        assert_eq!(whole, (true, true));
+        let piano = Parts::Only(vec![score.parts[1].id]);
+        assert_eq!(signs(piano), Some((false, true)));
     }
 
     #[test]
