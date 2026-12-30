@@ -29,6 +29,10 @@ What the engraver draws today.
 - Beams from the source, or reconstructed from the time signature when the
   source leaves them out; cross-staff beams; the secondary beams broken where the
   source says so
+- Beams over rests where the source writes them: the rest keeps its place and the
+  beam moves out to clear it, unless that would lengthen the stems by more than
+  an octave, when the rest moves towards the notes, staying in the staff. Beams
+  reconstructed from the time signature end at a rest
 - Ties, slurs, tuplets
 - Seconds within a chord set either side of the stem
 - Two voices on one staff: rests moved apart; on a second or a unison of unlike

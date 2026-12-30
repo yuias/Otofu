@@ -323,11 +323,19 @@ const SECONDARY_BREAKS: [&str; 9] = [
 fn beams(items: &mut [Item], enigma: &Enigma) {
     // A group runs from an entry Finale flags, or from the first short entry
     // when none is open, to the next flag or the first quarter or longer. It
-    // runs across hidden entries, which are neither in it nor end it.
+    // runs across hidden entries, which are not in it and end it only by the
+    // flag.
+    let through_rests = enigma
+        .options
+        .child("beamOptions")
+        .is_some_and(|options| options.flag("extendSecBeamsOverRests"));
     let mut groups = Vec::new();
     let mut open: Vec<usize> = Vec::new();
     for (index, item) in items.iter().enumerate() {
         if item.hidden {
+            if item.beam {
+                groups.push(std::mem::take(&mut open));
+            }
             continue;
         }
         if item.dura >= 1024 || item.beam {
@@ -340,11 +348,20 @@ fn beams(items: &mut [Item], enigma: &Enigma) {
     groups.push(open);
 
     for group in groups {
-        // Rests stay in a group but have no beams to carry.
-        let chords: Vec<usize> = group
+        // Rests stay in a group but have no beams to carry. Unless the
+        // document says otherwise, only the eighth's beam crosses one.
+        let mut after_rest = false;
+        let (chords, rested): (Vec<usize>, Vec<bool>) = group
             .into_iter()
-            .filter(|&index| matches!(items[index].event, Event::Chord(_)))
-            .collect();
+            .filter_map(|index| {
+                if matches!(items[index].event, Event::Chord(_)) {
+                    Some((index, std::mem::take(&mut after_rest)))
+                } else {
+                    after_rest = true;
+                    None
+                }
+            })
+            .unzip();
         if chords.len() < 2 {
             continue;
         }
@@ -361,7 +378,13 @@ fn beams(items: &mut [Item], enigma: &Enigma) {
         // Bit n is set where the beam of level n breaks before the chord.
         let breaks: Vec<u32> = chords
             .iter()
-            .map(|&index| {
+            .zip(rested)
+            .map(|(&index, rested)| {
+                let cut = if rested && !through_rests {
+                    u32::MAX << 2
+                } else {
+                    0
+                };
                 let record = items[index]
                     .entry
                     .and_then(|entry| enigma.detail("secBeamBreak", (entry, 0, 0)));
@@ -369,7 +392,7 @@ fn beams(items: &mut [Item], enigma: &Enigma) {
                     .iter()
                     .enumerate()
                     .filter(|(_, name)| record.is_some_and(|record| record.flag(name)))
-                    .fold(0, |mask, (offset, _)| mask | 1 << (offset + 2))
+                    .fold(cut, |mask, (offset, _)| mask | 1 << (offset + 2))
             })
             .collect();
         // Whether chord `k` is joined to the one before it at `level`.

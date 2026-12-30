@@ -1843,6 +1843,116 @@ fn cue_beams_score() -> Score {
     }
 }
 
+/// Written beams over rests, a bar for each way of making room: the second beam
+/// running over a rest and broken at one, a beam going out past a rest, a rest
+/// moving out of a beam's way, a triplet and two voices.
+fn beam_over_rests_score() -> Score {
+    use BeamAction::{Begin, Continue, End, ForwardHook};
+    let chord = |step: Step, octave: i8, value: NoteValue, beams: &[BeamAction]| {
+        let mut chord = Chord::single(Pitch::new(step, 0, octave), Duration::new(value));
+        chord.beams = beams.to_vec();
+        Event::Chord(chord)
+    };
+    let rest = |value: NoteValue| Event::Rest(Rest::new(Duration::new(value)));
+    let (sixteenth, eighth) = (NoteValue::Sixteenth, NoteValue::Eighth);
+    let sixteenths = |step: Step, octave: i8, levels: [&[BeamAction]; 3]| {
+        vec![
+            chord(step, octave, sixteenth, levels[0]),
+            rest(sixteenth),
+            chord(step, octave, sixteenth, levels[1]),
+            chord(step, octave, sixteenth, levels[2]),
+        ]
+    };
+
+    let measure = |number: u32, voices: Vec<Vec<Event>>| {
+        let mut measure = Measure::new(number);
+        for (index, events) in voices.into_iter().enumerate() {
+            let mut voice = Voice::new(index as u8 + 1);
+            voice.events = events;
+            measure.voices.push(voice);
+        }
+        measure
+    };
+
+    let mut through = sixteenths(
+        Step::A,
+        4,
+        [&[Begin, Begin], &[Continue, Continue], &[End, End]],
+    );
+    through.extend(sixteenths(
+        Step::E,
+        5,
+        [&[Begin, ForwardHook], &[Continue, Begin], &[End, End]],
+    ));
+    let out = |octave: i8| {
+        vec![
+            chord(Step::C, octave, eighth, &[Begin]),
+            rest(eighth),
+            chord(Step::D, octave, eighth, &[End]),
+            rest(eighth),
+        ]
+    };
+    let mut pushed = out(4);
+    pushed.extend(out(6));
+    let mut moved = out(3);
+    moved.extend(out(7));
+
+    let ratio = TupletRatio::new(3, 2);
+    let triplet = |silent: usize| -> Vec<Event> {
+        let duration = Duration::new(eighth).with_tuplet(ratio);
+        let mut actions = [Begin, End].into_iter();
+        (0..3)
+            .map(|index| {
+                let (start, stop) = (index == 0, index == 2);
+                if index == silent {
+                    let mut rest = Rest::new(duration);
+                    (rest.tuplet_start, rest.tuplet_stop) = (start, stop);
+                    Event::Rest(rest)
+                } else {
+                    let mut chord = Chord::single(Pitch::new(Step::G, 0, 4), duration);
+                    chord.beams = actions.next().into_iter().collect();
+                    (chord.tuplet_start, chord.tuplet_stop) = (start, stop);
+                    Event::Chord(chord)
+                }
+            })
+            .collect()
+    };
+    let mut tuplets = triplet(1);
+    tuplets.extend(triplet(2));
+    tuplets.extend(triplet(0));
+    tuplets.push(rest(NoteValue::Quarter));
+
+    let mut upper = out(5);
+    upper.extend(out(5));
+    let mut lower = out(4);
+    lower.extend(out(4));
+
+    let mut measures = vec![
+        measure(1, vec![through]),
+        measure(2, vec![pushed]),
+        measure(3, vec![moved]),
+        measure(4, vec![tuplets]),
+        measure(5, vec![upper, lower]),
+    ];
+    measures[0].attributes.clef = Some(Clef::TREBLE);
+    measures[0].attributes.key = Some(Key::C_MAJOR);
+    measures[0].attributes.time = Some(TimeSignature::new(2, 4));
+    measures[1].attributes.time = Some(TimeSignature::new(4, 4));
+    measures[4].right_barline = Barline::Final;
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(measures)],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn beam_over_rests_engraves_as_expected() {
+    let font = font_or_skip!();
+    check("beam_over_rests", &beam_over_rests_score(), &font);
+}
+
 /// A rest the source declares the length of, over measures it left empty.
 ///
 /// An exporter that writes `multiple-rest` often does not write the rests it

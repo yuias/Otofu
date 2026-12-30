@@ -1883,3 +1883,49 @@ fn flat_beams_stay_when_a_pitch_is_rewritten() {
     let after = edited(&before, "bar 1\nP1: C5/8 A5 E5 F5 G5/2\n").document;
     assert_eq!(flat(&after), [true, true, false, false, false]);
 }
+
+#[test]
+fn beam_over_rests_is_kept_when_notes_and_rests_change_places() {
+    use otofu_model::BeamAction::{self, Begin, Continue, End};
+    font_or_skip!();
+    // Sixteenths under one written beam, the second of them a rest.
+    let mut before = built("part P1\nbar 1\nP1: C5/16 r C5 C5 r/4 r/2\n");
+    let events = &mut before.score.parts[0].staves[0].measures[0].voices[0].events;
+    for (event, beams) in events
+        .iter_mut()
+        .filter(|event| matches!(event, Event::Chord(_)))
+        .zip([[Begin, Begin], [Continue, Continue], [End, End]])
+    {
+        if let Event::Chord(chord) = event {
+            chord.beams = beams.to_vec();
+        }
+    }
+    let beams = |script: &str| -> Vec<Vec<BeamAction>> {
+        edited(&before, script).document.score.parts[0].staves[0].measures[0].voices[0].events[..4]
+            .iter()
+            .map(|event| match event {
+                Event::Chord(chord) => chord.beams.clone(),
+                Event::Rest(_) => Vec::new(),
+            })
+            .collect()
+    };
+    // A note written onto the rest joins the beam over it.
+    assert_eq!(
+        beams("bar 1\nP1: C5/16 D5 C5 C5 r/4 r/2\n"),
+        [
+            vec![Begin, Begin],
+            vec![Continue, Continue],
+            vec![Continue, Continue],
+            vec![End, End]
+        ]
+    );
+    // A rest at an edge leaves the group, and one inside stays under it.
+    assert_eq!(
+        beams("bar 1\nP1: r/16 r C5 C5 r/4 r/2\n"),
+        [vec![], vec![], vec![Begin, Begin], vec![End, End]]
+    );
+    assert_eq!(
+        beams("bar 1\nP1: C5/16 r r C5 r/4 r/2\n"),
+        [vec![Begin, Begin], vec![], vec![], vec![End, End]]
+    );
+}

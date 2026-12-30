@@ -8,12 +8,13 @@
 use crate::{plan::drawn_value, tuplet};
 use otofu_model::{BeamAction, Beats, Event, TimeSignature, Voice};
 
-/// A run of consecutive events in one voice that share at least one beam.
+/// A run of chords of one voice that share at least one beam.
 ///
-/// Always holds two or more events; a lone short note keeps its flag.
+/// Always holds two or more chords; a lone short note keeps its flag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
-    /// Indices into the voice's events, in order.
+    /// Indices into the voice's events, in order. A written beam runs over
+    /// rests, which are not among them.
     pub events: Vec<usize>,
 }
 
@@ -58,37 +59,56 @@ fn is_hidden_chord(event: &Event) -> bool {
     matches!(event, Event::Chord(chord) if chord.is_hidden())
 }
 
-/// Follows the begin/continue/end markers the source supplied.
-fn written_groups(voice: &Voice) -> Vec<Group> {
-    let mut groups = Vec::new();
+/// The chords each written beam joins, as indices into `events`, a lone one
+/// included.
+///
+/// The outermost markers say where a beam starts and stops, so a rest carries
+/// it on; a chord without a marker ends it, and one that never closes ends at
+/// its last marked chord. A hidden chord ends it only where `hidden_ends`: it
+/// has no stem to draw a beam from, but its markers are still in the score.
+pub fn written_runs<'a>(
+    events: impl IntoIterator<Item = &'a Event>,
+    hidden_ends: bool,
+) -> Vec<Vec<usize>> {
+    let mut runs = Vec::new();
     let mut current: Vec<usize> = Vec::new();
 
-    for (index, event) in voice.events.iter().enumerate() {
-        if is_hidden_chord(event) {
-            finish(&mut groups, &mut current);
+    for (index, event) in events.into_iter().enumerate() {
+        let Event::Chord(chord) = event else {
             continue;
-        }
-        let action = match event {
-            Event::Chord(chord) => chord.beams.first().copied(),
-            Event::Rest(_) => None,
         };
+        let action = chord
+            .beams
+            .first()
+            .copied()
+            .filter(|_| !(hidden_ends && chord.is_hidden()));
         match action {
             Some(BeamAction::Begin) => {
-                finish(&mut groups, &mut current);
+                runs.push(std::mem::take(&mut current));
                 current.push(index);
             }
             Some(BeamAction::Continue) => current.push(index),
             Some(BeamAction::End) => {
                 current.push(index);
-                finish(&mut groups, &mut current);
+                runs.push(std::mem::take(&mut current));
             }
             // A hook on the outermost level is not a group of its own, and
             // anything else ends whatever run was open.
-            _ => finish(&mut groups, &mut current),
+            _ => runs.push(std::mem::take(&mut current)),
         }
     }
-    finish(&mut groups, &mut current);
-    groups
+    runs.push(current);
+    runs.retain(|run| !run.is_empty());
+    runs
+}
+
+/// Follows the begin/continue/end markers the source supplied.
+fn written_groups(voice: &Voice) -> Vec<Group> {
+    written_runs(&voice.events, true)
+        .into_iter()
+        .filter(|run| run.len() >= 2)
+        .map(|events| Group { events })
+        .collect()
 }
 
 /// Groups notes by the beat, which is what a reader expects when the source
@@ -249,7 +269,7 @@ const GRID: f32 = 0.5;
 /// until the tightest stem is exactly as long as it was asked to be, and
 /// rounding towards the notes would take that stem under it. So a group pays
 /// at most half a space of extra stem for landing where it should.
-fn on_grid(y: f32, origin: f32, stem_up: bool) -> f32 {
+pub(crate) fn on_grid(y: f32, origin: f32, stem_up: bool) -> f32 {
     let steps = (y - origin) / GRID;
     let nearest = steps.round();
     // Already there, give or take what the arithmetic left behind.
@@ -739,6 +759,68 @@ mod tests {
         let groups = groups(&voice(events), &TimeSignature::new(4, 4));
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].events, vec![0, 1, 2, 3]);
+    }
+
+    /// A voice spelled a token for each event: `b`egin, `c`ontinue, `e`nd or
+    /// `-` for no marker on an eighth, `h` before it for a hidden chord, and
+    /// `r`, `q` or `s` for a rest, a hidden one or a spacer.
+    fn spelled(spec: &str) -> Voice {
+        let events = spec
+            .split(' ')
+            .map(|token| match token {
+                "r" => rest(NoteValue::Eighth),
+                "q" => {
+                    let mut hidden = Rest::new(Duration::new(NoteValue::Eighth));
+                    hidden.visible = false;
+                    Event::Rest(hidden)
+                }
+                "s" => Event::Rest(Rest::spacer(Duration::new(NoteValue::Eighth))),
+                token => {
+                    let mut event = chord(NoteValue::Eighth);
+                    if let Event::Chord(chord) = &mut event {
+                        chord.notes[0].visible = !token.starts_with('h');
+                        chord.beams = match token.trim_start_matches('h') {
+                            "b" => vec![BeamAction::Begin],
+                            "c" => vec![BeamAction::Continue],
+                            "e" => vec![BeamAction::End],
+                            _ => Vec::new(),
+                        };
+                    }
+                    event
+                }
+            })
+            .collect();
+        voice(events)
+    }
+
+    fn written_shapes(spec: &str) -> Vec<Vec<usize>> {
+        groups(&spelled(spec), &TimeSignature::new(4, 4))
+            .into_iter()
+            .map(|group| group.events)
+            .collect()
+    }
+
+    #[test]
+    fn beam_over_rests_one_written_group_runs_past_them() {
+        assert_eq!(written_shapes("b r c r r e"), [[0, 2, 5]]);
+        // A hidden rest and a spacer are rests all the same.
+        assert_eq!(written_shapes("b q s e"), [[0, 3]]);
+        // Before any mark there is nothing for a rest to carry.
+        assert_eq!(written_shapes("r b r e r"), [[1, 3]]);
+    }
+
+    #[test]
+    fn beam_over_rests_stops_where_the_levels_say() {
+        assert_eq!(written_shapes("b r e r b r e"), [[0, 2], [4, 6]]);
+        // A chord without a marker ends it, and so does a hidden one.
+        assert_eq!(written_shapes("b r c r - r c r e"), [[0, 2], [6, 8]]);
+        assert_eq!(written_shapes("b r c r hc r c r e"), [[0, 2], [6, 8]]);
+    }
+
+    #[test]
+    fn beam_over_rests_marks_that_never_close_end_at_the_last_marked_chord() {
+        assert_eq!(written_shapes("b r c r r"), [[0, 2]]);
+        assert!(written_shapes("b r r").is_empty());
     }
 
     #[test]

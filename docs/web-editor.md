@@ -794,10 +794,13 @@ again, except in free time, where they are kept.
 `/` breaks the beam between the selected note and the one before it, or joins the
 two, as in Finale. With notes selected that follow each other it joins them all
 under one beam, or breaks every beam between them where they are joined already.
-A beam goes over no rest and no barline. `Shift+/` takes the written beams off
-the bars of the selected notes, in their voices, and the time signature beams
-them again. A note entered later in a bar with written beams joins its
-neighbours by the time signature.
+Two notes with only rests between them are joined or parted over the rests, as in
+Finale; a quarter rest or longer ends a beam, so none is made over one, and no
+beam goes over a barline. A note inside a written group that turns into a rest
+stays under the beam, and one at the end of the group leaves it. `Shift+/` takes
+the written beams off the bars of the selected notes, in their voices, and the
+time signature beams them again, over no rest. A note entered later in a bar
+with written beams joins its neighbours by the time signature.
 
 A note's menu has these under Beams, each only where it does something. Among
 them, Secondary Beam Break stops the beams of the sixteenth and shorter before

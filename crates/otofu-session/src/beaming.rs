@@ -3,10 +3,13 @@
 //!
 //! One written marker switches a whole voice of a bar to the written grouping,
 //! so a change writes out every group of the voice as it is drawn.
+//!
+//! A beam runs over rests, so what stands next to a chord here is the chord
+//! before or after it, whatever rests are between.
 
 use super::{Located, Session, mended_beams};
 use otofu_engrave::beam;
-use otofu_model::{BeamAction, Chord, Command, Event, Id, Measure, Score, TimeSignature, Voice};
+use otofu_model::{BeamAction, Chord, Command, Event, Id, Measure, Score, Voice};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What the Beams menu ticks; `None` where the item does nothing.
@@ -19,7 +22,8 @@ pub struct BeamMarks {
     pub flat: Option<bool>,
 }
 
-/// How the chords of a voice are beamed to one another.
+/// How the chords of a voice are beamed to one another, by their order among
+/// its chords.
 #[derive(Clone, PartialEq)]
 struct Beaming {
     /// Whether each chord is under one beam with the one before it.
@@ -31,8 +35,35 @@ struct Beaming {
 /// One voice of a bar that has held chords.
 struct Beamed<'a> {
     voice: &'a Voice,
+    /// The chords of the voice; `beaming` and `held` count in these.
+    chords: Vec<&'a Event>,
     beaming: Beaming,
     held: Vec<usize>,
+}
+
+impl Beamed<'_> {
+    /// Whether the chord at `at` can be joined to the one before it, or is
+    /// joined already. A quarter rest or longer ends a beam, as in Finale,
+    /// unless the beam is written over it.
+    fn can_join(&self, at: usize) -> bool {
+        if at == 0 || !beamable(&self.chords[at - 1..=at]) {
+            return false;
+        }
+        let [before, chord] = [at - 1, at].map(|at| self.chords[at].id());
+        self.beaming.joined[at]
+            || self
+                .voice
+                .events
+                .iter()
+                .skip_while(|event| event.id() != before)
+                .skip(1)
+                .take_while(|event| event.id() != chord)
+                .all(|rest| {
+                    rest.duration()
+                        .value()
+                        .is_some_and(|value| value.flag_count() > 0)
+                })
+    }
 }
 
 impl Beamed<'_> {
@@ -42,8 +73,7 @@ impl Beamed<'_> {
     fn places(&self) -> impl Iterator<Item = (usize, u8)> {
         self.held.iter().filter_map(|&at| {
             let before = at.checked_sub(1)?;
-            let depth =
-                beam::levels(&self.voice.events[before]).min(beam::levels(&self.voice.events[at]));
+            let depth = beam::levels(self.chords[before]).min(beam::levels(self.chords[at]));
             (self.beaming.joined[at] && !self.held.contains(&before) && depth >= 2).then(|| {
                 (
                     at,
@@ -72,12 +102,13 @@ fn all_parted(voices: &[Beamed]) -> Option<bool> {
 fn held_groups<'a>(voices: &[Beamed<'a>]) -> Vec<Vec<&'a Chord>> {
     let mut groups = Vec::new();
     for Beamed {
-        voice,
+        chords,
         beaming,
         held,
+        ..
     } in voices
     {
-        let count = voice.events.len();
+        let count = chords.len();
         let mut start = 0;
         while start < count {
             let end = (start + 1..count)
@@ -85,7 +116,7 @@ fn held_groups<'a>(voices: &[Beamed<'a>]) -> Vec<Vec<&'a Chord>> {
                 .unwrap_or(count);
             if end - start > 1 && held.iter().any(|at| (start..end).contains(at)) {
                 groups.push(
-                    voice.events[start..end]
+                    chords[start..end]
                         .iter()
                         .filter_map(|event| match event {
                             Event::Chord(chord) => Some(chord),
@@ -127,19 +158,20 @@ impl Session {
         for ((part, staff, measure, voice), held) in held {
             let time = self.in_force(part, staff, measure)?.time;
             let voice = &self.score.parts[part].staves[staff].measures[measure].voices[voice];
+            let places: Vec<usize> = (0..voice.events.len())
+                .filter(|&at| matches!(voice.events[at], Event::Chord(_)))
+                .collect();
+            let chords: Vec<&Event> = places.iter().map(|&at| &voice.events[at]).collect();
+            let nth = |at: usize| places.binary_search(&at).ok();
             let mut beaming = Beaming {
-                joined: vec![false; voice.events.len()],
-                parted: vec![0; voice.events.len()],
+                joined: vec![false; chords.len()],
+                parted: vec![0; chords.len()],
             };
             for group in beam::groups(voice, &time) {
-                for pair in group.events.windows(2) {
-                    let (before, at) = (pair[0], pair[1]);
-                    if at != before + 1 {
-                        continue;
-                    }
+                for at in group.events.iter().skip(1).filter_map(|&at| nth(at)) {
                     beaming.joined[at] = true;
                     if let (Event::Chord(before), Event::Chord(chord)) =
-                        (&voice.events[before], &voice.events[at])
+                        (chords[at - 1], chords[at])
                     {
                         beaming.parted[at] = (1..8)
                             .filter(|&level| beam::breaks(&before.beams, &chord.beams, level))
@@ -149,8 +181,9 @@ impl Session {
             }
             voices.push(Beamed {
                 voice,
+                held: held.into_iter().filter_map(nth).collect(),
+                chords,
                 beaming,
-                held,
             });
         }
         Some(voices)
@@ -160,23 +193,25 @@ impl Session {
     /// where they all are under one already. A note with no held neighbour is
     /// joined to the note before it, or parted from it.
     ///
-    /// `None` where no beam can go between any of them: over a rest, a
-    /// barline, or a quarter or longer.
+    /// A beam joined over rests runs on past them.
+    ///
+    /// `None` where no beam can go between any of them: over a barline, a
+    /// quarter or longer, or a quarter rest or longer.
     pub fn beam_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
         // Each voice with the joins the command is about.
         let voices: Vec<(Beamed, Vec<usize>)> = self
             .beamed(ids)?
             .into_iter()
             .map(|beamed| {
-                let events = &beamed.held;
-                let can = |at: usize| at > 0 && beamable(&beamed.voice.events[at - 1..=at]);
-                let within: Vec<usize> = events
+                let held = &beamed.held;
+                let can = |at: usize| beamed.can_join(at);
+                let within: Vec<usize> = held
                     .iter()
                     .copied()
-                    .filter(|&at| at > 0 && events.contains(&(at - 1)) && can(at))
+                    .filter(|&at| at > 0 && held.contains(&(at - 1)) && can(at))
                     .collect();
                 let about = if within.is_empty() {
-                    events.iter().copied().filter(|&at| can(at)).collect()
+                    held.iter().copied().filter(|&at| can(at)).collect()
                 } else {
                     within
                 };
@@ -189,20 +224,27 @@ impl Session {
         let commands: Vec<Command> = voices
             .into_iter()
             .filter(|(_, about)| !about.is_empty())
-            .flat_map(|(Beamed { voice, beaming, .. }, about)| {
-                let mut wanted = beaming.clone();
-                for at in about {
-                    wanted.joined[at] = !breaks;
-                }
-                // A secondary break stays between notes that stay under one
-                // beam; two newly joined are joined in full.
-                for (at, parted) in wanted.parted.iter_mut().enumerate() {
-                    if !(beaming.joined[at] && wanted.joined[at]) {
-                        *parted = 0;
+            .flat_map(
+                |(
+                    Beamed {
+                        chords, beaming, ..
+                    },
+                    about,
+                )| {
+                    let mut wanted = beaming.clone();
+                    for at in about {
+                        wanted.joined[at] = !breaks;
                     }
-                }
-                written(voice, &beaming, &wanted)
-            })
+                    // A secondary break stays between notes that stay under one
+                    // beam; two newly joined are joined in full.
+                    for (at, parted) in wanted.parted.iter_mut().enumerate() {
+                        if !(beaming.joined[at] && wanted.joined[at]) {
+                            *parted = 0;
+                        }
+                    }
+                    written(&chords, &beaming, &wanted)
+                },
+            )
             .collect();
         (!commands.is_empty()).then_some(commands)
     }
@@ -259,7 +301,7 @@ impl Session {
                 if wanted == beamed.beaming {
                     Vec::new()
                 } else {
-                    written(beamed.voice, &beamed.beaming, &wanted)
+                    written(&beamed.chords, &beamed.beaming, &wanted)
                 }
             })
             .collect();
@@ -267,9 +309,10 @@ impl Session {
     }
 
     /// What makes written beams agree with the values again after `commands`:
-    /// a value changed to one that takes no beam leaves its group, and the
-    /// inner levels of a group the batch changed are written anew. A secondary
-    /// break between notes that stay under one beam stays.
+    /// a value changed to one that takes no beam leaves its group, a group the
+    /// batch changed is given its start and end, and its inner levels are
+    /// written anew. A secondary break between notes that stay under one beam
+    /// stays.
     pub(super) fn evened_beams(&self, commands: &[Command]) -> Vec<Command> {
         let mut events = HashSet::new();
         let mut voices = HashSet::new();
@@ -289,10 +332,16 @@ impl Session {
         if events.is_empty() && voices.is_empty() {
             return Vec::new();
         }
-        // Without a change of value only deeper levels can come to disagree.
-        let revalues = commands
-            .iter()
-            .any(|command| matches!(command, Command::SetDuration { .. }));
+        // Without an event that changes, comes or goes only deeper levels can
+        // come to disagree.
+        let revalues = commands.iter().any(|command| {
+            matches!(
+                command,
+                Command::SetDuration { .. }
+                    | Command::RemoveEvent { .. }
+                    | Command::InsertEvent { .. }
+            )
+        });
         let touched: Vec<(Id, &Voice)> = measures(&self.score)
             .flat_map(|measure| measure.voices.iter().map(move |voice| (measure.id, voice)))
             .filter(|(measure, voice)| {
@@ -376,7 +425,11 @@ fn written_on(event: &Event) -> &[BeamAction] {
 /// [`Session::evened_beams`] for one voice, as it was and as it will be.
 fn evened(was: &Voice, now: &Voice) -> Vec<Command> {
     let events = &now.events;
-    let count = events.len();
+    let chords: Vec<&Event> = events
+        .iter()
+        .filter(|event| matches!(event, Event::Chord(_)))
+        .collect();
+    let count = chords.len();
     let stood: HashMap<Id, usize> = was
         .events
         .iter()
@@ -385,30 +438,51 @@ fn evened(was: &Voice, now: &Voice) -> Vec<Command> {
         .collect();
     let revalued = |at: usize| {
         stood
-            .get(&events[at].id())
-            .is_some_and(|&old| was.events[old].duration() != events[at].duration())
+            .get(&chords[at].id())
+            .is_some_and(|&old| was.events[old].duration() != chords[at].duration())
     };
-    // Whether the batch changed a chord or what stands beside it.
+    let chord = |event: &&Event| matches!(event, Event::Chord(_));
+    // Whether the batch changed a chord, or which chords it is under one beam
+    // with, rests or no.
     let disturbed = |at: usize| {
-        stood.get(&events[at].id()).is_none_or(|&old| {
-            let beside = |events: &[Event], at: Option<usize>| Some(events.get(at?)?.id());
+        stood.get(&chords[at].id()).is_none_or(|&old| {
+            let held = &was.events[old];
+            let before = was.events[..old].iter().rev().find(chord);
+            let before_now = at.checked_sub(1).map(|at| chords[at]);
+            let after = was.events[old + 1..].iter().find(chord);
+            let after_now = chords.get(at + 1).copied();
             revalued(at)
-                || written_on(&was.events[old]) != written_on(&events[at])
-                || beside(&was.events, old.checked_sub(1)) != beside(events, at.checked_sub(1))
-                || beside(&was.events, Some(old + 1)) != beside(events, Some(at + 1))
+                || written_on(held) != written_on(chords[at])
+                || before.filter(|before| joined(before, held)).map(Event::id)
+                    != before_now
+                        .filter(|before| joined(before, chords[at]))
+                        .map(Event::id)
+                || after.filter(|after| joined(held, after)).map(Event::id)
+                    != after_now
+                        .filter(|after| joined(chords[at], after))
+                        .map(Event::id)
         })
     };
     // The values alone, since a written level counts as one of a chord's beams.
-    let mut bare = events.clone();
+    let mut bare: Vec<Event> = chords.iter().map(|&event| event.clone()).collect();
     for event in &mut bare {
         if let Event::Chord(chord) = event {
             chord.beams.clear();
         }
     }
-    let mut beams: Vec<Vec<BeamAction>> = events
+    let mut beams: Vec<Vec<BeamAction>> = chords
         .iter()
         .map(|event| written_on(event).to_vec())
         .collect();
+    let stamped = |beams: &[Vec<BeamAction>]| {
+        let mut stamped: Vec<Event> = bare.clone();
+        for (event, beams) in stamped.iter_mut().zip(beams) {
+            if let Event::Chord(chord) = event {
+                chord.beams.clone_from(beams);
+            }
+        }
+        stamped
+    };
 
     // A value changed to one that takes no beam leaves its group, and the
     // rest of the group is paired again.
@@ -416,7 +490,7 @@ fn evened(was: &Voice, now: &Voice) -> Vec<Command> {
         .filter(|&at| !beams[at].is_empty() && beam::levels(&bare[at]) == 0 && revalued(at))
         .collect();
     let outer = |at: usize| beams[at].first().copied();
-    let runs: Vec<(usize, usize)> = flagless
+    let mut runs: Vec<(usize, usize)> = flagless
         .iter()
         .map(|&at| {
             use BeamAction::{Begin, Continue, End};
@@ -441,13 +515,16 @@ fn evened(was: &Voice, now: &Voice) -> Vec<Command> {
     for &at in &flagless {
         beams[at].clear();
     }
+    // So is a group that lost or gained a chord at an end, to a rest or a note
+    // written in: it would be left with a start or an end alone.
+    runs.extend(
+        beam::written_runs(&stamped(&beams), false)
+            .into_iter()
+            .filter(|run| run.iter().any(|&at| disturbed(at)))
+            .filter_map(|run| Some((*run.first()?, *run.last()? + 1))),
+    );
     for (start, end) in runs {
-        let mut run = events[start..end].to_vec();
-        for (event, beams) in run.iter_mut().zip(&beams[start..end]) {
-            if let Event::Chord(chord) = event {
-                chord.beams.clone_from(beams);
-            }
-        }
+        let run = &stamped(&beams)[start..end];
         let mended = mended_beams(&run.iter().collect::<Vec<_>>());
         for (at, mended) in (start..end).zip(mended) {
             if let Some(mended) = mended {
@@ -458,20 +535,13 @@ fn evened(was: &Voice, now: &Voice) -> Vec<Command> {
 
     // What the mending above rewrote needs its deeper levels as well.
     let remade: Vec<bool> = (0..count)
-        .map(|at| beams[at] != written_on(&events[at]))
+        .map(|at| beams[at] != written_on(chords[at]))
         .collect();
-    let mut voice = now.clone();
-    for (event, beams) in voice.events.iter_mut().zip(&beams) {
-        if let Event::Chord(chord) = event {
-            chord.beams.clone_from(beams);
-        }
-    }
-    // Free time beams nothing by itself, so the metre is not asked for: with no
-    // written beam left there is no group to see to.
-    let groups = beam::groups(&voice, &TimeSignature::Free);
+    // The groups the score states, which a hidden chord stays in though its
+    // beam is not drawn.
+    let groups = beam::written_runs(&stamped(&beams), false);
     let mut grouped = vec![false; count];
-    for group in &groups {
-        let members = &group.events;
+    for members in groups.iter().filter(|run| run.len() >= 2) {
         for &at in members {
             grouped[at] = true;
         }
@@ -479,9 +549,9 @@ fn evened(was: &Voice, now: &Voice) -> Vec<Command> {
         // value, says nothing to disagree with its values; a beam the source
         // wrote over a value with no flag is left as it says.
         if !members.iter().any(|&at| disturbed(at) || remade[at])
-            || members.iter().all(|&at| {
-                beams[at].len() < 2 && written_on(&events[at]).len() < 2 && !revalued(at)
-            })
+            || members
+                .iter()
+                .all(|&at| beams[at].len() < 2 && written_on(chords[at]).len() < 2 && !revalued(at))
             || members.iter().any(|&at| beam::levels(&bare[at]) == 0)
         {
             continue;
@@ -493,17 +563,16 @@ fn evened(was: &Voice, now: &Voice) -> Vec<Command> {
                     held_apart(
                         was,
                         &stood,
-                        events[before].id(),
-                        events[members[place]].id(),
+                        chords[before].id(),
+                        chords[members[place]].id(),
                     )
                 })
             })
             .collect();
-        let start = members[0];
-        let alone = &bare[start..start + members.len()];
+        let alone: Vec<&Event> = members.iter().map(|&at| &bare[at]).collect();
         let new: Vec<Vec<BeamAction>> = (0..members.len())
             .map(|place| {
-                let mut levels = levels_of(alone, &parted, place);
+                let mut levels = levels_of(&alone, &parted, place);
                 if let (Some(level), Some(&outer)) =
                     (levels.first_mut(), beams[members[place]].first())
                 {
@@ -524,13 +593,13 @@ fn evened(was: &Voice, now: &Voice) -> Vec<Command> {
 
     // With no marker left the metre would beam the voice again, so a stub,
     // drawn as a flag, keeps it as written.
-    if !flagless.is_empty()
+    if chords.iter().any(|chord| !written_on(chord).is_empty())
         && beams.iter().all(Vec::is_empty)
         && let Some(at) = (0..count).find(|&at| beam::levels(&bare[at]) > 0)
     {
         beams[at] = vec![BeamAction::ForwardHook];
     }
-    events
+    chords
         .iter()
         .zip(beams)
         .filter(|(event, beams)| written_on(event) != beams.as_slice())
@@ -541,6 +610,72 @@ fn evened(was: &Voice, now: &Voice) -> Vec<Command> {
         .collect()
 }
 
+/// Whether the markers put two chords under one beam.
+fn joined(first: &Event, second: &Event) -> bool {
+    use BeamAction::{Begin, Continue, End};
+    matches!(written_on(first).first(), Some(Begin | Continue))
+        && matches!(written_on(second).first(), Some(Continue | End))
+}
+
+/// Keeps the written beams of a voice where notes and rests changed places:
+/// `events` are written over `was` slot for slot, with the rhythm as it was. A
+/// note in a rest's place under a beam joins it, and each group keeps its
+/// start, its end and its levels.
+pub fn keep_beams(was: &[Event], events: &mut [Event]) {
+    // A note in a slot another held is that one to the beam, which keeps a
+    // break beside it.
+    let was = Voice {
+        number: 1,
+        events: was
+            .iter()
+            .zip(events.iter())
+            .map(|(old, new)| {
+                let mut old = old.clone();
+                match &mut old {
+                    Event::Chord(chord) => chord.id = new.id(),
+                    Event::Rest(rest) => rest.id = new.id(),
+                }
+                old
+            })
+            .collect(),
+    };
+    for at in 0..events.len() {
+        let open = |side: Option<&Event>, markers: [BeamAction; 2]| {
+            side.is_some_and(|event| {
+                written_on(event)
+                    .first()
+                    .is_some_and(|marker| markers.contains(marker))
+            })
+        };
+        let chord = |event: &&Event| matches!(event, Event::Chord(_));
+        let joins = matches!(was.events[at], Event::Rest(_))
+            && beamable(&[&events[at]])
+            && written_on(&events[at]).is_empty()
+            && open(
+                events[..at].iter().rev().find(chord),
+                [BeamAction::Begin, BeamAction::Continue],
+            )
+            && open(
+                events[at + 1..].iter().find(chord),
+                [BeamAction::Continue, BeamAction::End],
+            );
+        if joins && let Event::Chord(chord) = &mut events[at] {
+            chord.beams = vec![BeamAction::Continue];
+        }
+    }
+    let now = Voice {
+        number: 1,
+        events: events.to_vec(),
+    };
+    for command in evened(&was, &now) {
+        if let Command::SetBeams { chord, beams } = command
+            && let Some(Event::Chord(held)) = events.iter_mut().find(|event| event.id() == chord)
+        {
+            held.beams = beams;
+        }
+    }
+}
+
 /// The inner levels broken anywhere between two chords of `voice` that were
 /// under one beam, so that a break next to a note that goes stays.
 fn held_apart(voice: &Voice, stood: &HashMap<Id, usize>, first: Id, second: Id) -> u8 {
@@ -549,11 +684,15 @@ fn held_apart(voice: &Voice, stood: &HashMap<Id, usize>, first: Id, second: Id) 
         return 0;
     };
     let mut parted = 0;
-    for at in first + 1..=second {
-        let (before, after) = (
-            written_on(&voice.events[at - 1]),
-            written_on(&voice.events[at]),
-        );
+    let chords: Vec<&Event> = voice
+        .events
+        .get(first..=second)
+        .unwrap_or_default()
+        .iter()
+        .filter(|event| matches!(event, Event::Chord(_)))
+        .collect();
+    for pair in chords.windows(2) {
+        let (before, after) = (written_on(pair[0]), written_on(pair[1]));
         if !matches!(before.first(), Some(Begin | Continue))
             || !matches!(after.first(), Some(Continue | End))
         {
@@ -567,16 +706,16 @@ fn held_apart(voice: &Voice, stood: &HashMap<Id, usize>, first: Id, second: Id) 
 }
 
 /// Whether every one of `events` can stand under a beam.
-fn beamable(events: &[Event]) -> bool {
+fn beamable(events: &[&Event]) -> bool {
     events.iter().all(|event| {
         matches!(event, Event::Chord(chord) if !chord.is_hidden()) && beam::levels(event) > 0
     })
 }
 
-/// Writes the beams of `voice` as `wanted` says, where they were as `was`
-/// says. A group that stays as it is written keeps its deeper levels.
-fn written(voice: &Voice, was: &Beaming, wanted: &Beaming) -> Vec<Command> {
-    let count = voice.events.len();
+/// Writes the beams of a voice's `chords` as `wanted` says, where they were as
+/// `was` says. A group that stays as it is written keeps its deeper levels.
+fn written(chords: &[&Event], was: &Beaming, wanted: &Beaming) -> Vec<Command> {
+    let count = chords.len();
     let mut beams: Vec<Option<Vec<BeamAction>>> = vec![None; count];
     let mut start = 0;
     while start < count {
@@ -587,16 +726,12 @@ fn written(voice: &Voice, was: &Beaming, wanted: &Beaming) -> Vec<Command> {
             && was.parted[start..end] == wanted.parted[start..end]
             && !was.joined.get(end).is_some_and(|&on| on);
         for at in start..end {
-            let Event::Chord(chord) = &voice.events[at] else {
+            let Event::Chord(chord) = chords[at] else {
                 continue;
             };
             let new = match end - start {
                 1 => Vec::new(),
-                _ => levels_of(
-                    &voice.events[start..end],
-                    &wanted.parted[start..end],
-                    at - start,
-                ),
+                _ => levels_of(&chords[start..end], &wanted.parted[start..end], at - start),
             };
             if !(same && chord.beams.is_empty() == new.is_empty()) && chord.beams != new {
                 beams[at] = Some(new);
@@ -607,14 +742,13 @@ fn written(voice: &Voice, was: &Beaming, wanted: &Beaming) -> Vec<Command> {
 
     // With no marker left the metre would beam the voice again. A stub on a
     // chord of its own marks it as written and is drawn as its flag.
-    let marked = voice.events.iter().zip(&beams).any(|(event, new)| {
+    let marked = chords.iter().zip(&beams).any(|(event, new)| {
         matches!(event, Event::Chord(chord) if !new.as_ref().unwrap_or(&chord.beams).is_empty())
     });
     if !marked && let Some(at) = (1..count).find(|&at| was.joined[at] && !wanted.joined[at]) {
         beams[at] = Some(vec![BeamAction::ForwardHook]);
     }
-    voice
-        .events
+    chords
         .iter()
         .zip(beams)
         .filter_map(|(event, beams)| {
@@ -629,15 +763,15 @@ fn written(voice: &Voice, was: &Beaming, wanted: &Beaming) -> Vec<Command> {
 /// The markers of the chord at `at` in a group of two or more, for each level
 /// its value has, with the levels broken before each chord of the group as
 /// `parted` says.
-fn levels_of(group: &[Event], parted: &[u8], at: usize) -> Vec<BeamAction> {
+fn levels_of(group: &[&Event], parted: &[u8], at: usize) -> Vec<BeamAction> {
     let depth = beam::levels;
-    (0..depth(&group[at]))
+    (0..depth(group[at]))
         .map(|level| {
             // A file can state more levels than the mask has bits; a break
             // names none of those past them.
             let bit = 1u8.checked_shl(level.into()).unwrap_or(0);
             let parts = |at: usize| parted[at] & bit != 0;
-            let behind = at > 0 && depth(&group[at - 1]) > level && !parts(at);
+            let behind = at > 0 && depth(group[at - 1]) > level && !parts(at);
             let ahead = group
                 .get(at + 1)
                 .is_some_and(|next| depth(next) > level && !parts(at + 1));

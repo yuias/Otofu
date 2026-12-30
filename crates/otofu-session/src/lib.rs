@@ -67,7 +67,7 @@ mod tuplet;
 mod typing;
 
 pub use bars::{BarEdit, BarRefusal};
-pub use beaming::BeamMarks;
+pub use beaming::{BeamMarks, keep_beams};
 pub use breaks::{BreakKind, BreakSign};
 pub use change::{BarChange, BarMarks, read_ending_numbers};
 use change::{bar_staves, needed};
@@ -5848,18 +5848,17 @@ impl InForce {
 /// instead of having them recomputed, so a move or a removal in it leaves
 /// markers whose partner went elsewhere.
 ///
-/// Groups are read the way the engraver reads them: a Begin opens one, a
-/// Continue joins the run, an End closes it, and a rest, a hidden chord or a
-/// chord with no marker (or only a hook) ends the run. A run of one chord is
-/// no group and loses its beams; a longer run is written Begin, Continue.., End.
-/// A chord whose outermost marker changes keeps no deeper levels, since those
-/// pair it with the neighbours it no longer has. Returns the new beams of each
-/// event that has to change, and `None` for the others.
+/// Groups are read the way the score states them (see [`beam::written_runs`]):
+/// rests stand inside one, and so does a hidden chord with a marker. A run of
+/// one chord is no group and loses its beams; a longer run is written Begin,
+/// Continue.., End. A chord whose outermost marker changes keeps no deeper
+/// levels, since those pair it with the neighbours it no longer has. Returns
+/// the new beams of each event that has to change, and `None` for the others.
 fn mended_beams(events: &[&Event]) -> Vec<Option<Vec<BeamAction>>> {
-    // Writes a finished run as one group, or as nothing when it is a lone chord.
-    fn restamp(events: &[&Event], run: &mut Vec<usize>, mended: &mut [Option<Vec<BeamAction>>]) {
+    let mut mended = vec![None; events.len()];
+    for run in beam::written_runs(events.iter().copied(), false) {
         let count = run.len();
-        for (place, at) in run.drain(..).enumerate() {
+        for (place, at) in run.into_iter().enumerate() {
             let wanted = match place {
                 _ if count == 1 => None,
                 0 => Some(BeamAction::Begin),
@@ -5873,35 +5872,6 @@ fn mended_beams(events: &[&Event]) -> Vec<Option<Vec<BeamAction>>> {
             }
         }
     }
-
-    let mut mended = vec![None; events.len()];
-    let mut run: Vec<usize> = Vec::new();
-    for (index, event) in events.iter().enumerate() {
-        let marker = match event {
-            Event::Chord(chord) if !chord.is_hidden() => {
-                chord.beams.first().copied().filter(|marker| {
-                    matches!(
-                        marker,
-                        BeamAction::Begin | BeamAction::Continue | BeamAction::End
-                    )
-                })
-            }
-            _ => None,
-        };
-        match marker {
-            Some(BeamAction::Begin) => {
-                restamp(events, &mut run, &mut mended);
-                run.push(index);
-            }
-            Some(BeamAction::Continue) => run.push(index),
-            Some(BeamAction::End) => {
-                run.push(index);
-                restamp(events, &mut run, &mut mended);
-            }
-            _ => restamp(events, &mut run, &mut mended),
-        }
-    }
-    restamp(events, &mut run, &mut mended);
     mended
 }
 
@@ -6012,11 +5982,11 @@ fn rejoined_beams(
         return Vec::new();
     }
 
-    // The neighbour is read as it stands, so a run of fresh chords joins one
-    // after the other. A rest between a chord and the group ends the group.
-    let marker = |event: Option<&Event>| match event {
-        Some(Event::Chord(chord)) => chord.beams.first().copied(),
-        _ => None,
+    // The neighbouring chord is read as it stands, so a run of fresh chords
+    // joins one after the other. Rests in between do not end a group.
+    let marker = |event: &Event| match event {
+        Event::Chord(chord) => Some(chord.beams.first().copied()),
+        Event::Rest(_) => None,
     };
     let mut joined = false;
     for &index in fresh {
@@ -6026,10 +5996,8 @@ fn rejoined_beams(
         if !chord.beams.is_empty() || beam::levels(&standing[index]) == 0 {
             continue;
         }
-        let behind = index
-            .checked_sub(1)
-            .and_then(|behind| marker(standing.get(behind)));
-        let ahead = marker(standing.get(index + 1));
+        let behind = standing[..index].iter().rev().find_map(marker).flatten();
+        let ahead = standing[index + 1..].iter().find_map(marker).flatten();
         if matches!(behind, Some(BeamAction::Begin | BeamAction::Continue))
             || matches!(ahead, Some(BeamAction::Continue | BeamAction::End))
         {

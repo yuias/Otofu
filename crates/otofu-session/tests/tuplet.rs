@@ -916,12 +916,15 @@ fn make_in_free_time_grows_the_bar() {
             "[C8/3:2 r8/3:2 r8/3:2] D8",
             "{entering:?}"
         );
-        // The rests split the written group, which leaves no group.
-        assert!(
-            events(&session, 0)
-                .iter()
-                .all(|event| !matches!(event, Event::Chord(chord) if !chord.beams.is_empty()))
-        );
+        // The written group runs on over the rests the tuplet puts inside it.
+        let markers: Vec<Vec<BeamAction>> = events(&session, 0)
+            .iter()
+            .filter_map(|event| match event {
+                Event::Chord(chord) => Some(chord.beams.clone()),
+                Event::Rest(_) => None,
+            })
+            .collect();
+        assert_eq!(markers, [[BeamAction::Begin], [BeamAction::End]]);
     }
 }
 

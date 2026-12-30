@@ -2924,15 +2924,15 @@ mod written_beams {
     }
 
     #[test]
-    fn a_beam_goes_over_no_rest_or_quarter() {
+    fn a_beam_goes_over_no_quarter_or_quarter_rest() {
         let score = scored(vec![
             vec![
                 note(Step::B, NoteValue::Eighth),
-                Event::Rest(Rest::new(Duration::new(NoteValue::Eighth))),
+                rest_of(NoteValue::Quarter),
                 note(Step::B, NoteValue::Eighth),
                 note(Step::B, NoteValue::Quarter),
                 note(Step::B, NoteValue::Eighth),
-                note(Step::B, NoteValue::Quarter),
+                rest_of(NoteValue::Eighth),
             ],
             vec![whole_rest()],
         ]);
@@ -3508,6 +3508,231 @@ mod written_beams {
         overwrite(&mut session, beats(3, 8), NoteValue::Eighth);
 
         assert_eq!(markers(&session), [None; 8]);
+    }
+
+    /// A bar of notes and rests of `value` spelled as [`levels`] writes them,
+    /// with `-` for a rest, `x` before a hidden chord's markers, and `Q` and
+    /// `H` for a quarter and a half rest to fill the bar.
+    fn spelled(value: NoteValue, spec: &str) -> Score {
+        let bar = spec
+            .split(' ')
+            .map(|token| match token {
+                "-" => rest_of(value),
+                "Q" => rest_of(NoteValue::Quarter),
+                "H" => rest_of(NoteValue::Half),
+                token => {
+                    let mut event = note(Step::B, value);
+                    if let Event::Chord(chord) = &mut event {
+                        let hidden = token.strip_prefix('x');
+                        chord.notes[0].visible = hidden.is_none();
+                        chord.beams = hidden
+                            .unwrap_or(token)
+                            .chars()
+                            .map(|letter| match letter {
+                                'b' => BeamAction::Begin,
+                                'c' => BeamAction::Continue,
+                                'e' => BeamAction::End,
+                                _ => unreachable!(),
+                            })
+                            .collect();
+                    }
+                    event
+                }
+            })
+            .collect();
+        scored(vec![bar, vec![whole_rest()]])
+    }
+
+    /// Turns the events at `indices` into rests, checking that one undo takes
+    /// it back.
+    fn silence(session: &mut Session, indices: &[usize]) {
+        let ids: Vec<Id> = indices
+            .iter()
+            .map(|&index| events(session, 0)[index].id())
+            .collect();
+        let before = session.score().clone();
+        let commands = session.rest_toggle(&ids).expect("toggles");
+        session.apply(commands.clone()).expect("applies");
+        session.undo().expect("undoes");
+        assert_eq!(session.score(), &before);
+        session.apply(commands).expect("applies");
+    }
+
+    #[test]
+    fn beam_over_rests_is_joined_and_broken_by_slash() {
+        let score = spelled(NoteValue::Eighth, "b - e b e H");
+        let mut session = opened(score, font_or_skip!());
+        beam(&mut session, &[3]);
+        assert_eq!(levels(&session), "b - c c e -");
+        beam(&mut session, &[3]);
+        assert_eq!(levels(&session), "b - e b e -");
+
+        // Two notes beamed by the metre, with only rests between them.
+        let score = scored(vec![
+            vec![
+                note(Step::B, NoteValue::Eighth),
+                rest_of(NoteValue::Eighth),
+                rest_of(NoteValue::Eighth),
+                note(Step::B, NoteValue::Eighth),
+                rest_of(NoteValue::Half),
+            ],
+            vec![whole_rest()],
+        ]);
+        let mut session = opened(score, font().unwrap());
+        beam(&mut session, &[3]);
+        assert_eq!(levels(&session), "b - - e -");
+        assert_eq!(drawn(&session), [[0, 3]]);
+        // Both held, they are under one beam already and are parted.
+        beam(&mut session, &[0, 3]);
+        assert!(drawn(&session).is_empty());
+        // The stub keeps the bar from the metre, and `/` joins them again.
+        beam(&mut session, &[0, 3]);
+        assert_eq!(drawn(&session), [[0, 3]]);
+
+        // A beam a file wrote over a quarter rest can be broken, not made.
+        let score = spelled(NoteValue::Eighth, "b Q e H");
+        let mut session = opened(score, font().unwrap());
+        beam(&mut session, &[2]);
+        assert!(drawn(&session).is_empty());
+        let second = [events(&session, 0)[2].id()];
+        assert_eq!(session.beam_toggle(&second), None);
+    }
+
+    #[test]
+    fn beam_over_rests_takes_a_secondary_break_across_a_rest() {
+        let score = spelled(NoteValue::Sixteenth, "bb - cc ee H");
+        let mut session = opened(score, font_or_skip!());
+        assert_eq!(mark(&session, &[2]), Some(false));
+        secondary(&mut session, &[2]);
+        assert_eq!(levels(&session), "bf - cb ee -");
+        assert_eq!(mark(&session, &[2]), Some(true));
+        secondary(&mut session, &[2]);
+        assert_eq!(levels(&session), "bb - cc ee -");
+    }
+
+    #[test]
+    fn beam_over_rests_is_level_on_both_sides() {
+        let score = spelled(NoteValue::Eighth, "b - e H");
+        let mut session = opened(score, font_or_skip!());
+        flatten(&mut session, &[0]);
+        assert_eq!(flats(&session), "__");
+    }
+
+    #[test]
+    fn beam_over_rests_keeps_every_level_when_the_bar_is_edited() {
+        let score = spelled(NoteValue::Sixteenth, "bb - cc ee H");
+        let mut session = opened(score, font_or_skip!());
+        revalue(&mut session, 3, NoteValue::Eighth);
+        // The second beam runs over the rest to the chord beside it.
+        assert!(
+            levels(&session).starts_with("bb - ce e"),
+            "{}",
+            levels(&session)
+        );
+
+        // A break at the rest stays where the levels say so.
+        let score = spelled(NoteValue::Sixteenth, "bb ce - cb ee H");
+        let mut session = opened(score, font().unwrap());
+        revalue(&mut session, 4, NoteValue::Eighth);
+        assert!(
+            levels(&session).starts_with("bb ce - cf e"),
+            "{}",
+            levels(&session)
+        );
+
+        // A value with no flag leaves the group, which is paired over the rest.
+        let score = spelled(NoteValue::Eighth, "b - c c e H");
+        let mut session = opened(score, font().unwrap());
+        revalue(&mut session, 3, NoteValue::Quarter);
+        assert!(
+            levels(&session).starts_with("b - e - -"),
+            "{}",
+            levels(&session)
+        );
+    }
+
+    #[test]
+    fn beam_over_rests_leaves_the_next_group_as_written() {
+        // The first group states less than its values ask for, over a rest.
+        let score = spelled(NoteValue::Sixteenth, "bb - c ee bb ee Q");
+        let mut session = opened(score, font_or_skip!());
+        silence(&mut session, &[4]);
+        assert!(
+            levels(&session).starts_with("bb - c ee -"),
+            "{}",
+            levels(&session)
+        );
+    }
+
+    #[test]
+    fn beam_over_rests_stays_when_a_note_inside_turns_into_a_rest() {
+        let score = spelled(NoteValue::Sixteenth, "bb cc cc ee H");
+        let mut session = opened(score, font_or_skip!());
+        silence(&mut session, &[1]);
+        assert_eq!(levels(&session), "bb - cc ee -");
+        assert_eq!(drawn(&session), [[0, 2, 3]]);
+
+        // A rest at an edge leaves the group, which starts or ends inside it.
+        let score = spelled(NoteValue::Eighth, "b c c e H");
+        let mut session = opened(score.clone(), font().unwrap());
+        silence(&mut session, &[0]);
+        assert_eq!(levels(&session), "- b c e -");
+        let mut session = opened(score, font().unwrap());
+        silence(&mut session, &[3]);
+        assert_eq!(levels(&session), "b c e - -");
+
+        // The chord that was beyond the rest ends what is left of the group.
+        let score = spelled(NoteValue::Eighth, "b - e - b e");
+        let mut session = opened(score, font().unwrap());
+        silence(&mut session, &[2]);
+        assert_eq!(levels(&session), "- - - - b e");
+
+        // One note left is no group; a stub keeps the bar from the metre.
+        let score = spelled(NoteValue::Eighth, "b e H");
+        let mut session = opened(score, font().unwrap());
+        silence(&mut session, &[0]);
+        assert_eq!(levels(&session), "- f -");
+    }
+
+    #[test]
+    fn beam_over_rests_outlasts_a_deleted_note() {
+        // The second group keeps the bar written whatever happens to the first.
+        let score = spelled(NoteValue::Eighth, "b - c e b e -");
+        let mut session = opened(score, font_or_skip!());
+        let id = [events(&session, 0)[2].id()];
+        let commands = session.deletion(&id).expect("a chord goes");
+        session.apply(commands).expect("applies");
+        assert!(
+            levels(&session).starts_with("b - e b e"),
+            "{}",
+            levels(&session)
+        );
+    }
+
+    #[test]
+    fn beam_over_rests_takes_in_a_note_written_onto_a_rest() {
+        let score = spelled(NoteValue::Eighth, "b - - - e Q -");
+        let mut session = opened(score, font_or_skip!());
+        overwrite(&mut session, beats(1, 4), NoteValue::Eighth);
+        assert_eq!(levels(&session), "b - c - e - -");
+
+        // A value with no flag written inside ends the group on both sides.
+        let score = spelled(NoteValue::Eighth, "b - - e H");
+        let mut session = opened(score, font().unwrap());
+        overwrite(&mut session, beats(1, 8), NoteValue::Quarter);
+        assert_eq!(levels(&session), "f - - -");
+    }
+
+    #[test]
+    fn beam_over_rests_keeps_inner_levels_before_a_hidden_chord() {
+        let score = spelled(NoteValue::Sixteenth, "bb cc xcc ee H");
+        let mut session = opened(score, font_or_skip!());
+        revalue(&mut session, 3, NoteValue::Eighth);
+        assert!(
+            levels(&session).starts_with("bb cc ce e"),
+            "{}",
+            levels(&session)
+        );
     }
 }
 

@@ -11716,7 +11716,22 @@ fn emit_measure(
         // beamed stem ends at the beam rather than at its own length. Every
         // voice's are settled before the first is drawn, so that a fingering
         // can clear the beams of the voices drawn after its own.
-        let beam_plans: Vec<(Vec<beam::Group>, BTreeMap<usize, BeamTip>)> = measure
+        let rests: Vec<Vec<Option<Rect>>> = placements
+            .iter()
+            .enumerate()
+            .map(|(voice_index, positions)| {
+                rest_inks(
+                    metrics,
+                    measure,
+                    &attributes.time,
+                    &readings,
+                    voice_index,
+                    positions,
+                    staff_top,
+                )
+            })
+            .collect();
+        let beam_plans: Vec<VoiceBeams> = measure
             .voices
             .iter()
             .enumerate()
@@ -11730,14 +11745,19 @@ fn emit_measure(
                     staff_top,
                     voice_index: rank,
                     voice_count,
+                    rests: &rests[voice_index],
                 };
-                let mut tips = plan_beams(metrics, &beams, &groups);
+                let (mut tips, rest_moves) = plan_beams(metrics, &beams, &groups);
                 // A tremolo pair is never beamed (see `drawn_tremolo_pair`), so
                 // this can only add entries, not override a real beam's.
                 for (index, tip) in tremolo_pair_tips(metrics, &beams) {
                     tips.entry(index).or_insert(tip);
                 }
-                (groups, tips)
+                VoiceBeams {
+                    groups,
+                    tips,
+                    rest_moves,
+                }
             })
             .collect();
         // A voice alone on its staff has no other voice's ink to clear.
@@ -11755,8 +11775,9 @@ fn emit_measure(
                     staff_top,
                     voice_index: rank,
                     voice_count,
+                    rests: &rests[voice_index],
                 };
-                let (groups, tips) = &beam_plans[voice_index];
+                let VoiceBeams { groups, tips, .. } = &beam_plans[voice_index];
                 collect_voice_ink(metrics, &beams, groups, tips, voice_index)
             })
             .collect();
@@ -11764,7 +11785,11 @@ fn emit_measure(
         for (voice_index, voice) in measure.voices.iter().enumerate() {
             let positions = &placements[voice_index];
             let (rank, voice_count) = voice_slot(measure, voice_index);
-            let (groups, tips) = &beam_plans[voice_index];
+            let VoiceBeams {
+                groups,
+                tips,
+                rest_moves,
+            } = &beam_plans[voice_index];
             let beams = BeamContext {
                 voice,
                 positions,
@@ -11772,6 +11797,7 @@ fn emit_measure(
                 staff_top,
                 voice_index: rank,
                 voice_count,
+                rests: &rests[voice_index],
             };
 
             let mut onset = Beats::from_integer(0);
@@ -11996,6 +12022,7 @@ fn emit_measure(
                                 &readings[voice_index][index].clef,
                                 placed.voice_shift,
                                 &placed.peers,
+                                rest_moves.get(&index).copied().unwrap_or(0.0),
                             );
                         }
                     }
@@ -12535,6 +12562,14 @@ fn rest_placement<'a>(
             })
         }
     }
+}
+
+/// What the beams of one voice settle before any of it is drawn.
+struct VoiceBeams {
+    groups: Vec<beam::Group>,
+    tips: BTreeMap<usize, BeamTip>,
+    /// How far down the page each rest moves out of a beam's way, by event.
+    rest_moves: BTreeMap<usize, f32>,
 }
 
 /// A piece of one voice's ink, as a box in page coordinates (`y` down), that a
@@ -21853,6 +21888,9 @@ struct BeamContext<'a> {
     staff_top: f32,
     voice_index: usize,
     voice_count: usize,
+    /// Where each event's rest stands, for a beam over it to clear; see
+    /// [`rest_inks`].
+    rests: &'a [Option<Rect>],
 }
 
 /// The geometry shared by everything a beam group draws.
@@ -21866,6 +21904,223 @@ struct BeamGeometry {
     /// is a cue, otherwise 1.0. A mixed group keeps full beams, since its full
     /// notes set the size the eye reads them at.
     scale: f32,
+    /// The rests under the beam that have to make room for it, each with how
+    /// far down the page it moves.
+    rest_moves: Vec<(usize, f32)>,
+}
+
+/// The extra stem a beam takes to clear a rest before the rest moves instead:
+/// an octave.
+const REST_STEM_LIMIT: f32 = 3.5;
+
+/// What each event of a voice that is a drawn rest covers on the page, at the
+/// column `positions` gives it.
+fn rest_inks(
+    metrics: &Metrics,
+    measure: &Measure,
+    time: &TimeSignature,
+    readings: &[Vec<Reading>],
+    voice_index: usize,
+    positions: &[f32],
+    staff_top: f32,
+) -> Vec<Option<Rect>> {
+    let voice = &measure.voices[voice_index];
+    let (_, voice_count) = voice_slot(measure, voice_index);
+    let mut onset = Beats::from_integer(0);
+    voice
+        .events
+        .iter()
+        .enumerate()
+        .map(|(index, event)| {
+            let at = onset;
+            onset += event.whole_notes(time);
+            let Event::Rest(rest) = event else {
+                return None;
+            };
+            let fills = rest_fills_measure(rest, voice, voice_count, time);
+            if !rest.visible || fills {
+                return None;
+            }
+            let placed = rest_placement(
+                metrics,
+                measure,
+                time,
+                readings,
+                voice_index,
+                at,
+                rest,
+                staff_top,
+            )?;
+            let glyph = rest_glyph(&placed.rest, fills);
+            let scale = if placed.rest.cue {
+                metrics.cue_scale
+            } else {
+                1.0
+            };
+            let y = rest_y(
+                metrics,
+                &placed.rest,
+                glyph,
+                staff_top,
+                &readings[voice_index][index].clef,
+                placed.voice_shift,
+                &placed.peers,
+            );
+            let x = head_left(metrics, glyph, positions[index], scale);
+            let (above, below) = metrics.vertical_extent(glyph);
+            Some(Rect::new(
+                x,
+                y + above * scale,
+                x + metrics.width(glyph) * scale,
+                y + below * scale,
+            ))
+        })
+        .collect()
+}
+
+/// The written levels of each chord of a group.
+fn written_levels<'a>(voice: &'a Voice, group: &beam::Group) -> Vec<&'a [BeamAction]> {
+    group
+        .events
+        .iter()
+        .map(|&index| match voice.events.get(index) {
+            Some(Event::Chord(chord)) => chord.beams.as_slice(),
+            _ => &[],
+        })
+        .collect()
+}
+
+/// Where a drawn beam starts and ends along x.
+fn segment_span(segment: &beam::Segment, stems: &[beam::Stem], half_stem: f32) -> (f32, f32) {
+    let start = stems[segment.start].x - half_stem;
+    let end = stems[segment.end].x + half_stem;
+    match segment.hook {
+        Some(beam::Hook::Forward) => (start, start + HOOK_LENGTH),
+        Some(beam::Hook::Backward) => (end - HOOK_LENGTH, end),
+        None => (start, end),
+    }
+}
+
+/// The rows of the page the beams over `rest` cover: from the outer edge of
+/// the outermost to the inner edge of the deepest one passing it.
+fn beam_band(
+    geometry: &BeamGeometry,
+    segments: &[beam::Segment],
+    metrics: &Metrics,
+    rest: Rect,
+) -> (f32, f32) {
+    let half_stem = metrics.stem * geometry.scale * 0.5;
+    let thickness = metrics.beam * geometry.scale;
+    let step = thickness + metrics.beam_gap * geometry.scale;
+    let inward = if geometry.stems_up.iter().any(|&up| up) {
+        1.0
+    } else {
+        -1.0
+    };
+    let deepest = segments
+        .iter()
+        .filter(|segment| {
+            let (start, end) = segment_span(segment, &geometry.stems, half_stem);
+            start < rest.right && end > rest.left
+        })
+        .map(|segment| segment.level)
+        .max()
+        .unwrap_or(0);
+    let depth = inward * (f32::from(deepest) * step + thickness);
+    let [left, right] = [rest.left, rest.right].map(|x| geometry.line.y_at(x));
+    (
+        left.min(right) + depth.min(0.0),
+        left.max(right) + depth.max(0.0),
+    )
+}
+
+/// Makes room between a group's beams and the rests they pass over.
+///
+/// A rest keeps its place and the beam goes out past it, unless that lengthens
+/// the stems by more than [`REST_STEM_LIMIT`]; the rest then moves towards the
+/// notes by whole spaces as far as the staff goes, and the beam makes up the
+/// rest. A beam between staves, or on another staff, stays where it is, and
+/// only the rest moves.
+fn clear_rests(
+    geometry: &mut BeamGeometry,
+    metrics: &Metrics,
+    context: &BeamContext,
+    group: &beam::Group,
+) {
+    let (Some(&first), Some(&last)) = (group.events.first(), group.events.last()) else {
+        return;
+    };
+    let mut rests: Vec<(usize, Rect)> = (first..=last)
+        .filter_map(|index| Some((index, context.rests.get(index).copied().flatten()?)))
+        .collect();
+    if rests.is_empty() {
+        return;
+    }
+    let segments = beam::segments(&geometry.stems, &written_levels(context.voice, group));
+    let up = geometry.stems_up[0];
+    let fixed = geometry.stems_up.iter().any(|&other| other != up)
+        || group.events.iter().any(|&index| {
+            context
+                .readings
+                .get(index)
+                .is_some_and(|reading| reading.shift != 0)
+        });
+    // How much further out the beam has to go to clear a rest.
+    let need = |geometry: &BeamGeometry, rest: Rect| {
+        let (top, bottom) = beam_band(geometry, &segments, metrics, rest);
+        if up {
+            bottom + REST_CLEARANCE - rest.top
+        } else {
+            rest.bottom + REST_CLEARANCE - top
+        }
+    };
+    let cost = |geometry: &BeamGeometry, rests: &[(usize, Rect)]| {
+        rests
+            .iter()
+            .map(|&(_, rest)| need(geometry, rest))
+            .fold(0.0, f32::max)
+    };
+    if fixed || cost(geometry, &rests) > REST_STEM_LIMIT {
+        for (index, rest) in &mut rests {
+            // Away from the beam, which for one that may move is towards the
+            // notes.
+            let down = if fixed {
+                let (top, bottom) = beam_band(geometry, &segments, metrics, *rest);
+                rest.top + rest.bottom > top + bottom
+            } else {
+                up
+            };
+            let step = if down { 1.0 } else { -1.0 };
+            let mut moved = 0.0;
+            loop {
+                let in_the_way = if fixed {
+                    let (top, bottom) = beam_band(geometry, &segments, metrics, *rest);
+                    rest.top < bottom + REST_CLEARANCE && rest.bottom + REST_CLEARANCE > top
+                } else {
+                    need(geometry, *rest) > 0.0
+                };
+                // A font's outlines may reach a little past the outer lines.
+                let inside = if down {
+                    rest.bottom + step <= context.staff_top + STAFF_SPAN + 0.05
+                } else {
+                    rest.top + step >= context.staff_top - 0.05
+                };
+                if !in_the_way || !inside {
+                    break;
+                }
+                *rest = Rect::new(rest.left, rest.top + step, rest.right, rest.bottom + step);
+                moved += step;
+            }
+            if moved != 0.0 {
+                geometry.rest_moves.push((*index, moved));
+            }
+        }
+    }
+    let shift = cost(geometry, &rests);
+    if !fixed && shift > 0.0 {
+        geometry.line.y0 += if up { -shift } else { shift };
+        geometry.line.y0 = beam::on_grid(geometry.line.y0, geometry.stems[0].reference_y, up);
+    }
 }
 
 /// Works out where a group's beams sit, and therefore where its stems end.
@@ -21957,21 +22212,26 @@ fn beam_geometry(
             flat,
         )
     };
-    Some(BeamGeometry {
+    let mut geometry = BeamGeometry {
         stems_up,
         line,
         stems,
         scale,
-    })
+        rest_moves: Vec::new(),
+    };
+    clear_rests(&mut geometry, metrics, context, group);
+    Some(geometry)
 }
 
-/// Collects the stem ends every beamed chord in a voice must use.
+/// Collects the stem ends every beamed chord in a voice must use, and how far
+/// down each rest moves out of a beam's way.
 fn plan_beams(
     metrics: &Metrics,
     context: &BeamContext,
     groups: &[beam::Group],
-) -> BTreeMap<usize, BeamTip> {
+) -> (BTreeMap<usize, BeamTip>, BTreeMap<usize, f32>) {
     let mut tips = BTreeMap::new();
+    let mut rest_moves = BTreeMap::new();
     for group in groups {
         let Some(geometry) = beam_geometry(metrics, context, group) else {
             continue;
@@ -21987,8 +22247,9 @@ fn plan_beams(
                 },
             );
         }
+        rest_moves.extend(geometry.rest_moves);
     }
-    tips
+    (tips, rest_moves)
 }
 
 /// Draws a group's beams as filled quadrilaterals.
@@ -22018,26 +22279,9 @@ fn emit_beams(
     };
     let half_stem = metrics.stem * geometry.scale * 0.5;
 
-    let written: Vec<&[BeamAction]> = group
-        .events
-        .iter()
-        .map(|&index| match context.voice.events.get(index) {
-            Some(Event::Chord(chord)) => chord.beams.as_slice(),
-            _ => &[],
-        })
-        .collect();
-    for segment in beam::segments(&geometry.stems, &written) {
+    for segment in beam::segments(&geometry.stems, &written_levels(context.voice, group)) {
         let offset = inward * f32::from(segment.level) * step;
-        let (mut x_start, mut x_end) = (
-            geometry.stems[segment.start].x - half_stem,
-            geometry.stems[segment.end].x + half_stem,
-        );
-        if let Some(hook) = segment.hook {
-            match hook {
-                beam::Hook::Forward => x_end = x_start + HOOK_LENGTH,
-                beam::Hook::Backward => x_start = x_end - HOOK_LENGTH,
-            }
-        }
+        let (x_start, x_end) = segment_span(&segment, &geometry.stems, half_stem);
 
         let near_start = geometry.line.y_at(x_start) + offset;
         let near_end = geometry.line.y_at(x_end) + offset;
@@ -22098,9 +22342,16 @@ fn emit_tuplet(
         * TUPLET_NUMBER_SCALE;
     let centre = 0.5 * (left + right);
 
-    let fully_beamed = beams
-        .iter()
-        .any(|beam| group.events.iter().all(|event| beam.events.contains(event)));
+    // A beam covers the rests it passes over as well as its own chords.
+    let fully_beamed = beams.iter().any(|beam| {
+        let covered = beam.events.first().zip(beam.events.last());
+        covered.is_some_and(|(&first, &last)| {
+            group
+                .events
+                .iter()
+                .all(|event| (first..=last).contains(event))
+        })
+    });
     let bracketed = match group.style.bracket {
         TupletBracket::Shown => true,
         TupletBracket::Auto => !fully_beamed,
@@ -22660,6 +22911,7 @@ fn emit_rest(
     clef: &Clef,
     voice_shift: f32,
     placed_peers: &[(f32, f32)],
+    moved: f32,
 ) {
     if !rest.visible {
         return;
@@ -22678,7 +22930,7 @@ fn emit_rest(
         clef,
         voice_shift,
         placed_peers,
-    );
+    ) + moved;
     let position_x = if fills_measure {
         // A rest standing for the whole measure belongs in its centre, not at
         // the position its duration would give it.
@@ -37567,6 +37819,304 @@ mod tests {
         }
         // A note under no beam asks in vain.
         assert_eq!(rises(Some(4)), sloped);
+    }
+
+    /// One measure in treble 4/4 of `events`, engraved.
+    fn engraved_bar(events: Vec<Event>) -> Option<(otofu_font::SmuflFont, Vec<Mark>)> {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return None;
+        };
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        let mut voice = Voice::new(1);
+        voice.events = events;
+        measure.voices.push(voice);
+        let score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let marks = layout.pages[0].systems[0].staves[0]
+            .measures
+            .iter()
+            .flat_map(|measure| measure.marks.iter().cloned())
+            .collect();
+        Some((font, marks))
+    }
+
+    /// Two C's of `octave` and `value` under one written beam, with a rest as
+    /// long between them.
+    fn around_a_rest(octave: i8, value: NoteValue) -> Vec<Event> {
+        let chord = |action: BeamAction| {
+            let mut chord = Chord::single(Pitch::new(Step::C, 0, octave), Duration::new(value));
+            chord.beams = vec![action; usize::from(value.flag_count())];
+            Event::Chord(chord)
+        };
+        vec![
+            chord(BeamAction::Begin),
+            Event::Rest(Rest::new(Duration::new(value))),
+            chord(BeamAction::End),
+        ]
+    }
+
+    /// The bounds of the rest and of the beams over it.
+    fn rest_and_beams(font: &otofu_font::SmuflFont, marks: &[Mark]) -> (Rect, Vec<Rect>) {
+        let metrics = Metrics::new(font, &otofu_font::NominalText);
+        let of = |role: MarkRole| {
+            marks
+                .iter()
+                .filter(move |mark| mark.role() == role)
+                .map(|mark| hit::bounds(mark, &metrics))
+        };
+        let rest = of(MarkRole::Rest).next().expect("the rest is drawn");
+        (rest, of(MarkRole::Beam).collect())
+    }
+
+    /// The staff lines' top, which the clef on the second line gives away.
+    fn top_line(marks: &[Mark]) -> f32 {
+        marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Clef => {
+                    Some(glyph.position.y - 3.0)
+                }
+                _ => None,
+            })
+            .expect("the bar opens with a clef")
+    }
+
+    #[test]
+    fn beam_over_rests_goes_out_past_the_rest() {
+        // C4 stems up and C6 down: without the rest each beam would cross it.
+        // The second beam of the sixteenths lies nearer the rest than the first.
+        for (octave, up, value, count) in [
+            (4, true, NoteValue::Eighth, 1),
+            (6, false, NoteValue::Eighth, 1),
+            (4, true, NoteValue::Sixteenth, 2),
+            (6, false, NoteValue::Sixteenth, 2),
+        ] {
+            let Some((font, marks)) = engraved_bar(around_a_rest(octave, value)) else {
+                return;
+            };
+            let (rest, beams) = rest_and_beams(&font, &marks);
+            assert_eq!(beams.len(), count);
+            for beam in beams {
+                if up {
+                    assert!(beam.bottom <= rest.top, "{beam:?} {rest:?}");
+                } else {
+                    assert!(beam.top >= rest.bottom, "{beam:?} {rest:?}");
+                }
+            }
+            // The rest keeps its place about the middle line.
+            let middle = top_line(&marks) + 2.0;
+            assert!(rest.top < middle && rest.bottom > middle, "{rest:?}");
+        }
+    }
+
+    #[test]
+    fn beam_over_rests_moves_the_rest_when_the_stems_would_grow_past_an_octave() {
+        // C3 and C7 are so far out that the beam would need an octave more.
+        for (octave, up) in [(3, true), (7, false)] {
+            let Some((font, marks)) = engraved_bar(around_a_rest(octave, NoteValue::Eighth)) else {
+                return;
+            };
+            let (rest, beams) = rest_and_beams(&font, &marks);
+            let top = top_line(&marks);
+            let middle = top + 2.0;
+            // A space towards the notes, and no further than the staff goes.
+            if up {
+                assert!(rest.top > middle - 0.1, "{rest:?} {middle}");
+                assert!(rest.bottom <= top + 4.05, "{rest:?}");
+                assert!(beams[0].bottom <= rest.top, "{beams:?} {rest:?}");
+            } else {
+                assert!(rest.bottom < middle + 0.1, "{rest:?} {middle}");
+                assert!(rest.top >= top - 0.05, "{rest:?}");
+                assert!(beams[0].top >= rest.bottom, "{beams:?} {rest:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn beam_over_rests_between_staves_moves_the_rest_and_not_the_beam() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        // Eighths of the upper staff, the second drawn on the lower one, with
+        // a rest the source places low, where the beam between them passes.
+        let marks = |rest_at: Option<(Step, i8)>| {
+            let mut upper = Measure::new(1);
+            upper.attributes.clef = Some(Clef::TREBLE);
+            upper.attributes.time = Some(TimeSignature::new(3, 8));
+            let mut lower = upper.clone();
+            lower.attributes.clef = Some(Clef::BASS);
+            let mut silent = Voice::new(1);
+            silent
+                .events
+                .push(Event::Rest(Rest::spacer(Duration::dotted(
+                    NoteValue::Quarter,
+                    1,
+                ))));
+            lower.voices.push(silent);
+            let mut first = eighth(Step::C, 4);
+            first.beams = vec![BeamAction::Begin];
+            let mut last = eighth(Step::C, 3);
+            last.staff_shift = 1;
+            last.beams = vec![BeamAction::End];
+            let mut rest = Rest::new(Duration::new(NoteValue::Eighth));
+            rest.position = rest_at;
+            let mut voice = Voice::new(1);
+            voice.events = vec![Event::Chord(first), Event::Rest(rest), Event::Chord(last)];
+            upper.voices.push(voice);
+            let score = score_of(vec![part_of("P1", vec![vec![upper], vec![lower]])]);
+            let layout = engrave(
+                &score,
+                &font,
+                &otofu_font::NominalText,
+                &EngraveOptions::default(),
+            );
+            layout.pages[0].systems[0]
+                .staves
+                .iter()
+                .flat_map(|staff| &staff.measures)
+                .flat_map(|measure| measure.marks.iter().cloned())
+                .collect::<Vec<Mark>>()
+        };
+        let (high, high_beams) = rest_and_beams(&font, &marks(None));
+        let (low, low_beams) = rest_and_beams(&font, &marks(Some((Step::D, 4))));
+        assert_eq!(high_beams, low_beams, "the beam stays where it is");
+        assert!(
+            low.bottom <= low_beams[0].top || low.top >= low_beams[0].bottom,
+            "{low:?} {low_beams:?}"
+        );
+        assert!(high.bottom <= high_beams[0].top, "{high:?} {high_beams:?}");
+        // Nor does a rest the source puts below the beam pull it down.
+        // The staves move apart for it, so the beam is measured from the note
+        // of the lower one.
+        let hang = |marks: &[Mark], beams: &[Rect]| {
+            let metrics = Metrics::new(&font, &otofu_font::NominalText);
+            let lowest = marks
+                .iter()
+                .filter(|mark| mark.role() == MarkRole::Notehead)
+                .map(|mark| hit::bounds(mark, &metrics).top)
+                .fold(f32::MIN, f32::max);
+            lowest - beams[0].top
+        };
+        let far_down = marks(Some((Step::C, 2)));
+        let (under, under_beams) = rest_and_beams(&font, &far_down);
+        let was = hang(&marks(None), &high_beams);
+        assert!((hang(&far_down, &under_beams) - was).abs() < 1e-3);
+        assert!(under.top > under_beams[0].top, "{under:?} {under_beams:?}");
+    }
+
+    #[test]
+    fn beam_over_rests_pays_a_hidden_rest_no_heed() {
+        // The top of the beam, which up stems put further out than the notes.
+        let drawn = |visible: bool| {
+            let mut events = around_a_rest(4, NoteValue::Eighth);
+            let Event::Rest(rest) = &mut events[1] else {
+                unreachable!()
+            };
+            rest.visible = visible;
+            let (font, marks) = engraved_bar(events)?;
+            let metrics = Metrics::new(&font, &otofu_font::NominalText);
+            let beam = marks
+                .iter()
+                .find(|mark| mark.role() == MarkRole::Beam)
+                .expect("the beam runs over the rest");
+            Some(hit::bounds(beam, &metrics).top)
+        };
+        let (Some(shown), Some(hidden)) = (drawn(true), drawn(false)) else {
+            return;
+        };
+        assert!(hidden > shown, "{hidden} {shown}");
+    }
+
+    #[test]
+    fn beam_over_rests_draws_the_second_beam_as_written() {
+        use BeamAction::{Begin, Continue, End};
+        // Where each beam starts and ends, the outer one first.
+        let spans = |levels: [[BeamAction; 2]; 3]| {
+            let mut events: Vec<Event> = levels
+                .into_iter()
+                .map(|beams| {
+                    let mut chord = Chord::single(
+                        Pitch::new(Step::C, 0, 5),
+                        Duration::new(NoteValue::Sixteenth),
+                    );
+                    chord.beams = beams.to_vec();
+                    Event::Chord(chord)
+                })
+                .collect();
+            events.insert(
+                1,
+                Event::Rest(Rest::new(Duration::new(NoteValue::Sixteenth))),
+            );
+            let (_, marks) = engraved_bar(events)?;
+            Some(
+                marks
+                    .iter()
+                    .filter(|mark| mark.role() == MarkRole::Beam)
+                    .count(),
+            )
+        };
+        let Some(through) = spans([[Begin, Begin], [Continue, Continue], [End, End]]) else {
+            return;
+        };
+        assert_eq!(through, 2, "both beams run over the rest");
+        // Broken at the rest: a stub before it, a beam after it.
+        let cut = spans([
+            [Begin, BeamAction::ForwardHook],
+            [Continue, Begin],
+            [End, End],
+        ]);
+        assert_eq!(cut, Some(3));
+    }
+
+    #[test]
+    fn beam_over_rests_covers_a_tuplet_with_a_rest_inside() {
+        // Triplet eighths, the rest at `rest`, the beam over the other two.
+        let marks = |rest: usize| {
+            let ratio = TupletRatio::new(3, 2);
+            let duration = Duration::new(NoteValue::Eighth).with_tuplet(ratio);
+            let mut actions = [BeamAction::Begin, BeamAction::End].into_iter();
+            let events: Vec<Event> = (0..3)
+                .map(|index| {
+                    if index == rest {
+                        let mut silent = Rest::new(duration);
+                        silent.tuplet_start = index == 0;
+                        silent.tuplet_stop = index == 2;
+                        Event::Rest(silent)
+                    } else {
+                        let mut chord = Chord::single(Pitch::new(Step::C, 0, 5), duration);
+                        chord.beams = actions.next().into_iter().collect();
+                        chord.tuplet_start = index == 0;
+                        chord.tuplet_stop = index == 2;
+                        Event::Chord(chord)
+                    }
+                })
+                .collect();
+            let (_, marks) = engraved_bar(events)?;
+            Some(
+                marks
+                    .iter()
+                    .filter(|mark| {
+                        mark.role() == MarkRole::Tuplet && matches!(mark.kind, MarkKind::Line(_))
+                    })
+                    .count(),
+            )
+        };
+        let Some(inside) = marks(1) else {
+            return;
+        };
+        assert_eq!(inside, 0, "the beam shows how far the group reaches");
+        // A rest past the end of the beam leaves the bracket needed.
+        assert_eq!(marks(2), Some(4));
+        assert_eq!(marks(0), Some(4));
     }
 
     #[test]

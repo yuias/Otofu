@@ -395,6 +395,15 @@ impl Editing {
                 }
             }
 
+            // A note and a rest that changed places may stand under a beam.
+            if !change.rhythm
+                && old.iter().zip(&events).any(|(was, event)| {
+                    matches!(was, Event::Rest(_)) != matches!(event, Event::Rest(_))
+                })
+            {
+                otofu_session::keep_beams(&old, &mut events);
+            }
+
             // Beams and stems follow the notes.
             if change.rhythm || moved_pitch {
                 for event in &mut events {

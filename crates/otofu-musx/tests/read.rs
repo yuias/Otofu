@@ -618,6 +618,72 @@ fn rhythm_a_secondary_beam_break() {
     assert!(chord(&events[4]).beams.is_empty());
 }
 
+/// The rhythm fixture with the entries named turned into rests, each flagged
+/// to start a beam and hidden as asked, and `options` added.
+fn rhythm_with_rests(entries: &[(u32, bool)], options: &str) -> Imported {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rhythm.enigmaxml");
+    let mut text = fs::read_to_string(path).unwrap();
+    for &(entry, hidden) in entries {
+        let start = text.find(&format!("<entry entnum=\"{entry}\"")).unwrap();
+        let end = start + text[start..].find("</entry>").unwrap();
+        let body = &text[start..end];
+        let note = body.find("<note id=").unwrap();
+        let note_end = note + body[note..].find("</note>").unwrap() + "</note>".len();
+        let flags = if hidden { "<beam/><ignore/>" } else { "" };
+        let rest = format!("{}{flags}{}", &body[..note], &body[note_end..])
+            .replace("<numNotes>1</numNotes>", "<numNotes>0</numNotes>")
+            .replace("<isNote/>", "");
+        text.replace_range(start..end, &rest);
+    }
+    let text = text.replacen("<options>", &format!("<options>{options}"), 1);
+    read_enigma(&text).unwrap()
+}
+
+#[test]
+fn beam_over_rests_is_read_with_only_the_eighth_beam_crossing() {
+    use BeamAction::{BackwardHook, Begin, Continue, End};
+    let levels = |imported: &Imported| -> Vec<Vec<BeamAction>> {
+        events(imported, 0, 10)
+            .iter()
+            .take(4)
+            .filter_map(|event| match event {
+                Event::Chord(chord) => Some(chord.beams.clone()),
+                Event::Rest(_) => None,
+            })
+            .collect()
+    };
+    // Four sixteenths, the third a rest.
+    let cut = rhythm_with_rests(&[(47, false)], "");
+    assert_eq!(
+        levels(&cut),
+        [
+            vec![Begin, Begin],
+            vec![Continue, End],
+            vec![End, BackwardHook]
+        ]
+    );
+    // The document can ask for the deeper beams to cross as well.
+    let through = rhythm_with_rests(
+        &[(47, false)],
+        "<beamOptions><extendSecBeamsOverRests/></beamOptions>",
+    );
+    assert_eq!(
+        levels(&through),
+        [vec![Begin, Begin], vec![Continue, Continue], vec![End, End]]
+    );
+}
+
+#[test]
+fn beam_over_rests_ends_at_a_hidden_rest_that_starts_a_beam() {
+    use BeamAction::{Begin, End};
+    let imported = rhythm_with_rests(&[(47, true)], "");
+    let events = events(&imported, 0, 10);
+    assert_eq!(chord(&events[0]).beams, [Begin, Begin]);
+    assert_eq!(chord(&events[1]).beams, [End, End]);
+    // The sixteenth after it is left alone.
+    assert!(chord(&events[3]).beams.is_empty());
+}
+
 /// Voice numbers of a measure (counted from 1) of a part's staff.
 fn voice_numbers(imported: &Imported, part: usize, staff: usize, number: usize) -> Vec<u8> {
     imported.score.parts[part].staves[staff].measures[number - 1]
