@@ -14,7 +14,8 @@ use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_formats::{Format, FormatError, Imported};
 use otofu_model::{
-    Accidental, Articulation, Command, DirectionKind, Id, Key as Signature, NoteValue, QuarterForm,
+    Accidental, Articulation, Command, DirectionKind, Id, Instrument, Key as Signature, NoteValue,
+    QuarterForm,
 };
 use otofu_session::{BarChange, EntryMode, LineKind, NewDocument, Reading};
 
@@ -923,4 +924,51 @@ fn lines_are_ticked_turned_and_taken_off() {
     assert_eq!(rows(&editor), ticked(Some(Msg::LineDashedBracket)));
     editor.perform(Action::Line(LineKind::DashedBracket));
     assert_eq!(rows(&editor), ticked(None));
+}
+
+#[test]
+fn staff_bracket_is_offered_for_two_parts_and_ticked() {
+    let Ok(fonts) = Fonts::load() else {
+        eprintln!("skipping: no Bravura found; run scripts/fetch-assets.sh");
+        return;
+    };
+    let editor = |instruments: Vec<Instrument>| {
+        let document = NewDocument {
+            instruments,
+            ..NewDocument::default()
+        };
+        let mut editor = Editor::new(Doc::new_blank(&document, &fonts));
+        editor.perform(Action::SelectAll);
+        assert!(editor.holds_bars());
+        editor
+    };
+    let submenu = |editor: &Editor| {
+        context(editor).into_iter().find_map(|entry| match entry {
+            Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxStaffBracket)) => Some(
+                menu.entries
+                    .into_iter()
+                    .filter_map(|entry| match entry {
+                        Entry::Item(item) => Some((item.text, item.action, item.checked)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+    };
+    let brace = |editor: &Editor| {
+        submenu(editor)
+            .expect("two parts are selected")
+            .into_iter()
+            .find(|&(text, ..)| text == Msg::StaffBracketBrace)
+            .expect("Brace is offered")
+    };
+
+    // The two staves of a piano are one part.
+    assert_eq!(submenu(&editor(vec![Instrument::Piano])), None);
+    let mut violins = editor(vec![Instrument::Violin; 2]);
+    let (_, action, ticked) = brace(&violins);
+    assert_eq!(ticked, Some(false));
+    violins.perform(action);
+    assert_eq!(brace(&violins).2, Some(true));
 }

@@ -11,11 +11,11 @@ use std::borrow::Cow;
 use otofu_engrave::layout::MarkRole;
 use otofu_formats::Format;
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, BarStyle, Barline, Clef, Duration, Key, NoteValue,
-    NoteheadShape, OrnamentKind, RollDirection, SlideLength,
+    Accidental, Arpeggio, Articulation, BarStyle, Barline, Clef, Duration, GroupSymbol, Key,
+    NoteValue, NoteheadShape, OrnamentKind, RollDirection, SlideLength,
 };
 use otofu_session::{
-    BarChange, BarMarks, ChordMark, LineKind, RehearsalStyle, RepeatSign, TypeLine,
+    BarChange, BarMarks, ChordMark, LineKind, RehearsalStyle, RepeatSign, StaffBracket, TypeLine,
 };
 
 use crate::{
@@ -366,6 +366,48 @@ fn layout_menu(marks: &BarMarks) -> Entry {
     })
 }
 
+/// The Staff Bracket submenu: the sign and the barlines of the group over the
+/// selected parts, and the way back to the automatic brackets.
+fn staff_bracket_menu(offered: StaffBracket) -> Entry {
+    let tick = |change, text, checked| {
+        Entry::Item(Item {
+            checked: Some(checked),
+            ..item(Action::Bars(change), text)
+        })
+    };
+    let signs = [
+        (GroupSymbol::Bracket, Msg::StaffBracketBracket),
+        (GroupSymbol::Brace, Msg::StaffBracketBrace),
+        (GroupSymbol::Line, Msg::StaffBracketLine),
+    ];
+    let mut entries: Vec<Entry> = signs
+        .into_iter()
+        .map(|(symbol, text)| {
+            let ticked = offered.symbol == Some(symbol);
+            tick(BarChange::StaffBracket(symbol), text, ticked)
+        })
+        .collect();
+    if let Some(through) = offered.through {
+        entries.push(Entry::Separator);
+        entries.push(tick(
+            BarChange::BarlinesThrough,
+            Msg::StaffBracketBarlines,
+            through,
+        ));
+    }
+    if !offered.automatic {
+        entries.push(Entry::Separator);
+        entries.push(Entry::Item(item(
+            Action::Bars(BarChange::AutoBrackets),
+            Msg::StaffBracketAuto,
+        )));
+    }
+    Entry::Submenu(Menu {
+        kind: Kind::Plain(Msg::CtxStaffBracket),
+        entries,
+    })
+}
+
 /// The Lines submenu: hairpins where notes or rests are held, and each other
 /// line that choosing would do something about. `None` where there is none.
 fn lines(editor: &Editor, hairpins: bool) -> Option<Entry> {
@@ -501,6 +543,9 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
         }));
         if marks.takes_instrument {
             signs.push(plain(Action::ChangeInstrument, Msg::CtxInstrument));
+        }
+        if let Some(offered) = marks.staff_bracket {
+            signs.push(staff_bracket_menu(offered));
         }
         signs.push(plain(Action::TimeSignature, Msg::CtxTime));
         if marks.takes_pickup {

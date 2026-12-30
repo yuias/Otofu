@@ -91,6 +91,7 @@
     type BarlineStyle,
     type BarMarks,
     type BarStyle,
+    type GroupSymbol,
     type BreakSign,
     type Clef,
     type BarRange,
@@ -779,6 +780,11 @@
   const slashChoices: [BarStyle, string][] = $derived([
     ['Slashes', m.ctx_slash_beats()],
     ['Rhythm', m.ctx_slash_rhythm()],
+  ]);
+  const staffBracketChoices: [GroupSymbol, string][] = $derived([
+    ['Bracket', m.staff_bracket_bracket()],
+    ['Brace', m.staff_bracket_brace()],
+    ['Line', m.staff_bracket_line()],
   ]);
   const barlineChoices: [BarlineStyle, string][] = $derived([
     ['Regular', m.barline_single()],
@@ -4192,6 +4198,28 @@
                       )}
                       {#if barMarks.takes_instrument}
                         {@render menuItem(m.ctx_instrument(), openInstrument)}
+                      {/if}
+                      {#if barMarks.staff_bracket}
+                        {@const offered = barMarks.staff_bracket}
+                        <ContextMenu.Sub>
+                          <ContextMenu.SubTrigger class="menu-item">
+                            <span>{m.ctx_staff_bracket()}</span>
+                            <Icon name="right" size={14} />
+                          </ContextMenu.SubTrigger>
+                          <ContextMenu.SubContent class="menu">
+                            {#each staffBracketChoices as [symbol, label] (symbol)}
+                              {@render menuToggle(label, () => changeBars({ StaffBracket: symbol }), offered.symbol === symbol)}
+                            {/each}
+                            {#if offered.through !== null}
+                              <ContextMenu.Separator class="menu-separator" />
+                              {@render menuToggle(m.staff_bracket_barlines(), () => changeBars('BarlinesThrough'), offered.through)}
+                            {/if}
+                            {#if !offered.automatic}
+                              <ContextMenu.Separator class="menu-separator" />
+                              {@render menuItem(m.staff_bracket_auto(), () => changeBars('AutoBrackets'))}
+                            {/if}
+                          </ContextMenu.SubContent>
+                        </ContextMenu.Sub>
                       {/if}
                       {@render menuItem(m.ctx_time(), openTime)}
                       {#if barMarks.takes_pickup}

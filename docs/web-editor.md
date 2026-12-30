@@ -189,8 +189,8 @@ The Wind Quintet, Brass Quintet, Jazz Band and Concert Band of
 ### Brackets and numbers
 
 The file holds no setting for them. Before each change, what a score has exactly
-as these rules would make it follows the rules; anything else, typed by you or
-read from a file, is left as it is.
+as these rules would make it follows the rules; anything else, typed or set by
+you or read from a file, is left as it is.
 
 **Brackets.** A bracket stands over each run of two or more adjacent parts:
 
@@ -210,6 +210,22 @@ change. Otherwise they only grow and shrink: an added part joins a group when it
 comes to stand between two of its parts, a moved part leaves the groups it is
 moved out of and joins those it lands inside, and a group left with one part by
 a part that leaves it goes.
+
+To set brackets by hand, select bars on the staves of two or more parts and
+choose from Staff Bracket in the page menu. It acts on the parts from the first
+selected to the last, those hidden between them included:
+
+- Bracket, Brace or Line puts that sign at the left of their staves, and
+  choosing the ticked one takes it off. Barlines run through a new bracket or
+  brace, except over voices. Brackets inside and around it stay; one that
+  crosses it goes.
+- Barlines Through sets whether the barlines of that group run from its first
+  staff to its last. It shows where those parts are a group and no larger one
+  joins their staves already.
+- Reset to Automatic puts the brackets of the whole score back as above, and the
+  names of groups go. It shows where that would change something.
+
+The view of one part alone has no sign that joins it to other parts.
 
 **Numbers.** Two or more parts of one instrument are numbered from the top, in
 the name and in the short name: "Violin I" and "Violin II", "Flute 1" and "Flute
@@ -964,7 +980,8 @@ cannot change to or from drums". Empty bars paste either way, and the bars they
 go over stay of drums, or pitched, as they were.
 
 A third group of the page menu, menu only, sets what stands on the selected
-bars, on every staff but for the clef, the slashes and the instrument:
+bars, on every staff but for the clef, the slashes, the instrument and the
+brackets:
 
 - Clef sets the clef of the selected staves, and Key the key signature of every
   staff but the percussion ones. A bar of drums among the selected bars keeps its
@@ -994,6 +1011,8 @@ bars, on every staff but for the clef, the slashes and the instrument:
   bars it goes over. A bar inserted between two bars of one style gets it.
 - Change Instrument… gives the bars of one part to another instrument; see
   [Changing the instrument inside a piece](#changing-the-instrument-inside-a-piece).
+- Staff Bracket shows where the selected staves are of two or more parts, and
+  sets what joins those parts; see [Brackets and numbers](#brackets-and-numbers).
 - Time Signature… asks for the beats in a bar and the beat unit, starting from
   the metre in force at the first selected bar. The beats are one number or
   groups such as `3+2`, 64 in all at most, and OK is off while they cannot be

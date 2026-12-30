@@ -400,7 +400,14 @@ export type BarChange =
   | { PerSystem: number }
   /// Prints the held bars of the held staves in this style, or takes it off
   /// where all of them have it.
-  | { Slashes: BarStyle };
+  | { Slashes: BarStyle }
+  /// Puts this sign on the parts from the first held to the last, or takes it
+  /// off where their group has it.
+  | { StaffBracket: GroupSymbol }
+  /// Runs the barlines of that group through its staves, or stops them.
+  | 'BarlinesThrough'
+  /// Makes the brackets of the whole score anew, as the rule does.
+  | 'AutoBrackets';
 
 /// A metre as the engine holds it: `groups` has one entry for each addend of
 /// an additive one.
@@ -410,6 +417,9 @@ export type TimeSignature =
 
 /// How a metre is drawn: as numbers, as C or as the struck C.
 export type TimeSymbol = 'Numeric' | 'Common' | 'Cut';
+
+/// What stands at the left of the staves of a group of parts.
+export type GroupSymbol = 'None' | 'Bracket' | 'Brace' | 'Line';
 
 /// What the page menu ticks for the held bars, as `Otofu.bar_marks` answers.
 /// `barline` can also be one the menu does not offer, and `times` is null
@@ -456,6 +466,11 @@ export type BarMarks = {
   takes_instrument: boolean;
   /// The style all the held bars of the held staves have.
   style: BarStyle | null;
+  /// Null where the held staves are of fewer than two parts. `symbol` is that
+  /// of the group over exactly those parts, `through` whether barlines run
+  /// through it (null also where a larger group joins the staves already), and
+  /// `automatic` whether `AutoBrackets` would change nothing.
+  staff_bracket: { symbol: GroupSymbol | null; through: boolean | null; automatic: boolean } | null;
 };
 
 /// A sign of a break, as `Otofu.breaks_on` answers them: at the right end of a
