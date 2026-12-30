@@ -12569,11 +12569,16 @@ fn shared_rest_at(measure: &Measure, time: &TimeSignature, onset: Beats) -> Opti
 }
 
 /// The vertical extents, as `(top, bottom)` in page `y`, of the rests other
-/// voices of the staff place by their source at `onset`.
+/// voices of the staff place by their source at `onset`, and on a drum staff
+/// also of an upper voice's unplaced rest where `rest` is a lower voice's.
 ///
 /// An unplaced rest cannot tell from its voice alone that it would land on one
 /// of these: the source's position replaces the other voice's shift, so the
-/// two can end up a single space apart and read as one shorter rest.
+/// two can end up a single space apart and read as one shorter rest. Drum
+/// parts rest their two voices at one onset for unlike values far more than
+/// pitched ones, and there the two shifts of one space leave them touching.
+/// A rest for the whole bar stands in its middle, clear of either.
+#[allow(clippy::too_many_arguments)]
 fn placed_rests_at(
     metrics: &Metrics,
     measure: &Measure,
@@ -12582,25 +12587,35 @@ fn placed_rests_at(
     voice_index: usize,
     onset: Beats,
     staff_top: f32,
+    rest: &Rest,
 ) -> Vec<(f32, f32)> {
     let mut extents = Vec::new();
+    let lower =
+        !voice_slot(measure, voice_index).0.is_multiple_of(2) && rest.duration != Duration::Measure;
     for (peer_index, peer) in measure.voices.iter().enumerate() {
         if peer_index == voice_index || !voice_is_drawn(peer) {
             continue;
         }
-        let (_, voice_count) = voice_slot(measure, peer_index);
+        let (slot, voice_count) = voice_slot(measure, peer_index);
         let mut peer_onset = Beats::from_integer(0);
         for (event_index, event) in peer.events.iter().enumerate() {
             if let Event::Rest(rest) = event
                 && peer_onset == onset
                 && rest.visible
-                && let Some(y) =
-                    rest_source_y(rest, staff_top, &readings[peer_index][event_index].clef)
             {
-                let glyph = rest_glyph(rest, rest_fills_measure(rest, peer, voice_count, time));
-                let scale = if rest.cue { metrics.cue_scale } else { 1.0 };
-                let (above, below) = metrics.vertical_extent(glyph);
-                extents.push((y + above * scale, y + below * scale));
+                let fills = rest_fills_measure(rest, peer, voice_count, time);
+                let glyph = rest_glyph(rest, fills);
+                let clef = &readings[peer_index][event_index].clef;
+                let unplaced = (lower
+                    && !fills
+                    && slot.is_multiple_of(2)
+                    && clef.shape == ClefShape::Percussion)
+                    .then(|| rest_anchor(glyph, staff_top) + rest_shift(slot, voice_count));
+                if let Some(y) = rest_source_y(rest, staff_top, clef).or(unplaced) {
+                    let scale = if rest.cue { metrics.cue_scale } else { 1.0 };
+                    let (above, below) = metrics.vertical_extent(glyph);
+                    extents.push((y + above * scale, y + below * scale));
+                }
             }
             peer_onset += event.whole_notes(time);
         }
@@ -12654,6 +12669,7 @@ fn rest_placement<'a>(
                 voice_index,
                 onset,
                 staff_top,
+                rest,
             );
             Some(RestPlacement {
                 rest: Cow::Borrowed(rest),
@@ -36396,6 +36412,80 @@ mod tests {
             .expect("the sign is drawn");
         let text = direction_box_of(&layout, &metrics, "D.S. al Coda");
         assert!(text.bottom <= sign.top, "sign={sign:?} text={text:?}");
+    }
+
+    /// The extents of the two rests of a bar whose voices rest at its start,
+    /// for `upper` and `lower`, on a staff of `clef`.
+    fn two_voice_rests(
+        font: &otofu_font::SmuflFont,
+        clef: Clef,
+        upper: Duration,
+        lower: Duration,
+    ) -> [Rect; 2] {
+        let metrics = Metrics::new(font, &otofu_font::NominalText);
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(clef);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        for (number, duration) in [(1, upper), (2, lower)] {
+            let mut voice = Voice::new(number);
+            voice.events.push(Event::Rest(Rest::new(duration)));
+            voice
+                .events
+                .push(Event::Rest(Rest::spacer(Duration::new(NoteValue::Half))));
+            measure.voices.push(voice);
+        }
+        let mut score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+        score.assign_ids();
+        let layout = engrave(
+            &score,
+            font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let rests: Vec<Rect> = layout.pages[0].systems[0].staves[0].measures[0]
+            .marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Rest)
+            .map(|mark| hit::bounds(mark, &metrics))
+            .collect();
+        [rests[0], rests[1]]
+    }
+
+    #[test]
+    fn a_drum_staffs_lower_rest_steps_clear_of_the_upper_one() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let value = Duration::new;
+        let pairs = [
+            (value(NoteValue::Quarter), value(NoteValue::Half)),
+            (value(NoteValue::Sixteenth), value(NoteValue::Quarter)),
+        ];
+        for (upper, lower) in pairs {
+            let [high, low] = two_voice_rests(&font, Clef::PERCUSSION, upper, lower);
+            assert!(low.top >= high.bottom, "{high:?} {low:?}");
+            // The upper one, and a pitched staff's both, stay where they were.
+            let [pitched_high, pitched_low] = two_voice_rests(&font, Clef::TREBLE, upper, lower);
+            assert!((high.top - pitched_high.top).abs() < 1e-3);
+            assert!(low.top - pitched_low.top > 0.5);
+        }
+    }
+
+    #[test]
+    fn a_drum_staffs_whole_bar_rest_stays_where_it_is() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        // It stands in the middle of the bar, clear of a rest at its start.
+        let upper = Duration::new(NoteValue::Quarter);
+        let [_, drum] = two_voice_rests(&font, Clef::PERCUSSION, upper, Duration::Measure);
+        let [_, pitched] = two_voice_rests(&font, Clef::TREBLE, upper, Duration::Measure);
+        assert!(
+            (drum.top - pitched.top).abs() < 1e-3,
+            "{drum:?} {pitched:?}"
+        );
     }
 
     #[test]

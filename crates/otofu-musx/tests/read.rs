@@ -726,6 +726,53 @@ fn voices_layers_become_numbered_voices() {
     assert!(otofu_document::lint(&imported.score).is_empty());
 }
 
+/// The stems of the two voices of the voices fixture's first measure, with
+/// `flags` as the settings of layer 2 and `entry` added to its first note.
+fn layer_two_stems(flags: &str, entry: &str) -> [Vec<StemDirection>; 2] {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/voices.enigmaxml");
+    let atts = format!("<others><layerAtts cmper=\"1\">{flags}</layerAtts>");
+    let text = fs::read_to_string(path)
+        .unwrap()
+        .replacen("<others>", &atts, 1)
+        .replacen(
+            "<entry entnum=\"5\" prev=\"4\" next=\"6\">",
+            &format!("<entry entnum=\"5\" prev=\"4\" next=\"6\">{entry}"),
+            1,
+        );
+    let imported = read_enigma(&text).unwrap();
+    let measure = &imported.score.parts[0].staves[0].measures[0];
+    [0, 1].map(|voice| {
+        measure.voices[voice]
+            .events
+            .iter()
+            .map(|event| chord(event).stem)
+            .collect()
+    })
+}
+
+#[test]
+fn voices_a_layer_that_always_freezes_its_stems_gives_them_their_direction() {
+    use StemDirection::{Automatic, Down, Up};
+    let free = vec![Automatic; 4];
+    let [first, second] = layer_two_stems("<freezeLayer/><freezeLayUp/>", "");
+    assert_eq!((first, second), (free.clone(), vec![Up; 2]));
+    assert_eq!(layer_two_stems("<freezeLayer/>", "")[1], [Down; 2]);
+    // The entry's own freeze comes first.
+    let own = layer_two_stems("<freezeLayer/><freezeLayUp/>", "<freezeStem/>");
+    assert_eq!(own[1], [Down, Up]);
+}
+
+#[test]
+fn voices_a_layer_that_freezes_beside_others_alone_leaves_stems_to_the_voices() {
+    use StemDirection::Automatic;
+    for flags in [
+        "<freezeLayer/><freezeLayUp/><floatLayer/>",
+        "<freezeLayUp/>",
+    ] {
+        assert_eq!(layer_two_stems(flags, "")[1], [Automatic; 2], "{flags}");
+    }
+}
+
 #[test]
 fn voices_second_voice_entries_are_skipped() {
     let imported = read("voices");

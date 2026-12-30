@@ -482,6 +482,20 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
                     continue;
                 };
 
+                // A layer can turn its stems one way whatever it holds, as
+                // drum parts have the fourth do. One that does so only beside
+                // other layers points them as the voices' order does anyway.
+                let layer_stem = enigma
+                    .other("layerAtts", layer as i32, 0)
+                    .filter(|atts| atts.flag("freezeLayer") && !atts.flag("floatLayer"))
+                    .map_or(StemDirection::Automatic, |atts| {
+                        if atts.flag("freezeLayUp") {
+                            StemDirection::Up
+                        } else {
+                            StemDirection::Down
+                        }
+                    });
+
                 let mut items: Vec<Item> = Vec::new();
                 if spacer > 0 {
                     items.push(Item {
@@ -554,7 +568,7 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
                                     // Without the freeze the flag is only what
                                     // Finale last chose, not something the user
                                     // asked for.
-                                    (false, _) => StemDirection::Automatic,
+                                    (false, _) => layer_stem,
                                 };
                                 // Finale slashes a lone flagged grace, never
                                 // one of several.

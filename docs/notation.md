@@ -39,7 +39,8 @@ What the engraver draws today.
 - Seconds within a chord set either side of the stem
 - Two voices on one staff: rests moved apart; on a second or a unison of unlike
   heads the down-stem chord steps aside, and a unison of like heads shares one
-  notehead
+  notehead. On a drum staff, where the lower voice rests with the upper one for
+  another value, its rest also steps clear of the upper one's
 - Grace notes, single and beamed, with a stroke where the score has one
 - Cue-sized notes at three quarters of full size
 

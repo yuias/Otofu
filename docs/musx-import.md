@@ -109,6 +109,9 @@ skipped, and the rest of the score is read.
 
 - Notes, chords, rests and dots, hidden entries, stem direction overrides, and
   cue notes (an entry Finale shows at reduced size; the notes still sound).
+  A layer that Finale always turns one way, alone or beside others (layer 4 of
+  some drum parts), gives its stems that direction. Layers that freeze only
+  beside others (the usual layers 1 and 2) leave theirs to the voices.
 - Tuplets with their ratio, their start and stop, and their number and bracket
   style.
 - Beams. Finale states every beam group, so every beamed chord carries its
