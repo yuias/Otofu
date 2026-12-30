@@ -1,8 +1,7 @@
 # Otofu
 
 A music engraving engine, with a command line and a notation editor (browser
-and desktop) built on it. The browser editor is at
-[otofu.rly3h.app](https://otofu.rly3h.app).
+and desktop) built on it.
 
 ![Entering notes in the browser editor: an inserted note pushes the later notes on and ties the whole note across the barline](docs/images/note-entry.gif)
 
