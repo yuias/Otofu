@@ -62,6 +62,14 @@ pub trait TextMetrics {
         self.width(text, italic, bold)
     }
 
+    /// How far the music characters in a run stand above its baseline, in cap
+    /// heights: zero for a run without any. They can stand well over the
+    /// capitals, which are what a run's size measures.
+    fn music_rise_in(&self, family: Option<&str>, text: &str) -> f32 {
+        let _ = (family, text);
+        0.0
+    }
+
     /// [`TextMetrics::descent`], likewise, measured on the first face of that
     /// order.
     fn descent_in(&self, family: Option<&str>) -> f32 {
@@ -98,6 +106,10 @@ impl<T: TextMetrics + ?Sized> TextMetrics for std::sync::Arc<T> {
 
     fn width_in(&self, family: Option<&str>, text: &str, italic: bool, bold: bool) -> f32 {
         (**self).width_in(family, text, italic, bold)
+    }
+
+    fn music_rise_in(&self, family: Option<&str>, text: &str) -> f32 {
+        (**self).music_rise_in(family, text)
     }
 
     fn descent_in(&self, family: Option<&str>) -> f32 {
@@ -462,7 +474,7 @@ fn take_family(
 
 /// One stretch of a text run set in a single font.
 pub struct TextRun {
-    /// Index into the fallback order.
+    /// Index into [`FontLibrary::faces`](crate::FontLibrary::faces).
     pub font: usize,
     /// The characters of this stretch, kept so that a glyph can be traced back
     /// to what it spells.
@@ -609,5 +621,16 @@ mod tests {
 
         let erased: std::sync::Arc<dyn TextMetrics> = shared.clone();
         assert_eq!(erased.descent_in(None), library.descent_in(None));
+
+        // Only a text face without the character leaves it to the music font,
+        // whose height is what a default would not know.
+        let dir = crate::assets_dir().expect("the sample was found there");
+        if let Ok(serif) = TextFont::load(&dir.join("SourceSerif4-Regular.otf")) {
+            let mut library = crate::FontLibrary::new();
+            library.insert_text(serif);
+            library.insert(crate::SmuflFont::load_bravura(&dir).expect("assets hold Bravura"));
+            let shared = std::sync::Arc::new(library);
+            assert!(shared.music_rise_in(None, "\u{E1D5}") > 1.0);
+        }
     }
 }

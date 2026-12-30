@@ -48,6 +48,9 @@ export { Otofu, lyricPaste, chordNamePaste, endingNumbers };
 // list, so the order is the fallback order.
 const TEXT_FONTS = [serifRegular, serifBold, serifItalic, serifBoldItalic, japanese];
 
+/// The family that sets the music font's signs within written text.
+const SIGNS = 'Otofu Signs';
+
 type Loaded = {
   music: Uint8Array;
   metadata: string;
@@ -78,6 +81,10 @@ async function load(): Promise<Loaded> {
     // The music glyphs are drawn as text in Bravura, so the browser needs the
     // same file the engine measures from.
     register('Bravura', 400, false, bravura),
+    // Again for the signs typed into text, confined to SMuFL's code points:
+    // Bravura also has Unicode's music symbols, which the engine does not
+    // take from it.
+    register(SIGNS, 400, false, bravura, 'U+E000-F3FF'),
   ]);
   return { music, metadata: metadataText, glyphnames: glyphnamesText, text };
 }
@@ -87,10 +94,12 @@ async function register(
   weight: number,
   italic: boolean,
   url: string,
+  unicodeRange = 'U+0-10FFFF',
 ): Promise<void> {
   const face = new FontFace(family, `url(${url})`, {
     weight: `${weight}`,
     style: italic ? 'italic' : 'normal',
+    unicodeRange,
   });
   await face.load();
   document.fonts.add(face);
@@ -240,7 +249,7 @@ export async function open(document: string): Promise<Opened> {
   const families = [...new Set(faces.map((face) => face.family))];
   return {
     engine,
-    family: [...families.map((name) => `"${name}"`), 'serif'].join(', '),
+    family: [...families, SIGNS].map((name) => `"${name}"`).concat('serif').join(', '),
     capHeight: faces[0]?.cap_height ?? 0.7,
   };
 }

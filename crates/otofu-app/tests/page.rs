@@ -20,6 +20,7 @@ use otofu_app::{
     prefs::Prefs,
     style,
 };
+use otofu_drawlist::{DrawItem, Point};
 use otofu_session::NewDocument;
 use reference::HarnessExt;
 
@@ -153,4 +154,30 @@ fn the_bar_pages_forward_and_back() {
                 .is_disabled()
         );
     }
+}
+
+/// A SMuFL character in words is set from a face past the text fonts, which
+/// the page and the field typed in both have to reach.
+#[test]
+fn words_with_music_characters_show_and_open_for_typing() {
+    let Some(fonts) = fonts() else { return };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../otofu-musicxml/tests/fixtures/words_music_characters.musicxml");
+    let mut harness = harness(Theme::Light, &fonts, |app| app.open_path(&path).unwrap());
+    harness.run();
+
+    let page = harness.state().editor.page().unwrap();
+    let words = page
+        .items
+        .iter()
+        .find_map(|item| match &item.draw {
+            DrawItem::Text(run) if run.content.starts_with('\u{E1D5}') => {
+                Some(Point::new(run.origin.x + 2.0, run.origin.y - 0.5))
+            }
+            _ => None,
+        })
+        .expect("the tempo typed with a note symbol");
+    harness.state_mut().editor.double_click(words);
+    harness.run_steps(3);
+    assert!(harness.state().editor.typing().is_some());
 }

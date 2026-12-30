@@ -220,7 +220,7 @@ fn write_outlined_text(
         let key = format!("t{}-{:04X}", glyph.font, glyph.id.0);
         let outline = defs
             .entry(key.clone())
-            .or_insert_with(|| fonts.text()[glyph.font].outline_of(glyph.id));
+            .or_insert_with(|| fonts.face(glyph.font).outline_of(glyph.id));
         // A space has no contours, and a `<use>` of an empty path is one
         // element saying nothing.
         if !outline.is_empty() {

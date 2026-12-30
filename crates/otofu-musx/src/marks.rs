@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use otofu_model::score::smufl_dynamic_letters;
 use otofu_model::{
     Arpeggio, Articulation, Beats, BreathShape, CaesuraShape, ChordKind, Clef, Direction,
     DirectionKind, Enclosure, Event, Fermata, FermataShape, Fingering, Harmony, HarmonyNote, Key,
@@ -593,41 +594,10 @@ pub(crate) fn anchor(
 /// for a space. `None` for a character no dynamic uses.
 fn dynamic_letters(font: &str, ch: char) -> Option<&'static str> {
     if SMUFL_FONTS.contains(&font) {
-        // SMuFL's dynamics glyphs, which are named for the letters they draw.
-        return Some(match ch as u32 {
-            0xE520 => "p",
-            0xE521 => "m",
-            0xE522 => "f",
-            0xE523 => "r",
-            0xE524 => "s",
-            0xE525 => "z",
-            0xE526 => "n",
-            0xE527 => "pppppp",
-            0xE528 => "ppppp",
-            0xE529 => "pppp",
-            0xE52A => "ppp",
-            0xE52B => "pp",
-            0xE52C => "mp",
-            0xE52D => "mf",
-            0xE52E => "pf",
-            0xE52F => "ff",
-            0xE530 => "fff",
-            0xE531 => "ffff",
-            0xE532 => "fffff",
-            0xE533 => "ffffff",
-            0xE534 => "fp",
-            0xE535 => "fz",
-            0xE536 => "sf",
-            0xE537 => "sfp",
-            0xE538 => "sfpp",
-            0xE539 => "sfz",
-            0xE53A => "sfzp",
-            0xE53B => "sffz",
-            0xE53C => "rf",
-            0xE53D => "rfz",
-            0x20 => "",
-            _ => return None,
-        });
+        return match ch {
+            ' ' => Some(""),
+            _ => smufl_dynamic_letters(ch),
+        };
     }
     if ![MAESTRO, BROADWAY_COPYIST, ENGRAVER_FONT_SET].contains(&font) {
         return None;

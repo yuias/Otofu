@@ -13555,6 +13555,117 @@ fn a_drawn_item_carries_what_its_mark_named() {
     }
 }
 
+/// Words, a title, a part name, a lyric and a boxed rehearsal mark that hold
+/// SMuFL's characters, as other programs type them.
+fn music_characters_score() -> Score {
+    let direction = |kind| Direction {
+        kind,
+        placement: None,
+        source_height: None,
+        offset: Beats::default(),
+        shift: 0,
+        align: None,
+    };
+    let words = |text: &str, italic, bold| {
+        direction(DirectionKind::Words {
+            text: text.into(),
+            italic,
+            bold,
+            size: None,
+        })
+    };
+    let mut measure = Measure {
+        voices: vec![Voice::new(1)],
+        ..Measure::new(1)
+    };
+    let events = &mut measure.voices[0].events;
+    events.extend((0..4).map(|_| note(Step::B, 4, NoteValue::Quarter)));
+    let mut mark = |event: usize, direction| match &mut events[event] {
+        Event::Chord(chord) => chord.directions.push(direction),
+        Event::Rest(_) => unreachable!("the bar holds notes"),
+    };
+    // A quarter note in a tempo and in a boxed rehearsal mark.
+    mark(0, words("\u{E1D5} = 120", false, true));
+    mark(
+        0,
+        direction(DirectionKind::Rehearsal {
+            text: "A \u{E1D5}".into(),
+            enclosure: Enclosure::Rectangle,
+        }),
+    );
+    // A pedal sign and a breath mark between words, and a sharp.
+    mark(1, words("con \u{E650}\u{E4CE} F\u{E262}", true, false));
+    mark(2, direction(DirectionKind::Dynamic("p cresc.".into())));
+    if let Event::Chord(chord) = &mut measure.voices[0].events[3] {
+        chord.lyrics.push(Lyric {
+            number: 1,
+            text: "la\u{E1D7}".into(),
+            syllabic: Syllabic::Single,
+            extend: false,
+            align: LyricAlign::Center,
+        });
+    }
+    Score {
+        info: ScoreInfo {
+            title: Some("Study in \u{E260}".into()),
+            ..ScoreInfo::default()
+        },
+        parts: vec![
+            Part {
+                name: Some("Horn \u{E260}".into()),
+                ..part(vec![measure])
+            },
+            // A second part, so that the names are printed.
+            Part {
+                source_id: "P2".into(),
+                ..part(vec![Measure {
+                    voices: vec![Voice {
+                        events: (0..4)
+                            .map(|_| note(Step::B, 4, NoteValue::Quarter))
+                            .collect(),
+                        ..Voice::new(1)
+                    }],
+                    ..Measure::new(1)
+                }])
+            },
+        ],
+        ..Score::default()
+    }
+}
+
+/// Measured with the faces that draw it, so that the music font's widths and
+/// heights are what places the text and draws the box.
+#[test]
+fn music_characters_in_text_engrave_as_expected() {
+    let font = font_or_skip!();
+    let assets = otofu_font::assets_dir().expect("the font was found there");
+    let mut fonts = FontLibrary::new();
+    for name in ["Regular", "Bold", "It", "BoldIt"] {
+        let Ok(face) = otofu_font::TextFont::load(&assets.join(format!("SourceSerif4-{name}.otf")))
+        else {
+            eprintln!("skipping: no text font; run scripts/fetch-assets.sh");
+            return;
+        };
+        fonts.insert_text(face);
+    }
+    fonts.insert(load_font().expect("the font was loaded once already"));
+    let mut score = music_characters_score();
+    score.assign_ids();
+    let actual = dump(&engrave(&score, &font, &fonts, &options()));
+    let path = golden_path("music_characters_in_text");
+    if std::env::var_os("OTOFU_UPDATE_GOLDEN").is_some() {
+        std::fs::write(&path, &actual).expect("failed to write the expected output");
+        return;
+    }
+    let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "{}: {error}\nrerun with OTOFU_UPDATE_GOLDEN=1 to create it",
+            path.display()
+        )
+    });
+    assert_eq!(normalise(&expected), normalise(&actual));
+}
+
 /// The page as a reader sees it, rasterised.
 ///
 /// Every other golden here compares geometry, so a change that moves ink

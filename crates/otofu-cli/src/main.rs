@@ -651,6 +651,7 @@ fn overlap_findings(document: &Document, assets: Option<&Path>) -> Result<Vec<Fi
     for text in text_fonts(&assets, &[], options.lyrics.family.as_deref()) {
         fonts.insert_text(text);
     }
+    fonts.insert(load_font(&assets)?);
     let layout = engrave(score, &font, &fonts, options);
     let metrics = Metrics::with_lines(&font, &fonts, &options.lines);
 
@@ -771,11 +772,13 @@ fn render(args: RenderArgs) -> Result<()> {
 
     // The fonts are gathered before the score is engraved: how wide a part
     // name sets decides how far the first system is indented, so the engraver
-    // has to be able to measure text before it places any.
+    // has to be able to measure text before it places any. The music font is
+    // among them for the signs typed into text.
     let mut fonts = FontLibrary::new();
     for text in text_fonts(&assets, &args.text_font, options.lyrics.family.as_deref()) {
         fonts.insert_text(text);
     }
+    fonts.insert(load_font(&assets)?);
     let mut layout = engrave(score, &font, &fonts, &options);
     let count = score.measure_count();
     let cuts = match bars {
@@ -786,7 +789,6 @@ fn render(args: RenderArgs) -> Result<()> {
         None => png::pages(&layout, count),
     };
     let drawing = to_drawlist(&layout, &font);
-    fonts.insert(font);
 
     match format {
         Format::Pdf => {
@@ -1227,6 +1229,7 @@ fn inspect_fonts(options: &EngraveOptions, args: &InspectArgs) -> Result<(SmuflF
     for text in text_fonts(&assets, &args.text_font, options.lyrics.family.as_deref()) {
         fonts.insert_text(text);
     }
+    fonts.insert(load_font(&assets)?);
     Ok((font, fonts))
 }
 

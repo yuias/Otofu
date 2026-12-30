@@ -1,0 +1,50 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  text Heading "Study in \u{e260}" x=60.000 y=15.429 size=4.000 align=Center
+  system 0 left=18.945 right=111.429
+    line Barline x1=19.038 y1=26.801 x2=19.038 y2=46.801 w=0.188
+    text PartName "Horn \u{e260}" x=17.945 y=29.801 size=2.000 align=End
+    staff part=0 index=0 top=26.801
+      line StaffLine x1=18.945 y1=26.801 x2=111.429 y2=26.801 w=0.125
+      line StaffLine x1=18.945 y1=27.801 x2=111.429 y2=27.801 w=0.125
+      line StaffLine x1=18.945 y1=28.801 x2=111.429 y2=28.801 w=0.125
+      line StaffLine x1=18.945 y1=29.801 x2=111.429 y2=29.801 w=0.125
+      line StaffLine x1=18.945 y1=30.801 x2=111.429 y2=30.801 w=0.125
+      text Lyric "la\u{e1d7}" x=88.959 y=34.833 size=1.700 align=Start
+      text Direction "\u{e1d5} = 120" x=27.009 y=23.641 size=1.700 align=Start bold
+      path Direction stroke=0.083 M26.609,16.929 L31.033,16.929 L31.033,20.745 L26.609,20.745 Z
+      text Direction "A \u{e1d5}" x=27.009 y=19.926 size=1.989 align=Start bold
+      text Direction "con \u{e650}\u{e4ce} F\u{e262}" x=48.039 y=23.641 size=1.700 align=Start italic
+      glyph Direction dynamicPiano x=68.929 y=23.641 scale=1.000
+      text Direction "cresc." x=70.982 y=23.641 size=1.700 align=Start italic
+      measure 1 left=18.945 right=111.429
+        glyph Clef gClef x=19.945 y=29.801 scale=1.000
+        glyph TimeSignature timeSig4 x=23.629 y=27.801 scale=1.000
+        glyph TimeSignature timeSig4 x=23.629 y=29.801 scale=1.000
+        glyph Notehead noteheadBlack x=27.009 y=28.801 scale=1.000
+        line Stem x1=27.050 y1=28.969 x2=27.050 y2=32.301 w=0.083
+        glyph Notehead noteheadBlack x=48.039 y=28.801 scale=1.000
+        line Stem x1=48.080 y1=28.969 x2=48.080 y2=32.301 w=0.083
+        glyph Notehead noteheadBlack x=69.069 y=28.801 scale=1.000
+        line Stem x1=69.110 y1=28.969 x2=69.110 y2=32.301 w=0.083
+        glyph Notehead noteheadBlack x=90.099 y=28.801 scale=1.000
+        line Stem x1=90.140 y1=28.969 x2=90.140 y2=32.301 w=0.083
+        line Barline x1=111.335 y1=26.801 x2=111.335 y2=30.801 w=0.188
+    staff part=1 index=0 top=42.801
+      line StaffLine x1=18.945 y1=42.801 x2=111.429 y2=42.801 w=0.125
+      line StaffLine x1=18.945 y1=43.801 x2=111.429 y2=43.801 w=0.125
+      line StaffLine x1=18.945 y1=44.801 x2=111.429 y2=44.801 w=0.125
+      line StaffLine x1=18.945 y1=45.801 x2=111.429 y2=45.801 w=0.125
+      line StaffLine x1=18.945 y1=46.801 x2=111.429 y2=46.801 w=0.125
+      measure 1 left=18.945 right=111.429
+        glyph Clef gClef x=19.945 y=45.801 scale=1.000
+        glyph TimeSignature timeSig4 x=23.629 y=43.801 scale=1.000
+        glyph TimeSignature timeSig4 x=23.629 y=45.801 scale=1.000
+        glyph Notehead noteheadBlack x=27.009 y=44.801 scale=1.000
+        line Stem x1=27.050 y1=44.969 x2=27.050 y2=48.301 w=0.083
+        glyph Notehead noteheadBlack x=48.039 y=44.801 scale=1.000
+        line Stem x1=48.080 y1=44.969 x2=48.080 y2=48.301 w=0.083
+        glyph Notehead noteheadBlack x=69.069 y=44.801 scale=1.000
+        line Stem x1=69.110 y1=44.969 x2=69.110 y2=48.301 w=0.083
+        glyph Notehead noteheadBlack x=90.099 y=44.801 scale=1.000
+        line Stem x1=90.140 y1=44.969 x2=90.140 y2=48.301 w=0.083
+        line Barline x1=111.335 y1=42.801 x2=111.335 y2=46.801 w=0.188

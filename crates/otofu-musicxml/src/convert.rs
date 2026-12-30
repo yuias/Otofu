@@ -4,6 +4,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+use otofu_model::score::{is_dynamic_name, smufl_dynamic_letters};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Break, BreathShape,
     CaesuraShape, Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
@@ -1416,6 +1417,7 @@ impl<'a> PartReader<'a> {
             .collect();
         for staff_measure in &mut measures {
             reland_drifted_directions(staff_measure, &time);
+            merge_spelled_dynamics(staff_measure, &time, &bar.source);
         }
 
         // A clef nothing followed this bar opens the next one instead, since
@@ -3938,15 +3940,19 @@ fn read_directions(element: &Element, source_x: Option<f64>) -> Vec<(Direction, 
             // run carries no font of its own worth reading.
             let styled = words.iter().find(|item| item.text().is_some());
             let (shift, relative) = styled.map_or((0, 0), |item| read_shift(item, source_x));
+            let kind = match spelled_dynamic(&words) {
+                Some(dynamic) => DirectionKind::Dynamic(format!("{SPELLED}{dynamic}")),
+                None => DirectionKind::Words {
+                    text,
+                    italic: styled
+                        .is_some_and(|item| item.attribute("font-style") == Some("italic")),
+                    bold: styled.is_some_and(|item| is_bold(item.attribute("font-weight"))),
+                    size: styled.and_then(|item| read_words_size(item)),
+                },
+            };
             directions.push((
                 Direction {
-                    kind: DirectionKind::Words {
-                        text,
-                        italic: styled
-                            .is_some_and(|item| item.attribute("font-style") == Some("italic")),
-                        bold: styled.is_some_and(|item| is_bold(item.attribute("font-weight"))),
-                        size: styled.and_then(|item| read_words_size(item)),
-                    },
+                    kind,
                     placement,
                     source_height: styled.and_then(|item| read_source_height(item)),
                     offset: Beats::from_integer(0),
@@ -3958,6 +3964,141 @@ fn read_directions(element: &Element, source_x: Option<f64>) -> Vec<(Direction, 
         }
     }
     directions
+}
+
+/// Marks the text of a dynamic read from glyphs until its bar is read, when
+/// [`merge_spelled_dynamics`] takes it off. No XML text can hold it.
+const SPELLED: char = '\0';
+
+/// How far apart, in tenths of a staff space, the source can draw two marks of
+/// one dynamic for them to lie on each other.
+const SAME_SPOT: f64 = 20.0;
+
+/// The dynamic that the runs of a `<words>` print, where some of them hold
+/// only a music font's dynamic letters, which is how MuseScore writes a
+/// dynamic typed into a text. The other runs stand beside it. A bold run makes
+/// the line a heading, which a dynamic cannot hold.
+fn spelled_dynamic(words: &[&Element]) -> Option<String> {
+    let mut parts: Vec<(bool, String)> = Vec::new();
+    for item in words {
+        let Some(text) = item.text() else { continue };
+        if is_bold(item.attribute("font-weight")) {
+            return None;
+        }
+        match text
+            .chars()
+            .map(smufl_dynamic_letters)
+            .collect::<Option<String>>()
+        {
+            Some(letters) => match parts.last_mut() {
+                Some((true, run)) => run.push_str(&letters),
+                _ => parts.push((true, letters)),
+            },
+            None => parts.push((false, text.to_owned())),
+        }
+    }
+    let spelled = parts.iter().any(|(glyphs, _)| *glyphs)
+        && parts
+            .iter()
+            .all(|(glyphs, run)| !glyphs || is_dynamic_name(run));
+    spelled.then(|| {
+        let runs: Vec<String> = parts.into_iter().map(|(_, run)| run).collect();
+        runs.join(" ")
+    })
+}
+
+/// Makes one mark of a dynamic read from glyphs and a `<dynamics>` that stands
+/// for the same place.
+///
+/// MuseScore writes a dynamic typed into a text beside a `<dynamics>` it does
+/// not print, so at one moment the glyphs are what its page shows, whatever
+/// the letters. Where the text was moved sideways onto the same dynamic of a
+/// later note, the two lie on each other too; that note is when it sounds.
+fn merge_spelled_dynamics(
+    measure: &mut StaffMeasure,
+    time: &TimeSignature,
+    source: &SourceColumns,
+) {
+    struct Found {
+        voice: usize,
+        event: usize,
+        index: usize,
+        moment: Beats,
+        below: bool,
+        x: Option<f64>,
+        spelled: bool,
+        text: String,
+    }
+    let mut found = Vec::new();
+    for (voice, held) in measure.voices.iter().enumerate() {
+        let mut onset = Beats::from_integer(0);
+        for (event, held) in held.events.iter().enumerate() {
+            for (index, direction) in held.directions().iter().enumerate() {
+                if let DirectionKind::Dynamic(text) = &direction.kind {
+                    let moment = onset + direction.offset;
+                    found.push(Found {
+                        voice,
+                        event,
+                        index,
+                        moment,
+                        below: direction.placement != Some(Placement::Above),
+                        x: source.x_at(moment).map(|x| x + f64::from(direction.shift)),
+                        spelled: text.starts_with(SPELLED),
+                        text: text.trim_start_matches(SPELLED).to_owned(),
+                    });
+                }
+            }
+            onset += held.whole_notes(time);
+        }
+    }
+    if !found.iter().any(|mark| mark.spelled) {
+        return;
+    }
+
+    let letters = |text: &str| {
+        text.split_whitespace()
+            .find(|word| is_dynamic_name(word))
+            .map(str::to_owned)
+    };
+    let mut gone = vec![false; found.len()];
+    for at in 0..found.len() {
+        if !found[at].spelled {
+            continue;
+        }
+        let other = |mark: usize| !found[mark].spelled && found[mark].below == found[at].below;
+        let together: Vec<usize> = (0..found.len())
+            .filter(|&mark| other(mark) && found[mark].moment == found[at].moment)
+            .collect();
+        if !together.is_empty() {
+            for mark in together {
+                gone[mark] = true;
+            }
+            continue;
+        }
+        let covered = (0..found.len()).find(|&mark| {
+            other(mark)
+                && !gone[mark]
+                && letters(&found[mark].text) == letters(&found[at].text)
+                && found[mark]
+                    .x
+                    .zip(found[at].x)
+                    .is_some_and(|(one, two)| (one - two).abs() <= SAME_SPOT)
+        });
+        if let Some(mark) = covered {
+            found[mark].text = found[at].text.clone();
+            gone[at] = true;
+        }
+    }
+
+    // From the last, so that a removal leaves the earlier places as they were.
+    for (mark, gone) in found.into_iter().zip(gone).rev() {
+        let directions = event_directions_mut(&mut measure.voices[mark.voice].events[mark.event]);
+        if gone {
+            directions.remove(mark.index);
+        } else {
+            directions[mark.index].kind = DirectionKind::Dynamic(mark.text);
+        }
+    }
 }
 
 /// The point size a `<words>` run was set at, in hundredths of a point.

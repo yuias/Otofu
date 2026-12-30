@@ -79,6 +79,10 @@ What the engraver draws today.
 - Lyrics, one row per verse, with hyphens and extender lines
 - Text set from the supplied fonts with font fallback per character, kerning
   and ligatures; italic and bold from the source
+- SMuFL characters typed into any of these, such as note symbols, accidentals,
+  pedal and breath signs, set from Bravura at the size of the text where no
+  text font has them: upright on the baseline, accidentals standing on it. One
+  that Bravura lacks prints as a missing glyph
 
 ## Not supported
 

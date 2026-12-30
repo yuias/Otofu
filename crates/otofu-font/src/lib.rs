@@ -231,7 +231,7 @@ impl SmuflFont {
 /// One glyph of a drawing list's text item, placed on the page.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlacedGlyph {
-    /// Index into [`FontLibrary::text`].
+    /// Index into [`FontLibrary::faces`].
     pub font: usize,
     pub id: GlyphId,
     /// Where the glyph's origin goes, in staff spaces with `y` down: the pen
@@ -247,6 +247,13 @@ pub struct PlacedGlyph {
     pub offset: (f32, f32),
 }
 
+/// SMuFL's own code points. Above them a font fills the private use area as it
+/// likes, so a character there does not say which sign is meant.
+const MUSIC_CHARACTERS: std::ops::Range<char> = '\u{E000}'..'\u{F400}';
+
+/// SMuFL's accidentals, which it centres on the line of their note.
+const ACCIDENTALS: std::ops::Range<char> = '\u{E260}'..'\u{E4A0}';
+
 /// The fonts a render backend may draw with.
 ///
 /// Music fonts are looked up by the family a draw list names. Text fonts are
@@ -254,11 +261,14 @@ pub struct PlacedGlyph {
 /// the CJK of a score, so each character is set in the first of them that has
 /// it. A run can reorder that stack by naming a family it holds, which then
 /// goes first; the rest stay behind it, so a character that family lacks still
-/// has somewhere to fall.
+/// has somewhere to fall. After them all comes the music font, for SMuFL's
+/// characters only, which other programs type into words and names.
 #[derive(Debug, Default)]
 pub struct FontLibrary {
     fonts: std::collections::HashMap<String, SmuflFont>,
     text: Vec<TextFont>,
+    /// The music font once more, as a face that text is set in.
+    music: Option<TextFont>,
     measured: Mutex<Vec<MeasuredStyle>>,
 }
 
@@ -287,6 +297,11 @@ impl FontLibrary {
 
     /// Registers `font` under its own family name.
     pub fn insert(&mut self, font: SmuflFont) {
+        if self.music.is_none() {
+            // The bytes have been parsed once already.
+            self.music = TextFont::from_bytes(font.data().to_vec()).ok();
+            self.measured = Mutex::default();
+        }
         self.fonts.insert(font.family().to_owned(), font);
     }
 
@@ -353,7 +368,7 @@ impl FontLibrary {
         let ems: f32 = runs
             .iter()
             .map(|(font, source)| {
-                self.text[*font]
+                self.face(*font)
                     .shape(source)
                     .iter()
                     .map(|glyph| glyph.advance)
@@ -383,7 +398,7 @@ impl FontLibrary {
         // substituted and positioned ones, not the characters' nominal ones.
         let mut lowest = 0.0_f32;
         for run in self.plan_in(family, text, italic, bold) {
-            let font = &self.text[run.font];
+            let font = self.face(run.font);
             let face = font.face();
             let units = font.units_per_em();
             for glyph in &run.glyphs {
@@ -407,6 +422,23 @@ impl FontLibrary {
     /// The text fonts, most preferred first.
     pub fn text(&self) -> &[TextFont] {
         &self.text
+    }
+
+    /// Every face text is set in, in the order [`TextRun::font`] counts them:
+    /// the text fonts, then the music font for the SMuFL characters they lack. Empty
+    /// without a text font, which the music font does not stand in for.
+    pub fn faces(&self) -> impl Iterator<Item = &TextFont> {
+        let music = self.music.iter().filter(|_| !self.text.is_empty());
+        self.text.iter().chain(music)
+    }
+
+    /// The face at `index` of [`FontLibrary::faces`].
+    pub fn face(&self, index: usize) -> &TextFont {
+        self.text.get(index).unwrap_or_else(|| {
+            self.music
+                .as_ref()
+                .expect("a run counts past the text fonts only into the music font")
+        })
     }
 
     /// The first text font holding `codepoint`, or the first font at all when
@@ -437,7 +469,7 @@ impl FontLibrary {
     ) -> Option<&TextFont> {
         let order = self.order(family);
         self.face_in(&order, codepoint, italic, bold)
-            .map(|index| &self.text[index])
+            .map(|index| self.face(index))
     }
 
     /// Whether some text face answers to `family`.
@@ -516,14 +548,22 @@ impl FontLibrary {
         order
     }
 
-    /// The face in `order` to set `codepoint` in, as an index into `text`.
+    /// The face to set `codepoint` in, as an index into
+    /// [`FontLibrary::faces`]: one of `order`, or the music font for a SMuFL
+    /// character that none of those holds.
     fn face_in(&self, order: &[usize], codepoint: char, italic: bool, bold: bool) -> Option<usize> {
         let first = order
             .iter()
             .copied()
             .find(|&index| self.text[index].has(codepoint));
         let Some(first) = first else {
-            return order.first().copied();
+            let music = !order.is_empty()
+                && MUSIC_CHARACTERS.contains(&codepoint)
+                && self.music.as_ref().is_some_and(|font| font.has(codepoint));
+            return match music {
+                true => Some(self.text.len()),
+                false => order.first().copied(),
+            };
         };
         let family = self.text[first].family();
         order
@@ -550,7 +590,7 @@ impl FontLibrary {
     }
 
     /// [`FontLibrary::plan`] for a run that names `family`. `TextRun::font`
-    /// still indexes [`FontLibrary::text`].
+    /// still counts [`FontLibrary::faces`].
     pub fn plan_in(
         &self,
         family: Option<&str>,
@@ -570,16 +610,40 @@ impl FontLibrary {
             }
         }
         runs.into_iter()
-            .map(|(font, source)| TextRun {
-                glyphs: self.text[font].shape(&source),
-                font,
-                source,
+            .map(|(font, source)| {
+                let face = self.face(font);
+                let mut glyphs = face.shape(&source);
+                if font == self.text.len() {
+                    stand_accidentals(face, &source, &mut glyphs);
+                }
+                TextRun {
+                    glyphs,
+                    font,
+                    source,
+                }
             })
             .collect()
     }
 
     pub fn is_empty(&self) -> bool {
         self.fonts.is_empty()
+    }
+}
+
+/// Lifts each accidental of a music font's run until it stands on the
+/// baseline, as the letters beside it do.
+fn stand_accidentals(font: &TextFont, source: &str, glyphs: &mut [ShapedGlyph]) {
+    let face = font.face();
+    for glyph in glyphs {
+        let character = source
+            .get(glyph.cluster as usize..)
+            .and_then(|rest| rest.chars().next());
+        if !character.is_some_and(|character| ACCIDENTALS.contains(&character)) {
+            continue;
+        }
+        if let Some(bounds) = face.glyph_bounding_box(glyph.id) {
+            glyph.offset.1 += f32::from((-bounds.y_min).max(0)) / font.units_per_em();
+        }
     }
 }
 
@@ -618,6 +682,30 @@ impl TextMetrics for FontLibrary {
             height if height > 0.0 => descent / height,
             _ => descent,
         }
+    }
+
+    fn music_rise_in(&self, family: Option<&str>, text: &str) -> f32 {
+        if !text.chars().any(|each| MUSIC_CHARACTERS.contains(&each)) {
+            return 0.0;
+        }
+        let Some(cap_height) = self.cap_height_in(family).filter(|height| *height > 0.0) else {
+            return 0.0;
+        };
+        let mut highest = 0.0_f32;
+        for run in self.plan_in(family, text, false, false) {
+            if run.font != self.text.len() {
+                continue;
+            }
+            let font = self.face(run.font);
+            let face = font.face();
+            for glyph in &run.glyphs {
+                if let Some(bounds) = face.glyph_bounding_box(glyph.id) {
+                    let top = glyph.offset.1 + f32::from(bounds.y_max) / font.units_per_em();
+                    highest = highest.max(top);
+                }
+            }
+        }
+        highest / cap_height
     }
 
     fn ink_descent_in(&self, family: Option<&str>, text: &str, italic: bool, bold: bool) -> f32 {

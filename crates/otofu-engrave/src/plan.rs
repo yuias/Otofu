@@ -17633,7 +17633,7 @@ fn direction_marks(
                 let ink = hit::bounds(&Mark::from(text.clone()), metrics);
                 let (left, right) = (ink.left - REHEARSAL_PAD, ink.right + REHEARSAL_PAD);
                 let (top, bottom) = (
-                    baseline - text.size - REHEARSAL_PAD,
+                    ink.top - REHEARSAL_PAD,
                     text_ink_bottom(&text, metrics) + REHEARSAL_PAD,
                 );
                 let mut path = Path::new();

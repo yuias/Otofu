@@ -5,6 +5,7 @@
     cap,
     colour,
     key,
+    musicPieces,
     pathData,
     SMUFL_EM,
     type FontSpec,
@@ -325,6 +326,8 @@
         transform={[lift, turn].filter(Boolean).join(' ') || undefined}
       >{item.draw.Glyph.codepoint}</text>
     {:else if 'Text' in item.draw}
+      {@const pieces = musicPieces(item.draw.Text.content)}
+      {@const em = item.draw.Text.size / capHeight}
       <text
         data-source={source}
         class:picked={picked(source)}
@@ -335,13 +338,17 @@
         color={colour(item.draw.Text.ink)}
         fill="currentColor"
         font-family={face(item.draw.Text.font)}
-        font-size={item.draw.Text.size / capHeight}
+        font-size={em}
         font-style={fonts[item.draw.Text.font]?.style.italic ? 'italic' : 'normal'}
         font-weight={fonts[item.draw.Text.font]?.style.bold ? 'bold' : 'normal'}
         text-anchor={anchor[item.draw.Text.align]}
         xml:space="preserve"
         transform={lift}
-      >{item.draw.Text.content}</text>
+      >{#if pieces}{#each pieces as piece, at (at)}<tspan
+            dy={((pieces[at - 1]?.raise ?? 0) - piece.raise) * em}
+            font-style={piece.music ? 'normal' : undefined}
+            font-weight={piece.music ? 'normal' : undefined}>{piece.text}</tspan
+          >{/each}{:else}{item.draw.Text.content}{/if}</text>
     {:else if 'Path' in item.draw}
       <path
         data-source={source}

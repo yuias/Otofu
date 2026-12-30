@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <identification><encoding><software>MuseScore 2.2.0</software></encoding></identification>
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <!-- Glyphs that spell one dynamic, forte then piano. -->
+    <measure number="1">
+      <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      <direction placement="below"><direction-type><words font-style="italic" font-family="MScore Text">&#xE522;&#xE520;</words></direction-type></direction>
+      <note default-x="20"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+      <note default-x="120"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+    </measure>
+    <!-- Words in a second run stand beside the dynamic. -->
+    <measure number="2">
+      <direction placement="below"><direction-type><words font-style="italic" font-family="MScore Text">&#xE520;</words><words> cresc.</words></direction-type></direction>
+      <note default-x="20"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+      <note default-x="120"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+    </measure>
+    <!-- The same dynamic written both ways at one moment. -->
+    <measure number="3">
+      <direction placement="below"><direction-type><dynamics><p/></dynamics></direction-type></direction>
+      <direction placement="below"><direction-type><words font-style="italic" font-family="MScore Text">&#xE520;</words><words> cresc.</words></direction-type></direction>
+      <note default-x="20"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+      <note default-x="120"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+    </measure>
+    <!-- Another dynamic at that moment: the glyphs are what the source prints. -->
+    <measure number="4">
+      <direction placement="below"><direction-type><dynamics><p/></dynamics></direction-type></direction>
+      <direction placement="below"><direction-type><words font-style="italic" font-family="MScore Text">&#xE522;&#xE520;</words></direction-type></direction>
+      <note default-x="20"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+      <note default-x="120"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+    </measure>
+    <!-- Words on both sides of the glyphs. -->
+    <measure number="5">
+      <direction placement="below"><direction-type><dynamics><ff/></dynamics></direction-type></direction>
+      <direction placement="below"><direction-type><words>(</words><words font-style="italic" font-family="MScore Text">&#xE522;&#xE522;</words><words>)</words></direction-type></direction>
+      <note default-x="20"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+      <note default-x="120"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+    </measure>
+    <!-- The words are moved right onto the dynamic of the next note. -->
+    <measure number="6">
+      <direction placement="below"><direction-type><words relative-x="85" font-style="italic" font-family="MScore Text">&#xE520;</words><words> cresc.</words></direction-type></direction>
+      <note default-x="20"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+      <direction placement="below"><direction-type><dynamics><p/></dynamics></direction-type></direction>
+      <note default-x="120"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+    </measure>
+    <!-- The next note is too far for the words to reach. -->
+    <measure number="7">
+      <direction placement="below"><direction-type><words font-style="italic" font-family="MScore Text">&#xE520;</words><words> cresc.</words></direction-type></direction>
+      <note default-x="20"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+      <direction placement="below"><direction-type><dynamics><p/></dynamics></direction-type></direction>
+      <note default-x="120"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+    </measure>
+    <!-- Another dynamic on the next note, however close. -->
+    <measure number="8">
+      <direction placement="below"><direction-type><words relative-x="95" font-style="italic" font-family="MScore Text">&#xE520;</words></direction-type></direction>
+      <note default-x="20"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+      <direction placement="below"><direction-type><dynamics><f/></dynamics></direction-type></direction>
+      <note default-x="120"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+    </measure>
+    <!-- One above and one below are two places. -->
+    <measure number="9">
+      <direction placement="above"><direction-type><dynamics><p/></dynamics></direction-type></direction>
+      <direction placement="below"><direction-type><words font-style="italic" font-family="MScore Text">&#xE520;</words></direction-type></direction>
+      <note default-x="20"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+      <note default-x="120"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+    </measure>
+    <!-- A dynamic written under its note. -->
+    <measure number="10">
+      <direction placement="below"><direction-type><words font-style="italic" font-family="MScore Text">&#xE520;</words><words> dolce</words></direction-type></direction>
+      <note default-x="20"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type><notations><dynamics><p/></dynamics></notations></note>
+      <note default-x="120"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+    </measure>
+    <!-- Glyphs that spell no dynamic, and a note symbol. -->
+    <measure number="11">
+      <direction placement="below"><direction-type><words font-style="italic" font-family="MScore Text">&#xE521;</words></direction-type></direction>
+      <note default-x="20"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+      <direction placement="below"><direction-type><words font-style="italic" font-family="MScore Text">&#xE1D5;</words><words> = 120</words></direction-type></direction>
+      <note default-x="120"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+    </measure>
+    <!-- A dynamic letter in a bold run, and a hairpin sign. -->
+    <measure number="12">
+      <direction placement="below"><direction-type><words font-weight="bold" font-style="italic" font-family="MScore Text">&#xE520;</words></direction-type></direction>
+      <note default-x="20"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+      <direction placement="below"><direction-type><words font-style="italic" font-family="MScore Text">&#xE540;</words></direction-type></direction>
+      <note default-x="120"><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+    </measure>
+  </part>
+</score-partwise>

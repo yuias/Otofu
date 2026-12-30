@@ -996,3 +996,25 @@ fn a_run_naming_serif_is_set_in_the_stack() {
         "a family nothing answers to should set the run as the stack does"
     );
 }
+
+/// The text font lacks SMuFL's quarter note, which the music font sets beside
+/// it as a second embedded face that still spells the character.
+#[test]
+fn a_music_character_in_text_is_embedded_from_the_music_font() {
+    let Some(font) = bravura() else { return };
+    let Some(fonts) = serif_library(font) else {
+        return;
+    };
+    let pdf = otofu_render_pdf::render(&text_list("a\u{E1D5}", TextAlign::Start), &fonts)
+        .expect("rendering should work");
+    let content = content_stream(&pdf);
+    assert!(
+        content.contains("/T0 1 Tf") && content.contains("/T1 1 Tf"),
+        "the run should change to the music font, got: {content}"
+    );
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(
+        text.contains("<E1D5>"),
+        "text has to stay searchable and copyable"
+    );
+}

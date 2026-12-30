@@ -145,7 +145,7 @@ pub fn render_with(
     // that far down the fallback order.
     let mut text_embedded: Vec<Option<EmbeddedFont>> = Vec::new();
     for (index, used) in collect_used_text(list, fonts)?.into_iter().enumerate() {
-        let font = &fonts.text()[index];
+        let font = fonts.face(index);
         text_embedded.push(match used.is_empty() {
             true => None,
             false => Some(EmbeddedFont::build(
@@ -320,7 +320,7 @@ fn collect_used_text(
     list: &DrawList,
     fonts: &FontLibrary,
 ) -> Result<Vec<BTreeMap<u16, String>>, PdfError> {
-    let mut used = vec![BTreeMap::new(); fonts.text().len()];
+    let mut used = vec![BTreeMap::new(); fonts.faces().count()];
     for page in &list.pages {
         for item in &page.items {
             let DrawItem::Text(text) = &item.draw else {

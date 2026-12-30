@@ -154,3 +154,48 @@ fn a_part_list_longer_than_the_parts_present_still_renders() {
     assert!(std::fs::metadata(&pdf).unwrap().len() > 0);
     let _ = std::fs::remove_file(pdf);
 }
+
+/// How tall the box round the rehearsal mark `text` is drawn, in staff spaces.
+fn rehearsal_box_height(name: &str, text: &str) -> f32 {
+    let score = scratch(&format!("{name}.musicxml"));
+    let svg = scratch(&format!("{name}.svg"));
+    let mark = format!(
+        "<direction placement=\"above\"><direction-type><rehearsal enclosure=\"rectangle\">\
+         {text}</rehearsal></direction-type></direction><note>"
+    );
+    std::fs::write(&score, LETTER_SCORE.replace("<note>", &mark)).unwrap();
+    render(&score, &svg, &[]);
+    let written = std::fs::read_to_string(&svg).unwrap();
+    for path in [score, svg] {
+        let _ = std::fs::remove_file(path);
+    }
+    // The only stroked path of this page is the box.
+    let outline = written
+        .split("<path d=\"")
+        .skip(1)
+        .map(|rest| rest.split_once("/>").map_or(rest, |(path, _)| path))
+        .find(|path| path.contains("fill=\"none\""))
+        .expect("the mark is boxed");
+    let heights: Vec<f32> = outline
+        .split_once('"')
+        .expect("the data ends")
+        .0
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1)?.parse().ok())
+        .collect();
+    let top = heights.iter().copied().fold(f32::MAX, f32::min);
+    let bottom = heights.iter().copied().fold(f32::MIN, f32::max);
+    bottom - top
+}
+
+/// A note stands taller than the capitals, which the engraver knows only if it
+/// measures with the music font too.
+#[test]
+fn a_box_encloses_a_music_character_taller_than_the_letters() {
+    if !have_assets() {
+        return;
+    }
+    let letter = rehearsal_box_height("box-letter", "A");
+    let note = rehearsal_box_height("box-note", "&#xE1D5;");
+    assert!(note > letter + 0.3, "{note} against {letter}");
+}

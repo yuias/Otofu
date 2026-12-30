@@ -165,6 +165,22 @@ above is not an unsigned one. An `<alter>` of a quarter tone is kept even where
 the sign says another, and `otofu lint` names the note. A sharp, flat or natural
 never changes the pitch, and an export of Otofu's is read as it is written.
 
+MuseScore writes a dynamic typed into a text as a `<words>` of SMuFL's dynamic
+glyphs, U+E520 to U+E53D. A run that holds only those and spells a MusicXML
+dynamic with them (U+E522 U+E520 is `fp`) is read as that dynamic, and the
+other runs of its `<direction-type>` stand beside it, as in "p cresc.". It then
+plays, is edited and is written back as a dynamic. A bold run keeps the whole
+line as words. MuseScore also writes a `<dynamics>` that it does not print
+beside such a text, so one on the same side of the staff at the same moment is
+dropped, whatever its letters. Where the text is moved sideways to within two
+staff spaces of a `<dynamics>` of the same letters on another note, the two
+become one mark at that note. Any other music character stays in the words as
+written and is drawn from the music font (see
+[notation.md](notation.md#text)). The codes are read by SMuFL's meaning alone,
+whatever font the file names: where an older music text font used one of them
+for another sign, SMuFL's sign is printed, and one in U+E520 to U+E53D is read
+as a dynamic.
+
 A file with no `<accidental>` anywhere has the signs written from its pitches
 and keys, as a MIDI import does: some programs write `<alter>` alone. A file
 that states even one is taken as it is, in every part, and so is a file whose

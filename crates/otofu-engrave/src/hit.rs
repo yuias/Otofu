@@ -173,9 +173,10 @@ pub fn bounds(mark: &Mark, metrics: &Metrics) -> Rect {
                 TextAlign::Center => text.position.x - width * 0.5,
                 TextAlign::End => text.position.x - width,
             };
+            let rise = metrics.text.music_rise_in(family, &text.content);
             Rect::new(
                 left,
-                text.position.y - text.size,
+                text.position.y - text.size * rise.max(1.0),
                 left + width,
                 // Letters hang below their baseline, and a lyric's descenders
                 // are what would otherwise touch the staff beneath it.

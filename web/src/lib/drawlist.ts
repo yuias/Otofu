@@ -101,6 +101,46 @@ export function pathData(commands: PathCommand[]): string {
 /// One em of a SMuFL font is four staff spaces, by the specification.
 export const SMUFL_EM = 4;
 
+/// SMuFL's own code points, and its accidentals among them: what the engine
+/// sets from the music font where no text face has it (`MUSIC_CHARACTERS` and
+/// `ACCIDENTALS` in `otofu-font`). The browser falls back the same way, by
+/// the list of families, which ends in Bravura for these code points.
+const MUSIC = /[\uE000-\uF3FF]/;
+const PIECES = /[\uE260-\uE49F]|[\uE000-\uE25F\uE4A0-\uF3FF]+|[^\uE000-\uF3FF]+/g;
+const ACCIDENTAL = /[\uE260-\uE49F]/;
+
+/// A stretch of a text item set in one way. `raise` is how far its baseline
+/// stands above the item's, in ems.
+export type TextPiece = { text: string; music: boolean; raise: number };
+
+let ruler: CanvasRenderingContext2D | null = null;
+const depths = new Map<string, number>();
+
+/// How far the music font's ink of `character` hangs below its baseline, in
+/// ems. Asked only once the font is registered, as it is before a page is drawn.
+function depth(character: string): number {
+  let known = depths.get(character);
+  if (known === undefined) {
+    ruler ??= document.createElement('canvas').getContext('2d')!;
+    ruler.font = '1000px Bravura';
+    known = Math.max(ruler.measureText(character).actualBoundingBoxDescent / 1000, 0);
+    depths.set(character, known);
+  }
+  return known;
+}
+
+/// The pieces of a text item that holds characters of the music font, or
+/// nothing for one without, which is drawn whole. An accidental is raised to
+/// stand on the baseline, as in the engine.
+export function musicPieces(content: string): TextPiece[] | null {
+  if (!MUSIC.test(content)) return null;
+  return content.match(PIECES)!.map((text) => ({
+    text,
+    music: MUSIC.test(text),
+    raise: ACCIDENTAL.test(text) ? depth(text) : 0,
+  }));
+}
+
 /// A text face the engine was opened with, as `Otofu.textFonts` reports it.
 ///
 /// Only the first face's cap height is consulted, here and in both native

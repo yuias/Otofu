@@ -369,3 +369,42 @@ fn a_run_naming_serif_is_traced_from_the_stack() {
     };
     assert_eq!(render(&with), render(&without));
 }
+
+#[test]
+fn a_music_character_in_text_is_traced_from_the_music_font() {
+    let Some(dir) = otofu_font::assets_dir() else {
+        return;
+    };
+    let Ok(serif) = otofu_font::TextFont::load(&dir.join("SourceSerif4-Regular.otf")) else {
+        eprintln!("skipping: no text font; run scripts/fetch-assets.sh");
+        return;
+    };
+    let bravura = otofu_font::SmuflFont::load_bravura(&dir).expect("assets hold Bravura");
+    let note = bravura
+        .glyph_id_for_codepoint('\u{E1D5}')
+        .expect("a quarter note");
+    let mut fonts = FontLibrary::new();
+    fonts.insert_text(serif);
+    fonts.insert(bravura);
+
+    let mut list = one_page(Vec::new());
+    let font = list.font(FontSpec {
+        kind: FontKind::Text,
+        family: "serif".into(),
+        style: Default::default(),
+    });
+    list.pages[0].push(DrawItem::Text(Text {
+        ink: Ink::Black,
+        font,
+        content: "a\u{E1D5}".into(),
+        origin: Point::new(30.0, 20.0),
+        size: 2.0,
+        align: TextAlign::Start,
+    }));
+    let svg = otofu_render_svg::render(&list, &fonts)
+        .expect("rendering should work")
+        .remove(0);
+    // Faces are counted from the text fonts, with the music font after them.
+    let key = format!("<use xlink:href=\"#t1-{:04X}\"", note.0);
+    assert!(svg.contains(&key), "{svg}");
+}

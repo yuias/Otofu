@@ -812,6 +812,45 @@ pub fn is_dynamic_name(text: &str) -> bool {
     )
 }
 
+/// The letters that a character of SMuFL's dynamics range draws, by the glyph
+/// names (`dynamicPiano` to `dynamicRinforzando2`). The hairpins and
+/// separators after them spell nothing.
+pub fn smufl_dynamic_letters(glyph: char) -> Option<&'static str> {
+    Some(match glyph {
+        '\u{E520}' => "p",
+        '\u{E521}' => "m",
+        '\u{E522}' => "f",
+        '\u{E523}' => "r",
+        '\u{E524}' => "s",
+        '\u{E525}' => "z",
+        '\u{E526}' => "n",
+        '\u{E527}' => "pppppp",
+        '\u{E528}' => "ppppp",
+        '\u{E529}' => "pppp",
+        '\u{E52A}' => "ppp",
+        '\u{E52B}' => "pp",
+        '\u{E52C}' => "mp",
+        '\u{E52D}' => "mf",
+        '\u{E52E}' => "pf",
+        '\u{E52F}' => "ff",
+        '\u{E530}' => "fff",
+        '\u{E531}' => "ffff",
+        '\u{E532}' => "fffff",
+        '\u{E533}' => "ffffff",
+        '\u{E534}' => "fp",
+        '\u{E535}' => "fz",
+        '\u{E536}' => "sf",
+        '\u{E537}' => "sfp",
+        '\u{E538}' => "sfpp",
+        '\u{E539}' => "sfz",
+        '\u{E53A}' => "sfzp",
+        '\u{E53B}' => "sffz",
+        '\u{E53C}' => "rf",
+        '\u{E53D}' => "rfz",
+        _ => return None,
+    })
+}
+
 /// Something written against the music rather than sounded.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DirectionKind {

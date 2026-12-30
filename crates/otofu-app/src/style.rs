@@ -291,10 +291,9 @@ pub fn score_family(
     // of each family: the requested cut where it has one, else upright.
     let named = |face: &&otofu_font::TextFont| face.answers_to(&spec.family);
     let order: Vec<&otofu_font::TextFont> = library
-        .text()
-        .iter()
+        .faces()
         .filter(named)
-        .chain(library.text().iter().filter(|face| !named(face)))
+        .chain(library.faces().filter(|face| !named(face)))
         .collect();
     let mut chain: Vec<&otofu_font::TextFont> = Vec::new();
     for face in &order {

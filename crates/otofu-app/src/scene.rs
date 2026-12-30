@@ -393,7 +393,7 @@ impl Scene {
                         let outline = outlines
                             .entry((Some(placed.font), placed.id.0))
                             .or_insert_with(|| {
-                                Arc::new(fonts.text.text()[placed.font].outline_of(placed.id))
+                                Arc::new(fonts.text.face(placed.font).outline_of(placed.id))
                             })
                             .clone();
                         let key = (Some(placed.font), placed.id.0, placed.size.to_bits(), 0);
