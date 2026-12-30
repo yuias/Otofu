@@ -6,12 +6,15 @@ use otofu_engrave::EngraveOptions;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, BarStyle, Barline, Beats, Chord, Clef, ClefShape, Duration, EndingStop, Event,
-    Grace, Id, InstrumentSwitch, Key, Measure, Note, NotePlacement, NoteValue, Part, Pitch, Rest,
-    Score, Spanner, SpannerKind, Staff, Step, TimeSignature, Transpose, Voice,
+    Grace, GroupSymbol, Id, Instrument, InstrumentSwitch, Key, Measure, NameLanguage, Note,
+    NotePlacement, NoteValue, Part, PartGroup, Pitch, Rest, Score, Spanner, SpannerKind, Staff,
+    Step, TimeSignature, Transpose, Voice,
 };
 use otofu_playback::{perform, played_order};
+use otofu_session::parts::rules;
 use otofu_session::{
-    BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, Session, View, read_ending_numbers,
+    BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, PartEdit, Session, StaffBracket,
+    View, read_ending_numbers,
 };
 use std::collections::HashSet;
 
@@ -169,6 +172,7 @@ fn repeat_marks_every_staff_and_undoes() {
         instrument: None,
         takes_instrument: true,
         style: None,
+        staff_bracket: None,
     };
     assert_eq!(session.bar_marks(&range(1, 2)), Some(off));
 
@@ -201,6 +205,7 @@ fn repeat_marks_every_staff_and_undoes() {
         instrument: None,
         takes_instrument: true,
         style: None,
+        staff_bracket: None,
     };
     assert_eq!(session.bar_marks(&range(1, 2)), Some(on));
 
@@ -2792,4 +2797,141 @@ fn a_slash_style_goes_on_the_selected_staff_and_comes_off_again() {
     change(&mut session, 0, 0, slashes);
     assert_eq!(styles(&session), [None, None]);
     undone(&mut session, 1, &set);
+}
+
+/// A string quartet, bracketed as the rule does it: all four, and inside that
+/// the violins.
+fn quartet(font: SmuflFont) -> Session {
+    let parts = [
+        Instrument::Violin,
+        Instrument::Violin,
+        Instrument::Viola,
+        Instrument::Cello,
+    ];
+    let mut score = Score {
+        parts: parts
+            .into_iter()
+            .map(|instrument| Part {
+                instrument: Some(instrument),
+                staves: vec![Staff::new(numbered(1))],
+                ..Part::default()
+            })
+            .collect(),
+        ..Score::default()
+    };
+    score.groups = rules::brackets(&score);
+    score.assign_ids();
+    open(score, font)
+}
+
+/// The one bar of the parts `first..=last`.
+fn over_parts(first: usize, last: usize) -> BarRange {
+    let bar = |part| BarAt {
+        part,
+        staff: 0,
+        measure: 0,
+    };
+    BarRange {
+        from: bar(first),
+        to: bar(last),
+        stack: false,
+    }
+}
+
+fn group(first: usize, end: usize, symbol: GroupSymbol, barline: bool) -> PartGroup {
+    PartGroup {
+        first,
+        end,
+        symbol,
+        barline,
+        ..PartGroup::default()
+    }
+}
+
+#[test]
+fn a_brace_added_by_hand_stays_until_undone() {
+    let mut session = quartet(font_or_skip!());
+    let before = json(&session);
+    let mut wanted = session.score().groups.clone();
+    wanted.push(group(2, 4, GroupSymbol::Brace, true));
+    let brace = BarChange::StaffBracket(GroupSymbol::Brace);
+    let edit = change_on(&mut session, &over_parts(2, 3), brace);
+    assert_eq!(edit.select, Some(over_parts(2, 3)));
+    assert_eq!(session.score().groups, wanted);
+    session.undo().expect("one step undoes it");
+    assert_eq!(json(&session), before);
+}
+
+#[test]
+fn a_bracket_inside_a_larger_one_leaves_it() {
+    let mut session = quartet(font_or_skip!());
+    let mut wanted = session.score().groups.clone();
+    wanted.push(group(2, 4, GroupSymbol::Bracket, true));
+    let bracket = BarChange::StaffBracket(GroupSymbol::Bracket);
+    change_on(&mut session, &over_parts(2, 3), bracket);
+    assert_eq!(session.score().groups, wanted);
+}
+
+#[test]
+fn a_bracket_that_crosses_another_takes_its_place() {
+    let mut session = quartet(font_or_skip!());
+    let four = session.score().groups[0].clone();
+    let bracket = BarChange::StaffBracket(GroupSymbol::Bracket);
+    change_on(&mut session, &over_parts(1, 2), bracket);
+    assert_eq!(
+        session.score().groups,
+        [four, group(1, 3, GroupSymbol::Bracket, true)]
+    );
+}
+
+#[test]
+fn another_sign_keeps_name_and_barlines_and_the_same_one_takes_the_group_off() {
+    let ruled = quartet(font_or_skip!());
+    let mut score = ruled.score().clone();
+    score.groups[1].name = Some("Violins".into());
+    score.groups[1].barline = false;
+    let mut wanted = score.groups.clone();
+    let mut session = open(score, ruled.into_font());
+    let brace = BarChange::StaffBracket(GroupSymbol::Brace);
+    change_on(&mut session, &over_parts(0, 1), brace);
+    wanted[1].symbol = GroupSymbol::Brace;
+    assert_eq!(session.score().groups, wanted);
+    change_on(&mut session, &over_parts(0, 1), brace);
+    assert_eq!(session.score().groups, wanted[..1]);
+}
+
+#[test]
+fn barlines_are_switched_off_but_not_offered_inside_a_group_that_has_them() {
+    let mut session = quartet(font_or_skip!());
+    let offered = |session: &Session, last| {
+        let marks = session.bar_marks(&over_parts(0, last)).expect("drawn");
+        marks.staff_bracket.expect("two parts or more")
+    };
+    let violins = StaffBracket {
+        symbol: Some(GroupSymbol::Bracket),
+        through: None,
+        automatic: true,
+    };
+    assert_eq!(offered(&session, 1), violins);
+    change_on(&mut session, &over_parts(0, 3), BarChange::BarlinesThrough);
+    assert!(!session.score().groups[0].barline);
+    assert_eq!(offered(&session, 3).through, Some(false));
+    assert_eq!(offered(&session, 1).through, Some(true));
+}
+
+#[test]
+fn reset_brackets_follow_the_rule_again() {
+    let mut session = quartet(font_or_skip!());
+    let brace = BarChange::StaffBracket(GroupSymbol::Brace);
+    change_on(&mut session, &over_parts(2, 3), brace);
+    change_on(&mut session, &over_parts(0, 3), BarChange::AutoBrackets);
+    assert_eq!(session.score().groups, rules::brackets(session.score()));
+    let add = PartEdit::Add {
+        instrument: Instrument::Cello,
+        below: None,
+    };
+    session
+        .edit_parts(&add, NameLanguage::English)
+        .expect("the part is added");
+    assert_eq!(session.score().groups, rules::brackets(session.score()));
 }

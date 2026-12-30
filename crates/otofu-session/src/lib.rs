@@ -73,7 +73,7 @@ pub use bars::{BarEdit, BarRefusal};
 pub use beaming::{BeamMarks, keep_beams};
 use breaks::Tried;
 pub use breaks::{BreakKind, BreakSign};
-pub use change::{BarChange, BarMarks, read_ending_numbers};
+pub use change::{BarChange, BarMarks, StaffBracket, read_ending_numbers};
 use change::{bar_staves, needed};
 use curves::places;
 pub use grace::GraceRefusal;

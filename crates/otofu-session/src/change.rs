@@ -5,8 +5,10 @@
 //! percussion one; a clef or a slash style the selected staves alone; a break every staff in the
 //! score view, and in a part view the part's own breaks on its staves; moving
 //! bars between systems or holding them on one writes those breaks too, as
-//! planned in `breaks`. The range stays selected, but for a metre that divides
-//! the music again.
+//! planned in `breaks`. A sign at the left of staves and its barlines go on the
+//! parts from the first selected to the last, and a return to the automatic
+//! brackets on the whole score. The range stays selected, but for a metre that
+//! divides the music again.
 //!
 //! A clef, key or metre holds over several selected bars, or from a single one
 //! up to where the music next changes it. A clef can also be chosen at a note,
@@ -16,16 +18,18 @@ use super::bars::stronger;
 use super::breaks::Wanted;
 use super::insert::written_rests;
 use super::keys::{notes_of, sign_context};
-use super::parts::playing;
+use super::parts::{between, playing, rules};
 use super::{
     BarEdit, BarRange, BarRefusal, EventAt, InForce, Located, Session, View, filled_value, rehomed,
 };
 use otofu_model::{
     Accidental, BarStaff, BarStyle, Barline, Beats, Break, Clef, ClefShape, Command, Duration,
-    EndingStop, Event, Id, Instrument, Key, Measure, MeasureAttributes, NoteValue, QuarterForm,
-    Rest, Staff, TimeSignature, Transpose, Voice, write_bar_accidentals,
+    EndingStop, Event, Family, GroupSymbol, Id, Instrument, Key, Measure, MeasureAttributes,
+    NoteValue, PartGroup, QuarterForm, Rest, Staff, TimeSignature, Transpose, Voice,
+    write_bar_accidentals,
 };
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
@@ -72,6 +76,28 @@ pub enum BarChange {
     /// Prints the selected bars of the selected staves in this style, or takes
     /// it off where all of them have it.
     Slashes(BarStyle),
+    /// Puts this sign at the left of the staves of the parts from the first
+    /// selected to the last, or takes it off where their group has it. `None`
+    /// changes nothing.
+    StaffBracket(GroupSymbol),
+    /// Runs the barlines of the group over those parts from its first staff to
+    /// its last, or stops them doing so.
+    BarlinesThrough,
+    /// Makes the brackets of the whole score anew, as the rule does.
+    AutoBrackets,
+}
+
+/// What the page menu ticks for the brackets of two or more selected parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaffBracket {
+    /// The sign of the group over exactly those parts; `None` where there is
+    /// no such group.
+    pub symbol: Option<GroupSymbol>,
+    /// Whether barlines run through that group; `None` also where a larger one
+    /// with barlines joins the staves already.
+    pub through: Option<bool>,
+    /// Whether [`BarChange::AutoBrackets`] would change nothing.
+    pub automatic: bool,
 }
 
 /// What the page menu ticks for selected bars.
@@ -123,6 +149,8 @@ pub struct BarMarks {
     pub takes_instrument: bool,
     /// The style all the selected bars of the selected staves have.
     pub style: Option<BarStyle>,
+    /// `None` where the selected staves are of fewer than two parts.
+    pub staff_bracket: Option<StaffBracket>,
 }
 
 /// Reads "1, 2" or "1-3": 1 to 99, sorted, each once; full-width digits too.
@@ -172,6 +200,16 @@ pub fn read_ending_numbers(text: &str) -> Option<Vec<u8>> {
     (from.is_none() && !numbers.is_empty()).then(|| numbers.into_iter().collect())
 }
 
+/// The group the page menu speaks of for `parts`: of those over exactly them,
+/// the first with a sign, else the first.
+fn group_over(groups: &[PartGroup], parts: &Range<usize>) -> Option<usize> {
+    let mut over = (0..groups.len())
+        .filter(|&at| groups[at].first == parts.start && groups[at].end == parts.end);
+    let first = over.clone().next();
+    over.find(|&at| groups[at].symbol != GroupSymbol::None)
+        .or(first)
+}
+
 /// One ending of the score as playback reads it, any staff counting.
 struct Ending<'a> {
     start: usize,
@@ -187,10 +225,10 @@ impl Session {
     /// Makes `change` to the bars `range` covers: on every staff of the score,
     /// but for a clef and a slash style, which go on the selected staves, a key, which
     /// percussion staves do not take, and breaks, which in a part view are
-    /// that part's alone. No commands where the bars already are
-    /// that way or cannot take it. A later ending with none before it
-    /// is refused, and so are a pickup shorter than the notes of the first bar
-    /// and bars that do not fit on the system they are to share.
+    /// that part's alone; brackets as the module says. No commands where the
+    /// bars already are that way or cannot take it. A later ending with none
+    /// before it is refused, and so are a pickup shorter than the notes of the
+    /// first bar and bars that do not fit on the system they are to share.
     pub fn change_bars(&self, range: &BarRange, change: BarChange) -> Result<BarEdit, BarRefusal> {
         let span = self.span(range).ok_or(BarRefusal::Gone)?;
         let len = self.even_len().ok_or(BarRefusal::Uneven)?;
@@ -479,6 +517,12 @@ impl Session {
                 }
                 // A gathered rest would otherwise run into or out of the bars.
                 cuts.extend([a, b]);
+            }
+            BarChange::StaffBracket(_) | BarChange::BarlinesThrough | BarChange::AutoBrackets => {
+                return Ok(BarEdit {
+                    commands: self.write_groups(range, change, marks.staff_bracket),
+                    select: Some(*range),
+                });
             }
         }
         // An ending left following one that goes would never be played.
@@ -769,6 +813,81 @@ impl Session {
         Ok(edit)
     }
 
+    /// From the first part `range` takes staves of to the last, those not
+    /// shown between them included; `None` where it takes one part only.
+    fn bracketed_parts(&self, range: &BarRange) -> Option<Range<usize>> {
+        let rows = self.rows(range);
+        let (first, last) = (rows.first()?.0, rows.last()?.0);
+        (first < last).then_some(first..last + 1)
+    }
+
+    /// The one command that makes `change` to the brackets, where `offered`
+    /// has it for the parts of `range`.
+    fn write_groups(
+        &self,
+        range: &BarRange,
+        change: BarChange,
+        offered: Option<StaffBracket>,
+    ) -> Vec<Command> {
+        let Some((offered, parts)) = offered.zip(self.bracketed_parts(range)) else {
+            return Vec::new();
+        };
+        let held = group_over(&self.score.groups, &parts);
+        let mut after = self.score.clone();
+        match change {
+            BarChange::StaffBracket(symbol) if symbol != GroupSymbol::None => {
+                if let Some(at) = held
+                    && after.groups[at].symbol == symbol
+                {
+                    after.groups.remove(at);
+                } else {
+                    match held {
+                        Some(at) => after.groups[at].symbol = symbol,
+                        None => {
+                            let voices = parts.clone().all(|at| {
+                                rules::instrument_of(&self.score, at).is_some_and(|instrument| {
+                                    instrument.row().family == Family::Voices
+                                })
+                            });
+                            after.groups.push(PartGroup {
+                                first: parts.start,
+                                end: parts.end,
+                                symbol,
+                                barline: symbol != GroupSymbol::Line && !voices,
+                                ..PartGroup::default()
+                            });
+                        }
+                    }
+                    // The page would draw two signs that cross in one place.
+                    after.groups.retain(|group| {
+                        let (first, end) = (group.first, group.end);
+                        let crosses = first < parts.start && parts.start < end && end < parts.end
+                            || parts.start < first && first < parts.end && parts.end < end;
+                        group.symbol == GroupSymbol::None || !crosses
+                    });
+                }
+                after
+                    .groups
+                    .sort_by_key(|group| (group.first, Reverse(group.end)));
+            }
+            BarChange::BarlinesThrough => {
+                let Some(at) = held.filter(|_| offered.through.is_some()) else {
+                    return Vec::new();
+                };
+                after.groups[at].barline = !after.groups[at].barline;
+            }
+            BarChange::AutoBrackets => {
+                let Some(groups) = rules::reset(&self.score) else {
+                    return Vec::new();
+                };
+                after.groups = groups;
+            }
+            _ => return Vec::new(),
+        }
+        after.assign_ids();
+        vec![between(&self.score, &after)]
+    }
+
     /// What applies to the bars `range` covers, or `None` where the pages draw
     /// none of it or the staves differ in length.
     pub fn bar_marks(&self, range: &BarRange) -> Option<BarMarks> {
@@ -827,7 +946,24 @@ impl Session {
             .next()
             .flatten()
             .filter(|&first| styles.all(|style| style == Some(first)));
+        let staff_bracket = self.bracketed_parts(range).map(|parts| {
+            let groups = &self.score.groups;
+            let held = group_over(groups, &parts).map(|at| &groups[at]);
+            // Barlines through a larger group join these staves already.
+            let joined = groups.iter().any(|group| {
+                group.barline
+                    && group.first <= parts.start
+                    && group.end >= parts.end
+                    && group.len() > parts.len()
+            });
+            StaffBracket {
+                symbol: held.map(|group| group.symbol),
+                through: held.filter(|_| !joined).map(|group| group.barline),
+                automatic: rules::reset(&self.score).is_none(),
+            }
+        });
         BarMarks {
+            staff_bracket,
             style,
             ending: ending_over(&endings, span).map(|nth| endings[nth].numbers.to_vec()),
             instrument: top.and_then(|part| playing(&self.score, part, span.start)),

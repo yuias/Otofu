@@ -12,16 +12,16 @@ use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, BarStyle, Barline, Beats, Chord, Clef, Command, Duration,
-    Event, Id, Instrument, Key, Measure, NotePlacement, NoteValue, OrnamentKind, Part, Pitch,
-    RollDirection, Score, Staff, Step, TimeSignature, TimeSymbol, Voice,
+    Event, GroupSymbol, Id, Instrument, Key, Measure, NotePlacement, NoteValue, OrnamentKind, Part,
+    Pitch, RollDirection, Score, Staff, Step, TimeSignature, TimeSymbol, Voice,
 };
 use otofu_session::{
     BarAt, BarChange, BarEdit, BarMarks, BarRange, BarRefusal, BreakKind, BreakSign, CaretLine,
     Changed, ChordMark, Entry, GraceRefusal, Graced, GripEnd, Held, HeldBars, KeyedEntry, Leave,
     LengthKey, LengthRefusal, LengthStep, LineGrip, LineKind, LineMove, LineStop, MarkChange,
     Marked, NewDocument, PartEdit, PartRefusal, PartRow, PartView, PartsDone, PlaceMarks, Pressed,
-    Reading, RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffText, SwitchRow, TempoText,
-    TextKind, TypeLine, TypePlace, TypeRefusal, Typed, View,
+    Reading, RehearsalStyle, RepeatSign, RhythmRefusal, Session, StaffBracket, StaffText,
+    SwitchRow, TempoText, TextKind, TypeLine, TypePlace, TypeRefusal, Typed, View,
 };
 
 fn font() -> Option<SmuflFont> {
@@ -906,6 +906,12 @@ fn a_bar_change_crosses() {
             BarChange::Slashes(BarStyle::Rhythm),
             r#"{"Slashes":"Rhythm"}"#,
         ),
+        (
+            BarChange::StaffBracket(GroupSymbol::Brace),
+            r#"{"StaffBracket":"Brace"}"#,
+        ),
+        (BarChange::BarlinesThrough, r#""BarlinesThrough""#),
+        (BarChange::AutoBrackets, r#""AutoBrackets""#),
     ] {
         assert_eq!(serde_json::to_string(&change).expect("writable"), written);
         assert_eq!(
@@ -941,6 +947,11 @@ fn bar_marks_cross() {
         instrument: Some(Instrument::Flute),
         takes_instrument: true,
         style: Some(BarStyle::Rhythm),
+        staff_bracket: Some(StaffBracket {
+            symbol: Some(GroupSymbol::Bracket),
+            through: Some(true),
+            automatic: false,
+        }),
     };
     let json = serde_json::to_string(&marks).expect("writable");
     assert_eq!(
@@ -955,7 +966,8 @@ fn bar_marks_cross() {
             r#""system_break":true,"page_break":false,"#,
             r#""takes_break":true,"clears_breaks":true,"#,
             r#""takes_previous":true,"takes_next":false,"one_system":true,"#,
-            r#""instrument":"Flute","takes_instrument":true,"style":"Rhythm"}"#
+            r#""instrument":"Flute","takes_instrument":true,"style":"Rhythm","#,
+            r#""staff_bracket":{"symbol":"Bracket","through":true,"automatic":false}}"#
         )
     );
     assert_eq!(
@@ -986,6 +998,7 @@ fn bar_marks_cross() {
         instrument: None,
         takes_instrument: false,
         style: None,
+        staff_bracket: None,
     };
     assert_eq!(
         serde_json::to_string(&plain).expect("writable"),
@@ -998,7 +1011,7 @@ fn bar_marks_cross() {
             r#""system_break":false,"page_break":false,"#,
             r#""takes_break":false,"clears_breaks":false,"#,
             r#""takes_previous":false,"takes_next":false,"one_system":false,"#,
-            r#""instrument":null,"takes_instrument":false,"style":null}"#
+            r#""instrument":null,"takes_instrument":false,"style":null,"staff_bracket":null}"#
         )
     );
 }

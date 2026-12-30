@@ -167,13 +167,7 @@ pub fn follows(score: &Score) -> Followed {
             .map(|(instrument, _)| instrument)
             .collect()
     });
-    let brackets = same(&score.groups, &brackets(score)).then(|| {
-        score
-            .groups
-            .iter()
-            .map(|group| (over(score, group), group.id))
-            .collect()
-    });
+    let brackets = same(&score.groups, &brackets(score)).then(|| held(score));
     Followed {
         brackets,
         own_names,
@@ -231,16 +225,28 @@ pub fn dressed(score: &mut Score, followed: &Followed, language: NameLanguage) {
     if let Some(had) = &followed.brackets {
         let mut made = brackets(score);
         if !same(&score.groups, &made) {
-            for group in &mut made {
-                let parts = over(score, group);
-                if let Some(&(_, id)) = had.iter().find(|(held, _)| *held == parts) {
-                    group.id = id;
-                }
-            }
+            keep_ids(score, &mut made, had);
             score.groups = made;
         }
     }
     score.assign_ids();
+}
+
+/// The groups of `score` as the rule makes them, without its names but with its
+/// groups of one part, which label the players of a staff and are no bracket.
+/// `None` where that changes nothing.
+pub(crate) fn reset(score: &Score) -> Option<Vec<PartGroup>> {
+    let mut made = brackets(score);
+    // Before the groups of one part come in, which keep their own ids.
+    keep_ids(score, &mut made, &held(score));
+    made.extend(
+        score
+            .groups
+            .iter()
+            .filter(|group| group.len() == 1)
+            .cloned(),
+    );
+    (!same(&score.groups, &made)).then_some(made)
 }
 
 fn instruments(score: &Score) -> Vec<Option<Instrument>> {
@@ -324,6 +330,25 @@ fn over(score: &Score, group: &PartGroup) -> Vec<Id> {
         .iter()
         .map(|part| part.id)
         .collect()
+}
+
+/// The id of each group, with the ids of the parts it is over.
+fn held(score: &Score) -> Vec<(Vec<Id>, Id)> {
+    score
+        .groups
+        .iter()
+        .map(|group| (over(score, group), group.id))
+        .collect()
+}
+
+/// Gives each of `made` the id `had` has for a group over the same parts.
+fn keep_ids(score: &Score, made: &mut [PartGroup], had: &[(Vec<Id>, Id)]) {
+    for group in made {
+        let parts = over(score, group);
+        if let Some(&(_, id)) = had.iter().find(|(held, _)| *held == parts) {
+            group.id = id;
+        }
+    }
 }
 
 /// Whether two lists hold the same groups, their ids and sequence aside.
