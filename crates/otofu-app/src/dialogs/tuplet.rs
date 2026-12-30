@@ -19,8 +19,12 @@ use crate::{
 pub struct Wanted {
     /// The selection when the dialog opened.
     pub ids: Vec<Id>,
-    /// The entry mode in force then, which says how room is made.
+    /// The entry mode in force then, which says how room is made for a new
+    /// tuplet.
     pub entering: Option<EntryMode>,
+    /// The ratio of the tuplet the selection was in, which OK changes; `None`
+    /// where OK makes one.
+    pub had: Option<TupletRatio>,
     actual: String,
     normal: String,
     focused: bool,
@@ -35,13 +39,15 @@ pub enum Outcome {
 }
 
 impl Wanted {
-    /// Starting from a triplet.
-    pub fn new(ids: Vec<Id>, entering: Option<EntryMode>) -> Self {
+    /// Starting from the ratio `had`, or from a triplet.
+    pub fn new(ids: Vec<Id>, entering: Option<EntryMode>, had: Option<TupletRatio>) -> Self {
+        let first = had.unwrap_or(TupletRatio::new(3, 2));
         Self {
             ids,
             entering,
-            actual: "3".to_owned(),
-            normal: "2".to_owned(),
+            had,
+            actual: first.actual.to_string(),
+            normal: first.normal.to_string(),
             focused: false,
             composing: false,
         }

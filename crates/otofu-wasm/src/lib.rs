@@ -928,6 +928,30 @@ impl Otofu {
         )
     }
 
+    /// The ratio of the one tuplet that holds all of a selection, as
+    /// `{"actual": …, "normal": …}`; nothing where [`Otofu::change_tuplet`] has
+    /// no tuplet to change.
+    #[wasm_bindgen(js_name = tupletRatio)]
+    pub fn tuplet_ratio(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .tuplet_ratio(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What giving that tuplet another ratio takes, as one batch for `apply`.
+    /// Answers as [`Otofu::make_tuplet`] does.
+    #[wasm_bindgen(js_name = changeTuplet)]
+    pub fn change_tuplet(&self, ids: &str, actual: u16, normal: u16) -> Result<String, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        written(
+            self.session
+                .change_tuplet(&ids, TupletRatio::new(actual, normal)),
+        )
+    }
+
     /// What taking off the tuplets that hold a selection takes, as one batch
     /// for `apply`. Answers as [`Otofu::dot_toggle`] does.
     #[wasm_bindgen(js_name = takeTuplet)]

@@ -336,6 +336,9 @@ export type Marked = {
   curves: Articulation[];
 };
 
+/// What `Otofu.tupletRatio` answers: `actual` notes in the space of `normal`.
+export type TupletNumbers = { actual: number; normal: number };
+
 /// What `Otofu.gracing` answers. Nothing is applied: `Ok` is for `apply`, and
 /// its `entered` names the new note alone.
 export type Gracing = { Ok: Entry } | { Err: 'NoNote' | 'NoPlace' };

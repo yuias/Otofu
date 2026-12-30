@@ -847,8 +847,17 @@ The context menu's Tuplet…, or Alt+9 (Option+9 on macOS), makes one of another
 ratio. It asks for the number of
 notes and how many of the same value they take the space of, 3 and 2 to start
 with, each from 2 to 16: 5 in the space of 4, for instance. The rest is as for
-`9`, and two equal numbers change nothing. It is offered where Triplet is, and
-Alt with the numpad's 9 does not open it.
+`9`, and two equal numbers change nothing. Alt with the numpad's 9 does not open
+it.
+
+With notes or rests of one tuplet selected, Tuplet… shows that tuplet's numbers
+and gives it the ones typed, in one undo step. The tuplet takes no note from
+after it and puts none of its own out: its notes keep their values, the rests
+before the last note and any rest that carries something, such as a fermata,
+stay, and rests fill the places left. A longer tuplet takes its room from the
+rests after it in the measure, a shorter one moves the later music earlier, and
+a bar in free time grows or shrinks instead. A change whose tuplet cannot hold
+what stays, or for which the measure has no room, is refused.
 
 `9` on a tuplet, or Remove Tuplet, takes off every tuplet the selection is in.
 Each note keeps its written value, the rests after the last note of the tuplet

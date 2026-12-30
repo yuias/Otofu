@@ -1541,13 +1541,13 @@ impl Editor {
         }
     }
 
-    /// Applies a tuplet made or taken off and moves entry on past it. Whether
-    /// the page shown has to be drawn again.
+    /// Applies a tuplet made, changed or taken off and moves entry on past it.
+    /// Whether the page shown has to be drawn again.
     fn retupled(&mut self, edit: Result<Vec<Command>, RhythmRefusal>) -> bool {
         let Some(changed) = self.apply_rhythm(edit) else {
             return false;
         };
-        // Taking a tuplet off can take away rests that were held.
+        // Taking a tuplet off or changing it can take away rests that were held.
         let score = self.doc.session().score();
         self.picks
             .retain(|pick| score.locate(pick.source.id).is_some());
@@ -1567,19 +1567,30 @@ impl Editor {
         redraw
     }
 
-    /// What the Tuplet dialog is to act on, the selection and the entry mode in
-    /// force; `None` where the menu does not offer it.
-    pub fn tuplet_asked(&self) -> Option<(Vec<Id>, Option<EntryMode>)> {
+    /// What the Tuplet dialog is to act on: the selection, the entry mode in
+    /// force and, where all of it is in one tuplet, that tuplet's ratio; `None`
+    /// where the menu does not offer it.
+    pub fn tuplet_asked(&self) -> Option<(Vec<Id>, Option<EntryMode>, Option<TupletRatio>)> {
         let held = self.held();
-        let offered = (!held.chords.is_empty() || !held.rests.is_empty())
-            && self.bars().is_none()
-            && !self.marked().tuplet;
-        offered.then(|| (self.ids(), self.entering.then_some(self.mode)))
+        if held.chords.is_empty() && held.rests.is_empty() || self.bars().is_some() {
+            return None;
+        }
+        let ids = self.ids();
+        let had = self.doc.session().tuplet_ratio(&ids);
+        // Held in tuplets whose ratio cannot be changed, there is nothing to ask.
+        let offered = had.is_some() || !self.marked().tuplet;
+        offered.then(|| (ids, self.entering.then_some(self.mode), had))
     }
 
     /// Makes the tuplet the Tuplet dialog asks for, of what it was opened on.
     pub fn make_tuplet(&mut self, ids: &[Id], ratio: TupletRatio, entering: Option<EntryMode>) {
         let edit = self.doc.session().make_tuplet(ids, ratio, entering);
+        self.redraw |= self.retupled(edit);
+    }
+
+    /// Gives the tuplet the Tuplet dialog was opened on its new ratio.
+    pub fn change_tuplet(&mut self, ids: &[Id], ratio: TupletRatio) {
+        let edit = self.doc.session().change_tuplet(ids, ratio);
         self.redraw |= self.retupled(edit);
     }
 

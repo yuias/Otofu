@@ -93,7 +93,8 @@ pub enum Action {
     EnterRest,
     /// Makes a triplet of what is selected, or takes its tuplet off.
     Tuplet,
-    /// Asks for the ratio of a new tuplet: the page menu's Tuplet….
+    /// Asks for the ratio of a new tuplet, or of the one selected: the page
+    /// menu's Tuplet….
     TupletOther,
     Select,
     Enter,

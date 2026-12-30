@@ -1784,12 +1784,32 @@ fn tuplet_dialog_starts_at_three_in_two() {
         assert!(!harness.state().dialog_open());
         assert_eq!(score_json(&harness), before);
     }
+}
 
-    // In a tuplet the ratio stands until it is taken off.
-    open(&mut harness, Action::Tuplet);
-    assert!(!offers_tuplet(&harness));
+#[test]
+fn tuplet_dialog_changes_the_ratio() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    strike_eighth(&mut harness);
     open(&mut harness, Action::TupletOther);
-    assert!(!harness.state().dialog_open());
+    type_into(&mut harness, tr(Msg::TupletActual), "5");
+    type_into(&mut harness, tr(Msg::TupletNormal), "4");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(ratios(&harness), [(5, 4); 5]);
+    let five = score_json(&harness);
+
+    assert!(offers_tuplet(&harness));
+    open(&mut harness, Action::TupletOther);
+    assert_eq!(numbers_shown(&harness), ("5".to_owned(), "4".to_owned()));
+    type_into(&mut harness, tr(Msg::TupletActual), "3");
+    type_into(&mut harness, tr(Msg::TupletNormal), "2");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(ratios(&harness), [(3, 2); 3]);
+
+    harness.state_mut().editor.perform(Action::Undo);
+    assert_eq!(score_json(&harness), five);
 }
 
 #[test]

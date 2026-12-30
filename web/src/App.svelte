@@ -117,6 +117,7 @@
     type LineStop,
     type MarkChange,
     type Marked,
+    type TupletNumbers,
     type Articulation,
     type PlaceMarks,
     type RehearsalStyle,
@@ -590,9 +591,14 @@
   /// What `KeyDialog` was opened on: the held range, and the signs of its key.
   let keyAsked: { range: string; signs: string } | null = $state(null);
   let tupletOpen = $state(false);
-  /// What `TupletDialog` was opened on: the selection, and the entry mode in
-  /// force, which says how room is made.
-  let tupletAsked: { ids: string; entering: EntryMode | undefined } | null = $state(null);
+  /// What `TupletDialog` was opened on: the selection, the entry mode in force,
+  /// which says how room is made, and the ratio of the tuplet the selection was
+  /// in, which OK changes, or null where OK makes one.
+  let tupletAsked: {
+    ids: string;
+    entering: EntryMode | undefined;
+    had: TupletNumbers | null;
+  } | null = $state(null);
   let textOpen = $state(false);
   /// What `TextDialog` was opened on: the selection, and the words held there.
   let textAsked: { sources: string; held: StaffText } | null = $state(null);
@@ -746,8 +752,14 @@
   );
   // Dots go on rests where no chord is held.
   const canDot = $derived(chords.length > 0 || holding.rests.length > 0);
-  // A tuplet keeps its ratio until it is taken off.
-  const canTupletOther = $derived(canDot && !heldBars && !marked.tuplet);
+  /// The ratio of the one tuplet that holds all of the selection; null where
+  /// there is none to change. Reads `ids` like `holding`, for the same reason.
+  const tupletHeld: TupletNumbers | null = $derived.by(() => {
+    const answer = engine?.tupletRatio(JSON.stringify(ids));
+    return answer ? JSON.parse(answer) : null;
+  });
+  // Held in tuplets whose ratio cannot be changed, there is nothing to ask.
+  const canTupletOther = $derived(canDot && !heldBars && (!marked.tuplet || tupletHeld !== null));
   /// The head the context menu's Notehead submenu marks as current: the first
   /// selected note's, since `setHead` sets every selected note to the one
   /// chosen regardless of what each started as.
@@ -3749,7 +3761,7 @@
 
   /// Opens the Tuplet dialog on what is selected.
   function openTuplet() {
-    tupletAsked = { ids: pickedIds, entering: entering ? entryMode : undefined };
+    tupletAsked = { ids: pickedIds, entering: entering ? entryMode : undefined, had: tupletHeld };
     tupletOpen = true;
   }
 
@@ -3757,14 +3769,18 @@
   function applyTuplet(actual: number, normal: number) {
     // A file that finished loading behind the dialog holds other notes, or none.
     if (!engine || tupletAsked?.ids !== pickedIds) return;
-    retupled(engine.makeTuplet(tupletAsked.ids, actual, normal, tupletAsked.entering));
+    retupled(
+      tupletAsked.had
+        ? engine.changeTuplet(tupletAsked.ids, actual, normal)
+        : engine.makeTuplet(tupletAsked.ids, actual, normal, tupletAsked.entering),
+    );
   }
 
-  /// Applies a tuplet made or taken off and moves entry on past it.
+  /// Applies a tuplet made, changed or taken off and moves entry on past it.
   function retupled(answer: string) {
     const applied = rhythmDone(answer);
     if (!engine || !applied) return;
-    // Taking a tuplet off can take away rests that were held.
+    // Taking a tuplet off or changing it can take away rests that were held.
     const gone = new Set(applied.flatMap((c) => ('RemoveEvent' in c ? [c.RemoveEvent.id] : [])));
     picks = picks.filter((pick) => !gone.has(pick.id));
     if (!entering) {
@@ -4748,7 +4764,7 @@
   />
   <EndingDialog bind:open={endingOpen} held={endingAsked?.numbers ?? null} onapply={applyEnding} />
   <KeyDialog bind:open={keyOpen} signs={keyAsked?.signs ?? ''} onapply={applyKey} />
-  <TupletDialog bind:open={tupletOpen} onapply={applyTuplet} />
+  <TupletDialog bind:open={tupletOpen} first={tupletAsked?.had ?? null} onapply={applyTuplet} />
   <TextDialog bind:open={textOpen} held={textAsked?.held ?? null} onapply={applyText} />
   <TempoDialog bind:open={tempoOpen} held={tempoAsked?.held ?? null} onapply={applyTempo} />
   {#if recovering}

@@ -860,8 +860,8 @@ impl App {
                 }
             }
             Effect::Tuplet => {
-                if let Some((ids, entering)) = self.editor.tuplet_asked() {
-                    self.form = Some(Form::Tuplet(tuplet::Wanted::new(ids, entering)));
+                if let Some((ids, entering, had)) = self.editor.tuplet_asked() {
+                    self.form = Some(Form::Tuplet(tuplet::Wanted::new(ids, entering, had)));
                     ctx.request_repaint();
                 }
             }
@@ -1220,7 +1220,11 @@ impl eframe::App for App {
                 None => false,
                 Some(tuplet::Outcome::Cancel) => true,
                 Some(tuplet::Outcome::Apply(ratio)) => {
-                    self.editor.make_tuplet(&wanted.ids, ratio, wanted.entering);
+                    if wanted.had.is_some() {
+                        self.editor.change_tuplet(&wanted.ids, ratio);
+                    } else {
+                        self.editor.make_tuplet(&wanted.ids, ratio, wanted.entering);
+                    }
                     if self.editor.take_redraw() {
                         self.page.invalidate();
                     }

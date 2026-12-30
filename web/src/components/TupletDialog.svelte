@@ -1,14 +1,18 @@
 <script lang="ts">
   import { Dialog } from 'bits-ui';
   import { m } from '../paraglide/messages.js';
+  import type { TupletNumbers } from '../lib/commands';
   import { focusPage } from '../lib/focus';
   import Keys from './Keys.svelte';
 
   let {
     open = $bindable(false),
+    first,
     onapply,
   }: {
     open?: boolean;
+    /// The ratio of the tuplet the dialog is opened on; null for a new one.
+    first: TupletNumbers | null;
     onapply: (actual: number, normal: number) => void;
   } = $props();
 
@@ -16,12 +20,12 @@
   let actual: number | null = $state(3);
   let normal: number | null = $state(2);
 
-  // A triplet again every time the dialog opens, so an edit cancelled once
-  // never lingers into the next opening.
+  // Read again every time the dialog opens, so an edit cancelled once never
+  // lingers into the next opening.
   $effect(() => {
     if (!open) return;
-    actual = 3;
-    normal = 2;
+    actual = first?.actual ?? 3;
+    normal = first?.normal ?? 2;
   });
 
   // Alt+9, which opens this, repeats while it is held, and what it types on a
@@ -50,7 +54,7 @@
         <div class="fields">
           <label class="field">
             <span class="label">{m.tuplet_actual()}</span>
-            <!-- Selected, so that a number typed on opening replaces the 3. -->
+            <!-- Selected, so that a number typed on opening replaces the one there. -->
             <input
               type="number"
               min="2"
