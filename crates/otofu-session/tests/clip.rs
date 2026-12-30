@@ -1757,3 +1757,74 @@ fn paste_does_not_move_notes_between_drums_and_pitches() {
         assert_eq!(lint(session.score()), Vec::new());
     }
 }
+
+/// A flute over a drum set, two bars each, and `empty` for drum bars of rests.
+fn flute_and_drums(empty: bool) -> Score {
+    let mut drums = numbered(2);
+    drums[0].attributes.clef = Some(Clef::PERCUSSION);
+    for measure in &mut drums {
+        for event in &mut measure.voices[0].events {
+            match event {
+                _ if empty => *event = Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))),
+                Event::Chord(chord) => {
+                    chord.notes[0].placement = NotePlacement::Unpitched {
+                        display: Some((Step::C, 5)),
+                        sound: Some(38),
+                    };
+                }
+                Event::Rest(_) => {}
+            }
+        }
+    }
+    score_of(vec![numbered(2), drums])
+}
+
+#[test]
+fn paste_does_not_turn_a_part_into_drums_or_out_of_them() {
+    assets_or_skip!();
+    let session = opened(flute_and_drums(false));
+    let copied = |part| {
+        session
+            .copy_bars(&range(part, 0, 0))
+            .expect("bars are drawn")
+    };
+    for (from, to) in [(0, 1), (1, 0)] {
+        let done = session.paste_bars(&range(to, 0, 0), &copied(from));
+        assert_eq!(done.err(), Some(BarRefusal::Drums), "{from} onto {to}");
+    }
+
+    // Each onto its own kind.
+    for part in [0, 1] {
+        let mut session = opened(flute_and_drums(false));
+        let before = shape(bar(session.score(), part, 0));
+        pasted(&mut session, &range(part, 1, 1), &copied(part));
+        assert_eq!(shape(bar(session.score(), part, 1)), before);
+    }
+}
+
+#[test]
+fn paste_of_empty_pitched_bars_leaves_drum_bars_drums() {
+    assets_or_skip!();
+    // A clef of the copy, at a barline or inside a bar, would otherwise end
+    // the drums.
+    let mut rests = clefs_in(2, &[(1, Clef::BASS)]);
+    let half = || Event::Rest(Rest::new(Duration::new(NoteValue::Half)));
+    for measure in &mut rests {
+        measure.voices[0].events = vec![half(), half()];
+    }
+    rests[0].voices[0].events[1]
+        .clef_change_mut()
+        .replace(Clef::ALTO);
+    let text = copy_of(rests, 0, 1);
+    let mut session = opened(flute_and_drums(true));
+    let before = session.score().clone();
+
+    pasted(&mut session, &range(1, 0, 0), &text);
+
+    let staff = &session.score().parts[1].staves[0];
+    assert_eq!(staff.drum_bars(), [true, true]);
+    assert!(!staff.turns_drums());
+    assert_eq!(lint(session.score()), Vec::new());
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+}

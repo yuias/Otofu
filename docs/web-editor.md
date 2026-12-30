@@ -926,6 +926,12 @@ bar it would go in (4/4 matches 2/2; free time matches only free time), or when
 the staves have different numbers of bars. A bar shorter than its metre, such
 as a pickup, stays as short where it is pasted.
 
+A drum cannot be read as a pitch, or a pitch as a drum, so a paste that would
+put a note of a drum staff on a pitched one, or the reverse, is refused too,
+also between whole parts, as from a flute to a drum set: "Measures with notes
+cannot change to or from drums". Empty bars paste either way, and the bars they
+go over stay of drums, or pitched, as they were.
+
 A third group of the page menu, menu only, sets what stands on the selected
 bars, on every staff but for the clef and the instrument:
 

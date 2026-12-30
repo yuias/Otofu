@@ -49,7 +49,7 @@ pub enum BarRefusal {
     /// The bar has notes, so it cannot be made shorter.
     HasNotes,
     /// Notes would come from a bar of drums to one that is not, or the
-    /// reverse, on a staff that changes between them.
+    /// reverse.
     Drums,
     /// The bars from the one with this number do not fit on one system.
     NoRoom { number: u32 },
