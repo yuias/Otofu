@@ -1,4 +1,4 @@
-//! Making a tuplet and taking it off.
+//! Making a tuplet, taking it off and changing its ratio.
 
 use otofu_document::Document;
 use otofu_engrave::EngraveOptions;
@@ -1863,4 +1863,151 @@ fn a_short_bar_does_not_grow() {
     let session = opened(score);
     let short = session.score().parts[0].staves[0].measures[0].voices[1].events[0].id();
     assert!(session.dot_toggle(&[short], 1).is_ok());
+}
+
+const QUINTUPLET: TupletRatio = TupletRatio::new(5, 4);
+
+#[test]
+fn change_to_more_places_fills_them_with_rests() {
+    let _font = font_or_skip!();
+    use NoteValue::{Eighth, Half, Quarter};
+    let cases = [
+        (
+            [Step::C, Step::D, Step::E]
+                .map(|step| note(step, Eighth))
+                .to_vec(),
+            "[C8/5:4 D8/5:4 E8/5:4 r8/5:4 r8/5:4] r2",
+        ),
+        (
+            vec![note(Step::C, Quarter), note(Step::D, Eighth)],
+            "[C4/5:4 D8/5:4 r8/5:4 r8/5:4] r2",
+        ),
+    ];
+    for (members, want) in cases {
+        let mut session = opened(scored(vec![joined(vec![
+            tupled(TRIPLET, members),
+            vec![rest(Quarter), rest(Half)],
+        ])]));
+        let held = ids(&session, 0, &[0]);
+
+        let change = session.change_tuplet(&held, QUINTUPLET);
+        kept(&mut session, spans(&[beats(1, 2)]), change);
+
+        assert_eq!(shown(&session, 0), want);
+    }
+}
+
+#[test]
+fn change_to_fewer_places_moves_what_follows_earlier() {
+    let _font = font_or_skip!();
+    use NoteValue::{Eighth, Quarter};
+    let mut session = opened(scored(vec![joined(vec![
+        tupled(
+            QUINTUPLET,
+            vec![
+                note(Step::C, Eighth),
+                note(Step::D, Eighth),
+                rest(Eighth),
+                rest(Eighth),
+                rest(Eighth),
+            ],
+        ),
+        vec![note(Step::E, Quarter), rest(Quarter)],
+    ])]));
+    let held = ids(&session, 0, &[1]);
+
+    let change = session.change_tuplet(&held, TRIPLET);
+    kept(&mut session, spans(&[beats(1, 4)]), change);
+
+    assert_eq!(shown(&session, 0), "[C8/3:2 D8/3:2 r8/3:2] E4 r2");
+}
+
+#[test]
+fn change_without_room_is_refused() {
+    let _font = font_or_skip!();
+    use NoteValue::{Eighth, Half, Quarter};
+    let notes = |steps: &[Step]| steps.iter().map(|&step| note(step, Eighth)).collect();
+    let mut held_rest = rest(Eighth);
+    *held_rest.fermata_mut() = Some(Fermata {
+        shape: FermataShape::Normal,
+        placement: None,
+    });
+    let session = opened(scored(vec![
+        joined(vec![
+            tupled(
+                QUINTUPLET,
+                joined(vec![
+                    notes(&[Step::C, Step::D, Step::E, Step::F]),
+                    vec![rest(Eighth)],
+                ]),
+            ),
+            vec![rest(Half)],
+        ]),
+        joined(vec![
+            tupled(
+                QUINTUPLET,
+                joined(vec![
+                    notes(&[Step::C, Step::D, Step::E]),
+                    vec![rest(Eighth), held_rest],
+                ]),
+            ),
+            vec![rest(Half)],
+        ]),
+        joined(vec![
+            tupled(TRIPLET, notes(&[Step::C, Step::D, Step::E])),
+            [Step::F, Step::G, Step::A]
+                .map(|step| note(step, Quarter))
+                .to_vec(),
+        ]),
+    ]));
+
+    let refused = [
+        ("notes", 0, TRIPLET, RhythmRefusal::NoRoomInTuplet),
+        ("a fermata", 1, TRIPLET, RhythmRefusal::NoRoomInTuplet),
+        ("a full bar", 2, QUINTUPLET, RhythmRefusal::NoRoom),
+        ("17", 2, TupletRatio::new(17, 2), RhythmRefusal::NotATuplet),
+    ];
+    for (case, measure, ratio, why) in refused {
+        let held = ids(&session, measure, &[0]);
+        assert_eq!(session.change_tuplet(&held, ratio), Err(why), "{case}");
+    }
+    let held = ids(&session, 2, &[0]);
+    assert_eq!(session.change_tuplet(&held, TRIPLET), Ok(Vec::new()));
+}
+
+#[test]
+fn ratio_is_that_of_the_one_tuplet_held() {
+    let _font = font_or_skip!();
+    use NoteValue::{Eighth, Half, Quarter};
+    let paired = Duration::new(Half).with_tuplet(TREMOLO_PAIR_RATIO);
+    let mut first = Chord::single(Pitch::new(Step::C, 0, 4), paired);
+    first.tremolo = Some(Tremolo::alternating(3));
+    let triplet = || {
+        tupled(
+            TRIPLET,
+            [Step::C, Step::D, Step::E]
+                .map(|s| note(s, Eighth))
+                .to_vec(),
+        )
+    };
+    let session = opened(scored(vec![
+        joined(vec![
+            triplet(),
+            triplet(),
+            vec![note(Step::F, Quarter), rest(Quarter)],
+        ]),
+        vec![Event::Chord(first), written(Step::E, paired), rest(Half)],
+    ]));
+
+    let cases: [(&str, usize, &[usize], _); 5] = [
+        ("one member", 0, &[1], Some(TRIPLET)),
+        ("all members", 0, &[2, 0, 1], Some(TRIPLET)),
+        ("two tuplets", 0, &[0, 3], None),
+        ("a note outside", 0, &[0, 6], None),
+        ("a tremolo", 1, &[0], None),
+    ];
+    for (case, measure, held, ratio) in cases {
+        let held = ids(&session, measure, held);
+        assert_eq!(session.tuplet_ratio(&held), ratio, "{case}");
+    }
 }

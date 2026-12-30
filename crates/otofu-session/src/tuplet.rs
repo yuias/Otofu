@@ -1,7 +1,8 @@
-//! Tuplets: making one, taking one off, and the rhythm inside one. A block is
-//! a run of members that is one tuplet. Its span never changes, so what is
-//! changed inside it is accounted for in inside time, the written time of its
-//! members, which the ratio does not enter into.
+//! Tuplets: making one, taking one off, changing its ratio, and the rhythm
+//! inside one. A block is a run of members that is one tuplet. Only a new
+//! ratio changes its span, so what is changed inside it is accounted for in
+//! inside time, the written time of its members, which the ratio does not
+//! enter into.
 
 use super::insert::{self, parts_blocks};
 use super::{
@@ -284,6 +285,168 @@ impl Session {
         commands.extend(inserts);
         commands.extend(removes);
         self.rebeam(&mut commands, &[(into, free)]);
+        Ok(self.mended(commands))
+    }
+
+    /// The ratio of the one tuplet that holds every chord and rest of `ids`,
+    /// which [`Session::change_tuplet`] can change. `None` where nothing is
+    /// held, for a tuplet a file left open, and for a ratio with a number
+    /// outside 2 to 16.
+    pub fn tuplet_ratio(&self, ids: &[Id]) -> Option<TupletRatio> {
+        self.held_tuplet(ids).map(|(_, _, ratio)| ratio)
+    }
+
+    /// [`Session::tuplet_ratio`], with where one member stands and the indices
+    /// of the tuplet in its voice.
+    fn held_tuplet(&self, ids: &[Id]) -> Option<(EventAt, Range<usize>, TupletRatio)> {
+        let places = self.held_places(ids);
+        let &at = places.first()?;
+        if !places.iter().all(|&place| self.in_tuplet(place)) {
+            return None;
+        }
+        let voice =
+            &self.score.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice];
+        let range = block(voice, at.event);
+        let together = places.iter().all(|&place| {
+            EventAt {
+                event: at.event,
+                ..place
+            } == at
+                && range.contains(&place.event)
+        });
+        let members = &voice.events[range.clone()];
+        let ratio = members[0].duration().tuplet()?;
+        let numbers = 2..=16;
+        (together
+            && flags(&members[0]).0
+            && flags(&members[members.len() - 1]).1
+            && members
+                .iter()
+                .all(|member| member.duration().tuplet().is_some())
+            && numbers.contains(&ratio.actual)
+            && numbers.contains(&ratio.normal))
+        .then_some((at, range, ratio))
+    }
+
+    /// What giving the tuplet that holds `ids` another `ratio` takes, as one
+    /// batch. The written value one place stands for stays, and so do the
+    /// members up to the last note and the rests that say something. The plain
+    /// rests after those stay while they fit, and rests fill what is left. The
+    /// bar makes up the change of length as for a longer or shorter value.
+    ///
+    /// [`RhythmRefusal::NotATuplet`] where [`Session::tuplet_ratio`] has no
+    /// answer or a number of `ratio` is outside 2 to 16,
+    /// [`RhythmRefusal::NoRoomInTuplet`] where what stays does not fit or the
+    /// tuplet's places are of no written value, and [`RhythmRefusal::NoRoom`]
+    /// where the bar cannot take a longer tuplet. An empty batch where no
+    /// chord or rest is held, the two numbers are equal or the ratio is the
+    /// present one.
+    pub fn change_tuplet(
+        &self,
+        ids: &[Id],
+        ratio: TupletRatio,
+    ) -> Result<Vec<Command>, RhythmRefusal> {
+        let numbers = 2..=16;
+        if !numbers.contains(&ratio.actual) || !numbers.contains(&ratio.normal) {
+            return Err(RhythmRefusal::NotATuplet);
+        }
+        if self.held_places(ids).is_empty() || ratio.actual == ratio.normal {
+            return Ok(Vec::new());
+        }
+        let (at, range, had) = self.held_tuplet(ids).ok_or(RhythmRefusal::NotATuplet)?;
+        if ratio == had {
+            return Ok(Vec::new());
+        }
+        let measure = &self.score.parts[at.part].staves[at.staff].measures[at.measure];
+        let voice = &measure.voices[at.voice];
+        let members = &voice.events[range.clone()];
+        let time = self
+            .in_force(at.part, at.staff, at.measure)
+            .ok_or(RhythmRefusal::NotATuplet)?
+            .time;
+        let inside = |event: &Event| inside_length(event.duration(), &time);
+        let unit =
+            members.iter().map(inside).sum::<Beats>() / Beats::from_integer(had.actual.into());
+        let unit = NoteValue::ALL
+            .into_iter()
+            .find(|value| value.whole_notes() == unit)
+            .ok_or(RhythmRefusal::NoRoomInTuplet)?;
+        let places = |count: u16| unit.whole_notes() * Beats::from_integer(count.into());
+
+        // A tuplet of rests alone keeps its first, as `take_tuplet` does.
+        let notes = members
+            .iter()
+            .rposition(|event| matches!(event, Event::Chord(_)))
+            .map_or(1, |last| last + 1);
+        let none = HashSet::new();
+        let silent = self.silence(&none);
+        let plain = |index: usize| index >= notes && silent(&members[index]);
+        let needed: Beats = (0..members.len())
+            .filter(|&index| !plain(index))
+            .map(|index| inside(&members[index]))
+            .sum();
+        let mut spare = places(ratio.actual) - needed;
+        if spare < Beats::default() {
+            return Err(RhythmRefusal::NoRoomInTuplet);
+        }
+
+        let mut commands = Vec::new();
+        let mut stands = Vec::new();
+        let mut full = false;
+        for (index, event) in members.iter().enumerate() {
+            if plain(index) {
+                full |= inside(event) > spare;
+                if full {
+                    continue;
+                }
+                spare -= inside(event);
+            }
+            commands.push(Command::SetDuration {
+                event: event.id(),
+                duration: event.duration().with_tuplet(ratio),
+            });
+            stands.push(Laid::Kept(event.id()));
+        }
+        let missing = spare / unit.whole_notes();
+        let rests = if missing.is_integer() {
+            let rest = Rest::new(Duration::new(unit).with_tuplet(ratio));
+            vec![rest; missing.to_integer() as usize]
+        } else {
+            inside_rests(ratio, places(ratio.actual) - spare, spare)
+                .ok_or(RhythmRefusal::NoRoomInTuplet)?
+        };
+        stands.extend(rests.into_iter().map(Laid::New));
+        commands.extend(reflag(members, &mut stands));
+
+        let had_span: Beats = members.iter().map(|event| event.whole_notes(&time)).sum();
+        let span = unit.whole_notes() * Beats::from_integer(ratio.normal.into());
+        let stretch = |event: &Event| Stretch {
+            had: event.whole_notes(&time),
+            now: None,
+            absorbable: silent(event) && !is_tuplet_member(event),
+            stands: vec![Laid::Kept(event.id())],
+        };
+        let mut stretches: Vec<Stretch> = voice.events[..range.start].iter().map(stretch).collect();
+        stretches.push(Stretch {
+            had: had_span,
+            now: (had_span != span).then_some(span),
+            absorbable: false,
+            stands,
+        });
+        stretches.extend(voice.events[range.end..].iter().map(stretch));
+
+        let into = VoiceRef {
+            measure: measure.id,
+            number: voice.number,
+        };
+        let laid = bar_walk(stretches, &time, self.bar_end(at.measure))?;
+        let (removes, inserts) = relaid(into, &voice.events, laid);
+        commands.extend(inserts);
+        commands.extend(removes);
+        self.rebeam(
+            &mut commands,
+            &[(into, matches!(time, TimeSignature::Free))],
+        );
         Ok(self.mended(commands))
     }
 
