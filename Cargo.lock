@@ -3030,7 +3030,7 @@ dependencies = [
 
 [[package]]
 name = "otofu-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "eframe",
  "egui_kittest",
@@ -3071,7 +3071,7 @@ dependencies = [
 
 [[package]]
 name = "otofu-audio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "assert_no_alloc",
  "nod-audio-coreaudio",
@@ -3087,7 +3087,7 @@ dependencies = [
 
 [[package]]
 name = "otofu-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3107,7 +3107,7 @@ dependencies = [
 
 [[package]]
 name = "otofu-document"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "otofu-drawlist",
  "otofu-engrave",
@@ -3123,14 +3123,14 @@ dependencies = [
 
 [[package]]
 name = "otofu-drawlist"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "otofu-engrave"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "otofu-drawlist",
  "otofu-font",
@@ -3144,7 +3144,7 @@ dependencies = [
 
 [[package]]
 name = "otofu-font"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "otofu-drawlist",
  "rustc-hash 2.1.3",
@@ -3157,14 +3157,14 @@ dependencies = [
 
 [[package]]
 name = "otofu-format"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "otofu-model",
 ]
 
 [[package]]
 name = "otofu-formats"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "otofu-format",
  "otofu-midi",
@@ -3174,7 +3174,7 @@ dependencies = [
 
 [[package]]
 name = "otofu-midi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "midly",
  "otofu-document",
@@ -3188,7 +3188,7 @@ dependencies = [
 
 [[package]]
 name = "otofu-midi-input"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "nod-midi-coremidi",
  "nod-midi-io",
@@ -3198,7 +3198,7 @@ dependencies = [
 
 [[package]]
 name = "otofu-model"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "num-rational",
  "serde",
@@ -3207,7 +3207,7 @@ dependencies = [
 
 [[package]]
 name = "otofu-musicxml"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "otofu-format",
@@ -3221,7 +3221,7 @@ dependencies = [
 
 [[package]]
 name = "otofu-musx"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "otofu-document",
@@ -3234,14 +3234,14 @@ dependencies = [
 
 [[package]]
 name = "otofu-playback"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "otofu-model",
 ]
 
 [[package]]
 name = "otofu-quantise"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "otofu-model",
  "serde",
@@ -3250,7 +3250,7 @@ dependencies = [
 
 [[package]]
 name = "otofu-render-pdf"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "otofu-drawlist",
  "otofu-font",
@@ -3262,7 +3262,7 @@ dependencies = [
 
 [[package]]
 name = "otofu-render-svg"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "otofu-drawlist",
  "otofu-font",
@@ -3271,7 +3271,7 @@ dependencies = [
 
 [[package]]
 name = "otofu-session"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "otofu-document",
  "otofu-drawlist",
@@ -3286,7 +3286,7 @@ dependencies = [
 
 [[package]]
 name = "otofu-text"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "otofu-document",
  "otofu-font",
@@ -3299,7 +3299,7 @@ dependencies = [
 
 [[package]]
 name = "otofu-wasm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "js-sys",
  "otofu-document",
