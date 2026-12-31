@@ -22,8 +22,8 @@ every flag.
 | an editable document | `otofu save score.musicxml -o score.otofu` |
 
 The input is a `.otofu`, `.musicxml`, `.xml`, `.mxl`, `.mid` or `.midi` file. A
-`.musx` file needs a program built with `--features musx`; the error message
-lists what the build reads.
+`.musx` file needs the `otofu` of the packaged app, or one built with
+`--features musx`; the error message lists what the build reads.
 
 `export` writes `.musicxml` and `.mxl` only. PDF, PNG and SVG come from
 `render`. PNG and SVG output is one file a page: with more than one page the

@@ -15,7 +15,7 @@ if (-not (Test-Path $fonts)) {
     throw "$fonts is missing; run scripts/fetch-assets.sh first"
 }
 
-cargo build --release --locked -p otofu-app -p otofu-cli --manifest-path (Join-Path $root 'Cargo.toml')
+cargo build --release --locked -p otofu-app -p otofu-cli --features 'otofu-app/musx,otofu-cli/musx' --manifest-path (Join-Path $root 'Cargo.toml')
 if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 
 $version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version = "(.*)"$' |

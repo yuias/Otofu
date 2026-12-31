@@ -10,7 +10,7 @@ and desktop) built on it.
 ## Features
 
 - Engrave MusicXML and MIDI files to PDF, SVG or PNG
-- Read Finale `.musx` files (optional, read only)
+- Read Finale `.musx` files (read only)
 - Edit scores in the browser or in a desktop app for macOS and Windows, with
   the mouse, the computer keyboard or a MIDI keyboard
 - Play a score in the desktop app on macOS
@@ -63,7 +63,8 @@ Run every command from the repository root.
    target/release/otofu render score.musicxml -o score.pdf
    ```
 
-To read `.musx` files, add `--features musx` to the `cargo` commands, or
+The packaged desktop app and its command line read `.musx` files. For any other
+build to read them, add `--features musx` to the `cargo` commands, or
 `-- --features musx` to `build-wasm.sh`. To package the desktop app with its
 fonts, run `scripts/package-macos.sh` or `scripts/package-windows.ps1`.
 

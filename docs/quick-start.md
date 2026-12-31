@@ -14,7 +14,7 @@ command and key is described in [web-editor.md](web-editor.md).
 | nothing yet | **File › New…**: pick an ensemble, or **Choose instruments…** to put one together |
 | a MusicXML file, as most notation programs export | **File › Open…** |
 | a MIDI file | **File › Open…**, then choose how to read it: see [MIDI files](#midi-files) |
-| a Finale `.musx` file | **File › Open…**, only in a build with the `musx` feature. Otherwise export MusicXML from Finale |
+| a Finale `.musx` file | **File › Open…** in the packaged desktop app. If your editor does not offer `.musx` files, export MusicXML from Finale |
 
 Add, remove or reorder instruments later with **File › Instruments…**. The title
 and composer are in **File › File Info…**.

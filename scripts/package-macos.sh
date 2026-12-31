@@ -20,7 +20,7 @@ if [ ! -d "$fonts" ]; then
 fi
 
 target=aarch64-apple-darwin
-build=(--release --locked -p otofu-app -p otofu-cli --target "$target" --manifest-path "$root/Cargo.toml")
+build=(--release --locked -p otofu-app -p otofu-cli --features otofu-app/musx,otofu-cli/musx --target "$target" --manifest-path "$root/Cargo.toml")
 if [ "$(uname -s)" = Darwin ]; then
   cargo build "${build[@]}"
 else

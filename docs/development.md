@@ -22,8 +22,8 @@ A binary copied out of the repository therefore needs `OTOFU_ASSETS_DIR`, or
 ## Cargo features
 
 `otofu-cli`, `otofu-app` and `otofu-wasm` have one feature for each file format:
-`musicxml` and `midi`, on by default, and `musx`, off by default. See
-[formats.md](formats.md#cutting-a-format-off).
+`musicxml` and `midi`, on by default, and `musx`, off by default. The package
+scripts turn `musx` on. See [formats.md](formats.md#cutting-a-format-off).
 
 ```sh
 cargo build -p otofu-cli --features musx

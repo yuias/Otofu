@@ -51,7 +51,9 @@ def cargo(*args):
 
 def linked_crates(target):
     """The packages compiled into the binaries; proc macros and build scripts are not."""
-    tree = cargo("tree", "--locked", "-p", "otofu-app", "-p", "otofu-cli", "-e", "normal,no-proc-macro",
+    # The features are those the package scripts build with.
+    tree = cargo("tree", "--locked", "-p", "otofu-app", "-p", "otofu-cli",
+                 "--features", "otofu-app/musx,otofu-cli/musx", "-e", "normal,no-proc-macro",
                  "--target", target, "--prefix", "none", "-f", "{p}")
     linked = {tuple(line.split()[:2]) for line in tree.splitlines() if line.strip()}
     metadata = json.loads(cargo("metadata", "--locked", "--format-version", "1", "--filter-platform", target))
