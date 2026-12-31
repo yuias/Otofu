@@ -29,7 +29,7 @@ caches it under `project.inlang/`.
 | `pnpm run preview` | Serve the built `dist/` |
 | `pnpm run check` | Compile messages, then type-check with `svelte-check` and `tsc` |
 | `pnpm run wasm` | Build the engine bindings (`../scripts/build-wasm.sh`) |
-| `pnpm run deploy` | `wasm`, `build`, then `wrangler deploy` |
+| `pnpm run deploy` | `wasm` with the `musx` feature, `build`, then `wrangler deploy` |
 
 Deployment is described in
 [docs/development.md](../docs/development.md#deploy).

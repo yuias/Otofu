@@ -11,9 +11,9 @@ facts about the format came from.
   it by extension, and no code reads it.
 - **The `musx` feature is off by default.** `otofu-formats`, `otofu-cli`,
   `otofu-wasm` and `otofu-app` each have a `musx` feature that is not in their
-  default features. A default build, including the deployed editor, does not
-  contain the reader and does not offer `.musx` in its file pickers. The
-  packaged desktop app and its command line are built with it.
+  default features. A default build does not contain the reader and does not
+  offer `.musx` in its file pickers. The packaged desktop app, its command line
+  and the deployed editor are built with it.
 - **Only the score is read.** A `.musx` can hold linked parts as well as the
   score. They are skipped.
 - **Only Finale 25 files were checked.** Every file the reader was tried on was

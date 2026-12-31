@@ -63,8 +63,9 @@ Run every command from the repository root.
    target/release/otofu render score.musicxml -o score.pdf
    ```
 
-The packaged desktop app and its command line read `.musx` files. For any other
-build to read them, add `--features musx` to the `cargo` commands, or
+The packaged desktop app and its command line read `.musx` files, and so does the
+browser editor that `pnpm -C web run deploy` publishes. For any other build to
+read them, add `--features musx` to the `cargo` commands, or
 `-- --features musx` to `build-wasm.sh`. To package the desktop app with its
 fonts, run `scripts/package-macos.sh` or `scripts/package-windows.ps1`.
 

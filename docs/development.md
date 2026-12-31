@@ -23,7 +23,7 @@ A binary copied out of the repository therefore needs `OTOFU_ASSETS_DIR`, or
 
 `otofu-cli`, `otofu-app` and `otofu-wasm` have one feature for each file format:
 `musicxml` and `midi`, on by default, and `musx`, off by default. The package
-scripts turn `musx` on. See [formats.md](formats.md#cutting-a-format-off).
+scripts and the deploy turn `musx` on. See [formats.md](formats.md#cutting-a-format-off).
 
 ```sh
 cargo build -p otofu-cli --features musx
@@ -87,7 +87,7 @@ from `web/`:
 ```sh
 cp wrangler.example.jsonc wrangler.jsonc   # once, then set the hostname in routes
 pnpm exec wrangler login                   # once
-pnpm run deploy                            # wasm, Vite build, wrangler deploy
+pnpm run deploy                            # wasm with musx, Vite build, wrangler deploy
 ```
 
 ## Desktop app

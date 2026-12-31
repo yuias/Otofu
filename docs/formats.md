@@ -74,9 +74,9 @@ and nothing writes `.musx`. It does not read `.mus`, Finale's older binary
 format, so the command line and the editor refuse that extension.
 
 Its `musx` feature is **off by default** in `otofu-formats`, `otofu-cli`,
-`otofu-wasm` and `otofu-app`, unlike `musicxml` and `midi`. A default build, and
-so the deployed editor, does not contain it. The package scripts turn it on for
-the desktop app and its command line. Build with it on:
+`otofu-wasm` and `otofu-app`, unlike `musicxml` and `midi`. A default build
+does not contain it. The package scripts turn it on for the desktop app and its
+command line, and `pnpm run deploy` for the browser editor. Build with it on:
 
 ```sh
 cargo build -p otofu-cli --features musx
